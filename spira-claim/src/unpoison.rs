@@ -109,11 +109,17 @@ pub struct Opts {
 }
 
 pub fn valid_id(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    !s.is_empty()
+        && s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 pub fn valid_slug(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// The event's `new_value`: quote-, backslash- and control-free, at most 200 characters.
@@ -137,7 +143,10 @@ pub fn is_poison_ask(title: &str, id: &str) -> bool {
 pub fn run(o: &Opts, w: &mut dyn World) -> (i32, String) {
     let mut out = String::new();
     let mut failed = false;
-    let t = Thresholds { poison_at: o.poison_at, ..Thresholds::default() };
+    let t = Thresholds {
+        poison_at: o.poison_at,
+        ..Thresholds::default()
+    };
 
     for id in &o.beads {
         if one(o, t, w, id, &mut out).is_none() {
@@ -158,16 +167,31 @@ fn one(o: &Opts, t: Thresholds, w: &mut dyn World, id: &str, out: &mut String) -
     let bead = match w.bead(id) {
         Ok(Some(b)) => b,
         Ok(None) => return fail(out, "no such bead".into()),
-        Err(e) => return fail(out, format!("cannot tell (bd show: {e}) — nothing was written")),
+        Err(e) => {
+            return fail(
+                out,
+                format!("cannot tell (bd show: {e}) — nothing was written"),
+            )
+        }
     };
     let rows = match w.events(id) {
         Ok(r) => r,
-        Err(e) => return fail(out, format!("cannot tell (events: {e}) — nothing was written")),
+        Err(e) => {
+            return fail(
+                out,
+                format!("cannot tell (events: {e}) — nothing was written"),
+            )
+        }
     };
     let lc = match w.lc_row(id) {
         Ok(r) => r,
         Err(e) => {
-            return fail(out, format!("cannot tell (spira-lc show: {e}; the machine must answer) — nothing was written"))
+            return fail(
+                out,
+                format!(
+                "cannot tell (spira-lc show: {e}; the machine must answer) — nothing was written"
+            ),
+            )
         }
     };
     let before = events::fold(id, &rows);
@@ -206,12 +230,20 @@ fn one(o: &Opts, t: Thresholds, w: &mut dyn World, id: &str, out: &mut String) -
     // (credit) groomer's harness credit, before the floor so the fold floors it away.
     if let Some(slug) = &o.credit {
         if let Err(e) = w.write_event(id, fact_kind::REQUEUED, &format!("unjudged-{slug}")) {
-            return fail(out, format!("could not write the unjudged-{slug} credit ({e}) — nothing else was changed"));
+            return fail(
+                out,
+                format!(
+                    "could not write the unjudged-{slug} credit ({e}) — nothing else was changed"
+                ),
+            );
         }
     }
     // 1. The floor, FIRST: a racing CHECK 4 pass sees the reset count before the released hold.
     if let Err(e) = w.write_event(id, fact_kind::POISON_CLEARED, &bounded_cause(&o.cause)) {
-        return fail(out, format!("could not write the poison.cleared floor ({e}) — nothing else was changed"));
+        return fail(
+            out,
+            format!("could not write the poison.cleared floor ({e}) — nothing else was changed"),
+        );
     }
     // 2. The ask-dedup history (verify reports it if it stays).
     if let Err(e) = w.clear_ask_history(id) {
@@ -248,7 +280,10 @@ fn one(o: &Opts, t: Thresholds, w: &mut dyn World, id: &str, out: &mut String) -
     match w.open_asks() {
         Ok(asks) => {
             for a in asks.iter().filter(|a| is_poison_ask(&a.title, id)) {
-                let reason = format!("Resolved by spira-claim unpoison: {id}'s poison was cleared — {}", o.cause);
+                let reason = format!(
+                    "Resolved by spira-claim unpoison: {id}'s poison was cleared — {}",
+                    o.cause
+                );
                 match w.close(&a.id, &reason) {
                     Ok(()) => resolved.push(a.id.clone()),
                     Err(e) => warns.push(format!("close ask {}: {e}", a.id)),
@@ -326,7 +361,10 @@ fn one(o: &Opts, t: Thresholds, w: &mut dyn World, id: &str, out: &mut String) -
         Some(true)
     } else {
         let reasons = bad.iter().fold(String::new(), |acc, b| acc + " " + b);
-        fail(out, format!("did not verify:{reasons} (attempts {n2}, check4={decision})"))
+        fail(
+            out,
+            format!("did not verify:{reasons} (attempts {n2}, check4={decision})"),
+        )
     }
 }
 
@@ -354,7 +392,8 @@ fn s_field(v: &Value, k: &str) -> Option<String> {
 }
 
 pub fn parse_bead(text: &str) -> Result<Option<BeadRecord>, String> {
-    let v: Value = serde_json::from_str(json_only(text).trim()).map_err(|e| format!("bd show: not JSON: {e}"))?;
+    let v: Value = serde_json::from_str(json_only(text).trim())
+        .map_err(|e| format!("bd show: not JSON: {e}"))?;
     let b = match v {
         Value::Array(a) => match a.into_iter().next() {
             Some(b) => b,
@@ -370,7 +409,11 @@ pub fn parse_bead(text: &str) -> Result<Option<BeadRecord>, String> {
     let labels = b
         .get("labels")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     Ok(Some(BeadRecord {
         id,
@@ -381,10 +424,12 @@ pub fn parse_bead(text: &str) -> Result<Option<BeadRecord>, String> {
 }
 
 pub fn parse_lc_show(text: &str) -> Result<LcRow, String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc show: not JSON: {e}"))?;
+    let v: Value =
+        serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc show: not JSON: {e}"))?;
     let b = v.get("bead").ok_or("spira-lc show: no bead object")?;
     let st = s_field(b, "state").unwrap_or_default();
-    let state = BeadState::from_str(&st).ok_or_else(|| format!("spira-lc show: bad state {st:?}"))?;
+    let state =
+        BeadState::from_str(&st).ok_or_else(|| format!("spira-lc show: bad state {st:?}"))?;
     let version = match b.get("version") {
         Some(Value::Number(n)) => n.as_u64(),
         Some(Value::String(s)) => s.trim().parse().ok(),
@@ -393,7 +438,9 @@ pub fn parse_lc_show(text: &str) -> Result<LcRow, String> {
     .ok_or("spira-lc show: no version")?;
     let holds_v = match b.get("holds") {
         Some(Value::String(s)) if s.trim().is_empty() => Value::Null,
-        Some(Value::String(s)) => serde_json::from_str(s).map_err(|e| format!("spira-lc show: holds: {e}"))?,
+        Some(Value::String(s)) => {
+            serde_json::from_str(s).map_err(|e| format!("spira-lc show: holds: {e}"))?
+        }
         Some(v) => v.clone(),
         None => Value::Null,
     };
@@ -403,14 +450,30 @@ pub fn parse_lc_show(text: &str) -> Result<LcRow, String> {
         .flatten()
         .map(|h| HoldKind::from_str(h.as_str().unwrap_or("")).unwrap_or(HoldKind::Manual))
         .collect();
-    Ok(LcRow { state, version, holds, holder: s_field(b, "holder").filter(|h| !h.is_empty()) })
+    Ok(LcRow {
+        state,
+        version,
+        holds,
+        holder: s_field(b, "holder").filter(|h| !h.is_empty()),
+    })
 }
 
 /// `spira-lc list-asks`'s rows as asks: `ask_id` and the title joined from the decision bead.
 pub fn parse_open_asks(text: &str) -> Result<Vec<AskRow>, String> {
-    let v: Value = serde_json::from_str(json_only(text).trim()).map_err(|e| format!("spira-lc list-asks: not JSON: {e}"))?;
-    let Value::Array(rows) = v else { return Err("spira-lc list-asks: not a list".into()) };
-    Ok(rows.iter().filter_map(|a| Some(AskRow { id: s_field(a, "ask_id")?, title: s_field(a, "title").unwrap_or_default() })).collect())
+    let v: Value = serde_json::from_str(json_only(text).trim())
+        .map_err(|e| format!("spira-lc list-asks: not JSON: {e}"))?;
+    let Value::Array(rows) = v else {
+        return Err("spira-lc list-asks: not a list".into());
+    };
+    Ok(rows
+        .iter()
+        .filter_map(|a| {
+            Some(AskRow {
+                id: s_field(a, "ask_id")?,
+                title: s_field(a, "title").unwrap_or_default(),
+            })
+        })
+        .collect())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -428,9 +491,15 @@ pub struct Live {
 
 impl Live {
     fn door_note(&self, id: &str, text: &str) -> Result<(), String> {
-        let r = self.store.lc_stdin(&["content", "note", id, "--stdin"], text)?;
+        let r = self
+            .store
+            .lc_stdin(&["content", "note", id, "--stdin"], text)?;
         if r.code != 0 {
-            return Err(format!("content note exit {}: {}", r.code, r.stderr.lines().next().unwrap_or("no stderr")));
+            return Err(format!(
+                "content note exit {}: {}",
+                r.code,
+                r.stderr.lines().next().unwrap_or("no stderr")
+            ));
         }
         Ok(())
     }
@@ -453,7 +522,12 @@ impl Live {
 
 /// The first non-empty line a failed child said, stderr first, bounded.
 fn first_line(r: &store::Ran) -> String {
-    let l = r.stderr.lines().chain(r.stdout.lines()).find(|l| !l.trim().is_empty()).unwrap_or("no output");
+    let l = r
+        .stderr
+        .lines()
+        .chain(r.stdout.lines())
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no output");
     l.chars().take(200).collect()
 }
 
@@ -468,7 +542,9 @@ impl World for Live {
             return match self.lc_row(id) {
                 Ok(None) => Ok(None),
                 Ok(Some(_)) => Err(format!("{failed} (the lifecycle machine has a row for it)")),
-                Err(e) => Err(format!("{failed}; and the machine could not say whether it exists: {e}")),
+                Err(e) => Err(format!(
+                    "{failed}; and the machine could not say whether it exists: {e}"
+                )),
             };
         }
         parse_bead(&r.stdout)
@@ -490,7 +566,16 @@ impl World for Live {
     fn lc_unhold_poison(&mut self, id: &str, row: &LcRow, actor: &str) -> LcApply {
         let v = row.version.to_string();
         let args = [
-            "event", "bead", id, "--expect", row.state.as_str(), "--version", &v, "--actor", actor, "--kind",
+            "event",
+            "bead",
+            id,
+            "--expect",
+            row.state.as_str(),
+            "--version",
+            &v,
+            "--actor",
+            actor,
+            "--kind",
             r#"{"Unhold":{"kind":"Poison"}}"#,
         ];
         match self.lc(&args) {
@@ -520,7 +605,11 @@ impl World for Live {
     fn remove_label(&mut self, id: &str, label: &str) -> Result<(), String> {
         let r = self.lc(&["content", "update", id, "--remove-label", label])?;
         if r.code != 0 {
-            return Err(format!("content update exit {}: {}", r.code, first_line(&r)));
+            return Err(format!(
+                "content update exit {}: {}",
+                r.code,
+                first_line(&r)
+            ));
         }
         Ok(())
     }
@@ -553,7 +642,9 @@ impl World for Live {
 
 impl crate::reopen::World for Live {
     fn write_ejected(&mut self, id: &str, suites: &str) {
-        let Some(dir) = self.ejected_dir() else { return };
+        let Some(dir) = self.ejected_dir() else {
+            return;
+        };
         if std::fs::create_dir_all(&dir).is_err() {
             return;
         }
@@ -564,16 +655,36 @@ impl crate::reopen::World for Live {
     }
 
     fn record_failing(&mut self, id: &str, suites: &str) {
-        let checks: Vec<String> = suites.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+        let checks: Vec<String> = suites
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
         let _ = spira_config::proof::record_failing(&self.run_dir, id, &checks);
     }
 
     fn record_rejection(&mut self, id: &str, rejection: &spira_config::escalation::Rejection) {
         let mut r = rejection.clone();
         if r.tip.is_empty() {
-            r.tip = self.store.lifecycle_of(&[id.to_string()]).ok().and_then(|m| m.get(id).and_then(|row| row.tip.clone())).unwrap_or_default();
+            r.tip = self
+                .store
+                .lifecycle_of(&[id.to_string()])
+                .ok()
+                .and_then(|m| m.get(id).and_then(|row| row.tip.clone()))
+                .unwrap_or_default();
         }
-        let _ = self.lc(&["fact", "add", id, "--kind", fact_kind::REJECTION.as_str(), "--actor", &self.beads_actor, "--cause", &r.encode()]);
+        let _ = self.lc(&[
+            "fact",
+            "add",
+            id,
+            "--kind",
+            fact_kind::REJECTION.as_str(),
+            "--actor",
+            &self.beads_actor,
+            "--cause",
+            &r.encode(),
+        ]);
     }
 
     fn lc_reopen(&mut self, id: &str, cause: &str) -> Result<(), String> {
@@ -585,7 +696,13 @@ impl crate::reopen::World for Live {
     }
 
     fn write_reopen_event(&mut self, id: &str, cause: &str) {
-        let _ = crate::counters::write_event(&self.store, &self.beads_actor, id, fact_kind::REOPEN, cause);
+        let _ = crate::counters::write_event(
+            &self.store,
+            &self.beads_actor,
+            id,
+            fact_kind::REOPEN,
+            cause,
+        );
     }
 
     fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
@@ -618,18 +735,33 @@ impl UnitsPort {
 
 #[cfg(target_os = "linux")]
 fn host_units() -> Option<Arc<dyn Units>> {
-    runtime::units::SystemdUnits::connect(Arc::new(runtime::ports::WallClock)).ok().map(|u| Arc::new(u) as Arc<dyn Units>)
+    runtime::units::SystemdUnits::connect(Arc::new(runtime::ports::WallClock))
+        .ok()
+        .map(|u| Arc::new(u) as Arc<dyn Units>)
 }
 
 #[cfg(not(target_os = "linux"))]
 fn host_units() -> Option<Arc<dyn Units>> {
-    Some(Arc::new(runtime::units::ProcessUnits::new(Arc::new(runtime::ports::WallClock))))
+    Some(Arc::new(runtime::units::ProcessUnits::new(Arc::new(
+        runtime::ports::WallClock,
+    ))))
 }
 
 /// Stop whatever still works on `id`: the claim's holder file first, then the unit of every
 /// holder its pidfiles name, through `units` — never by pid or a process walk.
-pub fn live_stop_holder(run: &std::path::Path, id: &str, why: &str, own_dwarf: bool, units: &UnitsPort) -> Result<(), String> {
-    let epoch = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+pub fn live_stop_holder(
+    run: &std::path::Path,
+    id: &str,
+    why: &str,
+    own_dwarf: bool,
+    units: &UnitsPort,
+) -> Result<(), String> {
+    let epoch = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    };
     crate::reopen::stop_holder_in(
         run,
         id,
@@ -642,23 +774,40 @@ pub fn live_stop_holder(run: &std::path::Path, id: &str, why: &str, own_dwarf: b
     if own_dwarf {
         return Ok(());
     }
-    stop_occupants_via(std::path::Path::new(system_paths::PROC), run, id, units, &|| {
-        // waits-on: worktree occupants exiting; cap 20 polls
-        std::thread::sleep(std::time::Duration::from_millis(500))
-    })
+    stop_occupants_via(
+        std::path::Path::new(system_paths::PROC),
+        run,
+        id,
+        units,
+        &|| {
+            // waits-on: worktree occupants exiting; cap 20 polls
+            std::thread::sleep(std::time::Duration::from_millis(500))
+        },
+    )
     .map_err(|left| format!("unit(s) {left:?} still live for {id} after the stop"))
 }
 
 /// hel's occupant stop with each unit stopped through the port (a unit stop lasts as long as
 /// the dwarf takes to exit).
-pub fn stop_occupants_via(proc_root: &std::path::Path, run: &std::path::Path, id: &str, units: &UnitsPort, sleep: &dyn Fn()) -> Result<(), Vec<String>> {
+pub fn stop_occupants_via(
+    proc_root: &std::path::Path,
+    run: &std::path::Path,
+    id: &str,
+    units: &UnitsPort,
+    sleep: &dyn Fn(),
+) -> Result<(), Vec<String>> {
     let port = units.get();
     let mut stop = |unit: &str| {
         if let Some(u) = &port {
             let _ = u.stop(&UnitHandle::named(unit));
         }
     };
-    let live = |unit: &str| port.as_ref().is_none_or(|u| u.facts(&UnitHandle::named(unit)).map_or(true, |f| runtime::units::is_live(f.state)));
+    let live = |unit: &str| {
+        port.as_ref().is_none_or(|u| {
+            u.facts(&UnitHandle::named(unit))
+                .map_or(true, |f| runtime::units::is_live(f.state))
+        })
+    };
     hel::reap::stop_occupants(proc_root, run, id, &mut stop, &live, 20, sleep)
 }
 

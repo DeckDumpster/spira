@@ -47,7 +47,9 @@ fn lock_floor_ms() -> Result<u64, String> {
 
 /// The longest one read may hold before the store ends it: `SPIRA_LC_MAX_READ_MS`.
 fn max_read_ms() -> Result<u64, String> {
-    nonzero_read_limit(spira_config::process::cfg_parse::<u64>("SPIRA_LC_MAX_READ_MS")?)
+    nonzero_read_limit(spira_config::process::cfg_parse::<u64>(
+        "SPIRA_LC_MAX_READ_MS",
+    )?)
 }
 
 fn nonzero_read_limit(ms: u64) -> Result<u64, String> {
@@ -83,16 +85,38 @@ fn backend_at(path: &str, opts: Options) -> Result<Served, String> {
     }
     let began = std::time::Instant::now();
     let backend = SqliteBackend::open(Path::new(path), opts).map_err(|e| format!("{path}: {e}"))?;
-    eprintln!("{}", crate::serve::startup_line("open-sqlite", began.elapsed(), crate::serve::wall_ms()));
+    eprintln!(
+        "{}",
+        crate::serve::startup_line("open-sqlite", began.elapsed(), crate::serve::wall_ms())
+    );
     Ok(backend)
 }
 
 /// `serving` is lc-serve, which outlives its commits and so drains off them; any other opener
 /// may exit as soon as it has committed.
-fn served_options(serving: bool, history_bytes: usize, wal_line_bytes: u64, max_read_ms: u64, metrics: Option<spira_otel::metrics::MetricsSink>) -> Result<Options, String> {
+fn served_options(
+    serving: bool,
+    history_bytes: usize,
+    wal_line_bytes: u64,
+    max_read_ms: u64,
+    metrics: Option<spira_otel::metrics::MetricsSink>,
+) -> Result<Options, String> {
     let over = crate::slow::threshold_from(spira_config::process::cfg("SPIRA_SLOW_QUERY_MS"))?;
-    let writer_holds = Some(WriterHoldReport { over, report: Arc::new(crate::slow::writer_hold) });
-    Ok(Options { history_bytes, wal_line_bytes, max_read_ms, wall: Arc::new(Wall), metrics, readers: READERS, drain_on_own_thread: serving, writer_holds, ..Options::default() })
+    let writer_holds = Some(WriterHoldReport {
+        over,
+        report: Arc::new(crate::slow::writer_hold),
+    });
+    Ok(Options {
+        history_bytes,
+        wal_line_bytes,
+        max_read_ms,
+        wall: Arc::new(Wall),
+        metrics,
+        readers: READERS,
+        drain_on_own_thread: serving,
+        writer_holds,
+        ..Options::default()
+    })
 }
 
 fn open(path: &str) -> Result<Store<Served>, String> {
@@ -100,8 +124,21 @@ fn open(path: &str) -> Result<Store<Served>, String> {
     let wal_line_bytes = spira_config::process::cfg_parse::<u64>("SPIRA_LC_WAL_LINE_BYTES")?;
     let max_read_ms = max_read_ms()?;
     let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-    let metrics = Some(spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", std::time::Duration::from_millis(250)));
-    let backend = backend_at(path, served_options(crate::plan::serving(), history_bytes, wal_line_bytes, max_read_ms, metrics)?)?;
+    let metrics = Some(spira_otel::metrics::MetricsSink::new(
+        endpoint.as_deref(),
+        "spira-lc",
+        std::time::Duration::from_millis(250),
+    ));
+    let backend = backend_at(
+        path,
+        served_options(
+            crate::plan::serving(),
+            history_bytes,
+            wal_line_bytes,
+            max_read_ms,
+            metrics,
+        )?,
+    )?;
     let floor = lock_floor_ms()?;
     let ports = Ports {
         mono: Arc::new(MonotonicClock::new()),
@@ -144,7 +181,10 @@ fn opened(path: &str) -> Result<Arc<Store<Served>>, String> {
 
 /// The window the audit index is warmed to, widened by the run directory's lifecycle lookback.
 pub fn warm_window(now: u64) -> Result<u64, String> {
-    dwell::warm_window_s(crate::lifecycle_run_dir().map(|p| run_dir(p) as &dyn sections::lifecycle::Outside), now)
+    dwell::warm_window_s(
+        crate::lifecycle_run_dir().map(|p| run_dir(p) as &dyn sections::lifecycle::Outside),
+        now,
+    )
 }
 
 /// Reads the audit index back to the widest window its callers ask, off the caller's thread.
@@ -158,7 +198,10 @@ fn prime_dwell(s: Arc<Store<Served>>) {
         };
         match s.prime_dwell(now, window, dwell::WARM_SCANNED) {
             Ok(read) => {
-                let complete = s.warm_dwell(now(), window, 0).map(|(c, _)| c).unwrap_or(false);
+                let complete = s
+                    .warm_dwell(now(), window, 0)
+                    .map(|(c, _)| c)
+                    .unwrap_or(false);
                 eprintln!("spira-lc serve: dwell prime: read {read} keys, complete={complete}")
             }
             Err(e) => eprintln!("spira-lc serve: dwell prime: {e}"),
@@ -175,7 +218,10 @@ pub fn configured() -> Option<Result<Arc<Store<Served>>, String>> {
 pub fn store() -> Result<Arc<Store<Served>>, String> {
     match configured() {
         Some(r) => r.map_err(|e| format!("the control store: {e}")),
-        None => Err("the control store is not configured: SPIRA_LC_STORE_PATH is unset or unreadable".into()),
+        None => Err(
+            "the control store is not configured: SPIRA_LC_STORE_PATH is unset or unreadable"
+                .into(),
+        ),
     }
 }
 
@@ -186,7 +232,9 @@ pub fn create_store() -> (i32, String) {
     let refuse = |why: String| (REFUSED, format!("admin-create-store: {why}"));
     let path = match spira_config::process::cfg("SPIRA_LC_STORE_PATH") {
         Err(e) => return (CANNOT_TELL, format!("cannot tell: admin-create-store: {e}")),
-        Ok(p) if p.is_empty() => return refuse("SPIRA_LC_STORE_PATH is empty: there is no store to create".into()),
+        Ok(p) if p.is_empty() => {
+            return refuse("SPIRA_LC_STORE_PATH is empty: there is no store to create".into())
+        }
         Ok(p) => p,
     };
     if let Err(e) = confined(&path) {
@@ -197,13 +245,27 @@ pub fn create_store() -> (i32, String) {
         Err(e) => return (CANNOT_TELL, format!("cannot tell: admin-create-store: {e}")),
     };
     // create_new claims the path atomically, so two creators cannot both believe they made it.
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return refuse(format!("{path} already exists")),
-        Err(e) => return (CANNOT_TELL, format!("cannot tell: admin-create-store: {path}: {e}")),
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return refuse(format!("{path} already exists"))
+        }
+        Err(e) => {
+            return (
+                CANNOT_TELL,
+                format!("cannot tell: admin-create-store: {path}: {e}"),
+            )
+        }
         Ok(_) => {}
     }
     match open(&path) {
-        Ok(_) => (0, format!("admin-create-store: created {path} (locks of at least {floor} ms)")),
+        Ok(_) => (
+            0,
+            format!("admin-create-store: created {path} (locks of at least {floor} ms)"),
+        ),
         Err(e) => {
             let _ = std::fs::remove_file(&path);
             (CANNOT_TELL, format!("cannot tell: admin-create-store: {e}"))
@@ -235,7 +297,11 @@ pub(crate) fn call_request_id() -> String {
     let sent = CLIENT_REQUEST.with(|c| {
         c.borrow_mut().as_mut().map(|(id, n)| {
             *n += 1;
-            if *n == 1 { id.clone() } else { format!("{id}#{n}") }
+            if *n == 1 {
+                id.clone()
+            } else {
+                format!("{id}#{n}")
+            }
         })
     });
     sent.unwrap_or_else(request_id)
@@ -293,7 +359,11 @@ fn dispatch_watermark(args: &[String]) -> Option<(i32, String)> {
         }),
         crate::skew::CHECK_VERB => {
             let max = spira_config::process::cfg_parse::<u64>("SPIRA_PLANE_SKEW_MAX");
-            Some(crate::skew::served(planning_watermark(), &mut crate::bd::LiveBd, max))
+            Some(crate::skew::served(
+                planning_watermark(),
+                &mut crate::bd::LiveBd,
+                max,
+            ))
         }
         _ => None,
     }
@@ -311,7 +381,8 @@ enum Kind {
 }
 
 fn kind_of(verb: &str) -> Option<Kind> {
-    if state::is_verb(verb) || readiness::VERBS.contains(&verb) || claimable::VERBS.contains(&verb) {
+    if state::is_verb(verb) || readiness::VERBS.contains(&verb) || claimable::VERBS.contains(&verb)
+    {
         Some(Kind::Lifecycle)
     } else if verb == super::gh_closeout::VERB {
         Some(Kind::Closeout)
@@ -329,7 +400,9 @@ fn kind_of(verb: &str) -> Option<Kind> {
 }
 
 fn is_sections(verb: &str) -> bool {
-    sections::VERBS.contains(&verb) || verb == sections::lifecycle::VERB || verb == spira_lc::rc::VERB
+    sections::VERBS.contains(&verb)
+        || verb == sections::lifecycle::VERB
+        || verb == spira_lc::rc::VERB
 }
 
 /// The control store's answer to `args`, or `None` for a verb it does not serve.
@@ -353,7 +426,12 @@ pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
         }
     };
     Some(match opened(&path) {
-        Ok(store) => serve_on(&store, args).unwrap_or_else(|| (CANNOT_TELL, format!("cannot tell: {verb} is not served from a store"))),
+        Ok(store) => serve_on(&store, args).unwrap_or_else(|| {
+            (
+                CANNOT_TELL,
+                format!("cannot tell: {verb} is not served from a store"),
+            )
+        }),
         Err(e) => (CANNOT_TELL, format!("cannot tell: the control store: {e}")),
     })
 }
@@ -361,7 +439,11 @@ pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
 /// `args` answered from `store`: the lifecycle, closeout, git-fact, work-request and primitive verbs
 /// of the control store, and its `section`, `lock` and `rc` verbs with `run_dir`
 /// as the lifecycle publisher's directory. `None` for a verb the store does not serve.
-pub fn dispatch_on<B: state_store::Backend>(store: &Store<B>, args: &[String], run_dir: &dyn Fn() -> Result<std::path::PathBuf, String>) -> Option<(i32, String)> {
+pub fn dispatch_on<B: state_store::Backend>(
+    store: &Store<B>,
+    args: &[String],
+    run_dir: &dyn Fn() -> Result<std::path::PathBuf, String>,
+) -> Option<(i32, String)> {
     let verb = args.first()?;
     if is_sections(verb) {
         return Some(sections_on(store, args, run_dir));
@@ -370,7 +452,11 @@ pub fn dispatch_on<B: state_store::Backend>(store: &Store<B>, args: &[String], r
 }
 
 fn lifecycle_call(request: &str) -> state::Call<'_> {
-    state::Call { now: crate::db::now_epoch(), request, inputs: &*crate::control::claimable::LIVE }
+    state::Call {
+        now: crate::db::now_epoch(),
+        request,
+        inputs: &*crate::control::claimable::LIVE,
+    }
 }
 
 fn serve_on<B: state_store::Backend>(store: &Store<B>, args: &[String]) -> Option<(i32, String)> {
@@ -390,8 +476,15 @@ fn serve_on<B: state_store::Backend>(store: &Store<B>, args: &[String]) -> Optio
         }
         Kind::Closeout => super::gh_closeout::run(store, args, &call_request_id()),
         Kind::ReconcilerRow => super::reconciler_rows::run(store, args, &call_request_id()),
-        Kind::GitFact => super::git_facts::run(store, args, &call_request_id(), &crate::slow::current_caller()),
-        Kind::WorkRequest => super::work_requests::run(store, args, &call_request_id(), crate::db::now_epoch()),
+        Kind::GitFact => super::git_facts::run(
+            store,
+            args,
+            &call_request_id(),
+            &crate::slow::current_caller(),
+        ),
+        Kind::WorkRequest => {
+            super::work_requests::run(store, args, &call_request_id(), crate::db::now_epoch())
+        }
         Kind::Primitive if args.iter().any(|a| a == "--rows") => {
             let request = call_request_id();
             let call = lifecycle_call(&request);
@@ -429,15 +522,28 @@ fn dispatch_sections(args: &[String]) -> (i32, String) {
     }
 }
 
-fn sections_on<B: state_store::Backend>(store: &Store<B>, args: &[String], run_dir_of: &dyn Fn() -> Result<std::path::PathBuf, String>) -> (i32, String) {
+fn sections_on<B: state_store::Backend>(
+    store: &Store<B>,
+    args: &[String],
+    run_dir_of: &dyn Fn() -> Result<std::path::PathBuf, String>,
+) -> (i32, String) {
     if args[0] == spira_lc::rc::VERB {
         return spira_lc::rc::run(store.contract(), args);
     }
     let request = call_request_id();
     let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-    let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", std::time::Duration::from_millis(250));
+    let metrics = spira_otel::metrics::MetricsSink::new(
+        endpoint.as_deref(),
+        "spira-lc",
+        std::time::Duration::from_millis(250),
+    );
     static HEARD: std::sync::LazyLock<sections::Heard> = std::sync::LazyLock::new(Default::default);
-    let call = sections::Call { heard: &HEARD, now_ms: Wall.now_ms(), request: &request, metrics: &metrics };
+    let call = sections::Call {
+        heard: &HEARD,
+        now_ms: Wall.now_ms(),
+        request: &request,
+        metrics: &metrics,
+    };
     if args[0] != sections::lifecycle::VERB {
         return sections::run(store.contract(), args, &call);
     }
@@ -457,13 +563,25 @@ mod tests {
         keep_no_config_file();
         let toml = spira_config::process::fixture_toml(dir.path(), &[]);
         let log = dir.join("slow.log");
-        testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))])
+        testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap())),
+        ])
     }
 
     /// [`served_options`] read from `SPIRA_TOML` as it stands now. The process pins the first
     /// config it reads, so a test that read past the pin would decide what every later one sees.
-    fn fixture_options(serving: bool, history_bytes: usize, wal_line_bytes: u64, max_read_ms: u64) -> Options {
-        spira_config::process::with_fresh(|| served_options(serving, history_bytes, wal_line_bytes, max_read_ms, None)).unwrap().unwrap()
+    fn fixture_options(
+        serving: bool,
+        history_bytes: usize,
+        wal_line_bytes: u64,
+        max_read_ms: u64,
+    ) -> Options {
+        spira_config::process::with_fresh(|| {
+            served_options(serving, history_bytes, wal_line_bytes, max_read_ms, None)
+        })
+        .unwrap()
+        .unwrap()
     }
 
     /// `spira-config` keeps, for the life of the process, the file its first read found, and would
@@ -476,13 +594,41 @@ mod tests {
     fn steps_to_open(tag: &str, keys: usize) -> (u64, testkit::TempDir, Contract<Served>) {
         let dir = testkit::TempDir::new(tag);
         let path = dir.join("control.db");
-        let seed = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
-        let rows: Vec<_> = (0..keys).map(|i| (format!("{}sp-{i:05}", crate::control::keys::LIFECYCLE), b"{}".to_vec())).collect();
+        let seed = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let rows: Vec<_> = (0..keys)
+            .map(|i| {
+                (
+                    format!("{}sp-{i:05}", crate::control::keys::LIFECYCLE),
+                    b"{}".to_vec(),
+                )
+            })
+            .collect();
         seed.bulk_load(2, rows).unwrap();
         drop(seed);
-        let backend = backend_at(path.to_str().unwrap(), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let backend = backend_at(
+            path.to_str().unwrap(),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let clock = runtime::ports::VirtualClock::new(0);
-        let contract = Contract::open(backend, Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let contract = Contract::open(
+            backend,
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
         (contract.backend().take_read_steps(), dir, contract)
     }
 
@@ -502,7 +648,10 @@ mod tests {
         let path = dir.join("control.db");
         drop(SqliteBackend::open(&path, Options::default()).unwrap());
         let clock = Arc::new(Steered(AtomicU64::new(0)));
-        let (probe_clock, armed) = (clock.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let (probe_clock, armed) = (
+            clock.clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
         let probe_armed = armed.clone();
         let opts = Options {
             clock: clock.clone(),
@@ -515,15 +664,32 @@ mod tests {
         };
         let backend = backend_at(path.to_str().unwrap(), opts).unwrap();
         let vclock = runtime::ports::VirtualClock::new(0);
-        let contract = Contract::open(backend, Ports::virtual_clock(&vclock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let contract = Contract::open(
+            backend,
+            Ports::virtual_clock(&vclock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
         let store = Store::new(contract, 1_000);
         armed.store(true, Ordering::SeqCst);
-        let call = state::Call { now: 0, request: "r", inputs: &claimable::FIXED };
+        let call = state::Call {
+            now: 0,
+            request: "r",
+            inputs: &claimable::FIXED,
+        };
         let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let answers = [
-            ("audits", verbs::run(&store, &argv(&["audits", "--limit", "5"]))),
+            (
+                "audits",
+                verbs::run(&store, &argv(&["audits", "--limit", "5"])),
+            ),
             ("history", verbs::run(&store, &argv(&["history", "p/"]))),
-            ("list", state::run(&store, &argv(&["list", "--ids", "sp-a"]), &call)),
+            (
+                "list",
+                state::run(&store, &argv(&["list", "--ids", "sp-a"]), &call),
+            ),
             ("show", state::run(&store, &argv(&["show", "sp-a"]), &call)),
         ];
         for (verb, (code, out)) in answers {
@@ -546,25 +712,58 @@ mod tests {
             drain_probe: Some(Arc::new(move || {
                 if stalls.swap(false, Ordering::SeqCst) {
                     // The cap lets a drain run inline end, so the cut it causes is reported rather than hung on.
-                    let _ = released.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10));
+                    let _ = released
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_secs(10));
                 }
             })),
             ..fixture_options(true, 1 << 20, 8 << 20, testkit::LOADED_HOST_MAX_READ_MS)
         };
         let backend = backend_at(path.to_str().unwrap(), opts).unwrap();
         let clock = runtime::ports::VirtualClock::new(0);
-        let store = Arc::new(Store::new(Contract::open(backend, Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000));
+        let store = Arc::new(Store::new(
+            Contract::open(
+                backend,
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+            1_000,
+        ));
         let served = Arc::clone(&store);
         let work: crate::serve::Work = Arc::new(move |req| {
             let (code, out) = crate::journal::answer(crate::journal::run(&req.argv[1..], &served));
             crate::callers::Answer::out(code, out)
         });
         let deadlines = crate::serve::Deadlines::of(std::time::Duration::from_millis(1000));
-        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines, task_reads: None };
+        let door = crate::serve::Door {
+            ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)),
+            work,
+            deadlines,
+            task_reads: None,
+        };
         let turn = r#"{"state":[{"task":"watch.tower","skey":"k","value":"v","at":1}]}"#;
-        let req = crate::serve::Request { argv: ["journal", "turn", turn].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
+        let req = crate::serve::Request {
+            argv: ["journal", "turn", turn].map(String::from).to_vec(),
+            stdin: None,
+            caller: Default::default(),
+            task: None,
+            request_id: None,
+        };
         let now = std::time::Instant::now();
-        let called = crate::serve::call_request(req, crate::serve::Peer { pid: None, uid: None }, &door, now, now);
+        let called = crate::serve::call_request(
+            req,
+            crate::serve::Peer {
+                pid: None,
+                uid: None,
+            },
+            &door,
+            now,
+            now,
+        );
         let (cut, code, out) = (called.cut_at, called.ans.code, called.ans.stdout.clone());
         let _ = release.send(());
         assert_eq!((cut, code), (None, 0), "{out}");
@@ -592,10 +791,25 @@ mod tests {
         }));
         let backend = backend_at(path.to_str().unwrap(), adjust(opts)).unwrap();
         let clock = runtime::ports::VirtualClock::new(0);
-        let store = Arc::new(Store::new(Contract::open(backend, Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000));
-        let (code, out) = crate::journal::answer(crate::journal::run(&["turn".to_string(), TURN.to_string()], &store));
+        let store = Arc::new(Store::new(
+            Contract::open(
+                backend,
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+            1_000,
+        ));
+        let (code, out) = crate::journal::answer(crate::journal::run(
+            &["turn".to_string(), TURN.to_string()],
+            &store,
+        ));
         assert_eq!(code, 0, "{out}");
-        stalled.recv_timeout(HANG_GUARD).expect("the drain pass started");
+        stalled
+            .recv_timeout(HANG_GUARD)
+            .expect("the drain pass started");
         (store, release)
     }
 
@@ -604,7 +818,9 @@ mod tests {
 
     fn slow_lines(log: &Path) -> Vec<Vec<String>> {
         let text = std::fs::read_to_string(log).unwrap_or_default();
-        text.lines().map(|l| l.split('\t').map(str::to_string).collect()).collect()
+        text.lines()
+            .map(|l| l.split('\t').map(str::to_string).collect())
+            .collect()
     }
 
     #[test_id(t9d1804)]
@@ -621,13 +837,26 @@ mod tests {
         });
         let limit = std::time::Duration::from_millis(50);
         let deadlines = crate::serve::Deadlines::of(limit);
-        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines, task_reads: None };
-        let req = crate::serve::Request { argv: ["journal", "turn", TURN].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
+        let door = crate::serve::Door {
+            ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)),
+            work,
+            deadlines,
+            task_reads: None,
+        };
+        let req = crate::serve::Request {
+            argv: ["journal", "turn", TURN].map(String::from).to_vec(),
+            stdin: None,
+            caller: Default::default(),
+            task: None,
+            request_id: None,
+        };
         let waiting = Arc::clone(&store);
         crate::serve::DEADLINE_HOLD.with(|h| {
             *h.borrow_mut() = Some(Box::new(move || {
                 let until = std::time::Instant::now() + HANG_GUARD; // clock-safe: caps the wait for the store's waiting-commit count
-                while waiting.contract().backend().commits_waiting() == 0 && std::time::Instant::now() < until {
+                while waiting.contract().backend().commits_waiting() == 0
+                    && std::time::Instant::now() < until
+                {
                     std::thread::sleep(std::time::Duration::from_millis(1)); // clock-safe: polls the store's waiting-commit count
                 }
             }))
@@ -635,18 +864,44 @@ mod tests {
         let now = std::time::Instant::now();
         // Received later than the hold can last, so a worker the host delays is not refused at the store before it waits.
         let received = now + HANG_GUARD;
-        let called = crate::serve::call_request(req, crate::serve::Peer { pid: None, uid: None }, &door, received, now);
+        let called = crate::serve::call_request(
+            req,
+            crate::serve::Peer {
+                pid: None,
+                uid: None,
+            },
+            &door,
+            received,
+            now,
+        );
         crate::serve::count_answer(&called, now.elapsed());
         let lines = slow_lines(&log);
         let _ = release.send(());
 
         assert_eq!(called.cut_at, Some(limit), "{}", called.ans.stdout);
-        assert_eq!(called.cut_holder.as_ref().map(|h| h.verb.as_str()), Some("sqlite-drain"));
-        let cut: Vec<&Vec<String>> = lines.iter().filter(|f| f[4] == crate::slow::REQUEST_CUT).collect();
+        assert_eq!(
+            called.cut_holder.as_ref().map(|h| h.verb.as_str()),
+            Some("sqlite-drain")
+        );
+        let cut: Vec<&Vec<String>> = lines
+            .iter()
+            .filter(|f| f[4] == crate::slow::REQUEST_CUT)
+            .collect();
         assert_eq!(cut.len(), 1, "{lines:?}");
         assert_eq!(cut[0][1], "journal:turn@writer_wait", "{lines:?}");
-        assert_eq!(cut[0][5..7], ["held_by=sqlite-drain".to_string(), "held_by_caller=-".to_string()], "{lines:?}");
-        let held: u128 = cut[0][7].strip_prefix("held_ms=").expect("held_ms").parse().unwrap();
+        assert_eq!(
+            cut[0][5..7],
+            [
+                "held_by=sqlite-drain".to_string(),
+                "held_by_caller=-".to_string()
+            ],
+            "{lines:?}"
+        );
+        let held: u128 = cut[0][7]
+            .strip_prefix("held_ms=")
+            .expect("held_ms")
+            .parse()
+            .unwrap();
         assert!(held >= limit.as_millis(), "{lines:?}");
     }
 
@@ -661,7 +916,10 @@ mod tests {
         let (reported_tx, reported) = std::sync::mpsc::channel();
         let reported_tx = Mutex::new(reported_tx);
         let (_store, release) = served_with_a_stalled_drain(&dir, |mut o| {
-            let holds = o.writer_holds.take().expect("the served store reports its writer's holds");
+            let holds = o
+                .writer_holds
+                .take()
+                .expect("the served store reports its writer's holds");
             let served = holds.report;
             o.writer_holds = Some(WriterHoldReport {
                 over: std::time::Duration::from_millis(20),
@@ -675,10 +933,16 @@ mod tests {
         });
         clock.advance(1_500);
         release.send(()).unwrap();
-        reported.recv_timeout(HANG_GUARD).expect("the hold was reported when the drain let go");
+        reported
+            .recv_timeout(HANG_GUARD)
+            .expect("the hold was reported when the drain let go");
         let lines = slow_lines(&log);
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert_eq!(lines[0][1..], ["sqlite-drain", "-", "1500", "WRITER-HOLD"], "{lines:?}");
+        assert_eq!(
+            lines[0][1..],
+            ["sqlite-drain", "-", "1500", "WRITER-HOLD"],
+            "{lines:?}"
+        );
     }
 
     #[test_id(t9v167j)]
@@ -688,11 +952,20 @@ mod tests {
         let dir = testkit::TempDir::new("lc-served-slow-threshold-absent");
         let toml = spira_config::process::fixture_toml(dir.path(), &[]);
         let text = std::fs::read_to_string(&toml).unwrap();
-        assert!(text.contains("slow_query_ms"), "the complete fixture declares the key");
-        let without: String = text.lines().filter(|l| !l.starts_with("slow_query_ms")).map(|l| format!("{l}\n")).collect();
+        assert!(
+            text.contains("slow_query_ms"),
+            "the complete fixture declares the key"
+        );
+        let without: String = text
+            .lines()
+            .filter(|l| !l.starts_with("slow_query_ms"))
+            .map(|l| format!("{l}\n"))
+            .collect();
         std::fs::write(&toml, without).unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
-        let err = served_options(true, 1, 1, 1, None).err().expect("a missing key is refused");
+        let err = served_options(true, 1, 1, 1, None)
+            .err()
+            .expect("a missing key is refused");
         assert!(err.contains("SPIRA_SLOW_QUERY_MS"), "{err}");
     }
 
@@ -701,12 +974,25 @@ mod tests {
     fn opening_a_store_holding_20000_keys_reads_no_lifecycle_row() {
         let (empty, _d, _c) = steps_to_open("lc-served-restart-empty", 0);
         let (full, _dir, contract) = steps_to_open("lc-served-restart-full", 20_000);
-        assert_eq!(full, empty, "open reads the same few rows however many keys the file holds");
+        assert_eq!(
+            full, empty,
+            "open reads the same few rows however many keys the file holds"
+        );
         assert!(full < 100, "{full}");
         let head = state_store::Backend::head(contract.backend()).unwrap();
-        let listed = state_store::Backend::range(contract.backend(), crate::control::keys::LIFECYCLE, None, 10, head).unwrap();
+        let listed = state_store::Backend::range(
+            contract.backend(),
+            crate::control::keys::LIFECYCLE,
+            None,
+            10,
+            head,
+        )
+        .unwrap();
         assert_eq!(listed.len(), 10);
-        assert!(contract.backend().take_read_steps() >= 10, "the counter sees a range read, so the low count above is real");
+        assert!(
+            contract.backend().take_read_steps() >= 10,
+            "the counter sees a range read, so the low count above is real"
+        );
     }
 
     #[test_id(ty5aq3e)]
@@ -716,11 +1002,20 @@ mod tests {
         let dir = testkit::TempDir::new("lc-served-wal-line");
         let toml = spira_config::process::fixture_toml(dir.path(), &[]);
         let text = std::fs::read_to_string(&toml).unwrap();
-        assert!(text.contains("lc_wal_line_bytes"), "the complete fixture declares the key");
-        let without: String = text.lines().filter(|l| !l.contains("lc_wal_line_bytes")).map(|l| format!("{l}\n")).collect();
+        assert!(
+            text.contains("lc_wal_line_bytes"),
+            "the complete fixture declares the key"
+        );
+        let without: String = text
+            .lines()
+            .filter(|l| !l.contains("lc_wal_line_bytes"))
+            .map(|l| format!("{l}\n"))
+            .collect();
         std::fs::write(&toml, without).unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
-        let err = open(dir.path().join("control.db").to_str().unwrap()).err().expect("a missing key is refused");
+        let err = open(dir.path().join("control.db").to_str().unwrap())
+            .err()
+            .expect("a missing key is refused");
         assert!(err.contains("SPIRA_LC_WAL_LINE_BYTES"), "{err}");
     }
 
@@ -731,7 +1026,13 @@ mod tests {
         let _env = served_env(&dir);
         let toml = spira_config::process::fixture_toml(dir.path(), &[]);
         let doc = spira_config::validate(&std::fs::read_to_string(toml).unwrap()).unwrap();
-        let declared = doc.spira.as_ref().unwrap().get_u64("SPIRA_LC_MAX_READ_MS").unwrap().expect("the fixture declares the key");
+        let declared = doc
+            .spira
+            .as_ref()
+            .unwrap()
+            .get_u64("SPIRA_LC_MAX_READ_MS")
+            .unwrap()
+            .expect("the fixture declares the key");
         let opts = fixture_options(false, 1, 1, nonzero_read_limit(declared).unwrap());
         assert_eq!(opts.max_read_ms, testkit::LOADED_HOST_MAX_READ_MS);
     }
@@ -743,11 +1044,20 @@ mod tests {
         let dir = testkit::TempDir::new("lc-served-read-limit-absent");
         let toml = spira_config::process::fixture_toml(dir.path(), &[]);
         let text = std::fs::read_to_string(&toml).unwrap();
-        assert!(text.contains("lc_max_read_ms = 120000"), "the complete fixture declares the key");
-        let without: String = text.lines().filter(|l| !l.starts_with("lc_max_read_ms")).map(|l| format!("{l}\n")).collect();
+        assert!(
+            text.contains("lc_max_read_ms = 120000"),
+            "the complete fixture declares the key"
+        );
+        let without: String = text
+            .lines()
+            .filter(|l| !l.starts_with("lc_max_read_ms"))
+            .map(|l| format!("{l}\n"))
+            .collect();
         std::fs::write(&toml, without).unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
-        let err = open(dir.path().join("control.db").to_str().unwrap()).err().expect("a missing key is refused");
+        let err = open(dir.path().join("control.db").to_str().unwrap())
+            .err()
+            .expect("a missing key is refused");
         assert!(err.contains("SPIRA_LC_MAX_READ_MS"), "{err}");
     }
 
@@ -763,16 +1073,25 @@ mod tests {
     #[test]
     fn a_call_under_a_client_id_spends_it_on_its_first_txn_and_suffixes_each_further_one() {
         let _bound = client_request_scoped(Some("req-1".to_string()));
-        assert_eq!((call_request_id(), call_request_id(), call_request_id()), ("req-1".into(), "req-1#2".into(), "req-1#3".into()));
+        assert_eq!(
+            (call_request_id(), call_request_id(), call_request_id()),
+            ("req-1".into(), "req-1#2".into(), "req-1#3".into())
+        );
         drop(_bound);
         let (a, b) = (call_request_id(), call_request_id());
-        assert!(a.starts_with("lc/") && a != b, "unbound calls mint their own: {a} {b}");
+        assert!(
+            a.starts_with("lc/") && a != b,
+            "unbound calls mint their own: {a} {b}"
+        );
     }
 
     #[test_id(tgcirlp)]
     #[test]
     fn the_new_verbs_take_no_name_an_existing_verb_answers() {
-        for v in sections::VERBS.iter().chain([&sections::lifecycle::VERB, &spira_lc::rc::VERB]) {
+        for v in sections::VERBS
+            .iter()
+            .chain([&sections::lifecycle::VERB, &spira_lc::rc::VERB])
+        {
             assert!(!state::VERBS.contains(v), "{v}");
             assert!(!verbs::VERBS.contains(v), "{v}");
             assert!(!crate::callers::is_verb(v), "{v}");

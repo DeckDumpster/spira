@@ -74,9 +74,18 @@ pub struct FileMarker {
 impl FileMarker {
     /// Keeps what a previous run left, for [`Marker::take`].
     pub fn open(path: PathBuf) -> Result<FileMarker> {
-        let file = File::options().read(true).write(true).create(true).truncate(false).open(&path);
-        let file = file.map_err(|e| RuntimeError::new(format!("marker: open {}: {e}", path.display())))?;
-        Ok(FileMarker { path, file: Mutex::new(file) })
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path);
+        let file =
+            file.map_err(|e| RuntimeError::new(format!("marker: open {}: {e}", path.display())))?;
+        Ok(FileMarker {
+            path,
+            file: Mutex::new(file),
+        })
     }
 
     fn file(&self) -> MutexGuard<'_, File> {
@@ -103,7 +112,9 @@ impl Marker for FileMarker {
         let mut bytes = Vec::new();
         {
             let mut file = self.file();
-            file.rewind().and_then(|()| file.read_to_end(&mut bytes)).map_err(|e| self.io(e))?;
+            file.rewind()
+                .and_then(|()| file.read_to_end(&mut bytes))
+                .map_err(|e| self.io(e))?;
         }
         self.clear()?;
         Ok(serde_json::from_slice(&bytes).ok())
@@ -116,7 +127,12 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
 
     fn mark(handler: &str) -> Mark {
-        Mark { event: EventId("e-1".into()), handler: handler.into(), stream: StreamKey("s".into()), stalls: 2 }
+        Mark {
+            event: EventId("e-1".into()),
+            handler: handler.into(),
+            stream: StreamKey("s".into()),
+            stalls: 2,
+        }
     }
 
     fn scratch() -> (testkit::TempDir, PathBuf) {
@@ -172,7 +188,10 @@ mod tests {
         marker.set(&mark(&"long".repeat(50))).unwrap();
         marker.clear().unwrap();
         marker.set(&mark("s")).unwrap();
-        assert_eq!(FileMarker::open(path).unwrap().take().unwrap(), Some(mark("s")));
+        assert_eq!(
+            FileMarker::open(path).unwrap().take().unwrap(),
+            Some(mark("s"))
+        );
     }
 
     #[test_id(t7k6bya)]
@@ -191,7 +210,11 @@ mod tests {
         let (tmp, _) = scratch();
         let path = path_in(&tmp.path().join("absent"));
         let refused = FileMarker::open(path.clone()).err().unwrap();
-        assert!(refused.0.contains(&path.display().to_string()), "{}", refused.0);
+        assert!(
+            refused.0.contains(&path.display().to_string()),
+            "{}",
+            refused.0
+        );
     }
 
     #[test_id(ts4of5q)]
@@ -202,7 +225,10 @@ mod tests {
         let moved = tmp.path().join("moved");
         std::fs::rename(&path, &moved).unwrap();
         marker.set(&mark("h")).unwrap();
-        assert_eq!(std::fs::read(&moved).unwrap(), serde_json::to_vec(&mark("h")).unwrap());
+        assert_eq!(
+            std::fs::read(&moved).unwrap(),
+            serde_json::to_vec(&mark("h")).unwrap()
+        );
         marker.clear().unwrap();
         assert_eq!(std::fs::metadata(&moved).unwrap().len(), 0);
         marker.set(&mark("h")).unwrap();

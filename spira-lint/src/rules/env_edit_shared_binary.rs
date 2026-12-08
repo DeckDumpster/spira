@@ -55,7 +55,11 @@ fn called(body: &[u8], name: &str) -> bool {
 /// `<crate>/tests/<dir>/…` at any crate depth: a module of a multi-file target.
 fn in_multi_file_target(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
-    parts.iter().skip(1).position(|p| *p == "tests").is_some_and(|i| parts.len() > i + 3)
+    parts
+        .iter()
+        .skip(1)
+        .position(|p| *p == "tests")
+        .is_some_and(|i| parts.len() > i + 3)
 }
 
 impl Rule for EnvEditSharedBinary {
@@ -71,8 +75,10 @@ impl Rule for EnvEditSharedBinary {
         static FUNC: OnceLock<Regex> = OnceLock::new();
         static TEST_ATTR: OnceLock<Regex> = OnceLock::new();
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
         let func = re(&FUNC, r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)[^{;]*\{");
         let test_attr = re(&TEST_ATTR, r"#\s*\[\s*test\s*\]");
@@ -84,7 +90,12 @@ impl Rule for EnvEditSharedBinary {
             let Some(src) = tree.content(e) else { continue };
             let cl = rust::classify(src);
             let code = cl.code_only();
-            let Some(edit) = code.windows(b"testkit::env(".len()).position(|w| w == b"testkit::env(") else { continue };
+            let Some(edit) = code
+                .windows(b"testkit::env(".len())
+                .position(|w| w == b"testkit::env(")
+            else {
+                continue;
+            };
             if in_multi_file_target(&e.path) {
                 out.push(Finding {
                     rule: NAME,
@@ -126,7 +137,9 @@ impl Rule for EnvEditSharedBinary {
                 covered.extend(more);
             }
             for attr in test_attr.find_iter(&code) {
-                let Some(i) = funcs.iter().position(|f| f.at >= attr.end()) else { continue };
+                let Some(i) = funcs.iter().position(|f| f.at >= attr.end()) else {
+                    continue;
+                };
                 if !covered.contains(&i) {
                     out.push(Finding {
                         rule: NAME,
@@ -163,10 +176,13 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        EnvEditSharedBinary.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        EnvEditSharedBinary
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
-    const EDIT: &str = "#[test]\nfn edits() {\n    let _e = testkit::env(&[(\"A\", Some(\"1\"))]);\n}\n";
+    const EDIT: &str =
+        "#[test]\nfn edits() {\n    let _e = testkit::env(&[(\"A\", Some(\"1\"))]);\n}\n";
 
     #[test_id(tovc1d1)]
     #[test]
@@ -182,10 +198,16 @@ mod tests {
     #[test]
     fn an_unlocked_test_beside_an_editing_one_is_named() {
         let t = TempDir::new("envshared-single");
-        t.write("a/tests/t.rs", &format!("{EDIT}\n#[test]\nfn reads() {{\n    let _ = 1;\n}}\n"));
+        t.write(
+            "a/tests/t.rs",
+            &format!("{EDIT}\n#[test]\nfn reads() {{\n    let _ = 1;\n}}\n"),
+        );
         let got = run(&t, &["a/tests/t.rs"]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("a/tests/t.rs:7") && got[0].contains("`reads`"), "{got:?}");
+        assert!(
+            got[0].contains("a/tests/t.rs:7") && got[0].contains("`reads`"),
+            "{got:?}"
+        );
     }
 
     #[test_id(tbmz2ah)]
@@ -205,10 +227,22 @@ mod tests {
     #[test]
     fn an_edit_named_only_in_a_comment_or_a_string_passes() {
         let t = TempDir::new("envshared-prose");
-        t.write("a/tests/it/x.rs", "// testkit::env(&[]) is how\nconst S: &str = \"testkit::env(\";\n#[test]\nfn t() {}\n");
-        t.write("a/tests/y.rs", "/* testkit::env( */\n#[test]\nfn a() {}\n#[test]\nfn b() {}\n");
-        assert_eq!(run(&t, &["a/tests/it/x.rs", "a/tests/y.rs"]).unwrap(), Vec::<String>::new());
-        t.write("a/tests/y.rs", "fn f() { let _e = testkit::env(&[]); }\n#[test]\nfn a() {}\n#[test]\nfn b() {}\n");
+        t.write(
+            "a/tests/it/x.rs",
+            "// testkit::env(&[]) is how\nconst S: &str = \"testkit::env(\";\n#[test]\nfn t() {}\n",
+        );
+        t.write(
+            "a/tests/y.rs",
+            "/* testkit::env( */\n#[test]\nfn a() {}\n#[test]\nfn b() {}\n",
+        );
+        assert_eq!(
+            run(&t, &["a/tests/it/x.rs", "a/tests/y.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+        t.write(
+            "a/tests/y.rs",
+            "fn f() { let _e = testkit::env(&[]); }\n#[test]\nfn a() {}\n#[test]\nfn b() {}\n",
+        );
         assert_eq!(run(&t, &["a/tests/y.rs"]).unwrap().len(), 2);
     }
 

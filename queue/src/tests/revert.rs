@@ -14,7 +14,14 @@ const BRANCH: &str = "refs/heads/spira/sp-z";
 fn world() -> T {
     let t = round_world();
     assert_eq!(
-        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb", "--name", "hand-1"]),
+        t.run(&[
+            "round",
+            "open",
+            "--members",
+            "sp-a:ta,sp-b:tb",
+            "--name",
+            "hand-1"
+        ]),
         0,
         "{}",
         t.err()
@@ -25,16 +32,33 @@ fn world() -> T {
     t.git.ancestor("b0", "l0");
     t.git.ancestor(TIP, "l0");
     *t.git.log.borrow_mut() = vec![
-        RangeCommit { sha: "hd".into(), parents: vec!["l0".into()], subject: "spira: land sp-y — other".into() },
-        RangeCommit { sha: "l0".into(), parents: vec!["b0".into(), TIP.into()], subject: "spira: land sp-z — the change".into() },
+        RangeCommit {
+            sha: "hd".into(),
+            parents: vec!["l0".into()],
+            subject: "spira: land sp-y — other".into(),
+        },
+        RangeCommit {
+            sha: "l0".into(),
+            parents: vec!["b0".into(), TIP.into()],
+            subject: "spira: land sp-z — the change".into(),
+        },
     ];
     t.lc_row("sp-z", "LANDED", TIP, 100);
-    t.lc.bead_rows.borrow_mut().insert("sp-z".into(), ("LANDED".into(), "7".into()));
+    t.lc.bead_rows
+        .borrow_mut()
+        .insert("sp-z".into(), ("LANDED".into(), "7".into()));
     t
 }
 
 fn revert(t: &T, extra: &[&str]) -> i32 {
-    let mut argv = vec!["revert", "sp-z", "--by", "concierge", "--reason", "its release failed activation"];
+    let mut argv = vec![
+        "revert",
+        "sp-z",
+        "--by",
+        "concierge",
+        "--reason",
+        "its release failed activation",
+    ];
     argv.extend_from_slice(extra);
     t.run(&argv)
 }
@@ -48,10 +72,25 @@ fn lc_calls(t: &T) -> Vec<String> {
 }
 
 fn unchanged(t: &T) {
-    assert_eq!(t.landed_ref().as_deref(), Some("hd"), "the landing ref is unmoved");
-    assert_eq!(t.git.get(BRANCH).as_deref(), Some(TIP), "the item's branch is unmoved");
-    assert_eq!(t.lc.bead_row("sp-z").map(|r| r.state).as_deref(), Some("LANDED"));
-    assert!(!lc_calls(t).iter().any(|c| c.starts_with("event bead sp-z")), "{:?}", lc_calls(t));
+    assert_eq!(
+        t.landed_ref().as_deref(),
+        Some("hd"),
+        "the landing ref is unmoved"
+    );
+    assert_eq!(
+        t.git.get(BRANCH).as_deref(),
+        Some(TIP),
+        "the item's branch is unmoved"
+    );
+    assert_eq!(
+        t.lc.bead_row("sp-z").map(|r| r.state).as_deref(),
+        Some("LANDED")
+    );
+    assert!(
+        !lc_calls(t).iter().any(|c| c.starts_with("event bead sp-z")),
+        "{:?}",
+        lc_calls(t)
+    );
     assert!(!t.landing_log().contains("QUEUE REVERT"));
 }
 
@@ -67,21 +106,56 @@ fn revert_lands_the_revert_and_sends_the_item_to_rework() {
         "{git:?}"
     );
     assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
-    assert_eq!(t.git.get(BRANCH).as_deref(), Some(REAPPLY), "the branch re-applies the change on the revert");
+    assert_eq!(
+        t.git.get(BRANCH).as_deref(),
+        Some(REAPPLY),
+        "the branch re-applies the change on the revert"
+    );
     assert!(git.iter().any(|c| c.starts_with(&format!("revert-onto onto={REVERT} commit={REVERT} parent=hd message=Reapply \"spira: land sp-z — the change\""))), "{git:?}");
-    let event = lc_calls(&t).into_iter().find(|c| c.starts_with("event bead sp-z LANDED 7 {\"Reverted\":")).unwrap_or_default();
-    let v: serde_json::Value = serde_json::from_str(event.trim_start_matches("event bead sp-z LANDED 7 ")).unwrap();
+    let event = lc_calls(&t)
+        .into_iter()
+        .find(|c| c.starts_with("event bead sp-z LANDED 7 {\"Reverted\":"))
+        .unwrap_or_default();
+    let v: serde_json::Value =
+        serde_json::from_str(event.trim_start_matches("event bead sp-z LANDED 7 ")).unwrap();
     assert_eq!(v["Reverted"]["revert_sha"], REVERT);
     assert_eq!(v["Reverted"]["tip"], REAPPLY);
     assert_eq!(v["Reverted"]["break_glass"]["evidence_tip"], REVERT);
-    assert_eq!(t.lc.bead_row("sp-z").map(|r| r.state).as_deref(), Some("REWORK"));
-    assert!(!lc_calls(&t).iter().any(|c| c.contains("Delivered") || c.contains("ContentOnBase")), "{:?}", lc_calls(&t));
-    assert!(lc_calls(&t).iter().any(|c| c.starts_with("fact sp-z send-back concierge")), "{:?}", lc_calls(&t));
+    assert_eq!(
+        t.lc.bead_row("sp-z").map(|r| r.state).as_deref(),
+        Some("REWORK")
+    );
+    assert!(
+        !lc_calls(&t)
+            .iter()
+            .any(|c| c.contains("Delivered") || c.contains("ContentOnBase")),
+        "{:?}",
+        lc_calls(&t)
+    );
+    assert!(
+        lc_calls(&t)
+            .iter()
+            .any(|c| c.starts_with("fact sp-z send-back concierge")),
+        "{:?}",
+        lc_calls(&t)
+    );
     let log = t.landing_log();
-    assert!(log.contains("QUEUE REVERT") && log.contains("landing=l0 revert=rv-l0 by=concierge round=subvert voided=hand-1"), "{log}");
+    assert!(
+        log.contains("QUEUE REVERT")
+            && log.contains("landing=l0 revert=rv-l0 by=concierge round=subvert voided=hand-1"),
+        "{log}"
+    );
     let mails = t.lib.mails.borrow().clone();
-    assert!(mails.iter().any(|(_, b)| b.contains("Members: - reverts=sp-z:aaaa")), "{mails:?}");
-    assert!(t.git.get("refs/archive/rounds/1").is_some(), "the landing is archived");
+    assert!(
+        mails
+            .iter()
+            .any(|(_, b)| b.contains("Members: - reverts=sp-z:aaaa")),
+        "{mails:?}"
+    );
+    assert!(
+        t.git.get("refs/archive/rounds/1").is_some(),
+        "the landing is archived"
+    );
     assert!(!t.qfile("cut-hold").exists());
 }
 
@@ -90,12 +164,24 @@ fn revert_lands_the_revert_and_sends_the_item_to_rework() {
 fn revert_under_an_open_round_needs_a_policy_and_subvert_voids_it() {
     let t = world();
     assert_eq!(revert(&t, &[]), 2);
-    assert!(t.err().contains("--round wait|subvert is required") && t.err().contains("nothing changed"), "{}", t.err());
+    assert!(
+        t.err().contains("--round wait|subvert is required") && t.err().contains("nothing changed"),
+        "{}",
+        t.err()
+    );
     unchanged(&t);
     assert!(t.qfile("round").exists());
     assert_eq!(revert(&t, &["--round", "subvert"]), 0, "{}", t.err());
-    let abandon = t.landing_log().lines().find(|l| l.contains("ROUND-ABANDON")).unwrap_or_default().to_string();
-    assert!(abandon.contains("cause=hand-landing by=concierge bead=sp-z"), "{abandon}");
+    let abandon = t
+        .landing_log()
+        .lines()
+        .find(|l| l.contains("ROUND-ABANDON"))
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        abandon.contains("cause=hand-landing by=concierge bead=sp-z"),
+        "{abandon}"
+    );
     assert!(!t.qfile("round").exists(), "the round is closed");
 }
 
@@ -104,7 +190,11 @@ fn revert_under_an_open_round_needs_a_policy_and_subvert_voids_it() {
 fn a_dry_run_names_the_cost_and_changes_nothing() {
     let t = world();
     assert_eq!(revert(&t, &["--dry-run"]), 0, "{}", t.err());
-    assert!(t.out().contains("round hand-1 will be voided"), "{}", t.out());
+    assert!(
+        t.out().contains("round hand-1 will be voided"),
+        "{}",
+        t.out()
+    );
     unchanged(&t);
     assert!(t.qfile("round").exists());
 }
@@ -127,13 +217,33 @@ fn harness_world() -> (T, PathBuf) {
 fn revert_of_a_harness_landing_reuses_the_release_with_its_tree() {
     let (t, rel) = harness_world();
     assert_eq!(revert(&t, &["--dry-run"]), 0, "{}", t.err());
-    assert!(t.out().contains("reuses an existing release's binaries"), "{}", t.out());
+    assert!(
+        t.out().contains("reuses an existing release's binaries"),
+        "{}",
+        t.out()
+    );
     assert_eq!(revert(&t, &["--round", "subvert"]), 0, "{}", t.err());
-    let builds: Vec<String> = t.scripts.calls.borrow().iter().filter(|c| c.starts_with("build_release ")).cloned().collect();
+    let builds: Vec<String> = t
+        .scripts
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("build_release "))
+        .cloned()
+        .collect();
     assert!(builds.is_empty(), "{builds:?}");
     let argv = release_argv(&t).join("\n");
-    assert!(argv.contains(&format!("build {REVERT}")) && argv.contains(&format!("--bin-dir {}", rel.join("r0/bin").display())), "{argv}");
-    assert!(release_argv(&t).iter().any(|a| a.starts_with(&format!("activate {REVERT} "))), "{argv}");
+    assert!(
+        argv.contains(&format!("build {REVERT}"))
+            && argv.contains(&format!("--bin-dir {}", rel.join("r0/bin").display())),
+        "{argv}"
+    );
+    assert!(
+        release_argv(&t)
+            .iter()
+            .any(|a| a.starts_with(&format!("activate {REVERT} "))),
+        "{argv}"
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
 }
 
@@ -141,42 +251,112 @@ fn revert_of_a_harness_landing_reuses_the_release_with_its_tree() {
 #[test]
 fn a_failed_activation_rolls_back_and_exits_deploy_fault() {
     let (t, _rel) = harness_world();
-    t.scripts.activate_seq.borrow_mut().push_back((1, "activation refused".into()));
+    t.scripts
+        .activate_seq
+        .borrow_mut()
+        .push_back((1, "activation refused".into()));
     assert_eq!(revert(&t, &["--round", "subvert"]), 3, "{}", t.err());
-    assert!(release_argv(&t).iter().any(|a| a.starts_with("activate r1 ")), "the previous release is re-activated: {:?}", release_argv(&t));
-    assert!(t.landing_log().contains("verify=failed"), "{}", t.landing_log());
-    assert_eq!(t.landed_ref().as_deref(), Some(REVERT), "the landing stays recorded");
-    assert_eq!(t.lc.bead_row("sp-z").map(|r| r.state).as_deref(), Some("REWORK"), "the item is still sent back");
+    assert!(
+        release_argv(&t)
+            .iter()
+            .any(|a| a.starts_with("activate r1 ")),
+        "the previous release is re-activated: {:?}",
+        release_argv(&t)
+    );
+    assert!(
+        t.landing_log().contains("verify=failed"),
+        "{}",
+        t.landing_log()
+    );
+    assert_eq!(
+        t.landed_ref().as_deref(),
+        Some(REVERT),
+        "the landing stays recorded"
+    );
+    assert_eq!(
+        t.lc.bead_row("sp-z").map(|r| r.state).as_deref(),
+        Some("REWORK"),
+        "the item is still sent back"
+    );
 }
 
 #[test_id(tlewnub)]
 #[test]
 fn revert_refusals_change_nothing() {
     let t = world();
-    t.lc_row("sp-s", "SUBMITTED", "cccccccccccccccccccccccccccccccccccccccc", 100);
-    assert_eq!(t.run(&["revert", "sp-s", "--by", "concierge", "--reason", "r", "--round", "subvert"]), 1);
-    assert!(t.err().contains("sp-s is SUBMITTED, not LANDED") && t.err().contains("queue rework") && t.err().contains("nothing changed"), "{}", t.err());
+    t.lc_row(
+        "sp-s",
+        "SUBMITTED",
+        "cccccccccccccccccccccccccccccccccccccccc",
+        100,
+    );
+    assert_eq!(
+        t.run(&[
+            "revert",
+            "sp-s",
+            "--by",
+            "concierge",
+            "--reason",
+            "r",
+            "--round",
+            "subvert"
+        ]),
+        1
+    );
+    assert!(
+        t.err().contains("sp-s is SUBMITTED, not LANDED")
+            && t.err().contains("queue rework")
+            && t.err().contains("nothing changed"),
+        "{}",
+        t.err()
+    );
     unchanged(&t);
 
     let t = world();
-    *t.git.log.borrow_mut() = vec![RangeCommit { sha: "hd".into(), parents: vec!["l0".into()], subject: "later".into() }];
+    *t.git.log.borrow_mut() = vec![RangeCommit {
+        sha: "hd".into(),
+        parents: vec!["l0".into()],
+        subject: "later".into(),
+    }];
     assert_eq!(revert(&t, &["--round", "subvert"]), 1);
-    assert!(t.err().contains("landed by fast-forward") && t.err().contains("--tip") && t.err().contains("nothing changed"), "{}", t.err());
+    assert!(
+        t.err().contains("landed by fast-forward")
+            && t.err().contains("--tip")
+            && t.err().contains("nothing changed"),
+        "{}",
+        t.err()
+    );
     unchanged(&t);
 
     let t = world();
-    t.git.revert_conflicts.borrow_mut().insert("l0".into(), vec!["src/a.rs".into(), "src/b.rs".into()]);
+    t.git
+        .revert_conflicts
+        .borrow_mut()
+        .insert("l0".into(), vec!["src/a.rs".into(), "src/b.rs".into()]);
     assert_eq!(revert(&t, &["--round", "subvert"]), 1);
-    assert!(t.err().contains("src/a.rs, src/b.rs") && t.err().contains("--tip") && t.err().contains("nothing changed"), "{}", t.err());
+    assert!(
+        t.err().contains("src/a.rs, src/b.rs")
+            && t.err().contains("--tip")
+            && t.err().contains("nothing changed"),
+        "{}",
+        t.err()
+    );
     unchanged(&t);
     assert!(t.qfile("round").exists());
 
     let t = T::new(LandMode::Queue);
     assert_eq!(revert(&t, &["--round", "subvert"]), 1);
-    assert!(t.err().contains("revert PR") && t.err().contains("nothing changed"), "{}", t.err());
+    assert!(
+        t.err().contains("revert PR") && t.err().contains("nothing changed"),
+        "{}",
+        t.err()
+    );
 
     let t = world();
-    assert_eq!(t.run(&["revert", "sp-z", "--by", "dwarf", "--reason", "r", "--round", "subvert"]), 1);
+    assert_eq!(
+        t.run(&["revert", "sp-z", "--by", "dwarf", "--reason", "r", "--round", "subvert"]),
+        1
+    );
     assert!(t.err().contains("nothing changed"), "{}", t.err());
     unchanged(&t);
 }
@@ -188,13 +368,38 @@ fn revert_with_a_given_tip_lands_it() {
     t.git.ancestor("hd", GIVEN);
     t.git.commits.borrow_mut().insert(GIVEN.into());
     *t.git.log.borrow_mut() = vec![
-        RangeCommit { sha: GIVEN.into(), parents: vec!["hd".into()], subject: "Revert \"spira: land sp-z — the change\"".into() },
-        RangeCommit { sha: "l0".into(), parents: vec!["b0".into(), TIP.into()], subject: "spira: land sp-z — the change".into() },
+        RangeCommit {
+            sha: GIVEN.into(),
+            parents: vec!["hd".into()],
+            subject: "Revert \"spira: land sp-z — the change\"".into(),
+        },
+        RangeCommit {
+            sha: "l0".into(),
+            parents: vec!["b0".into(), TIP.into()],
+            subject: "spira: land sp-z — the change".into(),
+        },
     ];
-    assert_eq!(revert(&t, &["--round", "subvert", "--tip", GIVEN]), 0, "{}", t.err());
-    assert!(!calls(&t).iter().any(|c| c.starts_with("revert-onto onto=hd")), "{:?}", calls(&t));
+    assert_eq!(
+        revert(&t, &["--round", "subvert", "--tip", GIVEN]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert!(
+        !calls(&t)
+            .iter()
+            .any(|c| c.starts_with("revert-onto onto=hd")),
+        "{:?}",
+        calls(&t)
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(GIVEN));
-    assert!(lc_calls(&t).iter().any(|c| c.contains("\"revert_sha\":\"bbbb")), "{:?}", lc_calls(&t));
+    assert!(
+        lc_calls(&t)
+            .iter()
+            .any(|c| c.contains("\"revert_sha\":\"bbbb")),
+        "{:?}",
+        lc_calls(&t)
+    );
 }
 
 #[test_id(t8fscb4)]
@@ -203,7 +408,11 @@ fn a_given_tip_that_is_not_a_child_of_the_head_is_refused() {
     let t = world();
     t.git.commits.borrow_mut().insert(GIVEN.into());
     assert_eq!(revert(&t, &["--round", "subvert", "--tip", GIVEN]), 1);
-    assert!(t.err().contains("not a commit whose parent is hd") && t.err().contains("nothing changed"), "{}", t.err());
+    assert!(
+        t.err().contains("not a commit whose parent is hd") && t.err().contains("nothing changed"),
+        "{}",
+        t.err()
+    );
     unchanged(&t);
 }
 
@@ -213,15 +422,39 @@ fn a_refused_reverted_event_exits_fail_names_the_command_and_keeps_the_landing()
     let t = world();
     t.lc.event_refused.set(Some("stale version"));
     assert_eq!(revert(&t, &["--round", "subvert"]), 1);
-    assert!(t.err().contains("spira-lc event bead sp-z --expect LANDED --version 7 --actor concierge --kind"), "{}", t.err());
-    assert_eq!(t.landed_ref().as_deref(), Some(REVERT), "the landing is not undone");
+    assert!(
+        t.err().contains(
+            "spira-lc event bead sp-z --expect LANDED --version 7 --actor concierge --kind"
+        ),
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        t.landed_ref().as_deref(),
+        Some(REVERT),
+        "the landing is not undone"
+    );
 }
 
 #[test_id(tesg4zd)]
 #[test]
 fn the_batcher_may_revert() {
     let t = world();
-    assert_eq!(t.run(&["revert", "sp-z", "--by", "batcher", "--reason", "red on the landing ref", "--round", "subvert"]), 0, "{}", t.err());
+    assert_eq!(
+        t.run(&[
+            "revert",
+            "sp-z",
+            "--by",
+            "batcher",
+            "--reason",
+            "red on the landing ref",
+            "--round",
+            "subvert"
+        ]),
+        0,
+        "{}",
+        t.err()
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
 }
 
@@ -240,11 +473,33 @@ fn a_revert_whose_tree_no_release_has_is_built_in_a_worktree_at_the_revert() {
     let t = building_world();
     fs::write(t.s().run.join("release-build-secs"), "412\n").unwrap();
     assert_eq!(revert(&t, &["--dry-run"]), 0, "{}", t.err());
-    assert!(t.out().contains("will build the release from the revert before landing (last build took 412s)"), "{}", t.out());
+    assert!(
+        t.out().contains(
+            "will build the release from the revert before landing (last build took 412s)"
+        ),
+        "{}",
+        t.out()
+    );
     assert_eq!(revert(&t, &["--round", "subvert"]), 0, "{}", t.err());
-    let builds: Vec<String> = t.scripts.calls.borrow().iter().filter(|c| c.starts_with("build_release ")).cloned().collect();
-    assert!(builds.len() == 1 && builds[0].contains("/worktree/") && builds[0].ends_with(" sp-z"), "{builds:?}");
-    assert!(release_argv(&t).iter().any(|a| a.starts_with(&format!("activate {REVERT} "))), "{:?}", release_argv(&t));
+    let builds: Vec<String> = t
+        .scripts
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("build_release "))
+        .cloned()
+        .collect();
+    assert!(
+        builds.len() == 1 && builds[0].contains("/worktree/") && builds[0].ends_with(" sp-z"),
+        "{builds:?}"
+    );
+    assert!(
+        release_argv(&t)
+            .iter()
+            .any(|a| a.starts_with(&format!("activate {REVERT} "))),
+        "{:?}",
+        release_argv(&t)
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
 }
 
@@ -252,13 +507,20 @@ fn a_revert_whose_tree_no_release_has_is_built_in_a_worktree_at_the_revert() {
 #[test]
 fn a_failed_release_build_lands_nothing_and_voids_no_round() {
     let t = building_world();
-    *t.scripts.build_refused.borrow_mut() = Some("cargo build --profile release failed (rc=101)".into());
+    *t.scripts.build_refused.borrow_mut() =
+        Some("cargo build --profile release failed (rc=101)".into());
     assert_eq!(revert(&t, &["--round", "subvert"]), 1);
-    assert!(t.err().contains("the release build failed") && t.err().contains("nothing landed"), "{}", t.err());
+    assert!(
+        t.err().contains("the release build failed") && t.err().contains("nothing landed"),
+        "{}",
+        t.err()
+    );
     assert_eq!(t.landed_ref().as_deref(), Some("hd"));
     assert_eq!(t.git.get(BRANCH).as_deref(), Some(TIP));
     assert!(t.qfile("round").exists() && !t.qfile("cut-hold").exists());
-    assert!(!lc_calls(&t).iter().any(|c| c.starts_with("event bead sp-z")));
+    assert!(!lc_calls(&t)
+        .iter()
+        .any(|c| c.starts_with("event bead sp-z")));
 }
 
 #[test_id(tr1sgbh)]
@@ -273,7 +535,9 @@ fn wait_lands_after_the_round_ends_and_rebuilds_the_revert_on_the_head_it_moved_
         if s.get() == 2 {
             // SAFETY: the world outlives the verb that sleeps.
             let (lc, git) = unsafe { (&*lc, &*git) };
-            lc.batch_states.borrow_mut().insert("hand-1".into(), ("LANDED".into(), "9".into()));
+            lc.batch_states
+                .borrow_mut()
+                .insert("hand-1".into(), ("LANDED".into(), "9".into()));
             git.set("refs/heads/local/main", "hd2");
             git.ancestor("hd", "hd2");
             git.ancestor("l0", "hd2");
@@ -281,8 +545,16 @@ fn wait_lands_after_the_round_ends_and_rebuilds_the_revert_on_the_head_it_moved_
     }));
     assert_eq!(revert(&t, &["--round", "wait"]), 0, "{}", t.err());
     let git = calls(&t);
-    assert!(git.iter().any(|c| c.starts_with("revert-onto onto=hd commit=l0")), "{git:?}");
-    assert!(git.iter().any(|c| c.starts_with("revert-onto onto=hd2 commit=l0 parent=b0")), "{git:?}");
+    assert!(
+        git.iter()
+            .any(|c| c.starts_with("revert-onto onto=hd commit=l0")),
+        "{git:?}"
+    );
+    assert!(
+        git.iter()
+            .any(|c| c.starts_with("revert-onto onto=hd2 commit=l0 parent=b0")),
+        "{git:?}"
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
     assert!(!t.lc.has("abandon-batch"), "wait voids nothing");
 }
@@ -291,10 +563,20 @@ fn wait_lands_after_the_round_ends_and_rebuilds_the_revert_on_the_head_it_moved_
 #[test]
 fn a_reapplication_that_cannot_be_built_keeps_the_landing_and_leaves_the_row_landed() {
     let t = world();
-    t.git.revert_conflicts.borrow_mut().insert(REVERT.into(), vec!["x".into()]);
+    t.git
+        .revert_conflicts
+        .borrow_mut()
+        .insert(REVERT.into(), vec!["x".into()]);
     assert_eq!(revert(&t, &["--round", "subvert"]), 1);
-    assert!(t.err().contains("re-application could not be built"), "{}", t.err());
+    assert!(
+        t.err().contains("re-application could not be built"),
+        "{}",
+        t.err()
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
     assert_eq!(t.git.get(BRANCH).as_deref(), Some(TIP));
-    assert_eq!(t.lc.bead_row("sp-z").map(|r| r.state).as_deref(), Some("LANDED"));
+    assert_eq!(
+        t.lc.bead_row("sp-z").map(|r| r.state).as_deref(),
+        Some("LANDED")
+    );
 }

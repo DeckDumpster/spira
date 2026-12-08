@@ -9,10 +9,10 @@ use std::time::Duration;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
-use opentelemetry_proto::tonic::logs::v1::LogRecord;
-use opentelemetry_proto::tonic::trace::v1::Span;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
+use opentelemetry_proto::tonic::logs::v1::LogRecord;
 use opentelemetry_proto::tonic::metrics::v1::{metric::Data, number_data_point::Value as Num};
+use opentelemetry_proto::tonic::trace::v1::Span;
 use prost::Message;
 
 use crate::logs::Attr;
@@ -28,7 +28,10 @@ pub struct Seen {
 
 impl Seen {
     pub fn label(&self, key: &str) -> Option<&str> {
-        self.labels.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.labels
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -43,7 +46,10 @@ impl Sink {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         l.set_nonblocking(true).unwrap();
         let addr = l.local_addr().unwrap().to_string();
-        let (seen, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+        let (seen, stop) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(AtomicBool::new(false)),
+        );
         let (s2, st2) = (seen.clone(), stop.clone());
         std::thread::spawn(move || {
             while !st2.load(Ordering::Relaxed) {
@@ -70,8 +76,18 @@ impl Sink {
 
     /// Runs `exe args` in a minimal environment whose config (`toml`) points the metrics endpoint
     /// at this sink, then returns what was pushed. `extra_env` is added to that environment.
-    #[allow(clippy::disallowed_methods, reason = "a test fixture running the binary under test")]
-    pub fn run(&self, exe: &str, args: &[&str], toml: &std::path::Path, home: &str, extra_env: &[(&str, &str)]) -> Vec<Seen> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a test fixture running the binary under test"
+    )]
+    pub fn run(
+        &self,
+        exe: &str,
+        args: &[&str],
+        toml: &std::path::Path,
+        home: &str,
+        extra_env: &[(&str, &str)],
+    ) -> Vec<Seen> {
         // batch-job: runs the binary under test to completion
         std::process::Command::new(exe)
             .args(args)
@@ -110,9 +126,17 @@ fn read_request(c: &mut std::net::TcpStream) -> Option<Vec<u8>> {
             return None;
         }
         buf.extend_from_slice(&chunk[..n]);
-        let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+        let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
         let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-        let len: usize = head.split("content-length: ").nth(1)?.split("\r\n").next()?.parse().ok()?;
+        let len: usize = head
+            .split("content-length: ")
+            .nth(1)?
+            .split("\r\n")
+            .next()?
+            .parse()
+            .ok()?;
         if buf.len() >= i + 4 + len {
             return Some(buf[i + 4..i + 4 + len].to_vec());
         }
@@ -121,7 +145,9 @@ fn read_request(c: &mut std::net::TcpStream) -> Option<Vec<u8>> {
 
 /// The points in an OTLP metrics request body, decoded; a body that does not decode holds none.
 pub fn points_in(body: &[u8]) -> Vec<Seen> {
-    ExportMetricsServiceRequest::decode(body).map(|r| flatten(&r)).unwrap_or_default()
+    ExportMetricsServiceRequest::decode(body)
+        .map(|r| flatten(&r))
+        .unwrap_or_default()
 }
 
 fn flatten(req: &ExportMetricsServiceRequest) -> Vec<Seen> {
@@ -133,11 +159,28 @@ fn flatten(req: &ExportMetricsServiceRequest) -> Vec<Seen> {
             .flat_map(|r| &r.attributes)
             .find(|a| a.key == "service.name")
             .and_then(|a| a.value.as_ref())
-            .and_then(|v| if let Some(Value::StringValue(s)) = &v.value { Some(s.clone()) } else { None })
+            .and_then(|v| {
+                if let Some(Value::StringValue(s)) = &v.value {
+                    Some(s.clone())
+                } else {
+                    None
+                }
+            })
             .unwrap_or_default();
         for m in rm.scope_metrics.iter().flat_map(|s| &s.metrics) {
             let attrs = |a: &[opentelemetry_proto::tonic::common::v1::KeyValue]| {
-                a.iter().filter_map(|kv| Some((kv.key.clone(), if let Some(Value::StringValue(s)) = &kv.value.as_ref()?.value { s.clone() } else { String::new() }))).collect::<Vec<_>>()
+                a.iter()
+                    .filter_map(|kv| {
+                        Some((
+                            kv.key.clone(),
+                            if let Some(Value::StringValue(s)) = &kv.value.as_ref()?.value {
+                                s.clone()
+                            } else {
+                                String::new()
+                            },
+                        ))
+                    })
+                    .collect::<Vec<_>>()
             };
             let num = |p: &opentelemetry_proto::tonic::metrics::v1::NumberDataPoint| match p.value {
                 Some(Num::AsInt(i)) => i as f64,
@@ -145,9 +188,24 @@ fn flatten(req: &ExportMetricsServiceRequest) -> Vec<Seen> {
                 None => 0.0,
             };
             match &m.data {
-                Some(Data::Sum(s)) => out.extend(s.data_points.iter().map(|p| Seen { service: service.clone(), name: m.name.clone(), labels: attrs(&p.attributes), value: num(p) })),
-                Some(Data::Gauge(g)) => out.extend(g.data_points.iter().map(|p| Seen { service: service.clone(), name: m.name.clone(), labels: attrs(&p.attributes), value: num(p) })),
-                Some(Data::Histogram(h)) => out.extend(h.data_points.iter().map(|p| Seen { service: service.clone(), name: m.name.clone(), labels: attrs(&p.attributes), value: p.sum.unwrap_or(0.0) })),
+                Some(Data::Sum(s)) => out.extend(s.data_points.iter().map(|p| Seen {
+                    service: service.clone(),
+                    name: m.name.clone(),
+                    labels: attrs(&p.attributes),
+                    value: num(p),
+                })),
+                Some(Data::Gauge(g)) => out.extend(g.data_points.iter().map(|p| Seen {
+                    service: service.clone(),
+                    name: m.name.clone(),
+                    labels: attrs(&p.attributes),
+                    value: num(p),
+                })),
+                Some(Data::Histogram(h)) => out.extend(h.data_points.iter().map(|p| Seen {
+                    service: service.clone(),
+                    name: m.name.clone(),
+                    labels: attrs(&p.attributes),
+                    value: p.sum.unwrap_or(0.0),
+                })),
                 _ => {}
             }
         }
@@ -183,7 +241,10 @@ impl FakeStore {
         let l = TcpListener::bind(bind).unwrap();
         l.set_nonblocking(true).unwrap();
         let addr = l.local_addr().unwrap().to_string();
-        let (samples, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+        let (samples, stop) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(AtomicBool::new(false)),
+        );
         let export_starts = Arc::new(Mutex::new(Vec::new()));
         let (s2, st2, e2) = (samples.clone(), stop.clone(), export_starts.clone());
         let server = std::thread::spawn(move || {
@@ -198,7 +259,13 @@ impl FakeStore {
                 let _ = c.write_all(&reply);
             }
         });
-        FakeStore { addr, samples, export_starts, stop, server: Some(server) }
+        FakeStore {
+            addr,
+            samples,
+            export_starts,
+            stop,
+            server: Some(server),
+        }
     }
 
     pub fn addr(&self) -> &str {
@@ -244,23 +311,42 @@ fn read_http(c: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
             return None;
         }
         buf.extend_from_slice(&chunk[..n]);
-        let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+        let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
         let head = String::from_utf8_lossy(&buf[..i]).into_owned();
-        let len: usize = head.to_lowercase().split("content-length: ").nth(1).and_then(|s| s.split("\r\n").next()).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let len: usize = head
+            .to_lowercase()
+            .split("content-length: ")
+            .nth(1)
+            .and_then(|s| s.split("\r\n").next())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
         if buf.len() >= i + 4 + len {
             return Some((head, buf[i + 4..i + 4 + len].to_vec()));
         }
     }
 }
 
-fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, export_starts: &Mutex<Vec<i64>>) -> Vec<u8> {
-    let Some((head, body)) = read_http(c) else { return b"HTTP/1.0 400 Bad Request\r\n\r\n".to_vec() };
+fn serve_one(
+    c: &mut std::net::TcpStream,
+    samples: &Mutex<Vec<Stored>>,
+    export_starts: &Mutex<Vec<i64>>,
+) -> Vec<u8> {
+    let Some((head, body)) = read_http(c) else {
+        return b"HTTP/1.0 400 Bad Request\r\n\r\n".to_vec();
+    };
     let line = head.lines().next().unwrap_or("");
     if line.starts_with("POST ") {
-        let Ok(req) = ExportMetricsServiceRequest::decode(body.as_slice()) else { return b"HTTP/1.0 400 Bad Request\r\n\r\n".to_vec() };
+        let Ok(req) = ExportMetricsServiceRequest::decode(body.as_slice()) else {
+            return b"HTTP/1.0 400 Bad Request\r\n\r\n".to_vec();
+        };
         let mut held = samples.lock().unwrap();
         for s in flatten_stamped(&req) {
-            match held.iter_mut().find(|h| h.ms == s.ms && h.labels == s.labels) {
+            match held
+                .iter_mut()
+                .find(|h| h.ms == s.ms && h.labels == s.labels)
+            {
                 Some(h) => h.value = s.value,
                 None => held.push(s),
             }
@@ -269,7 +355,8 @@ fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, export_s
     }
     let target = line.split_whitespace().nth(1).unwrap_or("");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    if path != "/api/v1/export" { // not a path: VictoriaMetrics export route
+    if path != "/api/v1/export" {
+        // not a path: VictoriaMetrics export route
         return b"HTTP/1.0 404 Not Found\r\n\r\n".to_vec();
     }
     let mut matchers = Vec::new();
@@ -286,14 +373,29 @@ fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, export_s
     }
     export_starts.lock().unwrap().push(start);
     let held = samples.lock().unwrap();
-    let mut series: std::collections::BTreeMap<std::collections::BTreeMap<String, String>, Vec<(i64, f64)>> = Default::default();
-    for s in held.iter().filter(|s| s.ms >= start * 1000 && s.ms <= end * 1000 && matchers.iter().any(|m| m.iter().all(|c| c.accepts(&s.labels)))) {
-        series.entry(s.labels.clone()).or_default().push((s.ms, s.value));
+    let mut series: std::collections::BTreeMap<
+        std::collections::BTreeMap<String, String>,
+        Vec<(i64, f64)>,
+    > = Default::default();
+    for s in held.iter().filter(|s| {
+        s.ms >= start * 1000
+            && s.ms <= end * 1000
+            && matchers
+                .iter()
+                .any(|m| m.iter().all(|c| c.accepts(&s.labels)))
+    }) {
+        series
+            .entry(s.labels.clone())
+            .or_default()
+            .push((s.ms, s.value));
     }
     let mut out = String::new();
     for (labels, mut pts) in series {
         pts.sort_by_key(|p| p.0);
-        let metric: serde_json::Map<String, serde_json::Value> = labels.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
+        let metric: serde_json::Map<String, serde_json::Value> = labels
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::Value::String(v)))
+            .collect();
         out.push_str(&serde_json::json!({"metric": metric, "values": pts.iter().map(|p| p.1).collect::<Vec<_>>(), "timestamps": pts.iter().map(|p| p.0).collect::<Vec<_>>()}).to_string());
         out.push('\n');
     }
@@ -341,7 +443,11 @@ fn parse_selector(s: &str) -> Vec<Cond> {
     let s = s.trim();
     let (name, labels) = s.split_once('{').unwrap_or(("", s));
     let inner = labels.trim_end_matches('}');
-    let named = (!name.trim().is_empty()).then(|| Cond { label: "__name__".into(), regex: false, want: name.trim().to_string() });
+    let named = (!name.trim().is_empty()).then(|| Cond {
+        label: "__name__".into(),
+        regex: false,
+        want: name.trim().to_string(),
+    });
     named
         .into_iter()
         .chain(inner.split(',').filter_map(|part| {
@@ -350,7 +456,11 @@ fn parse_selector(s: &str) -> Vec<Cond> {
                 Some(v) => (true, v),
                 None => (false, rest),
             };
-            Some(Cond { label: name.trim().to_string(), regex, want: value.trim().trim_matches('"').to_string() })
+            Some(Cond {
+                label: name.trim().to_string(),
+                regex,
+                want: value.trim().trim_matches('"').to_string(),
+            })
         }))
         .collect()
 }
@@ -364,15 +474,32 @@ fn flatten_stamped(req: &ExportMetricsServiceRequest) -> Vec<Stored> {
             .flat_map(|r| &r.attributes)
             .find(|a| a.key == "service.name")
             .and_then(|a| a.value.as_ref())
-            .and_then(|v| if let Some(Value::StringValue(s)) = &v.value { Some(s.clone()) } else { None })
+            .and_then(|v| {
+                if let Some(Value::StringValue(s)) = &v.value {
+                    Some(s.clone())
+                } else {
+                    None
+                }
+            })
             .unwrap_or_default();
         for m in rm.scope_metrics.iter().flat_map(|s| &s.metrics) {
-            let Some(Data::Gauge(g)) = &m.data else { continue };
+            let Some(Data::Gauge(g)) = &m.data else {
+                continue;
+            };
             for p in &g.data_points {
                 let mut labels: std::collections::BTreeMap<String, String> = p
                     .attributes
                     .iter()
-                    .filter_map(|kv| Some((kv.key.clone(), if let Some(Value::StringValue(s)) = &kv.value.as_ref()?.value { s.clone() } else { String::new() })))
+                    .filter_map(|kv| {
+                        Some((
+                            kv.key.clone(),
+                            if let Some(Value::StringValue(s)) = &kv.value.as_ref()?.value {
+                                s.clone()
+                            } else {
+                                String::new()
+                            },
+                        ))
+                    })
                     .filter(|(_, v)| !v.is_empty())
                     .collect();
                 labels.insert("__name__".into(), m.name.clone());
@@ -382,7 +509,11 @@ fn flatten_stamped(req: &ExportMetricsServiceRequest) -> Vec<Stored> {
                     Some(Num::AsDouble(d)) => d,
                     None => 0.0,
                 };
-                out.push(Stored { labels, ms: (p.time_unix_nano / 1_000_000) as i64, value });
+                out.push(Stored {
+                    labels,
+                    ms: (p.time_unix_nano / 1_000_000) as i64,
+                    value,
+                });
             }
         }
     }
@@ -398,10 +529,26 @@ mod points_tests {
     #[test]
     fn a_gauge_is_read_whatever_bytes_its_timestamp_holds() {
         let sink = MetricsSink::for_component(None, "spira-runtime");
-        let stamped = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(0x1797_9cfe_362a_0021);
-        let body = sink.encode(&[Point::Gauge { name: "spira_observe_phase_seconds_open", value: 1.75 }], &[], stamped).encode_to_vec();
+        let stamped =
+            std::time::UNIX_EPOCH + std::time::Duration::from_nanos(0x1797_9cfe_362a_0021);
+        let body = sink
+            .encode(
+                &[Point::Gauge {
+                    name: "spira_observe_phase_seconds_open",
+                    value: 1.75,
+                }],
+                &[],
+                stamped,
+            )
+            .encode_to_vec();
         let seen = crate::fixture::points_in(&body);
-        assert_eq!(seen.iter().find(|p| p.name == "spira_observe_phase_seconds_open").map(|p| p.value), Some(1.75), "{seen:?}");
+        assert_eq!(
+            seen.iter()
+                .find(|p| p.name == "spira_observe_phase_seconds_open")
+                .map(|p| p.value),
+            Some(1.75),
+            "{seen:?}"
+        );
     }
 }
 
@@ -413,8 +560,17 @@ mod selector_tests {
     #[test]
     fn a_leading_metric_name_is_a_name_condition_beside_the_labels() {
         let c = parse_selector("spira_tsd_value{tsd_family=\"bead-stage\"}");
-        let got: Vec<_> = c.iter().map(|c| (c.label.as_str(), c.want.as_str())).collect();
-        assert_eq!(got, vec![("__name__", "spira_tsd_value"), ("tsd_family", "bead-stage")]);
+        let got: Vec<_> = c
+            .iter()
+            .map(|c| (c.label.as_str(), c.want.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("__name__", "spira_tsd_value"),
+                ("tsd_family", "bead-stage")
+            ]
+        );
         assert_eq!(parse_selector("{a=\"x\"}").len(), 1);
     }
 }
@@ -496,7 +652,13 @@ impl Collector {
     fn with(hanging: bool, on_post: OnPost) -> Collector {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
-        let held = Arc::new((Mutex::new(Held { hanging, ..Held::default() }), std::sync::Condvar::new()));
+        let held = Arc::new((
+            Mutex::new(Held {
+                hanging,
+                ..Held::default()
+            }),
+            std::sync::Condvar::new(),
+        ));
         let stop = Arc::new(AtomicBool::new(false));
         let (h, st) = (held.clone(), stop.clone());
         std::thread::spawn(move || {
@@ -506,10 +668,23 @@ impl Collector {
                 }
                 let Ok(mut c) = c else { continue };
                 c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                let Some((head, body)) = read_http(&mut c) else { continue };
+                let Some((head, body)) = read_http(&mut c) else {
+                    continue;
+                };
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
-                let content_type = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-type: ").map(str::to_string)).unwrap_or_default();
-                let post = Post { path, content_type, body };
+                let content_type = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_lowercase()
+                            .strip_prefix("content-type: ")
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                let post = Post {
+                    path,
+                    content_type,
+                    body,
+                };
                 on_post(&post);
                 let mut g = h.0.lock().unwrap();
                 g.posts.push(post);
@@ -556,7 +731,11 @@ impl Collector {
     /// Blocks until `done` holds of the posts received, or `cap` passes; whether it held.
     pub fn wait_until(&self, done: impl Fn(&[Post]) -> bool, cap: Duration) -> bool {
         let g = self.held.0.lock().unwrap();
-        let (g, _) = self.held.1.wait_timeout_while(g, cap, |g| !done(&g.posts)).unwrap();
+        let (g, _) = self
+            .held
+            .1
+            .wait_timeout_while(g, cap, |g| !done(&g.posts))
+            .unwrap();
         done(&g.posts)
     }
 
@@ -567,12 +746,16 @@ impl Collector {
 
     /// Every span received, in the OTLP JSON shape.
     pub fn spans_json(&self) -> Vec<serde_json::Value> {
-        self.spans().iter().map(|s| serde_json::to_value(s).unwrap()).collect()
+        self.spans()
+            .iter()
+            .map(|s| serde_json::to_value(s).unwrap())
+            .collect()
     }
 
     /// [`Collector::log_records`] as bodies and attributes.
     pub fn events(&self) -> Vec<Event> {
-        let value = |v: Option<opentelemetry_proto::tonic::common::v1::AnyValue>| v.and_then(|v| v.value);
+        let value =
+            |v: Option<opentelemetry_proto::tonic::common::v1::AnyValue>| v.and_then(|v| v.value);
         self.log_records()
             .into_iter()
             .map(|(service, r)| Event {
@@ -581,7 +764,11 @@ impl Collector {
                     Some(Value::StringValue(s)) => s,
                     _ => String::new(),
                 },
-                attrs: r.attributes.into_iter().filter_map(|kv| Some((kv.key, scalar(&value(kv.value)?)?))).collect(),
+                attrs: r
+                    .attributes
+                    .into_iter()
+                    .filter_map(|kv| Some((kv.key, scalar(&value(kv.value)?)?)))
+                    .collect(),
             })
             .collect()
     }
@@ -591,13 +778,25 @@ impl Collector {
         self.posts()
             .iter()
             .filter(|p| p.path == "/v1/logs") // not a path: OTLP URL path
-            .flat_map(|p| ExportLogsServiceRequest::decode(p.body.as_slice()).unwrap().resource_logs)
+            .flat_map(|p| {
+                ExportLogsServiceRequest::decode(p.body.as_slice())
+                    .unwrap()
+                    .resource_logs
+            })
             .flat_map(|r| {
-                let service = r.resource.iter().flat_map(|x| &x.attributes).find(|a| a.key == "service.name").and_then(|a| match a.value.as_ref()?.value.as_ref()? {
-                    Value::StringValue(s) => Some(s.clone()),
-                    _ => None,
-                });
-                r.scope_logs.into_iter().flat_map(|s| s.log_records).map(move |rec| (service.clone().unwrap_or_default(), rec))
+                let service = r
+                    .resource
+                    .iter()
+                    .flat_map(|x| &x.attributes)
+                    .find(|a| a.key == "service.name")
+                    .and_then(|a| match a.value.as_ref()?.value.as_ref()? {
+                        Value::StringValue(s) => Some(s.clone()),
+                        _ => None,
+                    });
+                r.scope_logs
+                    .into_iter()
+                    .flat_map(|s| s.log_records)
+                    .map(move |rec| (service.clone().unwrap_or_default(), rec))
             })
             .collect()
     }
@@ -608,7 +807,11 @@ pub fn spans_in(posts: &[Post]) -> Vec<Span> {
     posts
         .iter()
         .filter(|p| p.path == "/v1/traces") // not a path: OTLP URL path
-        .flat_map(|p| ExportTraceServiceRequest::decode(p.body.as_slice()).unwrap().resource_spans)
+        .flat_map(|p| {
+            ExportTraceServiceRequest::decode(p.body.as_slice())
+                .unwrap()
+                .resource_spans
+        })
         .flat_map(|r| r.scope_spans)
         .flat_map(|s| s.spans)
         .collect()

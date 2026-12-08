@@ -40,7 +40,10 @@ impl Env {
             };
             let Some(eq) = rest.find('=') else { continue };
             let key_rest = &rest[..eq];
-            if !key_rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
+            if !key_rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            {
                 continue;
             }
             let key = format!("{prefix}{key_rest}");
@@ -108,7 +111,10 @@ mod tests {
     #[test]
     fn merge_lines_strips_one_matching_pair_of_quotes_matching_evals_quote_removal() {
         let mut e = Env::new();
-        e.merge_lines("SP_UNADOPTED_NAMES='sp-stray'\nSP_OTHER=\"sp-double\"\nSP_BARE=sp-bare\n", "SP_");
+        e.merge_lines(
+            "SP_UNADOPTED_NAMES='sp-stray'\nSP_OTHER=\"sp-double\"\nSP_BARE=sp-bare\n",
+            "SP_",
+        );
         assert_eq!(e.g("SP_UNADOPTED_NAMES"), "sp-stray");
         assert_eq!(e.g("SP_OTHER"), "sp-double");
         assert_eq!(e.g("SP_BARE"), "sp-bare");

@@ -8,13 +8,24 @@ fn strftime(epoch: i64, format: &str, utc: bool) -> String {
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         // glibc's localtime_r initialises the zone from TZ on its first call.
-        let filled = if utc { libc::gmtime_r(&t, &mut tm) } else { libc::localtime_r(&t, &mut tm) };
+        let filled = if utc {
+            libc::gmtime_r(&t, &mut tm)
+        } else {
+            libc::localtime_r(&t, &mut tm)
+        };
         if filled.is_null() {
             return String::new();
         }
-        let Ok(fmt) = std::ffi::CString::new(format) else { return String::new() };
+        let Ok(fmt) = std::ffi::CString::new(format) else {
+            return String::new();
+        };
         let mut buf = [0u8; 128];
-        let n = libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), fmt.as_ptr(), &tm);
+        let n = libc::strftime(
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+            fmt.as_ptr(),
+            &tm,
+        );
         String::from_utf8_lossy(&buf[..n]).into_owned()
     }
 }
@@ -51,7 +62,9 @@ pub fn format_age(seconds: i64) -> String {
 
 /// Seconds since the epoch, now.
 pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 #[cfg(test)]

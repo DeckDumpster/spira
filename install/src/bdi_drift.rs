@@ -22,9 +22,15 @@ fn bdi_drift_with(capped: &str, max_ratio: &str, sysfs: &Path, sys: &Path) -> Pr
     }
     let mut found = String::new();
     for entry in entries {
-        let Some(id) = disk_of(entry, sys) else { return Probe::Unreadable };
-        let read = |file: &str| std::fs::read_to_string(sysfs.join(&id).join(file)).map(|v| v.trim().to_string());
-        let (Ok(strict), Ok(ratio)) = (read("strict_limit"), read("max_ratio")) else { return Probe::Unreadable };
+        let Some(id) = disk_of(entry, sys) else {
+            return Probe::Unreadable;
+        };
+        let read = |file: &str| {
+            std::fs::read_to_string(sysfs.join(&id).join(file)).map(|v| v.trim().to_string())
+        };
+        let (Ok(strict), Ok(ratio)) = (read("strict_limit"), read("max_ratio")) else {
+            return Probe::Unreadable;
+        };
         if strict != "1" || ratio != max_ratio {
             found.push_str(&format!("UNCAPPED {entry} (bdi {id}: strict_limit={strict} max_ratio={ratio}, want 1 and {max_ratio})\n"));
             found.push_str(&rule(&id, max_ratio, sys));
@@ -56,7 +62,10 @@ fn is_number(s: &str) -> bool {
 
 /// Dirty pages are accounted per disk, so a mounted partition answers with its parent.
 fn disk_of(entry: &str, sys: &Path) -> Option<String> {
-    if entry.split_once(':').is_some_and(|(major, minor)| is_number(major) && is_number(minor)) {
+    if entry
+        .split_once(':')
+        .is_some_and(|(major, minor)| is_number(major) && is_number(minor))
+    {
         return Some(entry.to_string());
     }
     let dev = std::fs::metadata(entry).ok()?.dev();
@@ -79,7 +88,11 @@ mod tests {
     fn block_device(sys: &Path, id: &str, name: &str) {
         let node = sys.join("dev/block").join(id);
         std::fs::create_dir_all(&node).unwrap();
-        std::fs::write(node.join("uevent"), format!("MAJOR=8\nDEVNAME={name}\nDEVTYPE=disk\n")).unwrap();
+        std::fs::write(
+            node.join("uevent"),
+            format!("MAJOR=8\nDEVNAME={name}\nDEVTYPE=disk\n"),
+        )
+        .unwrap();
     }
 
     #[test_id(thrflkd)]
@@ -93,8 +106,13 @@ mod tests {
     #[test]
     fn an_uncapped_disk_is_drift_naming_the_values_it_carries_and_should_carry() {
         let d = bdi("0", "100");
-        let Probe::Drift(t) = bdi_drift("8:32", "5", d.path()) else { panic!("expected drift") };
-        assert!(t.starts_with("UNCAPPED 8:32 (bdi 8:32: strict_limit=0 max_ratio=100, want 1 and 5)\n"), "{t}");
+        let Probe::Drift(t) = bdi_drift("8:32", "5", d.path()) else {
+            panic!("expected drift")
+        };
+        assert!(
+            t.starts_with("UNCAPPED 8:32 (bdi 8:32: strict_limit=0 max_ratio=100, want 1 and 5)\n"),
+            "{t}"
+        );
     }
 
     #[test_id(tttv91a)]
@@ -102,7 +120,10 @@ mod tests {
     fn either_value_off_the_configured_cap_is_drift() {
         for (strict, ratio) in [("0", "7"), ("1", "5")] {
             let d = bdi(strict, ratio);
-            assert!(matches!(bdi_drift("8:32", "7", d.path()), Probe::Drift(_)), "{strict} {ratio}");
+            assert!(
+                matches!(bdi_drift("8:32", "7", d.path()), Probe::Drift(_)),
+                "{strict} {ratio}"
+            );
         }
     }
 
@@ -113,7 +134,10 @@ mod tests {
         let dev = testkit::TempDir::new("bdi-dev-block");
         block_device(dev.path(), "8:32", "sdq");
         let want = "UNCAPPED 8:32 (bdi 8:32: strict_limit=0 max_ratio=100, want 1 and 7)\nACTION==\"add|change\", SUBSYSTEM==\"block\", KERNEL==\"sdq\", ATTR{bdi/strict_limit}=\"1\", ATTR{bdi/max_ratio}=\"7\"\n";
-        assert_eq!(bdi_drift_with("8:32", "7", d.path(), dev.path()), Probe::Drift(want.to_string()));
+        assert_eq!(
+            bdi_drift_with("8:32", "7", d.path(), dev.path()),
+            Probe::Drift(want.to_string())
+        );
     }
 
     #[test_id(tkvwnyo)]
@@ -127,11 +151,19 @@ mod tests {
             other => panic!("expected drift, got {other:?}"),
         };
         let unread = told();
-        assert!(unread.contains(&format!("cannot read {}: ", uevent.display())) && !unread.contains("ACTION=="), "{unread}");
+        assert!(
+            unread.contains(&format!("cannot read {}: ", uevent.display()))
+                && !unread.contains("ACTION=="),
+            "{unread}"
+        );
         std::fs::create_dir_all(uevent.parent().unwrap()).unwrap();
         std::fs::write(&uevent, "MAJOR=8\n").unwrap();
         let absent = told();
-        assert!(absent.contains(&format!("no DEVNAME in {}", uevent.display())) && !absent.contains("ACTION=="), "{absent}");
+        assert!(
+            absent.contains(&format!("no DEVNAME in {}", uevent.display()))
+                && !absent.contains("ACTION=="),
+            "{absent}"
+        );
     }
 
     #[test_id(tjuacat)]
@@ -139,11 +171,31 @@ mod tests {
     fn what_cannot_be_read_is_unreadable_never_clean() {
         let d = bdi("1", "5");
         let gone = d.path().join("absent");
-        assert_eq!(bdi_drift("8:48", "5", d.path()), Probe::Unreadable, "no bdi directory for the disk");
-        assert_eq!(bdi_drift("8:32 8:48", "5", d.path()), Probe::Unreadable, "one disk of two unread");
-        assert_eq!(bdi_drift("8:32", "five", d.path()), Probe::Unreadable, "max_ratio is not a number");
-        assert_eq!(bdi_drift("8:32", "5", &gone), Probe::Unreadable, "no bdi tree");
-        assert_eq!(bdi_drift("no/such/mount", "5", d.path()), Probe::Unreadable, "unresolvable entry");
+        assert_eq!(
+            bdi_drift("8:48", "5", d.path()),
+            Probe::Unreadable,
+            "no bdi directory for the disk"
+        );
+        assert_eq!(
+            bdi_drift("8:32 8:48", "5", d.path()),
+            Probe::Unreadable,
+            "one disk of two unread"
+        );
+        assert_eq!(
+            bdi_drift("8:32", "five", d.path()),
+            Probe::Unreadable,
+            "max_ratio is not a number"
+        );
+        assert_eq!(
+            bdi_drift("8:32", "5", &gone),
+            Probe::Unreadable,
+            "no bdi tree"
+        );
+        assert_eq!(
+            bdi_drift("no/such/mount", "5", d.path()),
+            Probe::Unreadable,
+            "unresolvable entry"
+        );
     }
 
     #[test_id(t6tp9cl)]
@@ -166,7 +218,8 @@ mod tests {
             return;
         }
         let here = std::fs::canonicalize(testkit::manifest_dir()).unwrap();
-        let mounts = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("mountinfo")).unwrap();
+        let mounts =
+            std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("mountinfo")).unwrap();
         let mounted = mounts
             .lines()
             .filter_map(|l| {
@@ -178,8 +231,15 @@ mod tests {
             .map(|(_, id)| id)
             .unwrap();
         let node = std::fs::canonicalize(dev_block.join(mounted)).unwrap();
-        let disk = if node.join("partition").exists() { node.parent().unwrap().to_path_buf() } else { node };
+        let disk = if node.join("partition").exists() {
+            node.parent().unwrap().to_path_buf()
+        } else {
+            node
+        };
         let want = std::fs::read_to_string(disk.join("dev")).unwrap();
-        assert_eq!(disk_of(here.to_str().unwrap(), sys).as_deref(), Some(want.trim()));
+        assert_eq!(
+            disk_of(here.to_str().unwrap(), sys).as_deref(),
+            Some(want.trim())
+        );
     }
 }

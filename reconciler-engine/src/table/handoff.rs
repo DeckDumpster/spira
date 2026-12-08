@@ -43,25 +43,59 @@ pub fn unreadable_body(row: &str, resource: &str, since_ms: u64, now_ms: u64, wh
 
 pub fn body(h: &Handoff, record: &Record) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "row: {}\nunit: {}\nfirst seen: {}ms\nraised: {}ms\ngap now: {}", h.row, h.resource, record.first_seen_ms, h.now_ms, h.gap_now);
+    let _ = writeln!(
+        out,
+        "row: {}\nunit: {}\nfirst seen: {}ms\nraised: {}ms\ngap now: {}",
+        h.row, h.resource, record.first_seen_ms, h.now_ms, h.gap_now
+    );
     if h.declares_step {
-        let _ = writeln!(out, "handed on after {} ineffectual steps (limit {})", record.ineffectual, h.ineffectual_limit);
+        let _ = writeln!(
+            out,
+            "handed on after {} ineffectual steps (limit {})",
+            record.ineffectual, h.ineffectual_limit
+        );
     } else {
-        let _ = writeln!(out, "the row declares no step; the gap stood past grace of {}ms", h.grace_ms);
+        let _ = writeln!(
+            out,
+            "the row declares no step; the gap stood past grace of {}ms",
+            h.grace_ms
+        );
     }
     let _ = writeln!(out, "\nmeasurements:");
     if record.measurements_dropped > 0 {
-        let _ = writeln!(out, "  ({} earlier measurements omitted)", record.measurements_dropped);
+        let _ = writeln!(
+            out,
+            "  ({} earlier measurements omitted)",
+            record.measurements_dropped
+        );
     }
     for m in &record.measurements {
         let _ = writeln!(out, "  {}ms gap {}", m.at_ms, m.gap);
     }
     let _ = writeln!(out, "\nsteps:");
     for (n, s) in record.steps.iter().enumerate() {
-        let _ = write!(out, "  {}. {}ms {}: gap {} expecting {}", n + 1, s.taken_ms, s.label, s.gap_before, s.expected_gap);
+        let _ = write!(
+            out,
+            "  {}. {}ms {}: gap {} expecting {}",
+            n + 1,
+            s.taken_ms,
+            s.label,
+            s.gap_before,
+            s.expected_gap
+        );
         match &s.judged {
             Some(j) => {
-                let _ = writeln!(out, "; judged at {}ms: measured {}, {}", j.at_ms, j.measured_gap, if j.effective { "effective" } else { "ineffectual" });
+                let _ = writeln!(
+                    out,
+                    "; judged at {}ms: measured {}, {}",
+                    j.at_ms,
+                    j.measured_gap,
+                    if j.effective {
+                        "effective"
+                    } else {
+                        "ineffectual"
+                    }
+                );
             }
             None => {
                 let _ = writeln!(out, "; not yet judged");
@@ -101,7 +135,11 @@ impl Incidents for MemIncidents {
         if *self.failing.lock().unwrap() {
             return Err("intake unreachable".into());
         }
-        self.raised.lock().unwrap().push(Raised { reference: reference.into(), title: title.into(), body: body.into() });
+        self.raised.lock().unwrap().push(Raised {
+            reference: reference.into(),
+            title: title.into(),
+            body: body.into(),
+        });
         Ok(())
     }
 }

@@ -5,7 +5,9 @@
 
 use crate::{Outcome, Refusal, Version};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum MendingState {
     Waiting,
     Mending,
@@ -108,7 +110,9 @@ impl ProbeAnswer {
 
     pub fn kept(&self) -> &str {
         match self {
-            ProbeAnswer::Green { kept } | ProbeAnswer::Red { kept, .. } | ProbeAnswer::NoVerdict { kept, .. } => kept,
+            ProbeAnswer::Green { kept }
+            | ProbeAnswer::Red { kept, .. }
+            | ProbeAnswer::NoVerdict { kept, .. } => kept,
         }
     }
 
@@ -132,10 +136,22 @@ impl ProbeRequest {
     /// Stable across processes: the file a request waits in is named by what it asks.
     pub fn id(&self) -> String {
         let mut h: u64 = 0xcbf29ce484222325;
-        for byte in format!("{}\n{}\n{}\n{}", self.pass, self.suite, self.tests.join("\n"), self.without.join(",")).bytes() {
+        for byte in format!(
+            "{}\n{}\n{}\n{}",
+            self.pass,
+            self.suite,
+            self.tests.join("\n"),
+            self.without.join(",")
+        )
+        .bytes()
+        {
             h = (h ^ u64::from(byte)).wrapping_mul(0x100000001b3);
         }
-        let suite: String = self.suite.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let suite: String = self
+            .suite
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
         format!("{}-{}-{h:016x}", self.pass, suite)
     }
 }
@@ -189,7 +205,8 @@ impl MendingRow {
 
     /// The deadline running on this row. Only a MENDING row not waiting on an ask has one.
     pub fn live_deadline(&self) -> Option<i64> {
-        self.deadline.filter(|_| self.state == MendingState::Mending && self.awaiting_ask.is_none())
+        self.deadline
+            .filter(|_| self.state == MendingState::Mending && self.awaiting_ask.is_none())
     }
 
     pub fn overdue(&self, now: i64) -> bool {
@@ -204,15 +221,30 @@ pub fn key(batch_id: &str, pass: u32, suite: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MendingEventKind {
     /// WAITING -> MENDING: a mender took the failure. The deadline is `at + deadline_s`.
-    Pickup { at: i64, deadline_s: u64 },
+    Pickup {
+        at: i64,
+        deadline_s: u64,
+    },
     /// Stamps when triage ended, once, while MENDING.
-    TriageEnded { at: i64 },
+    TriageEnded {
+        at: i64,
+    },
     /// Replaces the diagnosis written so far. Moves no state and no deadline.
-    Diagnosis { text: String },
-    Mended { at: i64 },
-    Environment { at: i64 },
-    Flaky { at: i64 },
-    Unsure { at: i64 },
+    Diagnosis {
+        text: String,
+    },
+    Mended {
+        at: i64,
+    },
+    Environment {
+        at: i64,
+    },
+    Flaky {
+        at: i64,
+    },
+    Unsure {
+        at: i64,
+    },
     /// The mender's own return, carrying its diagnosis and the members it sends back.
     Return {
         at: i64,
@@ -221,14 +253,23 @@ pub enum MendingEventKind {
         members: Vec<String>,
     },
     /// While MENDING: the mend waits on `ask`; the deadline stops binding until `Resume`.
-    Await { ask: String },
+    Await {
+        ask: String,
+    },
     /// While MENDING: records a path reading or rerun the mender made and its answer.
-    Probe { record: ProbeRecord },
+    Probe {
+        record: ProbeRecord,
+    },
     /// The machine's own, once the awaited ask is closed: a fresh deadline of `at + deadline_s`
     /// to record the mend the answer allowed; with none recorded the failure expires.
-    Resume { at: i64, deadline_s: u64 },
+    Resume {
+        at: i64,
+        deadline_s: u64,
+    },
     /// MENDING -> RETURNED once `at` has reached the deadline, with the diagnosis so far.
-    Expire { at: i64 },
+    Expire {
+        at: i64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -245,26 +286,49 @@ pub fn may_settle_unpicked(actor: &str) -> bool {
 }
 
 fn illegal(row: &MendingRow, kind: &MendingEventKind) -> Outcome<MendingRow> {
-    Outcome::refuse(row.clone(), Refusal::IllegalTransition { state: row.state.as_str().to_string(), event: format!("{kind:?}") })
+    Outcome::refuse(
+        row.clone(),
+        Refusal::IllegalTransition {
+            state: row.state.as_str().to_string(),
+            event: format!("{kind:?}"),
+        },
+    )
 }
 
 pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
     if ev.version != row.version {
-        return Outcome::refuse(row.clone(), Refusal::StaleVersion { given: ev.version, current: row.version });
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::StaleVersion {
+                given: ev.version,
+                current: row.version,
+            },
+        );
     }
     if ev.expect != row.state {
         return Outcome::refuse(
             row.clone(),
-            Refusal::ExpectMismatch { expected: ev.expect.as_str().to_string(), actual: row.state.as_str().to_string() },
+            Refusal::ExpectMismatch {
+                expected: ev.expect.as_str().to_string(),
+                actual: row.state.as_str().to_string(),
+            },
         );
     }
     if row.state.is_terminal() {
-        return Outcome::refuse(row.clone(), Refusal::Terminal { state: row.state.as_str().to_string() });
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::Terminal {
+                state: row.state.as_str().to_string(),
+            },
+        );
     }
     let kind = &ev.kind;
     let mut new = row.clone();
     new.version += 1;
-    let past_deadline = |at: i64| row.deadline.filter(|&d| at >= d && row.awaiting_ask.is_none());
+    let past_deadline = |at: i64| {
+        row.deadline
+            .filter(|&d| at >= d && row.awaiting_ask.is_none())
+    };
     let settle = |mut new: MendingRow, state: MendingState, at: i64| match past_deadline(at) {
         Some(deadline) => Outcome::refuse(row.clone(), Refusal::DeadlinePassed { deadline, at }),
         None => {
@@ -274,7 +338,9 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
     };
     let triager = may_settle_unpicked(&ev.actor);
     match (row.state, kind) {
-        (MendingState::Waiting, MendingEventKind::TriageEnded { at }) if triager && row.triage_ended_at.is_none() => {
+        (MendingState::Waiting, MendingEventKind::TriageEnded { at })
+            if triager && row.triage_ended_at.is_none() =>
+        {
             new.triage_ended_at = Some(*at);
             Outcome::applied(new)
         }
@@ -282,11 +348,26 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.diagnosis = Some(text.clone());
             Outcome::applied(new)
         }
-        (MendingState::Waiting, MendingEventKind::Mended { at }) if triager => settle(new, MendingState::Mended, *at),
-        (MendingState::Waiting, MendingEventKind::Environment { at }) if triager => settle(new, MendingState::Environment, *at),
-        (MendingState::Waiting, MendingEventKind::Flaky { at }) if triager => settle(new, MendingState::Flaky, *at),
-        (MendingState::Waiting, MendingEventKind::Unsure { at }) if triager => settle(new, MendingState::Unsure, *at),
-        (MendingState::Waiting, MendingEventKind::Return { at, diagnosis, members }) if triager => {
+        (MendingState::Waiting, MendingEventKind::Mended { at }) if triager => {
+            settle(new, MendingState::Mended, *at)
+        }
+        (MendingState::Waiting, MendingEventKind::Environment { at }) if triager => {
+            settle(new, MendingState::Environment, *at)
+        }
+        (MendingState::Waiting, MendingEventKind::Flaky { at }) if triager => {
+            settle(new, MendingState::Flaky, *at)
+        }
+        (MendingState::Waiting, MendingEventKind::Unsure { at }) if triager => {
+            settle(new, MendingState::Unsure, *at)
+        }
+        (
+            MendingState::Waiting,
+            MendingEventKind::Return {
+                at,
+                diagnosis,
+                members,
+            },
+        ) if triager => {
             new.diagnosis = Some(diagnosis.clone());
             new.returned = members.clone();
             settle(new, MendingState::Returned, *at)
@@ -297,14 +378,22 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.deadline = Some(at.saturating_add(i64::try_from(*deadline_s).unwrap_or(i64::MAX)));
             Outcome::applied(new)
         }
-        (MendingState::Mending, MendingEventKind::TriageEnded { at }) if row.triage_ended_at.is_none() => match past_deadline(*at) {
-            Some(deadline) => Outcome::refuse(row.clone(), Refusal::DeadlinePassed { deadline, at: *at }),
-            None => {
-                new.triage_ended_at = Some(*at);
-                Outcome::applied(new)
+        (MendingState::Mending, MendingEventKind::TriageEnded { at })
+            if row.triage_ended_at.is_none() =>
+        {
+            match past_deadline(*at) {
+                Some(deadline) => {
+                    Outcome::refuse(row.clone(), Refusal::DeadlinePassed { deadline, at: *at })
+                }
+                None => {
+                    new.triage_ended_at = Some(*at);
+                    Outcome::applied(new)
+                }
             }
-        },
-        (MendingState::Mending, MendingEventKind::Await { ask }) if row.awaiting_ask.is_none() && !ask.is_empty() => {
+        }
+        (MendingState::Mending, MendingEventKind::Await { ask })
+            if row.awaiting_ask.is_none() && !ask.is_empty() =>
+        {
             new.awaiting_ask = Some(ask.clone());
             Outcome::applied(new)
         }
@@ -312,7 +401,9 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.probes.push(record.clone());
             Outcome::applied(new)
         }
-        (MendingState::Mending, MendingEventKind::Resume { at, deadline_s }) if row.awaiting_ask.is_some() => {
+        (MendingState::Mending, MendingEventKind::Resume { at, deadline_s })
+            if row.awaiting_ask.is_some() =>
+        {
             new.awaiting_ask = None;
             new.deadline = Some(at.saturating_add(i64::try_from(*deadline_s).unwrap_or(i64::MAX)));
             Outcome::applied(new)
@@ -321,11 +412,26 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.diagnosis = Some(text.clone());
             Outcome::applied(new)
         }
-        (MendingState::Mending, MendingEventKind::Mended { at }) => settle(new, MendingState::Mended, *at),
-        (MendingState::Mending, MendingEventKind::Environment { at }) => settle(new, MendingState::Environment, *at),
-        (MendingState::Mending, MendingEventKind::Flaky { at }) => settle(new, MendingState::Flaky, *at),
-        (MendingState::Mending, MendingEventKind::Unsure { at }) => settle(new, MendingState::Unsure, *at),
-        (MendingState::Mending, MendingEventKind::Return { at, diagnosis, members }) => {
+        (MendingState::Mending, MendingEventKind::Mended { at }) => {
+            settle(new, MendingState::Mended, *at)
+        }
+        (MendingState::Mending, MendingEventKind::Environment { at }) => {
+            settle(new, MendingState::Environment, *at)
+        }
+        (MendingState::Mending, MendingEventKind::Flaky { at }) => {
+            settle(new, MendingState::Flaky, *at)
+        }
+        (MendingState::Mending, MendingEventKind::Unsure { at }) => {
+            settle(new, MendingState::Unsure, *at)
+        }
+        (
+            MendingState::Mending,
+            MendingEventKind::Return {
+                at,
+                diagnosis,
+                members,
+            },
+        ) => {
             new.diagnosis = Some(diagnosis.clone());
             new.returned = members.clone();
             settle(new, MendingState::Returned, *at)
@@ -379,18 +485,42 @@ const PROBE_DEADLINE: i64 = 100;
 /// One probe per event variant. Outcomes land before [`PROBE_DEADLINE`] and `Expire` after it.
 fn event_probes() -> Vec<MendingEventKind> {
     vec![
-        MendingEventKind::Pickup { at: 0, deadline_s: PROBE_DEADLINE as u64 },
+        MendingEventKind::Pickup {
+            at: 0,
+            deadline_s: PROBE_DEADLINE as u64,
+        },
         MendingEventKind::TriageEnded { at: 50 },
         MendingEventKind::Diagnosis { text: "d".into() },
         MendingEventKind::Mended { at: 50 },
         MendingEventKind::Environment { at: 50 },
         MendingEventKind::Flaky { at: 50 },
         MendingEventKind::Unsure { at: 50 },
-        MendingEventKind::Return { at: 50, diagnosis: "d".into(), members: vec![] },
-        MendingEventKind::Await { ask: "sp-ask".into() },
-        MendingEventKind::Probe { record: ProbeRecord { call: "rerun".into(), without: vec![], tests: vec![], answer: "green".into(), failed: vec![], kept: String::new(), ..Default::default() } },
-        MendingEventKind::Resume { at: 50, deadline_s: PROBE_DEADLINE as u64 },
-        MendingEventKind::Expire { at: PROBE_DEADLINE * 2 },
+        MendingEventKind::Return {
+            at: 50,
+            diagnosis: "d".into(),
+            members: vec![],
+        },
+        MendingEventKind::Await {
+            ask: "sp-ask".into(),
+        },
+        MendingEventKind::Probe {
+            record: ProbeRecord {
+                call: "rerun".into(),
+                without: vec![],
+                tests: vec![],
+                answer: "green".into(),
+                failed: vec![],
+                kept: String::new(),
+                ..Default::default()
+            },
+        },
+        MendingEventKind::Resume {
+            at: 50,
+            deadline_s: PROBE_DEADLINE as u64,
+        },
+        MendingEventKind::Expire {
+            at: PROBE_DEADLINE * 2,
+        },
     ]
 }
 
@@ -410,10 +540,19 @@ pub fn legal_edges() -> Vec<LegalEdge> {
             row.deadline = Some(PROBE_DEADLINE);
             row.awaiting_ask = awaiting_ask;
             for kind in event_probes() {
-                let ev = MendingEvent { expect: state, version: row.version, kind, actor: "concierge".into() };
+                let ev = MendingEvent {
+                    expect: state,
+                    version: row.version,
+                    kind,
+                    actor: "concierge".into(),
+                };
                 let out = apply(&row, &ev);
                 if out.applied && out.row.state != state {
-                    edges.insert(LegalEdge { from: state, event: kind_name(&ev.kind), to: out.row.state });
+                    edges.insert(LegalEdge {
+                        from: state,
+                        event: kind_name(&ev.kind),
+                        to: out.row.state,
+                    });
                 }
             }
         }
@@ -504,11 +643,37 @@ pub trait Sides {
 /// other side into it, or it drops a line one side added to a file both changed.
 pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(), String> {
     let onto = repo.merge_parent(tip).ok_or_else(|| format!("{tip} is not a merge commit: resolve as a merge on the member's tip with the other side as second parent"))?;
-    let fork = repo.fork(member, &onto).ok_or_else(|| format!("{member} and {onto} share no history: nothing to resolve"))?;
+    let fork = repo
+        .fork(member, &onto)
+        .ok_or_else(|| format!("{member} and {onto} share no history: nothing to resolve"))?;
     let theirs = repo.changed(&fork, &onto)?;
-    let shared: Vec<String> = repo.changed(&fork, member)?.into_iter().filter(|p| theirs.contains(p)).collect();
-    let texts: Vec<[String; 4]> = shared.iter().map(|p| [repo.text(&fork, p), repo.text(member, p), repo.text(&onto, p), repo.text(tip, p)]).collect();
-    let files: Vec<Resolved> = shared.iter().zip(&texts).map(|(path, [base, member, onto, result])| Resolved { path, base, member, onto, result }).collect();
+    let shared: Vec<String> = repo
+        .changed(&fork, member)?
+        .into_iter()
+        .filter(|p| theirs.contains(p))
+        .collect();
+    let texts: Vec<[String; 4]> = shared
+        .iter()
+        .map(|p| {
+            [
+                repo.text(&fork, p),
+                repo.text(member, p),
+                repo.text(&onto, p),
+                repo.text(tip, p),
+            ]
+        })
+        .collect();
+    let files: Vec<Resolved> = shared
+        .iter()
+        .zip(&texts)
+        .map(|(path, [base, member, onto, result])| Resolved {
+            path,
+            base,
+            member,
+            onto,
+            result,
+        })
+        .collect();
     match resolution_drops(&files).first() {
         Some(drop) => Err(drop.clone()),
         None => Ok(()),
@@ -522,7 +687,13 @@ pub fn resolution_drops(files: &[Resolved]) -> Vec<String> {
         .flat_map(|f| {
             [("the member", f.member), ("the other side", f.onto)]
                 .into_iter()
-                .flat_map(move |(side, text)| dropped_lines(f.base, text, f.result).into_iter().map(move |l| format!("{}: the resolution drops a line {side} added: {l}", f.path)))
+                .flat_map(move |(side, text)| {
+                    dropped_lines(f.base, text, f.result)
+                        .into_iter()
+                        .map(move |l| {
+                            format!("{}: the resolution drops a line {side} added: {l}", f.path)
+                        })
+                })
         })
         .collect()
 }
@@ -544,7 +715,11 @@ pub fn hand_fix_refusal(facts: &MendFacts, mended_tips: &[&str]) -> Option<Refus
             }
         }
     }
-    if reasons.is_empty() { None } else { Some(Refusal::MendRefused { reasons }) }
+    if reasons.is_empty() {
+        None
+    } else {
+        Some(Refusal::MendRefused { reasons })
+    }
 }
 
 fn is_fence(path: &str, fences: &[String]) -> bool {
@@ -556,7 +731,10 @@ fn is_fence(path: &str, fences: &[String]) -> bool {
 
 fn is_test_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    path.starts_with("tests/") || path.contains("/tests/") || name.starts_with("test-") || name.ends_with("_test.rs")
+    path.starts_with("tests/")
+        || path.contains("/tests/")
+        || name.starts_with("test-")
+        || name.ends_with("_test.rs")
 }
 
 /// The reasons a mend must carry an ask: gate or fence code, a test's expectation changed
@@ -567,7 +745,10 @@ pub fn escalations(facts: &MendFacts, fences: &[String]) -> Vec<String> {
         if is_fence(&c.path, fences) {
             out.push(format!("{} is gate or fence code", c.path));
         } else if is_test_path(&c.path) && c.deleted > 0 {
-            out.push(format!("{} changes a test's expectation ({} lines removed)", c.path, c.deleted));
+            out.push(format!(
+                "{} changes a test's expectation ({} lines removed)",
+                c.path, c.deleted
+            ));
         }
         if !facts.member_files.contains(&c.path) {
             out.push(format!("{} is outside every member's diff", c.path));
@@ -578,20 +759,37 @@ pub fn escalations(facts: &MendFacts, fences: &[String]) -> Vec<String> {
 
 /// Checks required but not recorded green; an ask never waives these.
 pub fn missing_checks(facts: &MendFacts) -> Vec<String> {
-    facts.required_checks.iter().filter(|r| !facts.checked.contains(r)).map(|r| format!("no green check recorded for {r}")).collect()
+    facts
+        .required_checks
+        .iter()
+        .filter(|r| !facts.checked.contains(r))
+        .map(|r| format!("no green check recorded for {r}"))
+        .collect()
 }
 
 pub fn assess(facts: &MendFacts, fences: &[String]) -> Result<(), Refusal> {
     let mut reasons = missing_checks(facts);
     if facts.ask.as_deref().is_none_or(str::is_empty) {
-        reasons.extend(escalations(facts, fences).into_iter().map(|r| format!("{r}: attach the ask that reports it")));
+        reasons.extend(
+            escalations(facts, fences)
+                .into_iter()
+                .map(|r| format!("{r}: attach the ask that reports it")),
+        );
     }
-    if reasons.is_empty() { Ok(()) } else { Err(Refusal::MendRefused { reasons }) }
+    if reasons.is_empty() {
+        Ok(())
+    } else {
+        Err(Refusal::MendRefused { reasons })
+    }
 }
 
 /// Which checks a set of touched files requires. `crate_of` names the crate directory a file
 /// belongs to; `suites_of` the suites that reference a non-Rust file.
-pub fn required_checks(paths: &[String], crate_of: impl Fn(&str) -> Option<String>, suites_of: impl Fn(&str) -> Vec<String>) -> Vec<String> {
+pub fn required_checks(
+    paths: &[String],
+    crate_of: impl Fn(&str) -> Option<String>,
+    suites_of: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for p in paths {
         if let Some(c) = crate_of(p) {
@@ -619,40 +817,106 @@ mod tests {
     #[test]
     fn legal_edges_are_the_machines_own_moves() {
         let edges = legal_edges();
-        let has = |f: MendingState, e: &str, t: MendingState| edges.iter().any(|x| x.from == f && x.event == e && x.to == t);
+        let has = |f: MendingState, e: &str, t: MendingState| {
+            edges
+                .iter()
+                .any(|x| x.from == f && x.event == e && x.to == t)
+        };
         assert!(has(MendingState::Waiting, "Pickup", MendingState::Mending));
         assert!(has(MendingState::Mending, "Mended", MendingState::Mended));
         assert!(has(MendingState::Mending, "Expire", MendingState::Returned));
         assert!(has(MendingState::Waiting, "Flaky", MendingState::Flaky));
-        assert!(edges.iter().all(|e| !e.from.is_terminal() && e.from != e.to));
+        assert!(edges
+            .iter()
+            .all(|e| !e.from.is_terminal() && e.from != e.to));
         assert!(event_names().contains(&"Await"));
     }
 
     #[test_id(tl3ciq6)]
     #[test]
     fn a_probe_is_kept_on_a_mending_row_in_call_order_and_moves_nothing() {
-        let record = |answer: &str| ProbeRecord { call: "rerun".into(), without: vec!["sp-a".into()], tests: vec!["t".into()], answer: answer.into(), failed: vec![], kept: String::new(), ..Default::default() };
-        let r = step(&picked(1000), MendingEventKind::Probe { record: record("red") });
-        let r = step(&r, MendingEventKind::Probe { record: record("green") });
-        assert_eq!(r.probes.iter().map(|p| p.answer.as_str()).collect::<Vec<_>>(), ["red", "green"]);
+        let record = |answer: &str| ProbeRecord {
+            call: "rerun".into(),
+            without: vec!["sp-a".into()],
+            tests: vec!["t".into()],
+            answer: answer.into(),
+            failed: vec![],
+            kept: String::new(),
+            ..Default::default()
+        };
+        let r = step(
+            &picked(1000),
+            MendingEventKind::Probe {
+                record: record("red"),
+            },
+        );
+        let r = step(
+            &r,
+            MendingEventKind::Probe {
+                record: record("green"),
+            },
+        );
+        assert_eq!(
+            r.probes
+                .iter()
+                .map(|p| p.answer.as_str())
+                .collect::<Vec<_>>(),
+            ["red", "green"]
+        );
         assert_eq!((r.state, r.deadline), (MendingState::Mending, Some(1300)));
-        let waiting = apply(&MendingRow::failed("b1", 1, "s"), &MendingEvent { expect: MendingState::Waiting, version: 0, kind: MendingEventKind::Probe { record: record("red") }, actor: "mender".into() });
+        let waiting = apply(
+            &MendingRow::failed("b1", 1, "s"),
+            &MendingEvent {
+                expect: MendingState::Waiting,
+                version: 0,
+                kind: MendingEventKind::Probe {
+                    record: record("red"),
+                },
+                actor: "mender".into(),
+            },
+        );
         assert!(!waiting.applied, "a failure no mender picked has no probes");
     }
 
     fn picked(at: i64) -> MendingRow {
         let r = MendingRow::failed("b1", 1, "test-x.sh");
-        step(&r, MendingEventKind::Pickup { at, deadline_s: 300 })
+        step(
+            &r,
+            MendingEventKind::Pickup {
+                at,
+                deadline_s: 300,
+            },
+        )
     }
 
     fn step(r: &MendingRow, kind: MendingEventKind) -> MendingRow {
-        let out = apply(r, &MendingEvent { expect: r.state, version: r.version, kind: kind.clone(), actor: "t".into() });
-        assert!(out.applied, "{kind:?} refused at {:?}: {:?}", r.state, out.refusal);
+        let out = apply(
+            r,
+            &MendingEvent {
+                expect: r.state,
+                version: r.version,
+                kind: kind.clone(),
+                actor: "t".into(),
+            },
+        );
+        assert!(
+            out.applied,
+            "{kind:?} refused at {:?}: {:?}",
+            r.state, out.refusal
+        );
         out.row
     }
 
     fn refusal(r: &MendingRow, kind: MendingEventKind) -> Refusal {
-        let out = apply(r, &MendingEvent { expect: r.state, version: r.version, kind, actor: "t".into() });
+        let out = apply(
+            r,
+            &MendingEvent {
+                expect: r.state,
+                version: r.version,
+                kind,
+                actor: "t".into(),
+            },
+        );
         assert!(!out.applied);
         assert_eq!(out.row, *r);
         out.refusal.unwrap()
@@ -663,26 +927,51 @@ mod tests {
     fn a_mend_awaiting_its_ask_outlives_the_deadline_and_resumes_with_a_fresh_one() {
         let r = step(&picked(1000), MendingEventKind::Await { ask: "a-1".into() });
         assert!(!r.overdue(5000));
-        assert!(matches!(refusal(&r, MendingEventKind::Expire { at: 5000 }), Refusal::IllegalTransition { .. }));
-        let r = step(&r, MendingEventKind::Resume { at: 5000, deadline_s: 300 });
+        assert!(matches!(
+            refusal(&r, MendingEventKind::Expire { at: 5000 }),
+            Refusal::IllegalTransition { .. }
+        ));
+        let r = step(
+            &r,
+            MendingEventKind::Resume {
+                at: 5000,
+                deadline_s: 300,
+            },
+        );
         assert_eq!((r.awaiting_ask.as_deref(), r.deadline), (None, Some(5300)));
-        assert_eq!(step(&r, MendingEventKind::Mended { at: 5100 }).state, MendingState::Mended);
-        assert_eq!(step(&r, MendingEventKind::Expire { at: 5300 }).state, MendingState::Returned);
+        assert_eq!(
+            step(&r, MendingEventKind::Mended { at: 5100 }).state,
+            MendingState::Mended
+        );
+        assert_eq!(
+            step(&r, MendingEventKind::Expire { at: 5300 }).state,
+            MendingState::Returned
+        );
     }
 
     #[test_id(tny76dj)]
     #[test]
     fn a_mend_settles_past_the_deadline_while_its_ask_is_open() {
         let r = step(&picked(1000), MendingEventKind::Await { ask: "a-1".into() });
-        assert_eq!(step(&r, MendingEventKind::Mended { at: 9999 }).state, MendingState::Mended);
+        assert_eq!(
+            step(&r, MendingEventKind::Mended { at: 9999 }).state,
+            MendingState::Mended
+        );
     }
 
     #[test_id(tmx7tb2)]
     #[test]
     fn pickup_stamps_a_deadline_from_the_pickup_not_from_the_failure() {
         let r = picked(1000);
-        assert_eq!((r.state, r.picked_at, r.deadline), (MendingState::Mending, Some(1000), Some(1300)));
-        assert_eq!(MendingRow::failed("b1", 1, "s").deadline, None, "a waiting failure has no clock");
+        assert_eq!(
+            (r.state, r.picked_at, r.deadline),
+            (MendingState::Mending, Some(1000), Some(1300))
+        );
+        assert_eq!(
+            MendingRow::failed("b1", 1, "s").deadline,
+            None,
+            "a waiting failure has no clock"
+        );
     }
 
     #[test_id(tibwmbw)]
@@ -692,8 +981,23 @@ mod tests {
         let r = step(&r, MendingEventKind::TriageEnded { at: 1050 });
         let r = step(&r, MendingEventKind::Diagnosis { text: "x".into() });
         assert_eq!((r.deadline, r.triage_ended_at), (Some(1300), Some(1050)));
-        assert!(matches!(refusal(&r, MendingEventKind::TriageEnded { at: 1060 }), Refusal::IllegalTransition { .. }), "triage ends once");
-        assert!(matches!(refusal(&r, MendingEventKind::Pickup { at: 1200, deadline_s: 300 }), Refusal::IllegalTransition { .. }));
+        assert!(
+            matches!(
+                refusal(&r, MendingEventKind::TriageEnded { at: 1060 }),
+                Refusal::IllegalTransition { .. }
+            ),
+            "triage ends once"
+        );
+        assert!(matches!(
+            refusal(
+                &r,
+                MendingEventKind::Pickup {
+                    at: 1200,
+                    deadline_s: 300
+                }
+            ),
+            Refusal::IllegalTransition { .. }
+        ));
     }
 
     #[test_id(tncnveq)]
@@ -701,15 +1005,32 @@ mod tests {
     fn every_outcome_settles_a_row_before_its_deadline() {
         let outcomes = [
             (MendingEventKind::Mended { at: 1299 }, MendingState::Mended),
-            (MendingEventKind::Environment { at: 1299 }, MendingState::Environment),
+            (
+                MendingEventKind::Environment { at: 1299 },
+                MendingState::Environment,
+            ),
             (MendingEventKind::Flaky { at: 1299 }, MendingState::Flaky),
             (MendingEventKind::Unsure { at: 1299 }, MendingState::Unsure),
-            (MendingEventKind::Return { at: 1299, diagnosis: "d".into(), members: vec![] }, MendingState::Returned),
+            (
+                MendingEventKind::Return {
+                    at: 1299,
+                    diagnosis: "d".into(),
+                    members: vec![],
+                },
+                MendingState::Returned,
+            ),
         ];
         for (kind, state) in outcomes {
             assert_eq!(step(&picked(1000), kind).state, state);
         }
-        let r = step(&picked(1000), MendingEventKind::Return { at: 1299, diagnosis: "d".into(), members: vec![] });
+        let r = step(
+            &picked(1000),
+            MendingEventKind::Return {
+                at: 1299,
+                diagnosis: "d".into(),
+                members: vec![],
+            },
+        );
         assert_eq!(r.diagnosis.as_deref(), Some("d"));
     }
 
@@ -721,22 +1042,46 @@ mod tests {
             MendingEventKind::Environment { at: 1300 },
             MendingEventKind::Flaky { at: 1300 },
             MendingEventKind::Unsure { at: 1300 },
-            MendingEventKind::Return { at: 1300, diagnosis: "late".into(), members: vec![] },
+            MendingEventKind::Return {
+                at: 1300,
+                diagnosis: "late".into(),
+                members: vec![],
+            },
             MendingEventKind::TriageEnded { at: 1300 },
         ] {
-            assert_eq!(refusal(&picked(1000), kind), Refusal::DeadlinePassed { deadline: 1300, at: 1300 });
+            assert_eq!(
+                refusal(&picked(1000), kind),
+                Refusal::DeadlinePassed {
+                    deadline: 1300,
+                    at: 1300
+                }
+            );
         }
     }
 
     #[test_id(tvv4m41)]
     #[test]
     fn expire_returns_with_the_diagnosis_written_so_far_and_only_when_overdue() {
-        let r = step(&picked(1000), MendingEventKind::Diagnosis { text: "half a diagnosis".into() });
-        assert!(matches!(refusal(&r, MendingEventKind::Expire { at: 1299 }), Refusal::IllegalTransition { .. }));
+        let r = step(
+            &picked(1000),
+            MendingEventKind::Diagnosis {
+                text: "half a diagnosis".into(),
+            },
+        );
+        assert!(matches!(
+            refusal(&r, MendingEventKind::Expire { at: 1299 }),
+            Refusal::IllegalTransition { .. }
+        ));
         assert!(!r.overdue(1299) && r.overdue(1300));
         let r = step(&r, MendingEventKind::Expire { at: 1300 });
-        assert_eq!((r.state, r.diagnosis.as_deref()), (MendingState::Returned, Some("half a diagnosis")));
-        assert!(matches!(refusal(&r, MendingEventKind::Expire { at: 9999 }), Refusal::Terminal { .. }));
+        assert_eq!(
+            (r.state, r.diagnosis.as_deref()),
+            (MendingState::Returned, Some("half a diagnosis"))
+        );
+        assert!(matches!(
+            refusal(&r, MendingEventKind::Expire { at: 9999 }),
+            Refusal::Terminal { .. }
+        ));
     }
 
     #[test_id(t06fshn)]
@@ -744,8 +1089,15 @@ mod tests {
     fn a_waiting_row_never_expires_and_has_no_outcome() {
         let r = MendingRow::failed("b1", 1, "s");
         assert!(!r.overdue(i64::MAX));
-        for kind in [MendingEventKind::Expire { at: i64::MAX }, MendingEventKind::Mended { at: 1 }, MendingEventKind::Diagnosis { text: "x".into() }] {
-            assert!(matches!(refusal(&r, kind), Refusal::IllegalTransition { .. }));
+        for kind in [
+            MendingEventKind::Expire { at: i64::MAX },
+            MendingEventKind::Mended { at: 1 },
+            MendingEventKind::Diagnosis { text: "x".into() },
+        ] {
+            assert!(matches!(
+                refusal(&r, kind),
+                Refusal::IllegalTransition { .. }
+            ));
         }
     }
 
@@ -755,20 +1107,53 @@ mod tests {
         let r = MendingRow::failed("b1", 1, "s");
         for actor in ["concierge", "operator"] {
             for (kind, state) in [
-                (MendingEventKind::Environment { at: 5 }, MendingState::Environment),
+                (
+                    MendingEventKind::Environment { at: 5 },
+                    MendingState::Environment,
+                ),
                 (MendingEventKind::Flaky { at: 5 }, MendingState::Flaky),
                 (MendingEventKind::Unsure { at: 5 }, MendingState::Unsure),
                 (MendingEventKind::Mended { at: 5 }, MendingState::Mended),
-                (MendingEventKind::Return { at: 5, diagnosis: "d".into(), members: vec![] }, MendingState::Returned),
+                (
+                    MendingEventKind::Return {
+                        at: 5,
+                        diagnosis: "d".into(),
+                        members: vec![],
+                    },
+                    MendingState::Returned,
+                ),
             ] {
-                let out = apply(&r, &MendingEvent { expect: r.state, version: r.version, kind, actor: actor.into() });
-                assert!(out.applied && out.row.state == state, "{actor} {state:?}: {:?}", out.refusal);
+                let out = apply(
+                    &r,
+                    &MendingEvent {
+                        expect: r.state,
+                        version: r.version,
+                        kind,
+                        actor: actor.into(),
+                    },
+                );
+                assert!(
+                    out.applied && out.row.state == state,
+                    "{actor} {state:?}: {:?}",
+                    out.refusal
+                );
             }
         }
         for actor in ["dwarf-x", "unknown", "Concierge"] {
             let kind = MendingEventKind::Environment { at: 5 };
-            let out = apply(&r, &MendingEvent { expect: r.state, version: r.version, kind, actor: actor.into() });
-            assert!(matches!(out.refusal, Some(Refusal::IllegalTransition { .. })), "{actor}");
+            let out = apply(
+                &r,
+                &MendingEvent {
+                    expect: r.state,
+                    version: r.version,
+                    kind,
+                    actor: actor.into(),
+                },
+            );
+            assert!(
+                matches!(out.refusal, Some(Refusal::IllegalTransition { .. })),
+                "{actor}"
+            );
         }
     }
 
@@ -776,29 +1161,59 @@ mod tests {
     #[test]
     fn stale_version_and_expect_mismatch_never_mutate() {
         let r = picked(1000);
-        let out = apply(&r, &MendingEvent { expect: r.state, version: 0, kind: MendingEventKind::Expire { at: 5000 }, actor: "t".into() });
+        let out = apply(
+            &r,
+            &MendingEvent {
+                expect: r.state,
+                version: 0,
+                kind: MendingEventKind::Expire { at: 5000 },
+                actor: "t".into(),
+            },
+        );
         assert!(matches!(out.refusal, Some(Refusal::StaleVersion { .. })) && out.row == r);
-        let out = apply(&r, &MendingEvent { expect: MendingState::Waiting, version: r.version, kind: MendingEventKind::Expire { at: 5000 }, actor: "t".into() });
+        let out = apply(
+            &r,
+            &MendingEvent {
+                expect: MendingState::Waiting,
+                version: r.version,
+                kind: MendingEventKind::Expire { at: 5000 },
+                actor: "t".into(),
+            },
+        );
         assert!(matches!(out.refusal, Some(Refusal::ExpectMismatch { .. })) && out.row == r);
     }
 
     fn ch(path: &str, added: u32, deleted: u32) -> FileChange {
-        FileChange { path: path.into(), added, deleted }
+        FileChange {
+            path: path.into(),
+            added,
+            deleted,
+        }
     }
 
     fn facts(changes: Vec<FileChange>) -> MendFacts {
-        MendFacts { member_files: changes.iter().map(|c| c.path.clone()).collect(), changes, ..Default::default() }
+        MendFacts {
+            member_files: changes.iter().map(|c| c.path.clone()).collect(),
+            changes,
+            ..Default::default()
+        }
     }
 
     fn fences() -> Vec<String> {
-        vec!["gate/".into(), "spira/fence-list".into(), "spira/inventory*".into()]
+        vec![
+            "gate/".into(),
+            "spira/fence-list".into(),
+            "spira/inventory*".into(),
+        ]
     }
 
     #[test_id(tmu4hpn)]
     #[test]
     fn a_fence_edit_without_an_ask_is_refused_and_with_one_taken() {
         let mut f = facts(vec![ch("gate/src/lib.rs", 3, 1)]);
-        let Err(Refusal::MendRefused { reasons }) = assess(&f, &fences()) else { panic!("a fence edit passed without an ask") };
+        let Err(Refusal::MendRefused { reasons }) = assess(&f, &fences()) else {
+            panic!("a fence edit passed without an ask")
+        };
         assert!(reasons[0].contains("gate or fence code"), "{reasons:?}");
         f.ask = Some("ask-1".into());
         assert_eq!(assess(&f, &fences()), Ok(()));
@@ -807,24 +1222,42 @@ mod tests {
     #[test_id(t1jxsga)]
     #[test]
     fn a_trailing_star_fences_a_prefix_and_a_bare_entry_only_itself() {
-        assert!(is_fence("spira/inventory-deny", &fences()) && is_fence("spira/fence-list", &fences()));
+        assert!(
+            is_fence("spira/inventory-deny", &fences()) && is_fence("spira/fence-list", &fences())
+        );
         assert!(!is_fence("spira/fence-list-extra", &fences()) && !is_fence("gates/x", &fences()));
     }
 
     #[test_id(txngubs)]
     #[test]
     fn a_plain_in_diff_source_edit_needs_no_ask() {
-        assert_eq!(assess(&facts(vec![ch("queue/src/ops/round.rs", 5, 5)]), &fences()), Ok(()));
+        assert_eq!(
+            assess(&facts(vec![ch("queue/src/ops/round.rs", 5, 5)]), &fences()),
+            Ok(())
+        );
     }
 
     #[test_id(tkqqcu0)]
     #[test]
     fn a_changed_expectation_and_an_outside_edit_each_need_an_ask() {
-        assert_eq!(escalations(&facts(vec![ch("queue/src/tests/round.rs", 2, 2)]), &fences()).len(), 1);
-        assert!(escalations(&facts(vec![ch("spira/test-x.sh", 9, 0)]), &fences()).is_empty(), "adding to a test is not changing its expectation");
+        assert_eq!(
+            escalations(
+                &facts(vec![ch("queue/src/tests/round.rs", 2, 2)]),
+                &fences()
+            )
+            .len(),
+            1
+        );
+        assert!(
+            escalations(&facts(vec![ch("spira/test-x.sh", 9, 0)]), &fences()).is_empty(),
+            "adding to a test is not changing its expectation"
+        );
         let mut f = facts(vec![ch("lib/other.rs", 1, 0)]);
         f.member_files = vec!["lib/mine.rs".into()];
-        assert_eq!(escalations(&f, &fences()), vec!["lib/other.rs is outside every member's diff".to_string()]);
+        assert_eq!(
+            escalations(&f, &fences()),
+            vec!["lib/other.rs is outside every member's diff".to_string()]
+        );
     }
 
     #[test_id(thkx4rh)]
@@ -834,8 +1267,13 @@ mod tests {
         f.required_checks = vec!["crate:queue".into(), "suite:spira/test-a.sh".into()];
         f.checked = vec!["crate:queue".into()];
         f.ask = Some("ask-1".into());
-        let Err(Refusal::MendRefused { reasons }) = assess(&f, &fences()) else { panic!("missing check accepted") };
-        assert_eq!(reasons, vec!["no green check recorded for suite:spira/test-a.sh".to_string()]);
+        let Err(Refusal::MendRefused { reasons }) = assess(&f, &fences()) else {
+            panic!("missing check accepted")
+        };
+        assert_eq!(
+            reasons,
+            vec!["no green check recorded for suite:spira/test-a.sh".to_string()]
+        );
         f.checked.push("suite:spira/test-a.sh".into());
         assert_eq!(assess(&f, &fences()), Ok(()));
     }
@@ -843,22 +1281,60 @@ mod tests {
     #[test_id(tc14s8r)]
     #[test]
     fn required_checks_name_crates_and_the_suites_that_reference_non_rust_files() {
-        let paths = vec!["queue/src/a.rs".to_string(), "spira/lib.sh".to_string(), "spira/test-b.sh".to_string()];
+        let paths = vec![
+            "queue/src/a.rs".to_string(),
+            "spira/lib.sh".to_string(),
+            "spira/test-b.sh".to_string(),
+        ];
         let got = required_checks(
             &paths,
             |p| p.split_once("/src/").map(|(c, _)| c.to_string()),
-            |p| if p == "spira/lib.sh" { vec!["spira/test-a.sh".into()] } else { vec![] },
+            |p| {
+                if p == "spira/lib.sh" {
+                    vec!["spira/test-a.sh".into()]
+                } else {
+                    vec![]
+                }
+            },
         );
-        assert_eq!(got, vec!["crate:queue", "suite:spira/test-a.sh", "suite:spira/test-b.sh"]);
+        assert_eq!(
+            got,
+            vec![
+                "crate:queue",
+                "suite:spira/test-a.sh",
+                "suite:spira/test-b.sh"
+            ]
+        );
     }
 
     #[test_id(t2lqvit)]
     #[test]
     fn a_return_stores_the_members_it_sends_back_on_the_row() {
-        let ret = |r: &MendingRow| step(r, MendingEventKind::Return { at: 1100, diagnosis: "d".into(), members: vec!["sp-b".into()] });
+        let ret = |r: &MendingRow| {
+            step(
+                r,
+                MendingEventKind::Return {
+                    at: 1100,
+                    diagnosis: "d".into(),
+                    members: vec!["sp-b".into()],
+                },
+            )
+        };
         assert_eq!(ret(&picked(1000)).returned, vec!["sp-b".to_string()]);
         let mut w = MendingRow::failed("b1", 1, "test-x.sh");
-        let out = apply(&w, &MendingEvent { expect: w.state, version: w.version, kind: MendingEventKind::Return { at: 5, diagnosis: "d".into(), members: vec!["sp-b".into()] }, actor: "concierge".into() });
+        let out = apply(
+            &w,
+            &MendingEvent {
+                expect: w.state,
+                version: w.version,
+                kind: MendingEventKind::Return {
+                    at: 5,
+                    diagnosis: "d".into(),
+                    members: vec!["sp-b".into()],
+                },
+                actor: "concierge".into(),
+            },
+        );
         w = out.row;
         assert_eq!(w.returned, vec!["sp-b".to_string()]);
     }
@@ -873,16 +1349,42 @@ mod tests {
     #[test_id(tgg2zdt)]
     #[test]
     fn a_return_event_without_members_still_parses() {
-        let k: MendingEventKind = serde_json::from_str(r#"{"Return":{"at":3,"diagnosis":"d"}}"#).unwrap();
-        assert_eq!(k, MendingEventKind::Return { at: 3, diagnosis: "d".into(), members: vec![] });
+        let k: MendingEventKind =
+            serde_json::from_str(r#"{"Return":{"at":3,"diagnosis":"d"}}"#).unwrap();
+        assert_eq!(
+            k,
+            MendingEventKind::Return {
+                at: 3,
+                diagnosis: "d".into(),
+                members: vec![]
+            }
+        );
     }
     #[test_id(tgzfflh)]
     #[test]
     fn a_resolution_that_drops_a_line_a_side_added_is_named_with_its_file_and_side() {
-        let keep = [Resolved { path: "a.rs", base: "x\n", member: "x\nm\n", onto: "x\no\n", result: "x\nm\no\n" }];
-        assert!(resolution_drops(&keep).is_empty(), "positive control: a resolution keeping both sides drops nothing");
-        let drop = [Resolved { path: "a.rs", base: "x\n", member: "x\nm\n", onto: "x\no\n", result: "x\no\n" }];
-        assert_eq!(resolution_drops(&drop), ["a.rs: the resolution drops a line the member added: m"]);
+        let keep = [Resolved {
+            path: "a.rs",
+            base: "x\n",
+            member: "x\nm\n",
+            onto: "x\no\n",
+            result: "x\nm\no\n",
+        }];
+        assert!(
+            resolution_drops(&keep).is_empty(),
+            "positive control: a resolution keeping both sides drops nothing"
+        );
+        let drop = [Resolved {
+            path: "a.rs",
+            base: "x\n",
+            member: "x\nm\n",
+            onto: "x\no\n",
+            result: "x\no\n",
+        }];
+        assert_eq!(
+            resolution_drops(&drop),
+            ["a.rs: the resolution drops a line the member added: m"]
+        );
     }
 
     struct Repo {
@@ -897,22 +1399,44 @@ mod tests {
             Some("fork".into())
         }
         fn changed(&self, _: &str, to: &str) -> Result<Vec<String>, String> {
-            Ok(self.files.iter().filter(|(rev, _, _)| *rev == to).map(|(_, p, _)| p.to_string()).collect())
+            Ok(self
+                .files
+                .iter()
+                .filter(|(rev, _, _)| *rev == to)
+                .map(|(_, p, _)| p.to_string())
+                .collect())
         }
         fn text(&self, rev: &str, path: &str) -> String {
-            self.files.iter().find(|(r, p, _)| *r == rev && *p == path).map(|(_, _, t)| t.to_string()).unwrap_or_default()
+            self.files
+                .iter()
+                .find(|(r, p, _)| *r == rev && *p == path)
+                .map(|(_, _, t)| t.to_string())
+                .unwrap_or_default()
         }
     }
 
     #[test_id(tvehhan)]
     #[test]
-    fn a_resolution_is_refused_unless_it_is_a_merge_of_the_other_side_that_keeps_every_added_line() {
-        let repo = |result| Repo { files: vec![("fork", "a.rs", "x\n"), ("member", "a.rs", "x\nm\n"), ("onto", "a.rs", "x\no\n"), ("merge", "a.rs", result)] };
-        assert_eq!(resolution_refusal(&repo("x\nm\no\n"), "member", "merge"), Ok(()));
+    fn a_resolution_is_refused_unless_it_is_a_merge_of_the_other_side_that_keeps_every_added_line()
+    {
+        let repo = |result| Repo {
+            files: vec![
+                ("fork", "a.rs", "x\n"),
+                ("member", "a.rs", "x\nm\n"),
+                ("onto", "a.rs", "x\no\n"),
+                ("merge", "a.rs", result),
+            ],
+        };
+        assert_eq!(
+            resolution_refusal(&repo("x\nm\no\n"), "member", "merge"),
+            Ok(())
+        );
         let lossy = resolution_refusal(&repo("x\no\n"), "member", "merge").unwrap_err();
-        assert!(lossy.contains("drops a line the member added: m"), "{lossy}");
+        assert!(
+            lossy.contains("drops a line the member added: m"),
+            "{lossy}"
+        );
         let plain = resolution_refusal(&repo("x\nm\no\n"), "member", "plain").unwrap_err();
         assert!(plain.contains("not a merge commit"), "{plain}");
     }
-
 }

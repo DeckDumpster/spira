@@ -64,7 +64,12 @@ impl Rule for CoreFullList {
         for e in &files {
             let Some(c) = tree.content(e) else { continue };
             for (line, text) in scan(&String::from_utf8_lossy(c)) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         Ok(out)
@@ -88,19 +93,37 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        CoreFullList.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        CoreFullList
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(te71r7d)]
     #[test]
     fn a_planted_unfiltered_list_is_caught_in_every_form_a_core_process_can_ask_for_one() {
         let t = TempDir::new("cfl-planted");
-        t.write("sentinel/src/a.rs", "let o = h.lc(bin, &[\"list\".into()]);\n");
-        t.write("strand/src/b.rs", "let rows = spira_store::lc_state::list();\n");
+        t.write(
+            "sentinel/src/a.rs",
+            "let o = h.lc(bin, &[\"list\".into()]);\n",
+        );
+        t.write(
+            "strand/src/b.rs",
+            "let rows = spira_store::lc_state::list();\n",
+        );
         t.write("watchtower/src/d.rs", "let r = c.call(&[\"list\"]);\n");
         t.write("dwarf/x.sh", "spira-lc list | jq .\n");
         t.write("spira-lc/src/e.rs", "let b = c.call(&[\"list\".into()]);\n");
-        let got = run(&t, &["sentinel/src/a.rs", "strand/src/b.rs", "watchtower/src/d.rs", "dwarf/x.sh", "spira-lc/src/e.rs"]).unwrap();
+        let got = run(
+            &t,
+            &[
+                "sentinel/src/a.rs",
+                "strand/src/b.rs",
+                "watchtower/src/d.rs",
+                "dwarf/x.sh",
+                "spira-lc/src/e.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 5, "{got:?}");
     }
 
@@ -112,12 +135,31 @@ mod tests {
             "sentinel/src/a.rs",
             "let a = h.lc(bin, &[\"list\".into(), \"--live\".into()]);\nlet b = lc_state::list_live_on(&c);\nlet c = lc_state::list_ids_on(&c, &ids);\n// lc_state::list() is the old way\n// batch-job: the nightly export\nlet d = lc_state::list();\nlet e = lc_state::list(); // batch-job: audit\n",
         );
-        t.write("dwarf/x.sh", "spira-lc list --state WORKING\n# spira-lc list\n");
-        t.write("heimdall/src/c.rs", "let r = c.call(&[\"list\"]); // not-a-lifecycle-list: conditions\n");
+        t.write(
+            "dwarf/x.sh",
+            "spira-lc list --state WORKING\n# spira-lc list\n",
+        );
+        t.write(
+            "heimdall/src/c.rs",
+            "let r = c.call(&[\"list\"]); // not-a-lifecycle-list: conditions\n",
+        );
         t.write("strand/src/tests.rs", "let rows = lc_state::list();\n");
         t.write("strand/src/model_tests.rs", "let v = &[\"list\"];\n");
-        t.write("strand/src/b.rs", "fn f() {}\n#[cfg(test)]\nmod t { fn x() { lc_state::list(); } }\n");
-        let got = run(&t, &["sentinel/src/a.rs", "dwarf/x.sh", "heimdall/src/c.rs", "strand/src/model_tests.rs", "strand/src/b.rs"]).unwrap();
+        t.write(
+            "strand/src/b.rs",
+            "fn f() {}\n#[cfg(test)]\nmod t { fn x() { lc_state::list(); } }\n",
+        );
+        let got = run(
+            &t,
+            &[
+                "sentinel/src/a.rs",
+                "dwarf/x.sh",
+                "heimdall/src/c.rs",
+                "strand/src/model_tests.rs",
+                "strand/src/b.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(got, Vec::<String>::new());
     }
 
@@ -126,8 +168,16 @@ mod tests {
     fn a_crate_outside_the_old_core_scope_is_caught_too() {
         let t = TempDir::new("cfl-wide");
         t.write("spira-lc/src/y.rs", "let o = c.call(&[\"list\".into()]);\n");
-        t.write("census/src/z.rs", "let rows = spira_store::lc_state::list();\n");
-        assert_eq!(run(&t, &["spira-lc/src/y.rs", "census/src/z.rs"]).unwrap().len(), 2);
+        t.write(
+            "census/src/z.rs",
+            "let rows = spira_store::lc_state::list();\n",
+        );
+        assert_eq!(
+            run(&t, &["spira-lc/src/y.rs", "census/src/z.rs"])
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test_id(t6esjbo)]

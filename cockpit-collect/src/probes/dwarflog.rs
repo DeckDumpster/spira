@@ -33,12 +33,14 @@ impl DwarfLogs {
             Some(log) => {
                 if meta.len() != log.seen {
                     let fold = &mut log.fold;
-                    let read = log.file.read_appended(path, &meta, &mut self.bytes_read, |line| {
-                        if line.starts_with(mark.as_bytes()) {
-                            *fold = Scan::new(tail_len);
-                        }
-                        fold.feed_bytes(line);
-                    });
+                    let read = log
+                        .file
+                        .read_appended(path, &meta, &mut self.bytes_read, |line| {
+                            if line.starts_with(mark.as_bytes()) {
+                                *fold = Scan::new(tail_len);
+                            }
+                            fold.feed_bytes(line);
+                        });
                     if !read {
                         // The next pass builds it again.
                         self.logs.remove(path);
@@ -52,13 +54,23 @@ impl DwarfLogs {
                 let (from, segment) = dwarf::ledger::attempt_trace_at(path, 0, mark)?;
                 self.bytes_read += segment.len() as u64;
                 // A half-written last line is left for the pass that finds it whole.
-                let whole = segment.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+                let whole = segment
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(0, |i| i + 1);
                 let mut fold = Scan::new(tail_len);
                 for line in segment[..whole].split_inclusive(|&b| b == b'\n') {
                     fold.feed_bytes(line);
                 }
                 let file = FileState::at(&meta, from + whole as u64);
-                self.logs.insert(path.to_path_buf(), Followed { file, seen: meta.len(), fold });
+                self.logs.insert(
+                    path.to_path_buf(),
+                    Followed {
+                        file,
+                        seen: meta.len(),
+                        fold,
+                    },
+                );
             }
         }
         self.logs.get(path).map(|l| (&l.fold, meta.mtime()))
@@ -88,7 +100,13 @@ mod tests {
     }
 
     fn append(path: &Path, text: &str) {
-        std::fs::File::options().create(true).append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+        std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
     }
 
     /// What the follower renders, checked against a whole read of the same file.
@@ -105,11 +123,18 @@ mod tests {
     fn a_pass_reads_only_the_bytes_appended_since_the_last_one() {
         let dir = testkit::TempDir::new("dwarflog-appended");
         let log = dir.join("sp-a.log");
-        append(&log, &(said("old", "an earlier attempt") + &format!("{MARK} 2\n") + &said("m1", "one")));
+        append(
+            &log,
+            &(said("old", "an earlier attempt") + &format!("{MARK} 2\n") + &said("m1", "one")),
+        );
         let mut logs = DwarfLogs::default();
         assert_eq!(followed(&mut logs, &log), "  one");
         let built = logs.bytes_read;
-        assert_eq!(built, (format!("{MARK} 2\n").len() + said("m1", "one").len()) as u64, "only the last attempt");
+        assert_eq!(
+            built,
+            (format!("{MARK} 2\n").len() + said("m1", "one").len()) as u64,
+            "only the last attempt"
+        );
 
         followed(&mut logs, &log);
         assert_eq!(logs.bytes_read, built);
@@ -127,7 +152,10 @@ mod tests {
         append(&log, &(format!("{MARK} 1\n") + &said("m1", "one")));
         let mut logs = DwarfLogs::default();
         followed(&mut logs, &log);
-        append(&log, &(said("m2", "two") + &format!("{MARK} 2\n") + &said("m3", "three")));
+        append(
+            &log,
+            &(said("m2", "two") + &format!("{MARK} 2\n") + &said("m3", "three")),
+        );
         assert_eq!(followed(&mut logs, &log), "  three");
     }
 
@@ -137,7 +165,10 @@ mod tests {
         let dir = testkit::TempDir::new("dwarflog-torn");
         let log = dir.join("sp-a.log");
         let mut logs = DwarfLogs::default();
-        for (id, text) in [("m1", "found at the first read"), ("m2", "found at a later read")] {
+        for (id, text) in [
+            ("m1", "found at the first read"),
+            ("m2", "found at a later read"),
+        ] {
             let line = said(id, text);
             let (head, rest) = line.split_at(30);
             append(&log, head);
@@ -182,7 +213,14 @@ mod tests {
         assert_eq!(followed(&mut logs, &log), "  cut");
 
         let next = dir.join("next");
-        append(&next, &(said("old", "an earlier attempt, and longer than what it replaces") + &format!("{MARK} 2\n") + &said("m4", "new file")));
+        append(
+            &next,
+            &(said(
+                "old",
+                "an earlier attempt, and longer than what it replaces",
+            ) + &format!("{MARK} 2\n")
+                + &said("m4", "new file")),
+        );
         std::fs::rename(&next, &log).unwrap();
         assert_eq!(followed(&mut logs, &log), "  new file");
     }

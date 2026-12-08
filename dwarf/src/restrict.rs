@@ -36,15 +36,24 @@ pub fn work_bin_dir(path: &str, exists: impl Fn(&Path) -> bool) -> Option<String
 /// with no executable `model-bin/work` is an error naming the one exit,
 /// `SPIRA_MODEL_BIN_CONSIDERED=<dir>` (an operator-chosen directory, used as given and
 /// held to the same "holds an executable `work`" check) — never a fallback to `bin/`.
-pub fn model_bin_dir(base: &BTreeMap<String, String>, path: &str, is_exe: impl Fn(&Path) -> bool) -> Result<String, String> {
+pub fn model_bin_dir(
+    base: &BTreeMap<String, String>,
+    path: &str,
+    is_exe: impl Fn(&Path) -> bool,
+) -> Result<String, String> {
     use spira_config::release_env::{MODEL_BIN_DIR, MODEL_BIN_OVERRIDE_ENV};
     if let Some(dir) = base.get(MODEL_BIN_OVERRIDE_ENV).filter(|v| !v.is_empty()) {
         if is_exe(&Path::new(dir).join("work")) {
             return Ok(dir.clone());
         }
-        return Err(format!("{MODEL_BIN_OVERRIDE_ENV}={dir} holds no executable work — refusing to start the model"));
+        return Err(format!(
+            "{MODEL_BIN_OVERRIDE_ENV}={dir} holds no executable work — refusing to start the model"
+        ));
     }
-    let release = match base.get(spira_config::RELEASE_ENV).filter(|v| !v.is_empty()) {
+    let release = match base
+        .get(spira_config::RELEASE_ENV)
+        .filter(|v| !v.is_empty())
+    {
         Some(r) => r.clone(),
         None => {
             let Some(work_dir) = work_bin_dir(path, &is_exe) else {
@@ -125,17 +134,26 @@ const CONDITIONAL: &[&str] = &[
 /// home (`SPIRA_CARGO_HOME`) moves cargo's state, not the rustup proxies, so it is skipped.
 fn cargo_bin(base: &BTreeMap<String, String>) -> Option<String> {
     let configured = base.get(spira_config::build::CARGO_HOME_KEY);
-    if let Some(c) = base.get("CARGO_HOME").filter(|v| !v.is_empty() && Some(*v) != configured) {
+    if let Some(c) = base
+        .get("CARGO_HOME")
+        .filter(|v| !v.is_empty() && Some(*v) != configured)
+    {
         return Some(format!("{c}/bin"));
     }
-    base.get("HOME").filter(|v| !v.is_empty()).map(|h| format!("{h}/.cargo/bin"))
+    base.get("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|h| format!("{h}/.cargo/bin"))
 }
 
 /// The child environment the model runs under, given the bead it is bound to, the
 /// dwarf's own (unrestricted) child environment, and the model's release PATH entry
 /// ([`model_bin_dir`] — never the release `bin/`). Its PATH is `$HOME`'s spira-env, the
 /// system directories, that entry, and the cargo toolchain.
-pub fn restricted_env(bead_id: &str, base: &BTreeMap<String, String>, work_dir: &str) -> BTreeMap<String, String> {
+pub fn restricted_env(
+    bead_id: &str,
+    base: &BTreeMap<String, String>,
+    work_dir: &str,
+) -> BTreeMap<String, String> {
     let mut env = unbound_env(base, work_dir);
     env.insert("SPIRA_WORK_BEAD_ID".to_string(), bead_id.to_string());
     env
@@ -147,7 +165,11 @@ const DECLARABLE: &[&str] = &["SPIRA_RUN"];
 
 /// The variables `rune` declares, each taken from `base`. Refuses, naming the variable and the
 /// rune, when one is not declarable, unset or empty.
-pub fn declared_env(rune: &str, declared: &[String], base: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+pub fn declared_env(
+    rune: &str,
+    declared: &[String],
+    base: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for k in declared {
         if !DECLARABLE.contains(&k.as_str()) {
@@ -176,13 +198,33 @@ pub struct SignIn {
 /// listed directory is used as is; of several, [`crate::account_pick::pick`] takes the open one with
 /// the most capacity left per hour until its reset. The chosen directory must hold a sign-in, else an `Err` refusal: it
 /// never moves on to the next. Never read from the dwarf's own environment.
-pub fn sign_in_dir(rune: &str, spec: &str, run: &std::path::Path, default_pause: &std::path::Path, now: i64) -> Result<Option<SignIn>, String> {
+pub fn sign_in_dir(
+    rune: &str,
+    spec: &str,
+    run: &std::path::Path,
+    default_pause: &std::path::Path,
+    now: i64,
+) -> Result<Option<SignIn>, String> {
     let dirs = crate::conf::persona_claude_config_dirs(rune, spec)?;
     if dirs.is_empty() {
         return Ok(None);
     }
-    let open = |d: &std::path::Path| matches!(crate::capacity::pause_state_in(&crate::capacity::pause_path(default_pause, rune, Some(d)), Some(d), now), crate::capacity::PauseState::Open);
-    let picked = crate::account_pick::pick(&dirs, &|d| spira_config::claude_usage::read(run, d), &open, now);
+    let open = |d: &std::path::Path| {
+        matches!(
+            crate::capacity::pause_state_in(
+                &crate::capacity::pause_path(default_pause, rune, Some(d)),
+                Some(d),
+                now
+            ),
+            crate::capacity::PauseState::Open
+        )
+    };
+    let picked = crate::account_pick::pick(
+        &dirs,
+        &|d| spira_config::claude_usage::read(run, d),
+        &open,
+        now,
+    );
     let dir = dirs[picked.index].clone();
     spira_config::claude_signin::check(&dir).map_err(|why| {
         let d = dir.display();
@@ -226,14 +268,20 @@ mod tests {
     use super::*;
 
     fn base(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test_id(t0qmric)]
     #[test]
     fn work_bin_dir_finds_the_first_hit() {
         let found = |p: &Path| p == Path::new("rel/bin/work");
-        assert_eq!(work_bin_dir("usr/bin:rel/bin:rel/spira", found), Some("rel/bin".to_string()));
+        assert_eq!(
+            work_bin_dir("usr/bin:rel/bin:rel/spira", found),
+            Some("rel/bin".to_string())
+        );
     }
 
     #[test_id(tywiaw9)]
@@ -273,10 +321,19 @@ mod tests {
         }
         let e = restricted_env("sp-x", &b, "rel/model-bin");
         for k in DB_LOCATORS {
-            assert!(!e.contains_key(*k), "{k} must never leak into the restricted env");
+            assert!(
+                !e.contains_key(*k),
+                "{k} must never leak into the restricted env"
+            );
         }
         for k in e.keys() {
-            assert!(!k.contains("DOLT") && !k.starts_with("BEADS_D") && !k.ends_with("_DB") && !k.ends_with("_BD"), "{k} looks like a db locator");
+            assert!(
+                !k.contains("DOLT")
+                    && !k.starts_with("BEADS_D")
+                    && !k.ends_with("_DB")
+                    && !k.ends_with("_BD"),
+                "{k} looks like a db locator"
+            );
         }
     }
 
@@ -292,7 +349,12 @@ mod tests {
             ("GITHUB_TOKEN", "t"),
         ]);
         let e = restricted_env("sp-x", &b, "rel/model-bin");
-        for (k, v) in [("GH_CONFIG_DIR", "run/dwarf-empty-gh"), ("GIT_SSH_COMMAND", "exit 1"), ("GIT_ASKPASS", "false"), ("GIT_TERMINAL_PROMPT", "0")] {
+        for (k, v) in [
+            ("GH_CONFIG_DIR", "run/dwarf-empty-gh"),
+            ("GIT_SSH_COMMAND", "exit 1"),
+            ("GIT_ASKPASS", "false"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+        ] {
             assert_eq!(e.get(k).map(String::as_str), Some(v), "{k}");
         }
         assert!(!e.contains_key("GH_TOKEN") && !e.contains_key("GITHUB_TOKEN"));
@@ -311,7 +373,10 @@ mod tests {
         let e = restricted_env("sp-x", &BTreeMap::new(), &d);
         let path = e.get("PATH").unwrap();
         assert!(path.split(':').any(|x| x == "rel/model-bin"), "{path}");
-        assert!(!path.split(':').any(|x| x == "rel/bin"), "the full bin dir must never be on the model's PATH: {path}");
+        assert!(
+            !path.split(':').any(|x| x == "rel/bin"),
+            "the full bin dir must never be on the model's PATH: {path}"
+        );
     }
 
     #[test_id(tjeyl91)]
@@ -336,13 +401,19 @@ mod tests {
     #[test]
     fn the_override_is_used_as_given_and_still_needs_work() {
         let b = base(&[("SPIRA_MODEL_BIN_CONSIDERED", "opt/model")]);
-        assert_eq!(model_bin_dir(&b, "rel/bin", exe_at(&["opt/model/work"])).unwrap(), "opt/model");
+        assert_eq!(
+            model_bin_dir(&b, "rel/bin", exe_at(&["opt/model/work"])).unwrap(),
+            "opt/model"
+        );
         let err = model_bin_dir(&b, "rel/bin", exe_at(&["rel/model-bin/work"])).unwrap_err();
         assert!(err.contains("no executable work"), "{err}");
     }
 
     fn path_for(home: &str, rest: &str) -> String {
-        format!("{home}/.local/lib/spira-env/bin:{}:{rest}", system_paths::SYSTEM_PATH_MIN)
+        format!(
+            "{home}/.local/lib/spira-env/bin:{}:{rest}",
+            system_paths::SYSTEM_PATH_MIN
+        )
     }
 
     #[test_id(tebc4kk)]
@@ -357,17 +428,29 @@ mod tests {
     fn path_adds_the_cargo_toolchain_and_never_the_inherited_path() {
         let b = base(&[("HOME", "h"), ("PATH", "h/.local/bin:elsewhere")]);
         let e = restricted_env("sp-x", &b, "rel/bin");
-        assert_eq!(e.get("PATH").unwrap(), &path_for("h", "rel/bin:h/.cargo/bin"));
+        assert_eq!(
+            e.get("PATH").unwrap(),
+            &path_for("h", "rel/bin:h/.cargo/bin")
+        );
         let c = base(&[("HOME", "h"), ("CARGO_HOME", "opt/cargo")]);
-        assert_eq!(restricted_env("sp-x", &c, "rel/bin").get("PATH").unwrap(), &path_for("h", "rel/bin:opt/cargo/bin"));
-        assert!(!e.get("PATH").unwrap().contains(".local/bin"), "bd lives in ~/.local/bin; it must stay out");
+        assert_eq!(
+            restricted_env("sp-x", &c, "rel/bin").get("PATH").unwrap(),
+            &path_for("h", "rel/bin:opt/cargo/bin")
+        );
+        assert!(
+            !e.get("PATH").unwrap().contains(".local/bin"),
+            "bd lives in ~/.local/bin; it must stay out"
+        );
     }
 
     #[test_id(t0z5yr3)]
     #[test]
     fn the_model_resolves_host_programs_from_spira_env() {
         let b = base(&[("HOME", "h"), ("PATH", "h/.local/bin:elsewhere")]);
-        let path = restricted_env("sp-x", &b, "rel/model-bin").get("PATH").unwrap().clone();
+        let path = restricted_env("sp-x", &b, "rel/model-bin")
+            .get("PATH")
+            .unwrap()
+            .clone();
         assert!(path.starts_with("h/.local/lib/spira-env/bin:"), "{path}");
         assert!(!path.contains(".local/bin"), "{path}");
     }
@@ -375,10 +458,17 @@ mod tests {
     #[test_id(tn78fur)]
     #[test]
     fn a_configured_cargo_home_reaches_the_model_and_leaves_path_on_the_rustup_proxies() {
-        let b = base(&[("HOME", "h"), ("CARGO_HOME", "vol/cargo"), ("SPIRA_CARGO_HOME", "vol/cargo")]);
+        let b = base(&[
+            ("HOME", "h"),
+            ("CARGO_HOME", "vol/cargo"),
+            ("SPIRA_CARGO_HOME", "vol/cargo"),
+        ]);
         let e = restricted_env("sp-x", &b, "rel/bin");
         assert_eq!(e.get("CARGO_HOME").unwrap(), "vol/cargo");
-        assert_eq!(e.get("PATH").unwrap(), &path_for("h", "rel/bin:h/.cargo/bin"));
+        assert_eq!(
+            e.get("PATH").unwrap(),
+            &path_for("h", "rel/bin:h/.cargo/bin")
+        );
         assert!(!e.contains_key("SPIRA_CARGO_HOME"));
     }
 
@@ -409,7 +499,10 @@ mod tests {
     fn the_session_tmpdir_reaches_the_model() {
         let b = base(&[("TMPDIR", "w/.runtime/session-tmp-1")]);
         let e = restricted_env("sp-x", &b, "rel/bin");
-        assert_eq!(e.get("TMPDIR").map(String::as_str), Some("w/.runtime/session-tmp-1"));
+        assert_eq!(
+            e.get("TMPDIR").map(String::as_str),
+            Some("w/.runtime/session-tmp-1")
+        );
     }
 
     #[test_id(tz887me)]
@@ -431,7 +524,10 @@ mod tests {
     fn conditional_vars_are_absent_when_unset() {
         let e = restricted_env("sp-x", &BTreeMap::new(), "rel/bin");
         for k in CONDITIONAL {
-            assert!(!e.contains_key(*k), "{k} must be absent when unset, not present-and-empty");
+            assert!(
+                !e.contains_key(*k),
+                "{k} must be absent when unset, not present-and-empty"
+            );
         }
     }
 
@@ -475,23 +571,45 @@ mod tests {
     #[test_id(tpd3au9)]
     #[test]
     fn the_user_bus_reaches_the_session_when_the_dwarf_has_it() {
-        let b = base(&[("XDG_RUNTIME_DIR", "run/user"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=run/user/bus")]);
+        let b = base(&[
+            ("XDG_RUNTIME_DIR", "run/user"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=run/user/bus"),
+        ]);
         let e = restricted_env("sp-x", &b, "rel/bin");
-        assert_eq!(e.get("XDG_RUNTIME_DIR").map(String::as_str), Some("run/user"));
-        assert_eq!(e.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str), Some("unix:path=run/user/bus"));
+        assert_eq!(
+            e.get("XDG_RUNTIME_DIR").map(String::as_str),
+            Some("run/user")
+        );
+        assert_eq!(
+            e.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str),
+            Some("unix:path=run/user/bus")
+        );
         let empty = base(&[("XDG_RUNTIME_DIR", ""), ("DBUS_SESSION_BUS_ADDRESS", "")]);
-        for env in [restricted_env("sp-x", &empty, "rel/bin"), restricted_env("sp-x", &BTreeMap::new(), "rel/bin")] {
-            assert!(!env.contains_key("XDG_RUNTIME_DIR") && !env.contains_key("DBUS_SESSION_BUS_ADDRESS"));
+        for env in [
+            restricted_env("sp-x", &empty, "rel/bin"),
+            restricted_env("sp-x", &BTreeMap::new(), "rel/bin"),
+        ] {
+            assert!(
+                !env.contains_key("XDG_RUNTIME_DIR")
+                    && !env.contains_key("DBUS_SESSION_BUS_ADDRESS")
+            );
         }
     }
 
     #[test_id(tpth8vg)]
     #[test]
     fn prod_and_run_roots_never_reach_a_model_that_declares_nothing() {
-        let b = base(&[("HOME", "h"), ("SPIRA_PROD", "prod/spira"), ("SPIRA_RUN", "run/spira")]);
+        let b = base(&[
+            ("HOME", "h"),
+            ("SPIRA_PROD", "prod/spira"),
+            ("SPIRA_RUN", "run/spira"),
+        ]);
         let e = restricted_env("sp-x", &b, "rel/model-bin");
         for k in ["SPIRA_PROD", "SPIRA_RUN"] {
-            assert!(!e.contains_key(k), "{k} locates the release bin/ and must not reach the model");
+            assert!(
+                !e.contains_key(k),
+                "{k} locates the release bin/ and must not reach the model"
+            );
         }
         assert!(!CONDITIONAL.contains(&"SPIRA_PROD") && !CONDITIONAL.contains(&"SPIRA_RUN"));
     }
@@ -499,7 +617,11 @@ mod tests {
     #[test_id(tglecr0)]
     #[test]
     fn an_ops_session_gets_the_run_root_it_declares() {
-        let b = base(&[("HOME", "h"), ("SPIRA_PROD", "prod/spira"), ("SPIRA_RUN", "run/spira")]);
+        let b = base(&[
+            ("HOME", "h"),
+            ("SPIRA_PROD", "prod/spira"),
+            ("SPIRA_RUN", "run/spira"),
+        ]);
         let mut e = restricted_env("sp-x", &b, "rel/model-bin");
         e.extend(declared_env("ops", &["SPIRA_RUN".to_string()], &b).unwrap());
         assert_eq!(e.get("SPIRA_RUN").map(String::as_str), Some("run/spira"));
@@ -509,10 +631,17 @@ mod tests {
     #[test_id(tkl4nx2)]
     #[test]
     fn a_builder_session_gets_neither_root_from_the_same_base() {
-        let b = base(&[("HOME", "h"), ("SPIRA_PROD", "prod/spira"), ("SPIRA_RUN", "run/spira")]);
+        let b = base(&[
+            ("HOME", "h"),
+            ("SPIRA_PROD", "prod/spira"),
+            ("SPIRA_RUN", "run/spira"),
+        ]);
         let mut e = restricted_env("sp-x", &b, "rel/model-bin");
         e.extend(declared_env("builder", &[], &b).unwrap());
-        assert!(!e.contains_key("SPIRA_RUN") && !e.contains_key("SPIRA_PROD"), "{e:?}");
+        assert!(
+            !e.contains_key("SPIRA_RUN") && !e.contains_key("SPIRA_PROD"),
+            "{e:?}"
+        );
     }
 
     #[test_id(tm7qzp3)]
@@ -521,7 +650,12 @@ mod tests {
         let d = ["SPIRA_RUN".to_string()];
         for b in [base(&[]), base(&[("SPIRA_RUN", "")])] {
             let err = declared_env("ops", &d, &b).unwrap_err();
-            assert!(err.contains("SPIRA_RUN") && err.contains("ops") && err.contains("export SPIRA_RUN="), "{err}");
+            assert!(
+                err.contains("SPIRA_RUN")
+                    && err.contains("ops")
+                    && err.contains("export SPIRA_RUN="),
+                "{err}"
+            );
         }
     }
 
@@ -537,13 +671,22 @@ mod tests {
     #[test_id(to0x9s0)]
     #[test]
     fn nothing_outside_the_allowlist_survives() {
-        let b = base(&[("HOME", "h"), ("PATH", "whatever"), ("SHELL", "bin/zsh"), ("SSH_AUTH_SOCK", "tmp/sock"), ("AWS_SECRET_ACCESS_KEY", "leak")]);
+        let b = base(&[
+            ("HOME", "h"),
+            ("PATH", "whatever"),
+            ("SHELL", "bin/zsh"),
+            ("SSH_AUTH_SOCK", "tmp/sock"),
+            ("AWS_SECRET_ACCESS_KEY", "leak"),
+        ]);
         let e = restricted_env("sp-x", &b, "rel/bin");
         let mut allowed: Vec<&str> = UNCONDITIONAL.to_vec();
         allowed.extend(["PATH", "SPIRA_WORK_BEAD_ID"]);
         allowed.extend(CONDITIONAL);
         for k in e.keys() {
-            assert!(allowed.contains(&k.as_str()), "{k} is not on the allow-list");
+            assert!(
+                allowed.contains(&k.as_str()),
+                "{k} is not on the allow-list"
+            );
         }
         assert!(!e.contains_key("SHELL"));
         assert!(!e.contains_key("SSH_AUTH_SOCK"));

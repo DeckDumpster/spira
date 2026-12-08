@@ -15,14 +15,24 @@ pub struct Krate {
 }
 
 fn quoted(s: &str) -> Vec<String> {
-    s.split('"').skip(1).step_by(2).map(str::to_string).collect()
+    s.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
 }
 
 fn members(root: &str) -> Vec<String> {
-    let Some(i) = root.find("members") else { return vec![] };
+    let Some(i) = root.find("members") else {
+        return vec![];
+    };
     let rest = &root[i..];
-    let Some(open) = rest.find('[') else { return vec![] };
-    let Some(close) = rest[open..].find(']') else { return vec![] };
+    let Some(open) = rest.find('[') else {
+        return vec![];
+    };
+    let Some(close) = rest[open..].find(']') else {
+        return vec![];
+    };
     let body: String = rest[open..open + close]
         .lines()
         .map(|l| l.split('#').next().unwrap_or(""))
@@ -65,10 +75,17 @@ fn parse_crate(root: &Path, dir: &str) -> Result<Krate, String> {
             k.name = quoted(l).into_iter().next().unwrap_or_default();
         } else if section == "[[bin]]" && key == "name" {
             k.bins.extend(quoted(l).into_iter().next());
-        } else if section == "[dependencies]" || section == "[build-dependencies]" || section == "[dev-dependencies]" {
+        } else if section == "[dependencies]"
+            || section == "[build-dependencies]"
+            || section == "[dev-dependencies]"
+        {
             if let Some(p) = l.find("path") {
                 if let Some(rel) = quoted(&l[p..]).into_iter().next() {
-                    let into = if section == "[dev-dependencies]" { &mut k.dev_deps } else { &mut k.deps };
+                    let into = if section == "[dev-dependencies]" {
+                        &mut k.dev_deps
+                    } else {
+                        &mut k.deps
+                    };
                     into.push(normalize(dir, &rel));
                 }
             }
@@ -97,7 +114,11 @@ pub fn load_workspace(root: &Path) -> Result<Option<Vec<Krate>>, String> {
     let Ok(text) = std::fs::read_to_string(root.join("Cargo.toml")) else {
         return Ok(None);
     };
-    members(&text).iter().map(|m| parse_crate(root, m)).collect::<Result<_, _>>().map(Some)
+    members(&text)
+        .iter()
+        .map(|m| parse_crate(root, m))
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// `dir` and the directory of every crate that depends on it, transitively.
@@ -105,7 +126,12 @@ pub fn dependents_of<'a>(crates: &'a [Krate], dir: &'a str, with_dev: bool) -> B
     let mut seen: BTreeSet<&str> = BTreeSet::from([dir]);
     let mut todo = vec![dir];
     while let Some(d) = todo.pop() {
-        for u in crates.iter().filter(|u| u.deps.iter().chain(u.dev_deps.iter().filter(|_| with_dev)).any(|x| x == d)) {
+        for u in crates.iter().filter(|u| {
+            u.deps
+                .iter()
+                .chain(u.dev_deps.iter().filter(|_| with_dev))
+                .any(|x| x == d)
+        }) {
             if seen.insert(u.dir.as_str()) {
                 todo.push(u.dir.as_str());
             }
@@ -125,11 +151,17 @@ pub struct Reach {
 impl Reach {
     /// [`load_workspace`]'s graph.
     pub fn load(root: &Path) -> Result<Option<Reach>, String> {
-        let Some(crates) = load_workspace(root)? else { return Ok(None) };
+        let Some(crates) = load_workspace(root)? else {
+            return Ok(None);
+        };
         let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for k in &crates {
             let seen = dependents_of(&crates, &k.dir, true);
-            let names: BTreeSet<String> = crates.iter().filter(|c| seen.contains(c.dir.as_str())).map(|c| c.name.clone()).collect();
+            let names: BTreeSet<String> = crates
+                .iter()
+                .filter(|c| seen.contains(c.dir.as_str()))
+                .map(|c| c.name.clone())
+                .collect();
             dependents.insert(k.dir.clone(), names.into_iter().collect());
         }
         Ok(Some(Reach { dependents }))
@@ -140,19 +172,32 @@ impl Reach {
     /// a path can change how the whole workspace builds — a manifest, the lockfile, the
     /// toolchain pin, the Makefile, `.cargo/`, or a `src/` outside every crate — so the caller
     /// checks the workspace.
-    pub fn check_closure<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Option<Vec<String>> {
+    pub fn check_closure<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Vec<String>> {
         let mut out: BTreeSet<String> = BTreeSet::new();
         for p in paths {
             let base = p.rsplit('/').next().unwrap_or(p);
-            if matches!(base, "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml" | "Makefile" | "build.rs")
-                || p.starts_with(".cargo/")
+            if matches!(
+                base,
+                "Cargo.toml"
+                    | "Cargo.lock"
+                    | "rust-toolchain"
+                    | "rust-toolchain.toml"
+                    | "Makefile"
+                    | "build.rs"
+            ) || p.starts_with(".cargo/")
             {
                 return None;
             }
             let owner = self
                 .dependents
                 .iter()
-                .filter(|(d, _)| p.strip_prefix(d.as_str()).is_some_and(|r| r.starts_with('/')))
+                .filter(|(d, _)| {
+                    p.strip_prefix(d.as_str())
+                        .is_some_and(|r| r.starts_with('/'))
+                })
                 .max_by_key(|(d, _)| d.len());
             match owner {
                 Some((_, names)) => out.extend(names.iter().cloned()),
@@ -168,8 +213,12 @@ impl Reach {
 /// or `STATUS<TAB>PATH`); the result is the packages `cargo check -p` must cover, one per
 /// line, or the single line `--workspace` (spira/build-fence.sh reads it).
 pub fn check_crates(repo: &Path, changed: &str) -> Result<String, String> {
-    let reach = Reach::load(repo)?.ok_or_else(|| format!("{} has no workspace manifest", repo.display()))?;
-    let paths = changed.lines().filter(|l| !l.is_empty()).map(|l| l.rsplit('\t').next().unwrap_or(l));
+    let reach = Reach::load(repo)?
+        .ok_or_else(|| format!("{} has no workspace manifest", repo.display()))?;
+    let paths = changed
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| l.rsplit('\t').next().unwrap_or(l));
     Ok(match reach.check_closure(paths) {
         None => "--workspace\n".to_string(),
         Some(names) => names.iter().map(|n| format!("{n}\n")).collect(),
@@ -183,11 +232,23 @@ mod tests {
     fn ws() -> testkit::TempDir {
         let t = testkit::TempDir::new("spira-config-reach");
         let p = t.path();
-        std::fs::write(p.join("Cargo.toml"), "[workspace]\nmembers = [\n  \"a\", # lib\n  \"b\",\n  \"c\",\n]\n").unwrap();
+        std::fs::write(
+            p.join("Cargo.toml"),
+            "[workspace]\nmembers = [\n  \"a\", # lib\n  \"b\",\n  \"c\",\n]\n",
+        )
+        .unwrap();
         for (d, toml, main) in [
             ("a", "[package]\nname = \"crate-a\"\n", false),
-            ("b", "[package]\nname = \"b\"\n[dependencies]\nx = { path = \"../a\" }\n", true),
-            ("c", "[package]\nname = \"c\"\n[dev-dependencies]\nx = { path = \"../a\" }\n", true),
+            (
+                "b",
+                "[package]\nname = \"b\"\n[dependencies]\nx = { path = \"../a\" }\n",
+                true,
+            ),
+            (
+                "c",
+                "[package]\nname = \"c\"\n[dev-dependencies]\nx = { path = \"../a\" }\n",
+                true,
+            ),
         ] {
             std::fs::create_dir_all(p.join(d).join("src")).unwrap();
             std::fs::write(p.join(d).join("Cargo.toml"), toml).unwrap();
@@ -206,10 +267,22 @@ mod tests {
     fn a_change_checks_its_crate_and_its_dependents_and_a_build_input_checks_everything() {
         let t = ws();
         let r = Reach::load(t.path()).unwrap().unwrap();
-        assert_eq!(r.check_closure(["a/src/lib.rs"]), Some(vec!["b".into(), "c".into(), "crate-a".into()]));
-        assert_eq!(r.check_closure(["b/src/main.rs", "docs/x.md"]), Some(vec!["b".into()]));
+        assert_eq!(
+            r.check_closure(["a/src/lib.rs"]),
+            Some(vec!["b".into(), "c".into(), "crate-a".into()])
+        );
+        assert_eq!(
+            r.check_closure(["b/src/main.rs", "docs/x.md"]),
+            Some(vec!["b".into()])
+        );
         assert_eq!(r.check_closure(["docs/x.md"]), Some(vec![]));
-        for whole in ["Cargo.lock", "b/Cargo.toml", "rust-toolchain.toml", "b/build.rs", "stray/src/x.rs"] {
+        for whole in [
+            "Cargo.lock",
+            "b/Cargo.toml",
+            "rust-toolchain.toml",
+            "b/build.rs",
+            "stray/src/x.rs",
+        ] {
             assert_eq!(r.check_closure(["b/src/main.rs", whole]), None, "{whole}");
         }
     }
@@ -219,7 +292,11 @@ mod tests {
     fn no_workspace_is_none_and_an_unreadable_member_is_a_refusal() {
         let t = testkit::TempDir::new("spira-config-reach-none");
         assert_eq!(Reach::load(t.path()), Ok(None));
-        std::fs::write(t.path().join("Cargo.toml"), "[workspace]\nmembers = [\"gone\"]\n").unwrap();
+        std::fs::write(
+            t.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"gone\"]\n",
+        )
+        .unwrap();
         assert!(Reach::load(t.path()).is_err());
     }
 }

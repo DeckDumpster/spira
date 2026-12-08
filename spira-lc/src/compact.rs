@@ -33,21 +33,31 @@ pub fn parse(args: &[String]) -> Result<Asked, String> {
                 Some(v) if !v.starts_with('-') => store = Some(v.clone()),
                 _ => return Err("--store needs a path".into()),
             },
-            bare if bare.starts_with('-') => return Err(format!("unknown flag {bare}; the flag is --store")),
+            bare if bare.starts_with('-') => {
+                return Err(format!("unknown flag {bare}; the flag is --store"))
+            }
             bare => return Err(format!("{bare:?} is a bare word; name it: --store {bare}")),
         }
     }
-    store.map(|store| Asked::Run { store }).ok_or_else(|| "--store <main file> is required".into())
+    store
+        .map(|store| Asked::Run { store })
+        .ok_or_else(|| "--store <main file> is required".into())
 }
 
 /// Exit code and the stdout text: JSON on every path but `-h`.
 pub fn admin_store_compact(args: &[String]) -> (i32, String) {
     match parse(args) {
         Ok(Asked::Help) => (0, USAGE.to_string()),
-        Err(e) => (CANNOT_TELL, serde_json::json!({ "compact": "usage", "error": e, "usage": USAGE }).to_string()),
+        Err(e) => (
+            CANNOT_TELL,
+            serde_json::json!({ "compact": "usage", "error": e, "usage": USAGE }).to_string(),
+        ),
         Ok(Asked::Run { store }) => match compact(Path::new(&store)) {
             Ok(report) => (0, report.to_json().to_string()),
-            Err(e) => (REFUSED, serde_json::json!({ "compact": "refused", "error": e.to_string() }).to_string()),
+            Err(e) => (
+                REFUSED,
+                serde_json::json!({ "compact": "refused", "error": e.to_string() }).to_string(),
+            ),
         },
     }
 }
@@ -63,7 +73,12 @@ mod tests {
     #[test_id(tnv3b7d)]
     #[test]
     fn the_store_flag_is_taken_by_name() {
-        assert_eq!(parse(&s(&["--store", "a.db"])), Ok(Asked::Run { store: "a.db".into() }));
+        assert_eq!(
+            parse(&s(&["--store", "a.db"])),
+            Ok(Asked::Run {
+                store: "a.db".into()
+            })
+        );
     }
 
     #[test_id(tx5j4um)]
@@ -71,7 +86,9 @@ mod tests {
     fn a_missing_flag_a_bare_word_and_a_flag_with_no_path_are_refused() {
         assert!(parse(&s(&[])).unwrap_err().contains("--store"));
         assert!(parse(&s(&["a.db"])).unwrap_err().contains("--store a.db"));
-        assert!(parse(&s(&["--store", "--x"])).unwrap_err().contains("needs a path"));
+        assert!(parse(&s(&["--store", "--x"]))
+            .unwrap_err()
+            .contains("needs a path"));
     }
 
     #[test_id(tzh0ss5)]
@@ -79,7 +96,12 @@ mod tests {
     fn a_usage_error_exits_2_with_json_and_help_lists_the_flag_and_the_exits() {
         let (code, out) = admin_store_compact(&s(&["a.db"]));
         assert_eq!(code, 2);
-        assert!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["error"].as_str().unwrap().contains("--store a.db"));
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("--store a.db")
+        );
         let (code, help) = admin_store_compact(&s(&["-h"]));
         assert_eq!(code, 0);
         for want in ["--store", "0 done", "3 refused", "2 usage"] {

@@ -332,7 +332,12 @@ impl Pool {
                         Ok(vm) => {
                             self.with_state(|s| {
                                 clear_mine(s);
-                                Self::hand_out(s, &vm, owner, "provisioned for this acquire (provider: proxmox)");
+                                Self::hand_out(
+                                    s,
+                                    &vm,
+                                    owner,
+                                    "provisioned for this acquire (provider: proxmox)",
+                                );
                             })?;
                             return Ok((vm, AcquireMode::Cold));
                         }
@@ -508,7 +513,12 @@ impl Pool {
     /// current. Leases are left to finish. Returns how many VMs it released.
     pub fn recycle(&self, factory: &dyn Fn() -> Result<Attempt, String>) -> Result<usize, String> {
         let handles = self.with_state(|s| {
-            let mut h: Vec<String> = s.provisioning.take().and_then(|pr| pr.vmid).into_iter().collect();
+            let mut h: Vec<String> = s
+                .provisioning
+                .take()
+                .and_then(|pr| pr.vmid)
+                .into_iter()
+                .collect();
             h.retain(|id| !s.leases.iter().any(|l| &l.vm.handle == id));
             h
         })?;
@@ -1292,10 +1302,7 @@ mod tests {
     fn status_reports_provisioning_and_outage() {
         let d = TempDir::new();
         let pl = pool(&d, 1);
-        assert_eq!(
-            pl.status().unwrap(),
-            "provisioning: none\noutage: none\n"
-        );
+        assert_eq!(pl.status().unwrap(), "provisioning: none\noutage: none\n");
         pl.with_state(|s| {
             s.provisioning = Some(Provisioning {
                 owner: ProcId::current(),
@@ -1346,10 +1353,7 @@ mod tests {
         assert_eq!(j["leases"][0]["vm"], vm.handle.as_str());
         assert_eq!(j["vms"][0]["state"], "leased");
         assert_eq!(j["vms"][0]["vm"], vm.handle.as_str());
-        assert!(
-            j["template"].is_null()
-                && j["doomed"].as_array().unwrap().is_empty()
-        );
+        assert!(j["template"].is_null() && j["doomed"].as_array().unwrap().is_empty());
         assert!(
             j["provisioning"].is_null(),
             "no spare is provisioned beside a leased VM"
@@ -1373,10 +1377,30 @@ mod tests {
         let lease = |vm: &str, since: u64, held: bool, kept_at: u64| {
             serde_json::from_value::<crate::schema::Lease>(serde_json::json!({"vm": {"handle": vm, "addr": "10.0.0.9"}, "owner": null, "since": since, "held": held, "kept_at": kept_at, "run": "r-1"})).unwrap()
         };
-        pl.with_state(|s| s.leases = vec![lease("109", 100, false, 0), lease("113", 200, true, 250), lease("114", 300, true, 0)]).unwrap();
+        pl.with_state(|s| {
+            s.leases = vec![
+                lease("109", 100, false, 0),
+                lease("113", 200, true, 250),
+                lease("114", 300, true, 0),
+            ]
+        })
+        .unwrap();
         let j: serde_json::Value = serde_json::from_str(&pl.status_json().unwrap()).unwrap();
-        let held_since: Vec<&serde_json::Value> = j["leases"].as_array().unwrap().iter().map(|l| &l["held_since"]).collect();
-        assert_eq!(held_since, [&serde_json::Value::Null, &serde_json::json!(250), &serde_json::json!(300)], "a held lease is held since its keeping, else since it began");
+        let held_since: Vec<&serde_json::Value> = j["leases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| &l["held_since"])
+            .collect();
+        assert_eq!(
+            held_since,
+            [
+                &serde_json::Value::Null,
+                &serde_json::json!(250),
+                &serde_json::json!(300)
+            ],
+            "a held lease is held since its keeping, else since it began"
+        );
         assert_eq!(j["leases"][0]["since"], 100);
     }
 
@@ -1439,10 +1463,16 @@ mod tests {
         {
             let _pin = pl.pin_pull("504");
             pl.reap_dead_holders(&attempt(&fp));
-            assert!(fp.name("504").is_some(), "destroyed while its results were still being pulled");
+            assert!(
+                fp.name("504").is_some(),
+                "destroyed while its results were still being pulled"
+            );
         }
         pl.reap_dead_holders(&attempt(&fp));
-        assert!(fp.name("504").is_none(), "the pin must not outlive the pull");
+        assert!(
+            fp.name("504").is_none(),
+            "the pin must not outlive the pull"
+        );
     }
 
     #[test_id(ttuxsff)]

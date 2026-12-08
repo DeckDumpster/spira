@@ -7,8 +7,8 @@ use crate::io;
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
 use std::path::Path;
+use std::sync::Mutex;
 
 pub fn unsent_keys(cfg: &Cfg) -> Kv {
     let mut out = Kv::new();
@@ -30,10 +30,18 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
     let mut t = Tally::default();
 
     let reg = io::repo_registry();
-    let forge_repos: Vec<String> = reg.all().into_iter().filter(|r| reg.land(r) == "queue").collect();
+    let forge_repos: Vec<String> = reg
+        .all()
+        .into_iter()
+        .filter(|r| reg.land(r) == "queue")
+        .collect();
     let forge = forge_batches(&forge_repos, &super::round::batch_show);
     let in_delivery: std::collections::HashMap<String, super::lc::LcRow> =
-        super::lc::list(Some("IN_DELIVERY")).unwrap_or_default().into_iter().map(|r| (r.id.clone(), r)).collect();
+        super::lc::list(Some("IN_DELIVERY"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
     // A branch's bead state is its lifecycle row's (design §3.4, sp-mve9i): one read for
     // every branch instead of a bd show per branch.
     let lc_index = super::lc::state_index_of(&branch_ids(&reg));
@@ -50,14 +58,43 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
         // spira_landref/spira_landrefs/ref_remote lib.sh seam.
         let base = spira_config::repos::landref(&reg, &rname);
         let land = reg.land(&rname);
-        let round_members = if in_delivery.is_empty() { Some(HashSet::new()) } else { round_status_members(&rname) };
+        let round_members = if in_delivery.is_empty() {
+            Some(HashSet::new())
+        } else {
+            round_status_members(&rname)
+        };
         let forge_batch = forge.get(&rname);
 
-        match io::git_held(rp_path, &["for-each-ref", "--format=%(refname:short) %(committerdate:unix)", "refs/heads/spira/*"]) {
+        match io::git_held(
+            rp_path,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short) %(committerdate:unix)",
+                "refs/heads/spira/*",
+            ],
+        ) {
             Some(brs) => {
-                let on_base = |b: &str| base.as_deref().is_some_and(|base| io::git_held(rp_path, &["merge-base", "--is-ancestor", b, base]).is_some());
-                let ctx = Ctx { now, repo: &rname, batch_wait, grace, land: &land, in_delivery: &in_delivery, round_members: &round_members, forge_batch };
-                t.tally(&brs, &ctx, &|id| bead_status(id, lc_index.as_ref()), &on_base);
+                let on_base = |b: &str| {
+                    base.as_deref().is_some_and(|base| {
+                        io::git_held(rp_path, &["merge-base", "--is-ancestor", b, base]).is_some()
+                    })
+                };
+                let ctx = Ctx {
+                    now,
+                    repo: &rname,
+                    batch_wait,
+                    grace,
+                    land: &land,
+                    in_delivery: &in_delivery,
+                    round_members: &round_members,
+                    forge_batch,
+                };
+                t.tally(
+                    &brs,
+                    &ctx,
+                    &|id| bead_status(id, lc_index.as_ref()),
+                    &on_base,
+                );
             }
             None => fail = true,
         }
@@ -68,10 +105,22 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
     super::push(out, "SP_UNADOPTED_NAMES", t.unadopted_names.join(" "));
     push(out, "SP_ORPHAN_WORK", t.orphan_work.to_string());
     push(out, "SP_BATCHED_STRANDED", t.batched_stranded.to_string());
-    super::push(out, "SP_BATCHED_STRANDED_NAMES", t.batched_stranded_names.join(" "));
-    super::push(out, "SP_BATCHED_STRANDED_AGES", t.batched_stranded_ages.join(" "));
+    super::push(
+        out,
+        "SP_BATCHED_STRANDED_NAMES",
+        t.batched_stranded_names.join(" "),
+    );
+    super::push(
+        out,
+        "SP_BATCHED_STRANDED_AGES",
+        t.batched_stranded_ages.join(" "),
+    );
     push(out, "SP_BATCHED_TOO_LONG", t.batched_too_long.to_string());
-    super::push(out, "SP_BATCHED_TOO_LONG_NAMES", t.batched_too_long_names.join(" "));
+    super::push(
+        out,
+        "SP_BATCHED_TOO_LONG_NAMES",
+        t.batched_too_long_names.join(" "),
+    );
     push(out, "SP_AWAITING_ROUND", t.awaiting_round.to_string());
     push_closed_stranded(out, &t);
     if fail {
@@ -100,8 +149,16 @@ fn push_oldest_name(out: &mut Kv, named: Option<&(String, String)>) {
 
 fn push_closed_stranded(out: &mut Kv, t: &Tally) {
     push(out, "SP_CLOSED_STRANDED", t.closed_stranded.to_string());
-    push(out, "SP_CLOSED_STRANDED_NAMES", t.closed_stranded_names.join(" "));
-    push(out, "SP_CLOSED_STRANDED_OLDEST_H", t.closed_stranded_oldest.unwrap_or(0).to_string());
+    push(
+        out,
+        "SP_CLOSED_STRANDED_NAMES",
+        t.closed_stranded_names.join(" "),
+    );
+    push(
+        out,
+        "SP_CLOSED_STRANDED_OLDEST_H",
+        t.closed_stranded_oldest.unwrap_or(0).to_string(),
+    );
 }
 
 struct Ctx<'a> {
@@ -139,11 +196,28 @@ struct Tally {
 impl Tally {
     /// Classifies one repo's `<branch> <committer-epoch>` lines. `status_of` is the bead's
     /// state by id; `on_base` is whether a branch's tip is already on the land ref.
-    fn tally(&mut self, brs: &str, ctx: &Ctx, status_of: &dyn Fn(&str) -> BeadStatus, on_base: &dyn Fn(&str) -> bool) {
-        let Ctx { now, repo, batch_wait, grace, land, in_delivery, round_members, forge_batch } = ctx;
+    fn tally(
+        &mut self,
+        brs: &str,
+        ctx: &Ctx,
+        status_of: &dyn Fn(&str) -> BeadStatus,
+        on_base: &dyn Fn(&str) -> bool,
+    ) {
+        let Ctx {
+            now,
+            repo,
+            batch_wait,
+            grace,
+            land,
+            in_delivery,
+            round_members,
+            forge_batch,
+        } = ctx;
         let (now, batch_wait, grace) = (*now, *batch_wait, *grace);
         for line in brs.lines() {
-            let Some((b, ts_s)) = line.rsplit_once(' ') else { continue };
+            let Some((b, ts_s)) = line.rsplit_once(' ') else {
+                continue;
+            };
             if b.is_empty() {
                 continue;
             }
@@ -171,13 +245,19 @@ impl Tally {
                 }
                 BeadStatus::Closed { submitted, since } => {
                     self.done += 1;
-                    match closed_branch_class(land, submitted, b.starts_with("spira/queue/"), in_delivery.contains_key(id)) {
+                    match closed_branch_class(
+                        land,
+                        submitted,
+                        b.starts_with("spira/queue/"),
+                        in_delivery.contains_key(id),
+                    ) {
                         ClosedClass::AwaitingRound => self.awaiting_round += 1,
                         ClosedClass::Delivering | ClosedClass::BatchBranch => {}
                         ClosedClass::Stranded => {
                             self.closed_stranded += 1;
                             self.closed_stranded_names.push(id.to_string());
-                            self.closed_stranded_oldest = self.closed_stranded_oldest.into_iter().chain(since).min();
+                            self.closed_stranded_oldest =
+                                self.closed_stranded_oldest.into_iter().chain(since).min();
                         }
                     }
                 }
@@ -196,8 +276,12 @@ impl Tally {
                 if let Some(row) = in_delivery.get(id) {
                     let stranded_since = stranded_since(row.updated_at, now, grace);
                     // A repo the queue or the round view could not answer for cannot be told stranded.
-                    if let (Some(round_members), false) = (round_members, matches!(forge_batch, Some(None))) {
-                        let in_batch = forge_batch.is_some_and(|b| b.as_ref().is_some_and(|b| b.members.contains(id))) || round_members.contains(id);
+                    if let (Some(round_members), false) =
+                        (round_members, matches!(forge_batch, Some(None)))
+                    {
+                        let in_batch = forge_batch
+                            .is_some_and(|b| b.as_ref().is_some_and(|b| b.members.contains(id)))
+                            || round_members.contains(id);
                         if let (false, Some(since)) = (in_batch, stranded_since) {
                             self.batched_stranded += 1;
                             self.batched_stranded_names.push(id.to_string());
@@ -230,14 +314,24 @@ struct ForgeBatch {
 
 /// Each forge repo's open batch (`show`); `None` for a repo the queue could not answer for,
 /// whose beads' batch membership cannot be told.
-fn forge_batches(repos: &[String], show: &dyn Fn(&str) -> Option<String>) -> std::collections::BTreeMap<String, Option<ForgeBatch>> {
+fn forge_batches(
+    repos: &[String],
+    show: &dyn Fn(&str) -> Option<String>,
+) -> std::collections::BTreeMap<String, Option<ForgeBatch>> {
     repos
         .iter()
         .map(|repo| {
             let batch = show(repo).map(|text| {
                 let mut b = ForgeBatch::default();
-                for (_, v) in text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| *k == "members") {
-                    b.members.extend(v.split_whitespace().map(|m| m.split(':').next().unwrap_or(m).to_string()));
+                for (_, v) in text
+                    .lines()
+                    .filter_map(|l| l.split_once('='))
+                    .filter(|(k, _)| *k == "members")
+                {
+                    b.members.extend(
+                        v.split_whitespace()
+                            .map(|m| m.split(':').next().unwrap_or(m).to_string()),
+                    );
                 }
                 b
             });
@@ -271,7 +365,12 @@ enum ClosedClass {
     Stranded,
 }
 
-fn closed_branch_class(land: &str, submitted: bool, batch_branch: bool, delivering: bool) -> ClosedClass {
+fn closed_branch_class(
+    land: &str,
+    submitted: bool,
+    batch_branch: bool,
+    delivering: bool,
+) -> ClosedClass {
     if delivering {
         ClosedClass::Delivering
     } else if awaits_round(land, submitted) {
@@ -306,14 +405,29 @@ fn branch_ids(reg: &spira_config::repos::Registry) -> Vec<String> {
     let mut ids = Vec::new();
     for rname in reg.all() {
         let Some(rp) = reg.root(&rname) else { continue };
-        let Some(brs) = io::git_held(Path::new(&rp), &["for-each-ref", "--format=%(refname:short)", "refs/heads/spira/*"]) else { continue };
-        ids.extend(brs.lines().filter(|b| !b.starts_with("spira/queue/")).map(|b| b.trim_start_matches("spira/").to_string()));
+        let Some(brs) = io::git_held(
+            Path::new(&rp),
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/spira/*",
+            ],
+        ) else {
+            continue;
+        };
+        ids.extend(
+            brs.lines()
+                .filter(|b| !b.starts_with("spira/queue/"))
+                .map(|b| b.trim_start_matches("spira/").to_string()),
+        );
     }
     ids
 }
 
 fn bead_status(id: &str, lc: Option<&HashMap<String, super::lc::Row>>) -> BeadStatus {
-    let Some(lc) = lc else { return BeadStatus::ProbeFailed };
+    let Some(lc) = lc else {
+        return BeadStatus::ProbeFailed;
+    };
     if let Some(s) = status_of_row(lc.get(id)) {
         return s;
     }
@@ -326,7 +440,14 @@ fn bead_status(id: &str, lc: Option<&HashMap<String, super::lc::Row>>) -> BeadSt
 /// The lifecycle half of [`bead_status`]; `None` when the machine has no row.
 fn status_of_row(row: Option<&super::lc::Row>) -> Option<BeadStatus> {
     let row = row?;
-    Some(if row.past_builder() { BeadStatus::Closed { submitted: !row.terminal(), since: row.since } } else { BeadStatus::Open })
+    Some(if row.past_builder() {
+        BeadStatus::Closed {
+            submitted: !row.terminal(),
+            since: row.since,
+        }
+    } else {
+        BeadStatus::Open
+    })
 }
 
 /// `BD_TIMEOUT=2 contentjson show <id>` — deliberately short: this runs once per rowless branch
@@ -352,8 +473,15 @@ fn bead_exists_at(id: &str, timeout: &str) -> BeadStatus {
     }
     match io::json_rows(raw) {
         None => BeadStatus::ProbeFailed,
-        Some(rows) => match rows.first().and_then(|r| r.get("id")).and_then(Value::as_str) {
-            Some(_) => BeadStatus::Closed { submitted: false, since: None },
+        Some(rows) => match rows
+            .first()
+            .and_then(|r| r.get("id"))
+            .and_then(Value::as_str)
+        {
+            Some(_) => BeadStatus::Closed {
+                submitted: false,
+                since: None,
+            },
             None => BeadStatus::NoBead,
         },
     }
@@ -372,7 +500,11 @@ fn push_funnel_unknown(out: &mut Kv) {
 
 fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     let scope = &cfg.scope_label;
-    let label = if scope.is_empty() { "plan".to_string() } else { format!("{scope},plan") };
+    let label = if scope.is_empty() {
+        "plan".to_string()
+    } else {
+        format!("{scope},plan")
+    };
     let home_repo = io::repo_registry().home_repo().to_string();
     // Every plan bead's content; which of them the builder finished is the lifecycle row's
     // to say (design §3.4, sp-mve9i), not bd's `closed`.
@@ -410,18 +542,33 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
         if !run.join(format!("{id}.log")).exists() {
             continue;
         }
-        let Some(ts) = finished_at(i, lc_index.get(id)) else { continue };
-        let closed_at = i.get("closed_at").or_else(|| i.get("updated_at")).and_then(Value::as_str).unwrap_or("");
+        let Some(ts) = finished_at(i, lc_index.get(id)) else {
+            continue;
+        };
+        let closed_at = i
+            .get("closed_at")
+            .or_else(|| i.get("updated_at"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if ts < cut {
             continue;
         }
         let repo = i
             .get("labels")
             .and_then(Value::as_array)
-            .and_then(|a| a.iter().filter_map(Value::as_str).find_map(|l| l.strip_prefix("repo:")))
+            .and_then(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .find_map(|l| l.strip_prefix("repo:"))
+            })
             .unwrap_or(&home_repo)
             .to_string();
-        closed_pairs.push(Row { id: id.to_string(), repo, closed_at: closed_at.to_string(), finished: ts });
+        closed_pairs.push(Row {
+            id: id.to_string(),
+            repo,
+            closed_at: closed_at.to_string(),
+            finished: ts,
+        });
     }
     if closed_pairs.is_empty() {
         out.extend(held_funnel(run, Vec::new(), cut, now, &Landing::default()));
@@ -431,12 +578,17 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     let repos: HashSet<&str> = closed_pairs.iter().map(|r| r.repo.as_str()).collect();
     let mut subjects: Vec<String> = Vec::new();
     let mut branches: Vec<String> = Vec::new();
-    let mut cherry_refs: std::collections::HashMap<String, (std::path::PathBuf, String)> = std::collections::HashMap::new();
+    let mut cherry_refs: std::collections::HashMap<String, (std::path::PathBuf, String)> =
+        std::collections::HashMap::new();
     let reg = io::repo_registry();
     for r in repos {
         let Some(rp) = reg.root(r) else { continue };
-        let Some((base, local)) = spira_config::repos::landrefs(&reg, &rp) else { continue };
-        let Some(view) = repo_view(Path::new(&rp), &base, local) else { continue };
+        let Some((base, local)) = spira_config::repos::landrefs(&reg, &rp) else {
+            continue;
+        };
+        let Some(view) = repo_view(Path::new(&rp), &base, local) else {
+            continue;
+        };
         cherry_refs.insert(r.to_string(), view.cherry);
         subjects.extend(view.subjects);
         branches.extend(view.branches);
@@ -448,7 +600,10 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     let subject_lines: Vec<&str> = subjects.iter().flat_map(|s| s.lines()).collect();
     let branch_lines: Vec<&str> = branches.iter().flat_map(|s| s.lines()).collect();
 
-    let ids: Vec<(&str, &str, &str)> = closed_pairs.iter().map(|r| (r.id.as_str(), r.repo.as_str(), r.closed_at.as_str())).collect();
+    let ids: Vec<(&str, &str, &str)> = closed_pairs
+        .iter()
+        .map(|r| (r.id.as_str(), r.repo.as_str(), r.closed_at.as_str()))
+        .collect();
     let f = classify_landing(
         &ids,
         &subject_lines,
@@ -456,10 +611,27 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
         &|id| lc_index.get(id),
         now,
         cfg.cert_window_mins,
-        &|repo, br| cherry_refs.get(repo).is_some_and(|(rp, land_ref)| branch_has_no_own_commit(rp, land_ref, br)),
+        &|repo, br| {
+            cherry_refs
+                .get(repo)
+                .is_some_and(|(rp, land_ref)| branch_has_no_own_commit(rp, land_ref, br))
+        },
         &|id| gate_queued(run, id),
     );
-    let members = closed_pairs.iter().zip(&f.classes).map(|(r, class)| (r.id.clone(), Member { finished: r.finished, repo: r.repo.clone(), class: *class })).collect();
+    let members = closed_pairs
+        .iter()
+        .zip(&f.classes)
+        .map(|(r, class)| {
+            (
+                r.id.clone(),
+                Member {
+                    finished: r.finished,
+                    repo: r.repo.clone(),
+                    class: *class,
+                },
+            )
+        })
+        .collect();
     out.extend(held_funnel(run, members, cut, now, &f));
 }
 
@@ -483,7 +655,10 @@ fn repo_view(rp_path: &Path, base: &str, local: Option<String>) -> Option<RepoVi
     if !rp_path.join(".git").exists() {
         return None;
     }
-    let cherry = (rp_path.to_path_buf(), local.clone().unwrap_or_else(|| base.to_string()));
+    let cherry = (
+        rp_path.to_path_buf(),
+        local.clone().unwrap_or_else(|| base.to_string()),
+    );
     let refs = match local {
         Some(l) => format!("{base} {l}"),
         None => base.to_string(),
@@ -491,14 +666,29 @@ fn repo_view(rp_path: &Path, base: &str, local: Option<String>) -> Option<RepoVi
     let mut log_args = vec!["log", "--format=%s", "-n", "2000"];
     log_args.extend(refs.split_whitespace());
     let subjects = io::git_held(rp_path, &log_args);
-    let branches = io::git_held(rp_path, &["for-each-ref", "--format=%(refname:short)", "refs/heads/spira/", "refs/remotes/*/spira/*"]);
-    Some(RepoView { cherry, subjects, branches })
+    let branches = io::git_held(
+        rp_path,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/spira/",
+            "refs/remotes/*/spira/*",
+        ],
+    );
+    Some(RepoView {
+        cherry,
+        subjects,
+        branches,
+    })
 }
 
 /// A bead that is new or classified anew, or one gone while still inside the window. One that
 /// is gone from before `cut` only aged out.
 fn funnel_moved(was: &BTreeMap<String, Member>, is: &BTreeMap<String, Member>, cut: i64) -> bool {
-    is.iter().any(|(id, m)| was.get(id) != Some(m)) || was.iter().any(|(id, m)| m.finished >= cut && !is.contains_key(id))
+    is.iter().any(|(id, m)| was.get(id) != Some(m))
+        || was
+            .iter()
+            .any(|(id, m)| m.finished >= cut && !is.contains_key(id))
 }
 
 fn held_funnel(run: &Path, members: Vec<(String, Member)>, cut: i64, now: i64, f: &Landing) -> Kv {
@@ -506,14 +696,20 @@ fn held_funnel(run: &Path, members: Vec<(String, Member)>, cut: i64, now: i64, f
     static HELD: Mutex<Windowed<Input>> = Mutex::new(Windowed::new());
     let n = members.len();
     let input = (run.to_path_buf(), members.into_iter().collect());
-    windowed::lock(&HELD).answer(input, |was: &Input, is| was.0 != is.0 || funnel_moved(&was.1, &is.1, cut), None, now, || {
-        let mut kv = Kv::new();
-        push(&mut kv, "SP_CLOSED", n.to_string());
-        push(&mut kv, "SP_LANDED", f.landed.to_string());
-        push(&mut kv, "SP_UNLANDED_N", f.anomaly.to_string());
-        push(&mut kv, "SP_CERT_N", f.awaiting.to_string());
-        kv
-    })
+    windowed::lock(&HELD).answer(
+        input,
+        |was: &Input, is| was.0 != is.0 || funnel_moved(&was.1, &is.1, cut),
+        None,
+        now,
+        || {
+            let mut kv = Kv::new();
+            push(&mut kv, "SP_CLOSED", n.to_string());
+            push(&mut kv, "SP_LANDED", f.landed.to_string());
+            push(&mut kv, "SP_UNLANDED_N", f.anomaly.to_string());
+            push(&mut kv, "SP_CERT_N", f.awaiting.to_string());
+            kv
+        },
+    )
 }
 
 /// The funnel's counts over the closed beads `(id, repo, closed_at)` of the last 24 h.
@@ -538,7 +734,9 @@ enum Class {
 /// longer id that merely starts with it does not.
 fn subject_names(subject: &str, id: &str) -> bool {
     let s = subject.trim();
-    s == format!("spira: land {id}") || s.starts_with(&format!("spira: land {id} ")) || s.starts_with(&format!("{id}: "))
+    s == format!("spira: land {id}")
+        || s.starts_with(&format!("spira: land {id} "))
+        || s.starts_with(&format!("{id}: "))
 }
 
 /// LANDED: a subject on the base names the bead. Unlanded: not landed, a `spira/` branch
@@ -571,7 +769,9 @@ fn classify_landing<'a>(
             continue;
         }
         f.anomaly += 1;
-        let age_mins = parse_iso8601(closed_at).map(|t| (now - t) / 60).unwrap_or(9_999_999);
+        let age_mins = parse_iso8601(closed_at)
+            .map(|t| (now - t) / 60)
+            .unwrap_or(9_999_999);
         if !queued(id) && age_mins > cert_win_mins {
             f.classes.push(Class::Stranded);
         } else {
@@ -585,7 +785,9 @@ fn classify_landing<'a>(
 /// `git cherry` prints `+` for each commit not on the land ref; none means the branch never
 /// made a commit of its own. A failed cherry is not evidence of anything.
 fn branch_has_no_own_commit(repo: &Path, land_ref: &str, branch: &str) -> bool {
-    io::git_held(repo, &["cherry", land_ref, branch]).map(|o| !o.lines().any(|l| l.starts_with('+'))).unwrap_or(false)
+    io::git_held(repo, &["cherry", land_ref, branch])
+        .map(|o| !o.lines().any(|l| l.starts_with('+')))
+        .unwrap_or(false)
 }
 
 /// Whether the gate-worker holds a job for this bead's branch, in the inbox or claimed by any slot.
@@ -597,13 +799,20 @@ fn gate_queued(run: &Path, id: &str) -> bool {
         dirs.extend(rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.path()));
     }
     dirs.iter().any(|d| {
-        std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| {
-            std::fs::read_to_string(e.path())
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                .map(|j| j.get("branch").and_then(Value::as_str) == Some(want.as_str()) || j.get("bead").and_then(Value::as_str) == Some(id))
-                .unwrap_or(false)
-        })
+        std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                std::fs::read_to_string(e.path())
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .map(|j| {
+                        j.get("branch").and_then(Value::as_str) == Some(want.as_str())
+                            || j.get("bead").and_then(Value::as_str) == Some(id)
+                    })
+                    .unwrap_or(false)
+            })
     })
 }
 
@@ -622,7 +831,11 @@ fn finished_at(bead: &Value, row: Option<&super::lc::Row>) -> Option<i64> {
     if !row.is_some_and(|r| r.past_builder()) {
         return None;
     }
-    let at = bead.get("closed_at").or_else(|| bead.get("updated_at")).and_then(Value::as_str).unwrap_or("");
+    let at = bead
+        .get("closed_at")
+        .or_else(|| bead.get("updated_at"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
     parse_iso8601(at)
 }
 
@@ -633,31 +846,93 @@ mod tests {
     #[test_id(tyn94cq)]
     #[test]
     fn the_funnel_moves_on_a_new_or_reclassified_bead_and_not_on_one_ageing_out() {
-        let bead = |id: &str, finished: i64, class: Class| (id.to_string(), Member { finished, repo: "r".into(), class });
+        let bead = |id: &str, finished: i64, class: Class| {
+            (
+                id.to_string(),
+                Member {
+                    finished,
+                    repo: "r".into(),
+                    class,
+                },
+            )
+        };
         let of = |m: Vec<(String, Member)>| m.into_iter().collect::<BTreeMap<_, _>>();
-        let was = of(vec![bead("a", 100, Class::Landed), bead("b", 900, Class::Awaiting)]);
+        let was = of(vec![
+            bead("a", 100, Class::Landed),
+            bead("b", 900, Class::Awaiting),
+        ]);
         let cut = 500;
-        assert!(!funnel_moved(&was, &of(vec![bead("b", 900, Class::Awaiting)]), cut), "a left the window");
-        assert!(funnel_moved(&was, &of(vec![bead("a", 100, Class::Landed)]), cut), "b was taken back while inside it");
-        assert!(funnel_moved(&was, &of(vec![bead("a", 100, Class::Landed), bead("b", 900, Class::Stranded)]), cut), "b became overdue");
-        let mut grown = of(vec![bead("a", 100, Class::Landed), bead("b", 900, Class::Awaiting)]);
+        assert!(
+            !funnel_moved(&was, &of(vec![bead("b", 900, Class::Awaiting)]), cut),
+            "a left the window"
+        );
+        assert!(
+            funnel_moved(&was, &of(vec![bead("a", 100, Class::Landed)]), cut),
+            "b was taken back while inside it"
+        );
+        assert!(
+            funnel_moved(
+                &was,
+                &of(vec![
+                    bead("a", 100, Class::Landed),
+                    bead("b", 900, Class::Stranded)
+                ]),
+                cut
+            ),
+            "b became overdue"
+        );
+        let mut grown = of(vec![
+            bead("a", 100, Class::Landed),
+            bead("b", 900, Class::Awaiting),
+        ]);
         grown.extend([bead("c", 950, Class::Landed)]);
         assert!(funnel_moved(&was, &grown, cut), "a new one");
     }
 
     fn row(state: &str) -> super::super::lc::Row {
-        super::super::lc::Row { bead_id: "sp-a".into(), state: state.into(), ..Default::default() }
+        super::super::lc::Row {
+            bead_id: "sp-a".into(),
+            state: state.into(),
+            ..Default::default()
+        }
     }
 
     /// sp-mve9i: a branch's bead is done by its lifecycle row, never bd's status.
     #[test_id(tk03ad1)]
     #[test]
     fn a_branch_bead_is_done_by_its_lifecycle_row() {
-        assert_eq!(status_of_row(Some(&row("SUBMITTED"))), Some(BeadStatus::Closed { submitted: true, since: None }));
-        assert_eq!(status_of_row(Some(&row("IN_DELIVERY"))), Some(BeadStatus::Closed { submitted: true, since: None }));
-        assert_eq!(status_of_row(Some(&row("LANDED"))), Some(BeadStatus::Closed { submitted: false, since: None }));
-        let timed = crate::probes::lc::Row { since: Some(42), ..row("LANDED") };
-        assert_eq!(status_of_row(Some(&timed)), Some(BeadStatus::Closed { submitted: false, since: Some(42) }));
+        assert_eq!(
+            status_of_row(Some(&row("SUBMITTED"))),
+            Some(BeadStatus::Closed {
+                submitted: true,
+                since: None
+            })
+        );
+        assert_eq!(
+            status_of_row(Some(&row("IN_DELIVERY"))),
+            Some(BeadStatus::Closed {
+                submitted: true,
+                since: None
+            })
+        );
+        assert_eq!(
+            status_of_row(Some(&row("LANDED"))),
+            Some(BeadStatus::Closed {
+                submitted: false,
+                since: None
+            })
+        );
+        let timed = crate::probes::lc::Row {
+            since: Some(42),
+            ..row("LANDED")
+        };
+        assert_eq!(
+            status_of_row(Some(&timed)),
+            Some(BeadStatus::Closed {
+                submitted: false,
+                since: Some(42)
+            })
+        );
         assert_eq!(status_of_row(Some(&row("REWORK"))), Some(BeadStatus::Open));
         assert_eq!(status_of_row(None), None);
         assert_eq!(bead_status("sp-a", None), BeadStatus::ProbeFailed);
@@ -680,8 +955,14 @@ mod tests {
     #[test]
     fn the_unlanded_funnel_counts_beads_awaiting_certification() {
         assert!(awaits_certification(Some(&row("SUBMITTED"))));
-        assert!(!awaits_certification(Some(&row("CERTIFIED"))), "certified: the round's to deliver");
-        assert!(!awaits_certification(Some(&row("IN_DELIVERY"))), "judged by its batch");
+        assert!(
+            !awaits_certification(Some(&row("CERTIFIED"))),
+            "certified: the round's to deliver"
+        );
+        assert!(
+            !awaits_certification(Some(&row("IN_DELIVERY"))),
+            "judged by its batch"
+        );
         assert!(!awaits_certification(Some(&row("LANDED"))));
         assert!(!awaits_certification(None), "not finished");
     }
@@ -694,11 +975,29 @@ mod tests {
     #[test_id(t4wm4py)]
     #[test]
     fn a_delivering_branch_is_judged_by_its_batch_not_as_a_stranded_closed_bead() {
-        assert_eq!(closed_branch_class("push", true, false, true), ClosedClass::Delivering);
-        assert_eq!(closed_branch_class("push", true, false, false), ClosedClass::Stranded);
-        assert_eq!(closed_branch_class("queue.local", true, false, false), ClosedClass::AwaitingRound);
-        assert_eq!(closed_branch_class("push", false, true, false), ClosedClass::BatchBranch);
-        assert!(batched_check_applies(&BeadStatus::Closed { submitted: true, since: None }, true));
+        assert_eq!(
+            closed_branch_class("push", true, false, true),
+            ClosedClass::Delivering
+        );
+        assert_eq!(
+            closed_branch_class("push", true, false, false),
+            ClosedClass::Stranded
+        );
+        assert_eq!(
+            closed_branch_class("queue.local", true, false, false),
+            ClosedClass::AwaitingRound
+        );
+        assert_eq!(
+            closed_branch_class("push", false, true, false),
+            ClosedClass::BatchBranch
+        );
+        assert!(batched_check_applies(
+            &BeadStatus::Closed {
+                submitted: true,
+                since: None
+            },
+            true
+        ));
         assert!(batched_check_applies(&BeadStatus::Open, true));
         assert!(!batched_check_applies(&BeadStatus::Open, false));
     }
@@ -707,18 +1006,40 @@ mod tests {
     #[test]
     fn a_bead_between_two_rounds_is_not_stranded_until_the_grace_has_passed() {
         let now = 1_000_000;
-        assert_eq!(stranded_since(Some(now - 40), now, 300), None, "left a batch 40s ago");
-        assert_eq!(stranded_since(Some(now - 360), now, 300), Some(now - 360), "six minutes outside every batch");
-        assert_eq!(stranded_since(None, now, 300), None, "no state time: cannot tell");
+        assert_eq!(
+            stranded_since(Some(now - 40), now, 300),
+            None,
+            "left a batch 40s ago"
+        );
+        assert_eq!(
+            stranded_since(Some(now - 360), now, 300),
+            Some(now - 360),
+            "six minutes outside every batch"
+        );
+        assert_eq!(
+            stranded_since(None, now, 300),
+            None,
+            "no state time: cannot tell"
+        );
     }
 
     #[test_id(t3xj7kx)]
     #[test]
     fn a_stranded_bead_is_reported_with_the_time_it_is_aged_from() {
         let no_batch: Option<ForgeBatch> = Some(ForgeBatch::default());
-        let t = tally_of("spira/sp-bat 90000\n", &[("sp-bat", 100_000 - 360)], Some(&no_batch), 1800);
+        let t = tally_of(
+            "spira/sp-bat 90000\n",
+            &[("sp-bat", 100_000 - 360)],
+            Some(&no_batch),
+            1800,
+        );
         assert_eq!(t.batched_stranded_ages, ["sp-bat=99640"]);
-        let t = tally_of("spira/sp-bat 90000\n", &[("sp-bat", 100_000 - 40)], Some(&no_batch), 1800);
+        let t = tally_of(
+            "spira/sp-bat 90000\n",
+            &[("sp-bat", 100_000 - 40)],
+            Some(&no_batch),
+            1800,
+        );
         assert_eq!(t.batched_stranded, 0, "between two rounds for 40s");
     }
 
@@ -727,22 +1048,41 @@ mod tests {
     fn a_stranded_closed_branch_is_aged_from_when_its_row_went_terminal_and_is_named() {
         let four_days_old = 100_000 - 4 * 86_400;
         let t = tally_of(&format!("spira/sp-done {four_days_old}\n"), &[], None, 1800);
-        assert_eq!((t.closed_stranded, t.closed_stranded_oldest), (1, Some(100_000 - 60)));
+        assert_eq!(
+            (t.closed_stranded, t.closed_stranded_oldest),
+            (1, Some(100_000 - 60))
+        );
         assert_eq!(t.closed_stranded_names, ["sp-done"]);
         let mut out = Kv::new();
         push_closed_stranded(&mut out, &t);
         let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("SP_CLOSED_STRANDED_OLDEST_H"), Some("99940"), "the time it is aged from");
+        assert_eq!(
+            get("SP_CLOSED_STRANDED_OLDEST_H"),
+            Some("99940"),
+            "the time it is aged from"
+        );
         assert_eq!(get("SP_CLOSED_STRANDED_NAMES"), Some("sp-done"));
-        let t = tally_of(&format!("spira/sp-undated {four_days_old}\n"), &[], None, 1800);
-        assert_eq!((t.closed_stranded, t.closed_stranded_oldest), (1, None), "no state time: counted, not aged");
+        let t = tally_of(
+            &format!("spira/sp-undated {four_days_old}\n"),
+            &[],
+            None,
+            1800,
+        );
+        assert_eq!(
+            (t.closed_stranded, t.closed_stranded_oldest),
+            (1, None),
+            "no state time: counted, not aged"
+        );
     }
 
     #[test_id(ti5c4v7)]
     #[test]
     fn a_forge_batch_on_the_store_names_its_members() {
         let show = |repo: &str| match repo {
-            "r" => Some("batch_id=r-1\nforge.phase=armed\npr=1\nbranch=spira/queue/r-1\nmembers=sp-in:t\n".to_string()),
+            "r" => Some(
+                "batch_id=r-1\nforge.phase=armed\npr=1\nbranch=spira/queue/r-1\nmembers=sp-in:t\n"
+                    .to_string(),
+            ),
             "s" => Some(String::new()),
             _ => None,
         };
@@ -764,20 +1104,56 @@ mod tests {
 
     const TEST_GRACE: i64 = 137;
 
-    fn tally_of(lines: &str, delivering: &[(&str, i64)], batch: Option<&Option<ForgeBatch>>, wait: i64) -> Tally {
+    fn tally_of(
+        lines: &str,
+        delivering: &[(&str, i64)],
+        batch: Option<&Option<ForgeBatch>>,
+        wait: i64,
+    ) -> Tally {
         tally_with_rounds(lines, delivering, batch, wait, &Some(HashSet::new()))
     }
 
-    fn tally_with_rounds(lines: &str, delivering: &[(&str, i64)], batch: Option<&Option<ForgeBatch>>, wait: i64, rounds: &Option<HashSet<String>>) -> Tally {
+    fn tally_with_rounds(
+        lines: &str,
+        delivering: &[(&str, i64)],
+        batch: Option<&Option<ForgeBatch>>,
+        wait: i64,
+        rounds: &Option<HashSet<String>>,
+    ) -> Tally {
         let in_delivery: HashMap<String, super::super::lc::LcRow> = delivering
             .iter()
-            .map(|(id, at)| (id.to_string(), super::super::lc::LcRow { id: id.to_string(), state: "IN_DELIVERY".into(), reason: String::new(), updated_at: Some(*at) }))
+            .map(|(id, at)| {
+                (
+                    id.to_string(),
+                    super::super::lc::LcRow {
+                        id: id.to_string(),
+                        state: "IN_DELIVERY".into(),
+                        reason: String::new(),
+                        updated_at: Some(*at),
+                    },
+                )
+            })
             .collect();
-        let ctx = Ctx { now: 100_000, repo: "r", batch_wait: wait, grace: TEST_GRACE, land: "push", in_delivery: &in_delivery, round_members: rounds, forge_batch: batch };
+        let ctx = Ctx {
+            now: 100_000,
+            repo: "r",
+            batch_wait: wait,
+            grace: TEST_GRACE,
+            land: "push",
+            in_delivery: &in_delivery,
+            round_members: rounds,
+            forge_batch: batch,
+        };
         let status = |id: &str| match id {
             "sp-open" | "sp-bat" => BeadStatus::Open,
-            "sp-done" => BeadStatus::Closed { submitted: false, since: Some(100_000 - 60) },
-            "sp-undated" => BeadStatus::Closed { submitted: false, since: None },
+            "sp-done" => BeadStatus::Closed {
+                submitted: false,
+                since: Some(100_000 - 60),
+            },
+            "sp-undated" => BeadStatus::Closed {
+                submitted: false,
+                since: None,
+            },
             "sp-lookup" => BeadStatus::ProbeFailed,
             _ => BeadStatus::NoBead,
         };
@@ -793,17 +1169,41 @@ mod tests {
         let in_delivery = HashMap::new();
         let rounds = Some(HashSet::new());
         let mut t = Tally::default();
-        for (repo, line) in [("alpha", "spira/sp-new 196400\n"), ("beta", "spira/sp-old 92000\n")] {
-            let ctx = Ctx { now: 200_000, repo, batch_wait: 1, grace: TEST_GRACE, land: "push", in_delivery: &in_delivery, round_members: &rounds, forge_batch: None };
+        for (repo, line) in [
+            ("alpha", "spira/sp-new 196400\n"),
+            ("beta", "spira/sp-old 92000\n"),
+        ] {
+            let ctx = Ctx {
+                now: 200_000,
+                repo,
+                batch_wait: 1,
+                grace: TEST_GRACE,
+                land: "push",
+                in_delivery: &in_delivery,
+                round_members: &rounds,
+                forge_batch: None,
+            };
             t.tally(line, &ctx, &|_| BeadStatus::Open, &|_| false);
         }
         push_oldest(&mut out, &t);
         let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!((get("SP_UNSENT_OLDEST_H"), get("SP_UNSENT_OLDEST_AT")), (Some("92000"), Some("92000")));
-        assert_eq!((get("SP_UNSENT_OLDEST_BRANCH"), get("SP_UNSENT_OLDEST_REPO")), (Some("spira/sp-old"), Some("beta")));
+        assert_eq!(
+            (get("SP_UNSENT_OLDEST_H"), get("SP_UNSENT_OLDEST_AT")),
+            (Some("92000"), Some("92000"))
+        );
+        assert_eq!(
+            (get("SP_UNSENT_OLDEST_BRANCH"), get("SP_UNSENT_OLDEST_REPO")),
+            (Some("spira/sp-old"), Some("beta"))
+        );
         let mut none = Kv::new();
         push_oldest(&mut none, &Tally::default());
-        assert_eq!(&none[2..], [("SP_UNSENT_OLDEST_BRANCH".to_string(), "?".to_string()), ("SP_UNSENT_OLDEST_REPO".to_string(), "?".to_string())]);
+        assert_eq!(
+            &none[2..],
+            [
+                ("SP_UNSENT_OLDEST_BRANCH".to_string(), "?".to_string()),
+                ("SP_UNSENT_OLDEST_REPO".to_string(), "?".to_string())
+            ]
+        );
     }
 
     // covers: UC-cockpit-observability-12
@@ -816,7 +1216,11 @@ mod tests {
             None,
             1,
         );
-        assert_eq!((t.n, t.done), (2, 1), "bead-backed branches only; no-bead, round, queue and failed lookups are not unsent");
+        assert_eq!(
+            (t.n, t.done),
+            (2, 1),
+            "bead-backed branches only; no-bead, round, queue and failed lookups are not unsent"
+        );
         assert_eq!((t.orphan_work, t.unadopted), (1, 1));
         assert_eq!(t.unadopted_names, ["sp-true-stray"]);
     }
@@ -829,13 +1233,30 @@ mod tests {
         let no_batch: Option<ForgeBatch> = Some(ForgeBatch::default());
         let stale = 100_000 - TEST_GRACE - 1;
         let t = tally_of(line, &[("sp-bat", stale)], Some(&no_batch), 60);
-        assert_eq!((t.batched_stranded, t.batched_stranded_names.as_slice()), (1, ["sp-bat".to_string()].as_slice()));
+        assert_eq!(
+            (t.batched_stranded, t.batched_stranded_names.as_slice()),
+            (1, ["sp-bat".to_string()].as_slice())
+        );
         assert_eq!(t.batched_too_long, 1);
         let t = tally_of(line, &[("sp-bat", 100_000 - 5)], Some(&no_batch), 60);
-        assert_eq!((t.batched_stranded, t.batched_too_long), (0, 0), "inside the grace and the wait");
-        let member = Some(ForgeBatch { members: ["sp-bat".to_string()].into() });
-        assert_eq!(tally_of(line, &[("sp-bat", stale)], Some(&member), 60).batched_stranded, 0, "a batch member is not stranded");
-        assert_eq!(tally_of(line, &[("sp-bat", stale)], Some(&None), 60).batched_stranded, 0, "an unreadable batch cannot be told stranded");
+        assert_eq!(
+            (t.batched_stranded, t.batched_too_long),
+            (0, 0),
+            "inside the grace and the wait"
+        );
+        let member = Some(ForgeBatch {
+            members: ["sp-bat".to_string()].into(),
+        });
+        assert_eq!(
+            tally_of(line, &[("sp-bat", stale)], Some(&member), 60).batched_stranded,
+            0,
+            "a batch member is not stranded"
+        );
+        assert_eq!(
+            tally_of(line, &[("sp-bat", stale)], Some(&None), 60).batched_stranded,
+            0,
+            "an unreadable batch cannot be told stranded"
+        );
     }
 
     // covers: UC-cockpit-observability-12
@@ -848,9 +1269,15 @@ mod tests {
         assert_eq!(t.batched_stranded, 0);
         let named = Some(HashSet::from(["sp-bat".to_string()]));
         let t = tally_with_rounds(line, &[("sp-bat", stale)], None, 60, &named);
-        assert_eq!(t.batched_stranded, 0, "a round naming the bead keeps it from stranding");
+        assert_eq!(
+            t.batched_stranded, 0,
+            "a round naming the bead keeps it from stranding"
+        );
         let t = tally_with_rounds(line, &[("sp-bat", stale)], None, 60, &Some(HashSet::new()));
-        assert_eq!(t.batched_stranded, 1, "a readable view that does not name it is a stranding");
+        assert_eq!(
+            t.batched_stranded, 1,
+            "a readable view that does not name it is a stranding"
+        );
     }
 
     // covers: UC-cockpit-observability-10
@@ -860,12 +1287,36 @@ mod tests {
         let submitted = row("SUBMITTED");
         let now = 100_000;
         let recent = "1970-01-02T03:00:00Z"; // inside the certification window of `now`
-        let closed = [("sp-a", "r", recent), ("sp-b", "r", recent), ("sp-c", "r", recent), ("sp-d", "r", recent)];
-        let subjects = ["spira: land sp-a", "tidy up, see also sp-b and sp-c", "spira: land sp-dd"];
+        let closed = [
+            ("sp-a", "r", recent),
+            ("sp-b", "r", recent),
+            ("sp-c", "r", recent),
+            ("sp-d", "r", recent),
+        ];
+        let subjects = [
+            "spira: land sp-a",
+            "tidy up, see also sp-b and sp-c",
+            "spira: land sp-dd",
+        ];
         let branches = ["origin/spira/sp-b", "origin/spira/sp-d"];
-        let f = classify_landing(&closed, &subjects, &branches, &|_| Some(&submitted), now, 90, &|_, _| false, &|_| false);
-        assert_eq!(f.landed, 1, "sp-a only: a body mention and a longer id are not landings");
-        assert_eq!(f.anomaly, 2, "sp-b and sp-d: closed, branch, no landing; sp-c has neither and is not an anomaly");
+        let f = classify_landing(
+            &closed,
+            &subjects,
+            &branches,
+            &|_| Some(&submitted),
+            now,
+            90,
+            &|_, _| false,
+            &|_| false,
+        );
+        assert_eq!(
+            f.landed, 1,
+            "sp-a only: a body mention and a longer id are not landings"
+        );
+        assert_eq!(
+            f.anomaly, 2,
+            "sp-b and sp-d: closed, branch, no landing; sp-c has neither and is not an anomaly"
+        );
     }
 
     // covers: UC-cockpit-observability-10
@@ -874,13 +1325,53 @@ mod tests {
     fn an_unlanded_branch_is_stranded_only_past_the_certification_window_and_with_no_gate_job() {
         let submitted = row("SUBMITTED");
         let now = parse_iso8601("2026-01-01T12:00:00Z").unwrap();
-        let closed = [("sp-old", "r", "2026-01-01T08:00:00Z"), ("sp-queued", "r", "2026-01-01T08:00:00Z"), ("sp-new", "r", "2026-01-01T11:50:00Z"), ("sp-empty", "r", "2026-01-01T08:00:00Z")];
-        let branches = ["origin/spira/sp-old", "origin/spira/sp-queued", "origin/spira/sp-new", "origin/spira/sp-empty"];
-        let f = classify_landing(&closed, &[], &branches, &|_| Some(&submitted), now, 90, &|_, br| br.ends_with("sp-empty"), &|id| id == "sp-queued");
-        assert_eq!((f.anomaly, f.awaiting), (3, 2), "a branch with no commit of its own is no anomaly");
-        assert_eq!(f.classes, [Class::Stranded, Class::Awaiting, Class::Awaiting, Class::NotWaiting]);
+        let closed = [
+            ("sp-old", "r", "2026-01-01T08:00:00Z"),
+            ("sp-queued", "r", "2026-01-01T08:00:00Z"),
+            ("sp-new", "r", "2026-01-01T11:50:00Z"),
+            ("sp-empty", "r", "2026-01-01T08:00:00Z"),
+        ];
+        let branches = [
+            "origin/spira/sp-old",
+            "origin/spira/sp-queued",
+            "origin/spira/sp-new",
+            "origin/spira/sp-empty",
+        ];
+        let f = classify_landing(
+            &closed,
+            &[],
+            &branches,
+            &|_| Some(&submitted),
+            now,
+            90,
+            &|_, br| br.ends_with("sp-empty"),
+            &|id| id == "sp-queued",
+        );
+        assert_eq!(
+            (f.anomaly, f.awaiting),
+            (3, 2),
+            "a branch with no commit of its own is no anomaly"
+        );
+        assert_eq!(
+            f.classes,
+            [
+                Class::Stranded,
+                Class::Awaiting,
+                Class::Awaiting,
+                Class::NotWaiting
+            ]
+        );
         let certified = row("CERTIFIED");
-        let f = classify_landing(&closed, &[], &branches, &|_| Some(&certified), now, 90, &|_, _| false, &|_| false);
+        let f = classify_landing(
+            &closed,
+            &[],
+            &branches,
+            &|_| Some(&certified),
+            now,
+            90,
+            &|_, _| false,
+            &|_| false,
+        );
         assert_eq!(f.anomaly, 0, "only a SUBMITTED bead awaits certification");
     }
 
@@ -891,16 +1382,36 @@ mod tests {
         let gw = d.path().join("gate-worker");
         std::fs::create_dir_all(gw.join("inbox")).unwrap();
         std::fs::create_dir_all(gw.join("claimed/2")).unwrap();
-        std::fs::write(gw.join("inbox/a.json"), r#"{"branch":"spira/sp-in","bead":"sp-in"}"#).unwrap();
-        std::fs::write(gw.join("claimed/2/b.json"), r#"{"branch":"spira/sp-cl","bead":"sp-cl"}"#).unwrap();
+        std::fs::write(
+            gw.join("inbox/a.json"),
+            r#"{"branch":"spira/sp-in","bead":"sp-in"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            gw.join("claimed/2/b.json"),
+            r#"{"branch":"spira/sp-cl","bead":"sp-cl"}"#,
+        )
+        .unwrap();
         assert!(gate_queued(d.path(), "sp-in"));
         assert!(gate_queued(d.path(), "sp-cl"));
         assert!(!gate_queued(d.path(), "sp-old"));
     }
 
     fn sh(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").args(args).current_dir(dir).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -910,19 +1421,57 @@ mod tests {
         let d = testkit::TempDir::new("unsent-no-fetch");
         let (remote, local) = (d.join("remote.git"), d.join("local"));
         std::fs::create_dir_all(&local).unwrap();
-        sh(d.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
+        sh(
+            d.path(),
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                remote.to_str().unwrap(),
+            ],
+        );
         sh(&local, &["init", "-q", "-b", "main"]);
         sh(&local, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        sh(&local, &["remote", "add", "origin", remote.to_str().unwrap()]);
-        sh(&local, &["push", "-q", "origin", "main", "main:refs/heads/spira/sp-theirs"]);
+        sh(
+            &local,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        sh(
+            &local,
+            &[
+                "push",
+                "-q",
+                "origin",
+                "main",
+                "main:refs/heads/spira/sp-theirs",
+            ],
+        );
         sh(&local, &["fetch", "-q", "origin"]);
         sh(&local, &["branch", "-q", "--set-upstream-to=origin/main"]);
         let asked = d.join("asked-the-remote");
         let upload = d.join("upload-pack");
-        testkit::write_exe(&upload, &format!("#!/bin/sh\ntouch '{}'\nexec git-upload-pack \"$@\"\n", asked.display()));
-        sh(&local, &["config", "remote.origin.uploadpack", upload.to_str().unwrap()]);
+        testkit::write_exe(
+            &upload,
+            &format!(
+                "#!/bin/sh\ntouch '{}'\nexec git-upload-pack \"$@\"\n",
+                asked.display()
+            ),
+        );
+        sh(
+            &local,
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                upload.to_str().unwrap(),
+            ],
+        );
         sh(&local, &["fetch", "-q", "origin"]);
-        assert!(asked.exists(), "a fetch reaches the remote's upload-pack, so the marker can tell");
+        assert!(
+            asked.exists(),
+            "a fetch reaches the remote's upload-pack, so the marker can tell"
+        );
         std::fs::remove_file(&asked).unwrap();
         let views = |local: &Path| {
             let mut v = repo_view(local, "origin/main", None).unwrap();
@@ -934,12 +1483,27 @@ mod tests {
 
         sh(&remote, &["branch", "spira/sp-new", "main"]);
         let after = views(&local);
-        assert_eq!(after.branches, before.branches, "a branch only the remote has is not read until a push or fetch moves the tracking ref");
-        assert_eq!(sh(&local, &["for-each-ref", "refs/remotes/origin/spira/sp-new"]), "");
+        assert_eq!(
+            after.branches, before.branches,
+            "a branch only the remote has is not read until a push or fetch moves the tracking ref"
+        );
+        assert_eq!(
+            sh(
+                &local,
+                &["for-each-ref", "refs/remotes/origin/spira/sp-new"]
+            ),
+            ""
+        );
 
         let tip = sh(&local, &["rev-parse", "HEAD"]);
-        sh(&local, &["update-ref", "refs/remotes/origin/spira/sp-moved", &tip]);
-        assert_eq!(views(&local).branches.as_deref(), Some("origin/spira/sp-moved\norigin/spira/sp-theirs"));
+        sh(
+            &local,
+            &["update-ref", "refs/remotes/origin/spira/sp-moved", &tip],
+        );
+        assert_eq!(
+            views(&local).branches.as_deref(),
+            Some("origin/spira/sp-moved\norigin/spira/sp-theirs")
+        );
         assert!(!asked.exists(), "reading the views never asked the remote");
     }
 }

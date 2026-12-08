@@ -11,7 +11,8 @@ pub const PODMAN_TMP: &str = "podman-tmp";
 /// `podman` with `TMPDIR` under `scratch_root`, whatever environment the caller has.
 pub fn podman_command(scratch_root: &Path) -> Result<Command, String> {
     let tmp = scratch_root.join(PODMAN_TMP);
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot make podman's TMPDIR {}: {e}", tmp.display()))?;
+    std::fs::create_dir_all(&tmp)
+        .map_err(|e| format!("cannot make podman's TMPDIR {}: {e}", tmp.display()))?;
     // batch-job: podman runs for as long as its work does
     let mut c = Command::new("podman");
     c.env("TMPDIR", tmp);
@@ -86,13 +87,11 @@ pub fn read(path: &str) -> String {
 /// never joined under the harness directory.
 pub fn which_in(path: &str, name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(path)
-        .map(|d| d.join(name))
-        .find(|p| {
-            std::fs::metadata(p)
-                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
-        })
+    std::env::split_paths(path).map(|d| d.join(name)).find(|p| {
+        std::fs::metadata(p)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    })
 }
 
 pub fn nproc() -> u32 {
@@ -112,7 +111,8 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .stdin(Stdio::null())
-        .counted().output()
+        .counted()
+        .output()
         .map_err(|e| format!("git: {e}"))?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim_end().to_string())
@@ -143,7 +143,12 @@ pub fn close_inherited_fds(cmd: &mut std::process::Command) {
     unsafe {
         cmd.pre_exec(|| {
             const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-            let r = libc::syscall(libc::SYS_close_range, 3u32, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC);
+            let r = libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                libc::c_uint::MAX,
+                CLOSE_RANGE_CLOEXEC,
+            );
             if r != 0 {
                 for fd in 3..4096 {
                     libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -187,7 +192,12 @@ mod tests {
 /// `podman run` treats an inherited `LISTEN_FDS` as fds to preserve into the container, which
 /// breaks its libpod database when the caller is a socket-activated service.
 pub fn drop_activation_env() {
-    for k in ["LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES", "LISTEN_PIDFDID"] {
+    for k in [
+        "LISTEN_FDS",
+        "LISTEN_PID",
+        "LISTEN_FDNAMES",
+        "LISTEN_PIDFDID",
+    ] {
         std::env::remove_var(k);
     }
 }

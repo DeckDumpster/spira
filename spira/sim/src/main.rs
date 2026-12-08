@@ -5,13 +5,25 @@ const USAGE: &str = "usage: sim run <scenario|name> [--seed N] [--keep]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let op = args.first().map(String::as_str).unwrap_or("usage").to_string();
-    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-sim", &op);
+    let op = args
+        .first()
+        .map(String::as_str)
+        .unwrap_or("usage")
+        .to_string();
+    spira_otel::metrics::process::begin(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "spira-sim",
+        &op,
+    );
     let code = match run(&args) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("sim: {e}");
-            if e.starts_with("usage") { 2 } else { 1 }
+            if e.starts_with("usage") {
+                2
+            } else {
+                1
+            }
         }
     };
     spira_otel::metrics::process::finish_and_exit(code);
@@ -26,7 +38,9 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn run_main(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     let (pos, set) = flags(args, &["--seed"], &["--keep"])?;
-    let [scenario] = pos.as_slice() else { return Err(USAGE.to_string()) };
+    let [scenario] = pos.as_slice() else {
+        return Err(USAGE.to_string());
+    };
     let path = if rundir::is_bare_name(scenario) {
         rundir::scenario_path(&spira_config::resolve::locate_home_for_process()?, scenario)
     } else {
@@ -47,14 +61,23 @@ fn run_main(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<(),
     ))
 }
 
-fn flags(args: &[String], known: &[&str], bare: &[&str]) -> Result<(Vec<String>, std::collections::BTreeMap<String, String>), String> {
+fn flags(
+    args: &[String],
+    known: &[&str],
+    bare: &[&str],
+) -> Result<(Vec<String>, std::collections::BTreeMap<String, String>), String> {
     let (mut pos, mut set) = (Vec::new(), std::collections::BTreeMap::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if bare.contains(&a.as_str()) {
             set.insert(a.clone(), String::new());
         } else if known.contains(&a.as_str()) {
-            set.insert(a.clone(), it.next().ok_or(format!("usage: {a} needs a value"))?.clone());
+            set.insert(
+                a.clone(),
+                it.next()
+                    .ok_or(format!("usage: {a} needs a value"))?
+                    .clone(),
+            );
         } else if a.starts_with("--") {
             return Err(format!("usage: unknown flag {a}"));
         } else {
@@ -65,7 +88,12 @@ fn flags(args: &[String], known: &[&str], bare: &[&str]) -> Result<(Vec<String>,
 }
 
 fn seed_of(set: &std::collections::BTreeMap<String, String>) -> Result<Option<u64>, String> {
-    set.get("--seed").map(|s| s.parse().map_err(|_| format!("usage: --seed {s:?} is not a number"))).transpose()
+    set.get("--seed")
+        .map(|s| {
+            s.parse()
+                .map_err(|_| format!("usage: --seed {s:?} is not a number"))
+        })
+        .transpose()
 }
 
 /// `sim run` of a call world (`driver = "calls"`): the call pass played over the home's own runes,
@@ -90,12 +118,19 @@ fn calls_main(text: &str) -> Result<(), String> {
 /// `sim run` of a loop world (`driver = "loop"`): the service's registrations in-process on
 /// doubles (ruling D6). Its run directory, `$TMPDIR/sim-run-<pid>-<seed>`, holds the scenario
 /// and the `exec.log` of its effects; `--keep` keeps it.
-fn loop_main(text: &str, set: &std::collections::BTreeMap<String, String>, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+fn loop_main(
+    text: &str,
+    set: &std::collections::BTreeMap<String, String>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
     use spira_sim::loopworld;
     let script = loopworld::parse(text)?;
     let seed = match seed_of(set)? {
         Some(s) => s,
-        None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos() as u64,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos() as u64,
     };
     rundir::refuse_production(env)?;
     println!("sim seed: {seed}");
@@ -113,7 +148,11 @@ fn loop_main(text: &str, set: &std::collections::BTreeMap<String, String>, env: 
     } else {
         eprintln!("sim: run directory kept at {}", dir.display());
     }
-    eprintln!("sim: profile loop wall={}ms effects={}", run.wall.as_millis(), run.exec_log.len());
+    eprintln!(
+        "sim: profile loop wall={}ms effects={}",
+        run.wall.as_millis(),
+        run.exec_log.len()
+    );
     match missed {
         None => {
             println!("sim: ok seed {seed}");

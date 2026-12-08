@@ -22,7 +22,10 @@ pub(crate) fn git_output(repo: &Path, args: &[&str]) -> Option<String> {
 /// A git command's exit code and stdout, whatever the exit; `-1` and the error text when git did not run.
 pub(crate) fn git_code_output(repo: &Path, args: &[&str]) -> (i32, String) {
     match state_store::phases::child("git", || git_in(repo)?.args(args).output()) {
-        Ok(out) => (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).to_string()),
+        Ok(out) => (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        ),
         Err(e) => (-1, e.to_string()),
     }
 }
@@ -34,7 +37,10 @@ pub fn message_names_bead(message: &str, bead_id: &str) -> bool {
     while let Some(at) = message[from..].find(bead_id) {
         let start = from + at;
         let rest = &message[start + bead_id.len()..];
-        let before_ok = message[..start].chars().next_back().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-'));
+        let before_ok = message[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-'));
         let mut after = rest.chars();
         let after_ok = match after.next() {
             None => true,
@@ -51,13 +57,26 @@ pub fn message_names_bead(message: &str, bead_id: &str) -> bool {
 
 /// `git merge-base --is-ancestor <candidate> <base>` — the fast path in [`content_on_base`] below.
 pub fn is_ancestor(repo: &Path, candidate: &str, base: &str) -> bool {
-    state_store::phases::child("git", || git_in(repo)?.args(["merge-base", "--is-ancestor", candidate, base]).status())
-        .map(|s| s.success())
-        .unwrap_or(false)
+    state_store::phases::child("git", || {
+        git_in(repo)?
+            .args(["merge-base", "--is-ancestor", candidate, base])
+            .status()
+    })
+    .map(|s| s.success())
+    .unwrap_or(false)
 }
 
 pub fn ref_resolves(repo: &Path, name: &str) -> bool {
-    git_output(repo, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).is_some()
+    git_output(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{name}^{{commit}}"),
+        ],
+    )
+    .is_some()
 }
 
 /// Ports lib.sh's old bash content check's two-step proof: ancestor first (cheap, and correct whenever
@@ -69,13 +88,26 @@ pub fn content_on_base(repo: &Path, branch_or_tip: &str, base: &str) -> bool {
     if is_ancestor(repo, branch_or_tip, base) {
         return true;
     }
-    let ahead: u64 = git_output(repo, &["rev-list", "--count", &format!("{base}..{branch_or_tip}")])
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
+    let ahead: u64 = git_output(
+        repo,
+        &["rev-list", "--count", &format!("{base}..{branch_or_tip}")],
+    )
+    .and_then(|s| s.trim().parse().ok())
+    .unwrap_or(0);
     if ahead == 0 {
         return false;
     }
-    let Some(merged) = git_output(repo, &["-c", &format!("attr.tree={base}"), "merge-tree", "--write-tree", base, branch_or_tip]) else {
+    let Some(merged) = git_output(
+        repo,
+        &[
+            "-c",
+            &format!("attr.tree={base}"),
+            "merge-tree",
+            "--write-tree",
+            base,
+            branch_or_tip,
+        ],
+    ) else {
         return false;
     };
     let merged_tree = merged.lines().next().unwrap_or("").trim();
@@ -95,21 +127,32 @@ pub fn change_in_force(repo: &Path, branch: &str, base: &str) -> bool {
     if !content_on_base(repo, branch, base) {
         return false;
     }
-    let fork = if is_ancestor(repo, branch, base) { fork_of_merged(repo, branch, base) } else { git_output(repo, &["merge-base", branch, base]).map(|s| s.trim().to_string()) };
-    let Some(fork) = fork.filter(|f| !f.is_empty()) else { return false };
-    let Some(patch) = git_output(repo, &["diff", "--binary", &fork, branch]) else { return false };
+    let fork = if is_ancestor(repo, branch, base) {
+        fork_of_merged(repo, branch, base)
+    } else {
+        git_output(repo, &["merge-base", branch, base]).map(|s| s.trim().to_string())
+    };
+    let Some(fork) = fork.filter(|f| !f.is_empty()) else {
+        return false;
+    };
+    let Some(patch) = git_output(repo, &["diff", "--binary", &fork, branch]) else {
+        return false;
+    };
     if patch.trim().is_empty() {
         return true;
     }
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let index = std::env::temp_dir().join(format!("spira-lc-in-force-{}-{seq}", std::process::id()));
+    let index =
+        std::env::temp_dir().join(format!("spira-lc-in-force-{}-{seq}", std::process::id()));
     let with_index = |args: &[&str]| {
         let mut c = git_in(repo)?;
         c.env("GIT_INDEX_FILE", &index).args(args);
         Ok::<_, std::io::Error>(c)
     };
-    let read = state_store::phases::child("git", || with_index(&["read-tree", base])?.status()).map(|s| s.success()).unwrap_or(false);
+    let read = state_store::phases::child("git", || with_index(&["read-tree", base])?.status())
+        .map(|s| s.success())
+        .unwrap_or(false);
     let ok = read
         && state_store::phases::child("git", || {
             with_index(&["apply", "-R", "--check", "--cached"])?
@@ -134,7 +177,16 @@ pub fn change_in_force(repo: &Path, branch: &str, base: &str) -> bool {
 /// Where an already-merged `branch` forked: the merge-base of the merge commit that took it and
 /// that merge's first parent; a fast-forward or rebase merge has no such commit, so its tip's parent.
 fn fork_of_merged(repo: &Path, branch: &str, base: &str) -> Option<String> {
-    let merges = git_output(repo, &["rev-list", "--merges", "--reverse", "--ancestry-path", &format!("{branch}..{base}")])?;
+    let merges = git_output(
+        repo,
+        &[
+            "rev-list",
+            "--merges",
+            "--reverse",
+            "--ancestry-path",
+            &format!("{branch}..{base}"),
+        ],
+    )?;
     for m in merges.lines() {
         let parents = git_output(repo, &["rev-list", "--parents", "-n1", m])?;
         let p: Vec<&str> = parents.split_whitespace().collect();

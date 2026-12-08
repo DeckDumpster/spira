@@ -15,9 +15,9 @@ use super::round_files;
 use super::round_rerun;
 use super::stage;
 use super::{
-    actor, batch_abandoned, converge_orphans, czar_ok, idents, lc_abandon, lc_abandon_charging, lc_cas,
-    lc_eject_member, lock_held_by_caller, read_text, repo_path, require_lc, resolve, round_closed, round_event,
-    statute_gate, take_lock, Ctx, World, FAIL, OK, USAGE,
+    actor, batch_abandoned, converge_orphans, czar_ok, idents, lc_abandon, lc_abandon_charging,
+    lc_cas, lc_eject_member, lock_held_by_caller, read_text, repo_path, require_lc, resolve,
+    round_closed, round_event, statute_gate, take_lock, Ctx, World, FAIL, OK, USAGE,
 };
 use crate::batches::BatchRecord;
 use crate::cli::{Round, Text};
@@ -144,7 +144,11 @@ pub(super) fn phase_reds(results: &std::path::Path) -> Vec<PhaseRed> {
                             "unfinished" => "did not finish".to_string(),
                             e => format!("then {e}"),
                         };
-                        Some(format!("{} ran over {} s, {end}", l["test"].as_str()?, l["over_secs"].as_u64()?))
+                        Some(format!(
+                            "{} ran over {} s, {end}",
+                            l["test"].as_str()?,
+                            l["over_secs"].as_u64()?
+                        ))
                     })
                     .collect(),
             })
@@ -449,7 +453,12 @@ pub(super) fn snapshot_deny_list(
 }
 
 fn record_pass_tree(kv: &mut Kv, tree: &str) {
-    let mut entries: Vec<String> = kv.get(PASS_TREES).unwrap_or("").split_whitespace().map(String::from).collect();
+    let mut entries: Vec<String> = kv
+        .get(PASS_TREES)
+        .unwrap_or("")
+        .split_whitespace()
+        .map(String::from)
+        .collect();
     entries.push(format!("{}={tree}", entries.len() + 1));
     set(kv, PASS_TREES, &entries.join(" "));
 }
@@ -507,7 +516,8 @@ fn pass_verdict_event_with(
                 .ok_or((1, format!("spira-lc cannot say which pass {batch} is on")))?;
         let kind = match verdict {
             Verdict::Green(t, r) => {
-                let mut body = serde_json::json!({"n": n, "suites_s": t.suites_s, "build_s": t.build_s});
+                let mut body =
+                    serde_json::json!({"n": n, "suites_s": t.suites_s, "build_s": t.build_s});
                 add_runner(&mut body, *r);
                 serde_json::json!({ "PassGreen": body })
             }
@@ -767,7 +777,9 @@ pub(super) fn call_mender(
         Ok(id) => {
             w.lc.create_bead_in(&id, &c.r.name);
             let _ = write_atomic(&marker, &format!("{id}\n"));
-            w.out(format!("queue round failed: mender bead {id} filed for {suite} in pass {pass} of {batch}"));
+            w.out(format!(
+                "queue round failed: mender bead {id} filed for {suite} in pass {pass} of {batch}"
+            ));
         }
         Err(not_filed) => {
             if let NotFiled::Refused(why) = &not_filed {
@@ -795,7 +807,11 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
         return;
     }
     let landed = landed_beads(w, repo_path, &p.member.tip, &p.onto);
-    let hunks: Vec<_> = p.files.iter().map(|f| serde_json::json!({"path": f.path, "reason": f.reason, "quoted": f.quoted})).collect();
+    let hunks: Vec<_> = p
+        .files
+        .iter()
+        .map(|f| serde_json::json!({"path": f.path, "reason": f.reason, "quoted": f.quoted}))
+        .collect();
     let note = rebase_stale::merge_into::unresolved_note(id, &p.label, &p.files);
     let spec = serde_json::json!({
         "batch": batch,
@@ -820,18 +836,28 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
         spec = spec_path.display(),
     );
     let mut labels = String::new();
-    if let Some(scope) = w.env.config("SPIRA_SCOPE_LABEL").ok().filter(|l| !l.is_empty()) {
+    if let Some(scope) = w
+        .env
+        .config("SPIRA_SCOPE_LABEL")
+        .ok()
+        .filter(|l| !l.is_empty())
+    {
         labels.push_str(&scope);
         labels.push(',');
     }
     labels.push_str(&c.s.verdict.mender_label);
     labels.push_str(&format!(",repo:{}", c.r.name));
-    let title = format!("mend {id}'s merge conflict with {} in round {batch}", p.label);
+    let title = format!(
+        "mend {id}'s merge conflict with {} in round {batch}",
+        p.label
+    );
     match w.lib.create_bug(&actor(w), &title, "1", &labels, &body) {
         Ok(bead) => {
             w.lc.create_bead_in(&bead, &c.r.name);
             let _ = write_atomic(&marker, &format!("{bead}\n"));
-            w.out(format!("queue round open: mender bead {bead} filed for {suite} of {batch}"));
+            w.out(format!(
+                "queue round open: mender bead {bead} filed for {suite} of {batch}"
+            ));
         }
         Err(not_filed) => {
             if let NotFiled::Refused(why) = &not_filed {
@@ -848,9 +874,22 @@ fn landed_beads(w: &World, repo: &Path, tip: &str, onto: &str) -> Vec<String> {
         return vec![];
     };
     let mut found: Vec<String> = Vec::new();
-    for commit in w.git.log_range(repo, &format!("{fork}..{onto}")).unwrap_or_default().iter().take(50) {
-        for word in commit.subject.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-')) {
-            if word.contains('-') && word.len() <= 40 && !found.iter().any(|f| f == word) && w.lc.bead_state(word).is_some() {
+    for commit in w
+        .git
+        .log_range(repo, &format!("{fork}..{onto}"))
+        .unwrap_or_default()
+        .iter()
+        .take(50)
+    {
+        for word in commit
+            .subject
+            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-'))
+        {
+            if word.contains('-')
+                && word.len() <= 40
+                && !found.iter().any(|f| f == word)
+                && w.lc.bead_state(word).is_some()
+            {
                 found.push(word.to_string());
             }
         }
@@ -858,10 +897,7 @@ fn landed_beads(w: &World, repo: &Path, tip: &str, onto: &str) -> Vec<String> {
     found
 }
 
-const REPO_CONFIG_REFUSALS: [&str; 2] = [
-    "declares no ci_entry",
-    "IMAGE-ABSENT",
-];
+const REPO_CONFIG_REFUSALS: [&str; 2] = ["declares no ci_entry", "IMAGE-ABSENT"];
 
 fn repo_config_refusal(output: &str) -> Option<&'static str> {
     REPO_CONFIG_REFUSALS
@@ -897,7 +933,12 @@ fn prune_round_results(w: &World, c: &Ctx, batch: &str) {
         Ok(w.lc.open_batches(repo)?.into_iter().map(|b| b.id).collect())
     });
     scope.writing.push(batch.to_string());
-    c.s.results_retention.prune_rounds("queue", &rounds_dir(c), &scope, spira_config::vtime::now_epoch());
+    c.s.results_retention.prune_rounds(
+        "queue",
+        &rounds_dir(c),
+        &scope,
+        spira_config::vtime::now_epoch(),
+    );
 }
 
 pub(super) fn sweep_menders(w: &World, c: &Ctx) {
@@ -954,14 +995,26 @@ pub(super) fn retire_filed_mender(w: &World, id: &str, batch: &str, reason: &str
             let _ = write_atomic(done, "");
             w.out(format!("queue: mender bead {id} retired — {batch}"));
         }
-        Err(e) => w.err(format!("queue: WARNING — mender bead {id} of {batch} could not be closed: {e}")),
+        Err(e) => w.err(format!(
+            "queue: WARNING — mender bead {id} of {batch} could not be closed: {e}"
+        )),
     }
 }
 
 /// A failure settled by hand ends its mender bead without waiting for the batch to close.
-pub(super) fn retire_failure_mender(w: &World, c: &Ctx, batch: &str, pass: u32, suite: &str, reason: &str) {
+pub(super) fn retire_failure_mender(
+    w: &World,
+    c: &Ctx,
+    batch: &str,
+    pass: u32,
+    suite: &str,
+    reason: &str,
+) {
     let marker = mender_marker(&rounds_dir(c), batch, pass, suite);
-    let done = marker.with_file_name(format!("{}.retired", marker.file_name().unwrap_or_default().to_string_lossy()));
+    let done = marker.with_file_name(format!(
+        "{}.retired",
+        marker.file_name().unwrap_or_default().to_string_lossy()
+    ));
     let Ok(id) = fs::read_to_string(&marker) else {
         return;
     };
@@ -982,13 +1035,21 @@ fn with_kept_evidence(w: &World, c: &Ctx, batch: &str, reason: &str, suites: &st
     for s in suites.split(',').filter(|s| !s.is_empty()) {
         let fail = suite_output(&results, s, 0)
             .or_else(|| phase_evidence(&results, s, |o| o.to_string()))
-            .and_then(|o| o.lines().find(|l| l.contains("FAIL") || l.trim_start().starts_with("not ok")).map(|l| l.trim().to_string()))
+            .and_then(|o| {
+                o.lines()
+                    .find(|l| l.contains("FAIL") || l.trim_start().starts_with("not ok"))
+                    .map(|l| l.trim().to_string())
+            })
             .unwrap_or_else(|| "(no FAIL line in its output)".into());
         text.push_str(&format!("{s}: {fail}\n"));
         if let Some(e) = phase_evidence(&results, s, failure_excerpt) {
             text.push_str(&format!("{e}\n"));
         }
-        let stages: Vec<String> = if s == UNIT_RED { phase_reds(&results).into_iter().map(|p| p.stage).collect() } else { vec![s.to_string()] };
+        let stages: Vec<String> = if s == UNIT_RED {
+            phase_reds(&results).into_iter().map(|p| p.stage).collect()
+        } else {
+            vec![s.to_string()]
+        };
         for stage in stages {
             if let Some(full) = suite_output(&results, &stage, 0) {
                 let name = format!("{stage}.out");
@@ -998,13 +1059,20 @@ fn with_kept_evidence(w: &World, c: &Ctx, batch: &str, reason: &str, suites: &st
         }
     }
     outs.insert(0, ("red-evidence".to_string(), text.into_bytes()));
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let kept = w
         .env
         .config("SPIRA_SENDBACK_KEEP_DAYS")
         .and_then(|d| d.trim().parse::<u32>().map_err(|e| e.to_string()))
         .and_then(|days| spira_config::sendback::keep(&c.s.run, "eject", &outs, days, now))
-        .map(|id| spira_config::sendback::root(&c.s.run).join(id).join("red-evidence"));
+        .map(|id| {
+            spira_config::sendback::root(&c.s.run)
+                .join(id)
+                .join("red-evidence")
+        });
     let line = match kept {
         Ok(p) => format!("Red evidence kept at {}.", p.display()),
         Err(e) => format!("Red evidence not kept: {e}."),
@@ -1157,12 +1225,18 @@ fn pass_runner_in_round(w: &World, batch: &str, results: &Path) -> Runner {
             .max_by_key(|p| p["n"].as_u64())
             .and_then(|p| p["runner"]["place"].as_str().map(str::to_string))
     });
-    r.changed = prev.filter(|p| *p != r.place && p != UNRECORDED && r.place != UNRECORDED).map(|p| format!("{p}->{}", r.place));
+    r.changed = prev
+        .filter(|p| *p != r.place && p != UNRECORDED && r.place != UNRECORDED)
+        .map(|p| format!("{p}->{}", r.place));
     r
 }
 
 fn runner_words(r: &Runner) -> String {
-    let moved = r.changed.as_ref().map(|c| format!(" runner_changed={c}")).unwrap_or_default();
+    let moved = r
+        .changed
+        .as_ref()
+        .map(|c| format!(" runner_changed={c}"))
+        .unwrap_or_default();
     format!(" runner={} ({}){moved}", r.place, r.why)
 }
 
@@ -1326,12 +1400,24 @@ fn reconcile_ended(w: &World, c: &Ctx) {
     };
     for b in all.iter().filter(|b| ended(&b.kv) != Some(END_LANDED)) {
         let cause = ended(&b.kv).unwrap_or("");
-        match lc_abandon(w, &b.id, LC_ACTOR, &bounded_text(&format!("round ended: {cause}"))) {
+        match lc_abandon(
+            w,
+            &b.id,
+            LC_ACTOR,
+            &bounded_text(&format!("round ended: {cause}")),
+        ) {
             Ok(()) => {
                 crate::lock::remove_certify_lock(&c.s.queue_dir, &c.r.name, &b.id);
-                w.out(format!("queue: round {} ended ({cause}) with its abandon refused — abandoned now", b.id));
+                w.out(format!(
+                    "queue: round {} ended ({cause}) with its abandon refused — abandoned now",
+                    b.id
+                ));
             }
-            Err((rc, out)) => w.err(format!("queue: WARNING — the abandon of the ended round {} is still refused (rc={rc}): {}", b.id, one_line(&out))),
+            Err((rc, out)) => w.err(format!(
+                "queue: WARNING — the abandon of the ended round {} is still refused (rc={rc}): {}",
+                b.id,
+                one_line(&out)
+            )),
         }
     }
 }
@@ -1442,7 +1528,10 @@ fn sweep(w: &World, c: &Ctx, spare: Option<&str>) {
         let has_tree = !wt.as_os_str().is_empty() && wt.exists();
         let own_tree = has_tree && !held.contains(&wt);
         if let Err(e) = w.scripts.stop_round_legs(&c.r.name, &b.id) {
-            w.err(format!("queue sweep: round {} ended but a leg still runs ({e}) — its tree is kept", b.id));
+            w.err(format!(
+                "queue sweep: round {} ended but a leg still runs ({e}) — its tree is kept",
+                b.id
+            ));
             continue;
         }
         if let (Some(repo), true) = (&c.r.path, own_tree) {
@@ -1455,8 +1544,20 @@ fn sweep(w: &World, c: &Ctx, spare: Option<&str>) {
             End::Abandoned("swept"),
             &format!("ended: {} on the lifecycle; record swept", b.state),
         );
-        let kind = if b.state == "LANDED" { "land" } else { "abandon" };
-        round_closed(w, &c.s.run, kind, &c.r.name, &b.id, HOUSEKEEPING, &format!("swept: {} on the lifecycle", b.state));
+        let kind = if b.state == "LANDED" {
+            "land"
+        } else {
+            "abandon"
+        };
+        round_closed(
+            w,
+            &c.s.run,
+            kind,
+            &c.r.name,
+            &b.id,
+            HOUSEKEEPING,
+            &format!("swept: {} on the lifecycle", b.state),
+        );
     }
     let Some(repo) = &c.r.path else {
         return;
@@ -1560,9 +1661,7 @@ impl<'a> Ride<'a> {
 
 fn save(w: &World, label: &str, c: &Ctx, kv: &Kv) -> Result<(), i32> {
     save_record(w, c, kv).map_err(|e| {
-        w.err(format!(
-            "queue {label}: cannot write the round record: {e}"
-        ));
+        w.err(format!("queue {label}: cannot write the round record: {e}"));
         FAIL
     })
 }
@@ -1783,7 +1882,10 @@ pub(super) fn merge_member(w: &World, c: &Ctx, wt: &Path, id: &str, tip: &str) -
 }
 
 pub(super) enum Resolution {
-    Resolved { tip: String, files: Vec<rebase_stale::merge_into::FileProof> },
+    Resolved {
+        tip: String,
+        files: Vec<rebase_stale::merge_into::FileProof>,
+    },
     Unresolved(Vec<rebase_stale::resolve::ConflictFile>),
 }
 
@@ -1798,7 +1900,10 @@ pub(super) fn resolve_member(
     onto_label: &str,
     batch: &str,
 ) -> Resolution {
-    let scratch = c.s.run.join("worktree").join(format!(".resolve-{}", c.r.name));
+    let scratch =
+        c.s.run
+            .join("worktree")
+            .join(format!(".resolve-{}", c.r.name));
     let job = crate::ports::ResolveJob {
         id: m.id.clone(),
         certified_tip: m.tip.clone(),
@@ -1806,9 +1911,15 @@ pub(super) fn resolve_member(
         onto_label: onto_label.to_string(),
         batch: batch.to_string(),
     };
-    match w.git.resolve_into(path, &scratch, &job, &c.s.git_name, &c.s.git_email) {
+    match w
+        .git
+        .resolve_into(path, &scratch, &job, &c.s.git_name, &c.s.git_email)
+    {
         rebase_stale::merge_into::Outcome::Unresolved(files) => Resolution::Unresolved(files),
-        rebase_stale::merge_into::Outcome::Resolved(r) => Resolution::Resolved { tip: r.tip, files: r.files },
+        rebase_stale::merge_into::Outcome::Resolved(r) => Resolution::Resolved {
+            tip: r.tip,
+            files: r.files,
+        },
     }
 }
 
@@ -1831,14 +1942,23 @@ pub(super) struct Pending {
     pub files: Vec<rebase_stale::resolve::ConflictFile>,
 }
 
-pub(super) fn settle_resolution(w: &World, c: &Ctx, path: &Path, r: &Resolved) -> Result<(), String> {
+pub(super) fn settle_resolution(
+    w: &World,
+    c: &Ctx,
+    path: &Path,
+    r: &Resolved,
+) -> Result<(), String> {
     let status = |b: &str| match w.lc.bead_state(b) {
         Some((s, _)) => rebase_stale::seam::BeadStatus::Known(s),
         None => rebase_stale::seam::BeadStatus::Unreachable,
     };
-    w.git.move_branch(path, &c.s.run, &r.id, &r.from, &r.tip, &status)?;
+    w.git
+        .move_branch(path, &c.s.run, &r.id, &r.from, &r.tip, &status)?;
     for f in &r.files {
-        w.lib.comment(&r.id, &rebase_stale::merge_into::proof_note(&r.id, &r.label, f));
+        w.lib.comment(
+            &r.id,
+            &rebase_stale::merge_into::proof_note(&r.id, &r.label, f),
+        );
     }
     Ok(())
 }
@@ -1859,7 +1979,10 @@ pub(super) fn assemble(
     for m in members {
         if !merge_member(w, c, wt, &m.id, &m.tip) {
             w.git.merge_abort(wt);
-            let onto = w.git.rev_parse(wt, "HEAD").unwrap_or_else(|| base_sha.to_string());
+            let onto = w
+                .git
+                .rev_parse(wt, "HEAD")
+                .unwrap_or_else(|| base_sha.to_string());
             let resolved = matches!(
                 resolve_member(w, c, path, m, &onto, "the round", "reassembly"),
                 Resolution::Resolved { tip, .. } if merge_member(w, c, wt, &m.id, &tip)
@@ -1914,7 +2037,10 @@ pub(super) fn forget_batch_red(c: &Ctx, id: &str, tip: &str) -> std::io::Result<
 
 /// The testenv tag inputs `tip` changes against `base`.
 fn tag_inputs_touched(w: &World, repo: &Path, base: &str, tip: &str) -> Vec<String> {
-    let from = w.git.merge_base(repo, base, tip).unwrap_or_else(|| base.to_string());
+    let from = w
+        .git
+        .merge_base(repo, base, tip)
+        .unwrap_or_else(|| base.to_string());
     w.git
         .numstat(repo, &from, tip)
         .unwrap_or_default()
@@ -1927,17 +2053,36 @@ fn tag_inputs_touched(w: &World, repo: &Path, base: &str, tip: &str) -> Vec<Stri
 /// A member whose tip changes the testenv image tag and whose image this host's store does not
 /// hold: no round builds one. Its skip names the tag and the command that builds it by hand.
 fn image_absent(w: &World, repo: &Path, base: &str, m: &Member) -> Option<Skip> {
-    let tag = absent_image_tag(w, repo, base, &m.id, &m.tip, "queue round open", "admitted; the pass refuses an absent image")?;
+    let tag = absent_image_tag(
+        w,
+        repo,
+        base,
+        &m.id,
+        &m.tip,
+        "queue round open",
+        "admitted; the pass refuses an absent image",
+    )?;
     let why = format!(
         "{}: {} needs testenv image localhost/spira-testenv:{tag}, which this host's container store does not hold, and no round builds one — not admitted; build it from a checkout of {} with `{}`",
         m.id, m.tip, m.tip, spira_config::recipe::HAND_BUILD
     );
-    Some(Skip { image: Some(tag), ..skip(&m.id, "image-absent", why) })
+    Some(Skip {
+        image: Some(tag),
+        ..skip(&m.id, "image-absent", why)
+    })
 }
 
 /// The tag of the testenv image `tip` needs when it changes a tag input and this host's store
 /// lacks that image; an unreadable check is reported under `verb` and answers `None`.
-pub(super) fn absent_image_tag(w: &World, repo: &Path, base: &str, id: &str, tip: &str, verb: &str, unreadable_rule: &str) -> Option<String> {
+pub(super) fn absent_image_tag(
+    w: &World,
+    repo: &Path,
+    base: &str,
+    id: &str,
+    tip: &str,
+    verb: &str,
+    unreadable_rule: &str,
+) -> Option<String> {
     if tag_inputs_touched(w, repo, base, tip).is_empty() {
         return None;
     }
@@ -1945,7 +2090,9 @@ pub(super) fn absent_image_tag(w: &World, repo: &Path, base: &str, id: &str, tip
         ImageCheck::Present => None,
         ImageCheck::Absent(tag) => Some(tag),
         ImageCheck::Unreadable(e) => {
-            w.err(format!("{verb}: cannot check {id}'s testenv image ({e}) — {unreadable_rule}"));
+            w.err(format!(
+                "{verb}: cannot check {id}'s testenv image ({e}) — {unreadable_rule}"
+            ));
             None
         }
     }
@@ -1973,7 +2120,11 @@ fn skip(id: &str, kind: &'static str, why: String) -> Skip {
 /// The typed record a refused open prints on stdout for each member it did not admit, one per
 /// line: `refused=<id> kind=<kind> [image=<tag>] why=<line>`. A caller re-cuts without these members.
 pub fn refused_record(s: &Skip) -> String {
-    let image = s.image.as_ref().map(|tag| format!(" image={tag}")).unwrap_or_default();
+    let image = s
+        .image
+        .as_ref()
+        .map(|tag| format!(" image={tag}"))
+        .unwrap_or_default();
     format!("refused={} kind={}{image} why={}", s.id, s.kind, s.why)
 }
 
@@ -1998,7 +2149,11 @@ struct Steps<'a> {
 
 impl<'a> Steps<'a> {
     fn new(w: &'a World<'a>) -> Self {
-        Steps { w, last: w.clock.now_ms().into(), done: Default::default() }
+        Steps {
+            w,
+            last: w.clock.now_ms().into(),
+            done: Default::default(),
+        }
     }
     fn lap(&self, step: &str) {
         let at = self.w.clock.now_ms();
@@ -2220,7 +2375,11 @@ fn open_with_steps(
     let in_force = super::in_force::InForce::new(w, &c, &path, &landed_sha);
     let riding: Vec<(String, String)> = named
         .iter()
-        .filter_map(|id| w.lc.bead_row(id).filter(|r| r.state == "CERTIFIED" || r.state == "SUBMITTED").and_then(|r| Some((id.clone(), r.tip?))))
+        .filter_map(|id| {
+            w.lc.bead_row(id)
+                .filter(|r| r.state == "CERTIFIED" || r.state == "SUBMITTED")
+                .and_then(|r| Some((id.clone(), r.tip?)))
+        })
         .collect();
     for m in wanted {
         if let Some(by) = super::integrate::carried_by(w, &c, &m.id) {
@@ -2345,14 +2504,22 @@ fn open_with_steps(
             let (onto, onto_label) = match base_paths {
                 Some(_) => (landed_sha.clone(), base.clone()),
                 None => (
-                    w.git.rev_parse(&wt, "HEAD").unwrap_or_else(|| base_sha.clone()),
+                    w.git
+                        .rev_parse(&wt, "HEAD")
+                        .unwrap_or_else(|| base_sha.clone()),
                     format!("the round {batch}"),
                 ),
             };
             let resolution = resolve_member(w, &c, &path, &m, &onto, &onto_label, &batch);
             match resolution {
                 Resolution::Resolved { tip, files } if merge_member(w, &c, &wt, &m.id, &tip) => {
-                    resolutions.push(Resolved { id: m.id.clone(), from: m.tip.clone(), tip: tip.clone(), label: onto_label, files });
+                    resolutions.push(Resolved {
+                        id: m.id.clone(),
+                        from: m.tip.clone(),
+                        tip: tip.clone(),
+                        label: onto_label,
+                        files,
+                    });
                     merged.push(Member { id: m.id, tip });
                 }
                 Resolution::Resolved { .. } => {
@@ -2362,8 +2529,16 @@ fn open_with_steps(
                     collided.push((m, why));
                 }
                 Resolution::Unresolved(files) => {
-                    w.lib.comment(&m.id, &rebase_stale::merge_into::unresolved_note(&m.id, &onto_label, &files));
-                    pending.push(Pending { member: m.clone(), onto, label: onto_label, files });
+                    w.lib.comment(
+                        &m.id,
+                        &rebase_stale::merge_into::unresolved_note(&m.id, &onto_label, &files),
+                    );
+                    pending.push(Pending {
+                        member: m.clone(),
+                        onto,
+                        label: onto_label,
+                        files,
+                    });
                     merged.push(m);
                 }
             }
@@ -2410,7 +2585,11 @@ fn open_with_steps(
             kv.push("parent", p);
         }
         kv.push("members", &render_members(merged));
-        let provisional: Vec<&str> = merged.iter().map(|m| m.id.as_str()).filter(|id| provisional.iter().any(|p| p == id)).collect();
+        let provisional: Vec<&str> = merged
+            .iter()
+            .map(|m| m.id.as_str())
+            .filter(|id| provisional.iter().any(|p| p == id))
+            .collect();
         if !provisional.is_empty() {
             kv.push("provisional", &provisional.join(" "));
         }
@@ -2487,7 +2666,9 @@ fn open_with_steps(
         return FAIL;
     }
     for r in &resolutions {
-        if let Err((rc, out)) = w.lc.record_resolution(&batch, &r.id, &r.from, &r.tip, LC_ACTOR) {
+        if let Err((rc, out)) =
+            w.lc.record_resolution(&batch, &r.id, &r.from, &r.tip, LC_ACTOR)
+        {
             w.err(format!("queue {label}: spira-lc did not record {}'s resolution {} in {batch} (rc={rc}): {out}", r.id, r.tip));
         }
     }
@@ -2503,7 +2684,11 @@ fn open_with_steps(
         &repo_name,
         &batch,
         by,
-        &[("head", head.to_string()), ("members", csv(&merged)), ("steps", steps.field())],
+        &[
+            ("head", head.to_string()),
+            ("members", csv(&merged)),
+            ("steps", steps.field()),
+        ],
     );
     w.out(format!("steps={}", steps.field()));
     w.out(format!("batch={batch}"));
@@ -2557,12 +2742,7 @@ fn unstackable(w: &World, kv: &Kv) -> Option<String> {
         return Some(format!("red ({red})"));
     }
     match w.lc.batch_state(kv.get("batch_id").unwrap_or("")) {
-        Some((s, _))
-            if matches!(
-                s.as_str(),
-                "OPEN" | "CI_RUNNING" | "REBUILDING" | "GREEN"
-            ) =>
-        {
+        Some((s, _)) if matches!(s.as_str(), "OPEN" | "CI_RUNNING" | "REBUILDING" | "GREEN") => {
             None
         }
         Some((s, _)) => Some(s),
@@ -2603,7 +2783,17 @@ fn stop(w: &World, repo: Option<&str>, by: &str, reason: &Text, until: &str) -> 
         }
     };
     let lanes = [ROUNDS_LANE.to_string()];
-    match scoped_stop::pause_repo_typed(&c.s.run, &c.r.name, &lanes, by, &reason, until, w.clock.now(), tsd::stop::Reason::Operator, None) {
+    match scoped_stop::pause_repo_typed(
+        &c.s.run,
+        &c.r.name,
+        &lanes,
+        by,
+        &reason,
+        until,
+        w.clock.now(),
+        tsd::stop::Reason::Operator,
+        None,
+    ) {
         Ok(s) => {
             w.out(format!(
                 "queue {label}: {} rounds stopped by {} until {} — {}; an open round is not touched, a landing does not lift this; lift with: queue round start {} --by <owner> --reason <why>",
@@ -2649,7 +2839,9 @@ fn start(w: &World, repo: Option<&str>, by: &str, reason: &Text) -> i32 {
             };
             let now = w.clock.now();
             if let Err(e) = lift.write(&c.s.run, &tsd::default_host(), &tsd::iso_utc(now)) {
-                w.err(format!("queue {label}: the stop is lifted but its record failed: {e}"));
+                w.err(format!(
+                    "queue {label}: the stop is lifted but its record failed: {e}"
+                ));
             }
             w.out(format!(
                 "queue {label}: {} rounds started by {by} ({reason}); the stop was set by {} until {} — {}",
@@ -2667,22 +2859,32 @@ fn start(w: &World, repo: Option<&str>, by: &str, reason: &Text) -> i32 {
 /// Why a SUBMITTED member with a hold is not admitted: held ask, wait or poison always, and held
 /// manual when the batcher names it; a person's hand cut is the way past a manual hold.
 pub(super) fn submitted_hold(r: &crate::model::LcBeadRow, id: &str, by: &str) -> Option<String> {
-    let kind = r.holds.iter().find(|h| h.as_str() != "manual" || by == "batcher")?;
-    Some(format!("{id}: SUBMITTED and held {kind} — not admitted until it is unheld"))
+    let kind = r
+        .holds
+        .iter()
+        .find(|h| h.as_str() != "manual" || by == "batcher")?;
+    Some(format!(
+        "{id}: SUBMITTED and held {kind} — not admitted until it is unheld"
+    ))
 }
 
 /// `admitted` with each member after the members of the same list that block it, the rest in
 /// the order given.
-pub(super) fn blocker_first(admitted: Vec<Member>, blockers: &BTreeMap<String, Vec<String>>) -> Vec<Member> {
+pub(super) fn blocker_first(
+    admitted: Vec<Member>,
+    blockers: &BTreeMap<String, Vec<String>>,
+) -> Vec<Member> {
     let mut rest = admitted;
     let mut out: Vec<Member> = Vec::with_capacity(rest.len());
     while !rest.is_empty() {
         let ready = rest
             .iter()
             .position(|m| {
-                blockers.get(&m.id).into_iter().flatten().all(|b| {
-                    !rest.iter().any(|r| &r.id == b) || out.iter().any(|o| &o.id == b)
-                })
+                blockers
+                    .get(&m.id)
+                    .into_iter()
+                    .flatten()
+                    .all(|b| !rest.iter().any(|r| &r.id == b) || out.iter().any(|o| &o.id == b))
             })
             .unwrap_or(0);
         out.push(rest.remove(ready));
@@ -2694,10 +2896,9 @@ fn attribution_lines(w: &World, batch: &str, phase: &str, prefix: &str) {
     if phase != "attributing" {
         return;
     }
-    let Some(a) = w
-        .lc
-        .batch_progress(batch)
-        .and_then(|p| p.get("attribution").cloned())
+    let Some(a) =
+        w.lc.batch_progress(batch)
+            .and_then(|p| p.get("attribution").cloned())
     else {
         w.out(format!("{prefix}attribution_probes=0"));
         return;
@@ -2708,7 +2909,12 @@ fn attribution_lines(w: &World, batch: &str, phase: &str, prefix: &str) {
     let ids = |v: &serde_json::Value, k: &str| {
         v.get(k)
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|i| i.as_str()).collect::<Vec<_>>().join(" "))
+            .map(|a| {
+                a.iter()
+                    .filter_map(|i| i.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
             .unwrap_or_default()
     };
     let probes = a.get("probes").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -2717,7 +2923,10 @@ fn attribution_lines(w: &World, batch: &str, phase: &str, prefix: &str) {
         Some(c) => w.out(format!("{prefix}attribution_probes={probes}/{c}")),
         None => w.out(format!("{prefix}attribution_probes={probes}")),
     }
-    w.out(format!("{prefix}attribution_suspects={}", ids(&a, "suspects")));
+    w.out(format!(
+        "{prefix}attribution_suspects={}",
+        ids(&a, "suspects")
+    ));
     if let Some(l) = a.get("last").filter(|l| l.is_object()) {
         let why = text(l, "why");
         let why = if why.is_empty() {
@@ -2760,7 +2969,10 @@ fn status(w: &World, repo: Option<&str>) -> i32 {
         ));
     }
     let Some(kv) = open.first() else {
-        w.out(format!("round=none\nrepo={}\nrounds=0\nopen_batches=", c.r.name));
+        w.out(format!(
+            "round=none\nrepo={}\nrounds=0\nopen_batches=",
+            c.r.name
+        ));
         return OK;
     };
     let since = |kv: &Kv, k: &str| {
@@ -3051,7 +3263,9 @@ fn first_build_error(err: &str) -> Option<String> {
 fn round_phase_line(results: &Path) -> Option<(String, String)> {
     let text = fs::read_to_string(results.join("round-phase")).ok()?;
     let line = text.lines().next()?.trim().to_string();
-    let phase = line.split_whitespace().find_map(|w| w.strip_prefix("phase="))?;
+    let phase = line
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("phase="))?;
     Some((phase.to_string(), line))
 }
 
@@ -3071,15 +3285,24 @@ fn first_red(results: &Path, reds: &[String], phases: &[PhaseRed]) -> Option<(St
     order.extend(rest.filter(|r| r.as_str() != UNIT_RED));
     let first = order.first()?;
     let out = suite_output(results, first, 0).or_else(|| {
-        let stage = phase_names.iter().find(|s| test_phase_step(s) == first.as_str())?;
+        let stage = phase_names
+            .iter()
+            .find(|s| test_phase_step(s) == first.as_str())?;
         suite_output(results, stage, 0)
     });
-    let of_step = || phases.iter().filter(|p| test_phase_step(&p.stage) == first.as_str());
+    let of_step = || {
+        phases
+            .iter()
+            .filter(|p| test_phase_step(&p.stage) == first.as_str())
+    };
     let phrase = of_step().find_map(|p| p.long_running.first());
     let line = match out {
         _ if phrase.is_some() => phrase?.clone(),
         Some(o) if early(first) => o.lines().find(|l| !l.trim().is_empty())?.to_string(),
-        Some(o) => failure_excerpt(&o).lines().find(|l| !l.trim().is_empty() && *l != spira_config::sendback::NO_FAILURE_FOUND)?.to_string(),
+        Some(o) => failure_excerpt(&o)
+            .lines()
+            .find(|l| !l.trim().is_empty() && *l != spira_config::sendback::NO_FAILURE_FOUND)?
+            .to_string(),
         None => of_step().next().map_or_else(
             || round_phase_line(results).map_or_else(|| "red".to_string(), |(_, l)| l),
             |p| p.cause.clone(),
@@ -3250,11 +3473,15 @@ fn settings_refused(
         }
     };
     let has = |rev: &str| {
-        w.git.grep_files(path, rev, key, "**").unwrap_or_default().iter().any(|f| {
-            w.git
-                .file_at(path, rev, f)
-                .is_some_and(|t| names_key(&t, key))
-        })
+        w.git
+            .grep_files(path, rev, key, "**")
+            .unwrap_or_default()
+            .iter()
+            .any(|f| {
+                w.git
+                    .file_at(path, rev, f)
+                    .is_some_and(|t| names_key(&t, key))
+            })
     };
     let holders: Vec<Member> = if has(base) {
         Vec::new()
@@ -3407,7 +3634,10 @@ fn lost_vm_pass(w: &World, label: &str, batch: &str, err: &str) -> i32 {
         "the incomplete pass",
         pass_verdict_event(w, batch, &Verdict::Incomplete(why), false),
     );
-    w.err(format!("queue {label}: certify rc={VM_LOST}: INCOMPLETE reason={why}; the round is not judged\n{}", tail(err, 20)));
+    w.err(format!(
+        "queue {label}: certify rc={VM_LOST}: INCOMPLETE reason={why}; the round is not judged\n{}",
+        tail(err, 20)
+    ));
     VM_LOST
 }
 
@@ -3564,7 +3794,9 @@ fn unread_verdict_pass(
     w.lib.notify(
         &c.s.mailbox,
         &c.r.name,
-        &format!("Round {batch}: round-vm judged the pass {verdict} and the queue could not read it"),
+        &format!(
+            "Round {batch}: round-vm judged the pass {verdict} and the queue could not read it"
+        ),
         &format!(
             "{why}\nresults: {}\nNo member was ejected and nothing was written to the pass ledger.",
             results.display()
@@ -3639,7 +3871,13 @@ fn base_moved_cause(w: &World, c: &Ctx, path: &Path, head: &str, err: &str) -> O
         .log_range(path, &format!("{old}..{new}"))
         .ok()
         .and_then(|l| l.into_iter().next())
-        .map(|l| format!("{} {}", l.sha.chars().take(7).collect::<String>(), l.subject))
+        .map(|l| {
+            format!(
+                "{} {}",
+                l.sha.chars().take(7).collect::<String>(),
+                l.subject
+            )
+        })
         .unwrap_or_else(|| "a landing no log names".into());
     Some(format!("base moved from {old} to {new} by {landing}"))
 }
@@ -3839,13 +4077,25 @@ fn ejected_still_in_tree(w: &World, path: &Path, wt: &Path, kv: &Kv) -> Vec<(Str
         .unwrap_or("")
         .split_whitespace()
         .filter_map(|p| p.split_once(':'))
-        .filter(|(_, tip)| w.git.is_ancestor(path, tip, &head) && (base.is_empty() || !w.git.is_ancestor(path, tip, base)))
+        .filter(|(_, tip)| {
+            w.git.is_ancestor(path, tip, &head)
+                && (base.is_empty() || !w.git.is_ancestor(path, tip, base))
+        })
         .map(|(id, tip)| (id.to_string(), tip.to_string()))
         .collect()
 }
 
-fn refuse_ejected_in_tree(w: &World, label: &str, batch: &str, wt: &Path, held: &[(String, String)]) -> i32 {
-    let named: Vec<String> = held.iter().map(|(id, tip)| format!("{id} ({tip})")).collect();
+fn refuse_ejected_in_tree(
+    w: &World,
+    label: &str,
+    batch: &str,
+    wt: &Path,
+    held: &[(String, String)],
+) -> i32 {
+    let named: Vec<String> = held
+        .iter()
+        .map(|(id, tip)| format!("{id} ({tip})"))
+        .collect();
     w.err(format!(
         "queue {label}: refused — the round worktree {} still holds ejected member(s) of {batch}: {}; no pass ran. Rebuild the worktree from the recorded members (the next certify adopts it), or `queue round abandon {batch}`",
         wt.display(),
@@ -3889,7 +4139,10 @@ fn certify_pass(
             let at = w.git.rev_parse(path, a);
             let at_wt = w.git.rev_parse(&wt, "HEAD");
             if at.is_none() || at != at_wt {
-                w.err(format!("queue {label}: --attest {a} is not the round worktree's head ({}) — refused", at_wt.unwrap_or_else(|| "<none>".into())));
+                w.err(format!(
+                    "queue {label}: --attest {a} is not the round worktree's head ({}) — refused",
+                    at_wt.unwrap_or_else(|| "<none>".into())
+                ));
                 return FAIL;
             }
             head = at.unwrap_or_default();
@@ -3898,7 +4151,10 @@ fn certify_pass(
             let at = w.git.rev_parse(path, r);
             let at_wt = w.git.rev_parse(&wt, "HEAD");
             if at.is_none() || at != at_wt {
-                w.err(format!("queue {label}: --rehead {r} is not the round worktree's head ({}) — refused", at_wt.unwrap_or_else(|| "<none>".into())));
+                w.err(format!(
+                    "queue {label}: --rehead {r} is not the round worktree's head ({}) — refused",
+                    at_wt.unwrap_or_else(|| "<none>".into())
+                ));
                 return FAIL;
             }
             head = at.unwrap_or_default();
@@ -3979,7 +4235,12 @@ fn certify_pass(
                 })
             })
             .flatten()
-            .map(|step| (step, kv.get(PASS_TREES).unwrap_or("").split_whitespace().count()));
+            .map(|step| {
+                (
+                    step,
+                    kv.get(PASS_TREES).unwrap_or("").split_whitespace().count(),
+                )
+            });
         kv.remove("red");
         match head_tree {
             Some(tree) => record_pass_tree(&mut kv, &tree),
@@ -4010,7 +4271,10 @@ fn certify_pass(
     };
     if attest.is_none() && gate::own::declares_own_testenv(&wt) {
         let results = rounds_dir(c).join(format!("{batch}.results"));
-        spira_config::red_pass::keep(&results, &spira_config::red_pass::dir(&rounds_dir(c), batch));
+        spira_config::red_pass::keep(
+            &results,
+            &spira_config::red_pass::dir(&rounds_dir(c), batch),
+        );
         let _ = fs::remove_dir_all(&results);
         let _ = fs::create_dir_all(&results);
         let declared = gate::own::ci_entry(&wt);
@@ -4031,7 +4295,11 @@ fn certify_pass(
             return faulted_pass(w, by, label, c, batch, &why);
         };
         let deny_path = results.join(DENY_LIST);
-        if let Err(e) = w.scripts.deny_list(w.clock.now()).and_then(|text| write_atomic(&deny_path, &text)) {
+        if let Err(e) = w
+            .scripts
+            .deny_list(w.clock.now())
+            .and_then(|text| write_atomic(&deny_path, &text))
+        {
             say_fault(w, &format!("the deny list could not be resolved: {e}"));
             return deny_list_unresolved(w, by, label, c, batch, &e);
         }
@@ -4070,7 +4338,10 @@ fn certify_pass(
                 tail(&format!("{}{}", out.out, out.err), 40)
             ));
             // A foreign round has no suites to leave unreached.
-            *over = Some(Cut { unreached: 0, why: Some(why) });
+            *over = Some(Cut {
+                unreached: 0,
+                why: Some(why),
+            });
             return FAULT;
         } else if out.rc == 1 && ci_result_red(&results) {
             let _ = fs::write(
@@ -4117,7 +4388,10 @@ fn certify_pass(
         }
     } else if attest.is_none() {
         let results = rounds_dir(c).join(format!("{batch}.results"));
-        spira_config::red_pass::keep(&results, &spira_config::red_pass::dir(&rounds_dir(c), batch));
+        spira_config::red_pass::keep(
+            &results,
+            &spira_config::red_pass::dir(&rounds_dir(c), batch),
+        );
         let kept_deny = fs::read_to_string(results.join(DENY_LIST)).ok();
         let only_dir = rounds_dir(c).join(format!("{batch}.only"));
         if rerun.is_some() {
@@ -4150,7 +4424,11 @@ fn certify_pass(
         );
         let slot_holder = (out.rc == HOST_SLOT_HELD).then(|| {
             let dir = if rerun.is_some() { &only_dir } else { &results };
-            fs::read_to_string(dir.join(HOST_SLOT_HOLDER_FILE)).ok().map(|t| one_line(t.trim())).filter(|t| !t.is_empty()).unwrap_or_else(|| "a holder that recorded nothing".into())
+            fs::read_to_string(dir.join(HOST_SLOT_HOLDER_FILE))
+                .ok()
+                .map(|t| one_line(t.trim()))
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "a holder that recorded nothing".into())
         });
         if let Some((step, _)) = &rerun {
             round_rerun::replace_step_results(&results, &only_dir, step);
@@ -4195,7 +4473,10 @@ fn certify_pass(
             if !cut.is_empty() {
                 w.err(format!("queue {label}: {why}"));
             }
-            *over = Some(Cut { unreached, why: None });
+            *over = Some(Cut {
+                unreached,
+                why: None,
+            });
             return FAULT;
         }
         if out.rc == VM_LOST {
@@ -4356,7 +4637,8 @@ fn certify_pass(
     }
     if !reds.is_empty() {
         raise_unreported_reds(w, c, batch, &kv, &reds);
-        let runner = pass_runner_in_round(w, batch, &rounds_dir(c).join(format!("{batch}.results")));
+        let runner =
+            pass_runner_in_round(w, batch, &rounds_dir(c).join(format!("{batch}.results")));
         let mut judged = kv.clone();
         judged.remove("over-cap");
         judged.remove(NO_OUTPUT_KEY);
@@ -4369,7 +4651,13 @@ fn certify_pass(
             Ok(())
         })
         .and_then(|()| {
-            pass_verdict_event_with(w, batch, &Verdict::Red(&reds, timings, Some(&runner)), false, &ride)
+            pass_verdict_event_with(
+                w,
+                batch,
+                &Verdict::Red(&reds, timings, Some(&runner)),
+                false,
+                &ride,
+            )
         });
         if let Err((rc, e)) = recorded {
             w.err(format!("queue {label}: REFUSED — the red pass of round {batch} was not recorded on spira-lc (rc={rc}): {e}"));
@@ -4431,8 +4719,15 @@ fn certify_pass(
     set(&mut judged, "ran", &ran.to_string());
     let runner = pass_runner_in_round(w, batch, &rounds_dir(c).join(format!("{batch}.results")));
     let ride = Ride::with(w, &judged);
-    let greened = suites_started(w, batch, false)
-        .and_then(|()| pass_verdict_event_with(w, batch, &Verdict::Green(timings, Some(&runner)), false, &ride));
+    let greened = suites_started(w, batch, false).and_then(|()| {
+        pass_verdict_event_with(
+            w,
+            batch,
+            &Verdict::Green(timings, Some(&runner)),
+            false,
+            &ride,
+        )
+    });
     // A write that timed out may have applied: the batch row is the arbiter, not the reply.
     let applied = greened.is_err() && phase_of(w, batch) == "green";
     if let (Err((rc, out)), false) = (greened, applied) {
@@ -4565,13 +4860,19 @@ fn finish_green(
         ]
         .into_iter()
         .chain(runner.changed.iter().map(|c| ("runner_changed", c.clone())))
-        .chain(rerun.into_iter().flat_map(|(step, of)| [("only", step.to_string()), ("of_pass", of.to_string())]))
+        .chain(
+            rerun
+                .into_iter()
+                .flat_map(|(step, of)| [("only", step.to_string()), ("of_pass", of.to_string())]),
+        )
         .collect::<Vec<_>>(),
     );
     w.out(format!(
         "queue {label}: round {batch} is GREEN at {head} (tree {tree}) ran={ran} wall={wall}s{}{}",
         runner_words(runner),
-        rerun.map(|(step, of)| format!(" only={step} of_pass={of}")).unwrap_or_default()
+        rerun
+            .map(|(step, of)| format!(" only={step} of_pass={of}"))
+            .unwrap_or_default()
     ));
     OK
 }
@@ -4583,13 +4884,18 @@ fn ci_entry_red_as_default_tiers(wt: &Path, suites: &str) -> Result<String, Stri
     if !named.contains(&REPO_TESTENV_RED) || !gate::own::declares_own_testenv(wt) {
         return Ok(suites.to_string());
     }
-    let tiers = gate::own::default_tiers(wt).map_err(|e| format!("cannot read the default tiers for the round tree: {e}"))?;
+    let tiers = gate::own::default_tiers(wt)
+        .map_err(|e| format!("cannot read the default tiers for the round tree: {e}"))?;
     if tiers.is_empty() {
         return Err(format!("--suites names {REPO_TESTENV_RED} but the round tree's testenv declares no default tier to run in its place"));
     }
     let mut out: Vec<String> = Vec::new();
     for n in named {
-        let each = if n == REPO_TESTENV_RED { tiers.clone() } else { vec![n.to_string()] };
+        let each = if n == REPO_TESTENV_RED {
+            tiers.clone()
+        } else {
+            vec![n.to_string()]
+        };
         for t in each {
             if !out.contains(&t) {
                 out.push(t);
@@ -4690,7 +4996,9 @@ fn eject(
     }
     let beside_pass = red
         && matches!(by, "concierge" | "operator")
-        && w.lc.batch_state(batch).is_some_and(|(state, _)| state == "CI_RUNNING");
+        && w.lc
+            .batch_state(batch)
+            .is_some_and(|(state, _)| state == "CI_RUNNING");
     let rebuild = rebuild && !beside_pass;
     if !beside_pass {
         if let Err(rc) = lease.guard(w, label, &c, batch) {
@@ -4760,7 +5068,11 @@ fn eject(
     }
     let prerequisite_of = |m: &Member, taken: &[(String, String)]| -> Option<String> {
         let row = w.lc.bead_row(&m.id);
-        if let Some(b) = row.as_ref().and_then(|r| r.blocked_by.iter().find(|b| taken.iter().any(|(t, _)| t == *b))) {
+        if let Some(b) = row.as_ref().and_then(|r| {
+            r.blocked_by
+                .iter()
+                .find(|b| taken.iter().any(|(t, _)| t == *b))
+        }) {
             return Some(format!("blocked on {b}"));
         }
         taken.iter().find_map(|(x, xtip)| {
@@ -4768,7 +5080,8 @@ fn eject(
                 .git
                 .merge_base(&path, xtip, &m.tip)
                 .is_some_and(|mb| !w.git.is_ancestor(&path, &mb, &base_sha));
-            let directed = w.git.is_ancestor(&path, xtip, &m.tip) || row.as_ref().is_some_and(|r| r.stack.contains_key(x));
+            let directed = w.git.is_ancestor(&path, xtip, &m.tip)
+                || row.as_ref().is_some_and(|r| r.stack.contains_key(x));
             (shares && directed).then(|| format!("stacked on {x}"))
         })
     };
@@ -4782,10 +5095,17 @@ fn eject(
         taken.push((m.id.clone(), m.tip.clone()));
         dependant_reasons.push((m.id.clone(), why));
     }
-    let dependant_reason = |bead: &str| dependant_reasons.iter().find(|(d, _)| d == bead).map(|(_, r)| r.clone());
+    let dependant_reason = |bead: &str| {
+        dependant_reasons
+            .iter()
+            .find(|(d, _)| d == bead)
+            .map(|(_, r)| r.clone())
+    };
     let stacked: Vec<Member> = members
         .iter()
-        .filter(|m| m.id != id && (withs.contains(&m.id.as_str()) || dependant_reason(&m.id).is_some()))
+        .filter(|m| {
+            m.id != id && (withs.contains(&m.id.as_str()) || dependant_reason(&m.id).is_some())
+        })
         .cloned()
         .collect();
     let survivors: Vec<Member> = members
@@ -4805,7 +5125,9 @@ fn eject(
                 } else {
                     format!("the round worktree {} was removed and is not at the round's head {old_head}", wt.display())
                 };
-                w.err(format!("queue {label}: cannot rebuild the round without {id}: {why} — {left}"));
+                w.err(format!(
+                    "queue {label}: cannot rebuild the round without {id}: {why} — {left}"
+                ));
                 return FAIL;
             }
         }
@@ -4817,7 +5139,10 @@ fn eject(
         if new_head != old_head {
             let _ = w.git.worktree_reset(&path, &wt, &old_head);
         }
-        if w.lc.batch_state(batch).is_some_and(|(state, _)| state == "CI_RUNNING") {
+        if w.lc
+            .batch_state(batch)
+            .is_some_and(|(state, _)| state == "CI_RUNNING")
+        {
             let (n, phase) = w.lc.batch_pass(batch).unwrap_or((0, String::new()));
             w.err(format!(
                 "queue {label}: pass {n} (phase {phase}) of round {batch} is running; {} — nothing changed",
@@ -4849,8 +5174,15 @@ fn eject(
             (m.id.as_str(), why, cause)
         }))
     {
-        let tip = members.iter().find(|m| m.id == bead).map(|m| m.tip.as_str()).unwrap_or("");
-        let forced = gate::forced::forced(suites, w.git.file_at(&path, tip, gate::def::PATH).as_deref());
+        let tip = members
+            .iter()
+            .find(|m| m.id == bead)
+            .map(|m| m.tip.as_str())
+            .unwrap_or("");
+        let forced = gate::forced::forced(
+            suites,
+            w.git.file_at(&path, tip, gate::def::PATH).as_deref(),
+        );
         let forced = forced.as_str();
         if !w.lib.bead_reopen(bead, own_cause.as_str(), forced) {
             w.err(format!(
@@ -4873,7 +5205,9 @@ fn eject(
         let mut comment = format!("Ejected from round {batch} in {}.\n\n{why_text}", c.r.name);
         comment.push_str("\n\nFix the failing issue and re-certify before rejoining the queue.");
         if !forced.is_empty() {
-            comment.push_str(&format!("\n\nThe resubmit is held to proving these failing checks: {forced}"));
+            comment.push_str(&format!(
+                "\n\nThe resubmit is held to proving these failing checks: {forced}"
+            ));
         }
         w.lib.comment(bead, &comment);
         round_event(
@@ -4914,12 +5248,18 @@ fn eject(
 
     let mut unstopped = None;
     if beside_pass {
-        let gone: Vec<String> = std::iter::once(id).chain(stacked.iter().map(|m| m.id.as_str())).map(str::to_string).collect();
+        let gone: Vec<String> = std::iter::once(id)
+            .chain(stacked.iter().map(|m| m.id.as_str()))
+            .map(str::to_string)
+            .collect();
         if let Err(e) = spira_config::round_ended::mark_pass_ejected(&c.s.run, batch, &gone) {
             w.err(format!("queue {label}: cannot tell the batcher {id} left beside its pass: {e}; it reads the stopped pass as a fault"));
         }
         match w.scripts.stop_round_legs(&c.r.name, batch) {
-            Ok(units) if !units.is_empty() => w.out(format!("queue {label}: stopped {} of round {batch}", units.join(" "))),
+            Ok(units) if !units.is_empty() => w.out(format!(
+                "queue {label}: stopped {} of round {batch}",
+                units.join(" ")
+            )),
             Ok(_) => {}
             Err(e) => unstopped = Some(e),
         }
@@ -4942,7 +5282,15 @@ fn eject(
             End::Abandoned("emptied"),
             &format!("{id} ejected, no member remains"),
         );
-        round_closed(w, &c.s.run, "abandon", &c.r.name, batch, by, &format!("round emptied: {id} ejected"));
+        round_closed(
+            w,
+            &c.s.run,
+            "abandon",
+            &c.r.name,
+            batch,
+            by,
+            &format!("round emptied: {id} ejected"),
+        );
         stage::discard_behind(
             w,
             by,
@@ -4956,18 +5304,30 @@ fn eject(
         ));
         let voided = void_stacked(w, by, label, &c, &path, batch);
         if let Some(e) = &unstopped {
-            w.err(format!("queue {label}: round {batch} still has a leg running ({e}) — stop it by hand"));
+            w.err(format!(
+                "queue {label}: round {batch} still has a leg running ({e}) — stop it by hand"
+            ));
             return FAIL;
         }
         if !unreturned.is_empty() {
-            w.err(format!("queue {label}: {} left round {batch} but did not return to REWORK: {} — see above", id, unreturned.join(" ")));
+            w.err(format!(
+                "queue {label}: {} left round {batch} but did not return to REWORK: {} — see above",
+                id,
+                unreturned.join(" ")
+            ));
             return FAIL;
         }
         return voided.map_or_else(|rc| rc, |()| OK);
     }
 
     set(&mut kv, "members", &render_members(&survivors));
-    let provisional: Vec<String> = kv.get("provisional").unwrap_or("").split_whitespace().map(str::to_string).filter(|p| survivors.iter().any(|m| &m.id == p)).collect();
+    let provisional: Vec<String> = kv
+        .get("provisional")
+        .unwrap_or("")
+        .split_whitespace()
+        .map(str::to_string)
+        .filter(|p| survivors.iter().any(|m| &m.id == p))
+        .collect();
     if provisional.is_empty() {
         kv.remove("provisional");
     } else {
@@ -4981,8 +5341,18 @@ fn eject(
     );
     set(&mut kv, "ejected", &ejected);
     let fresh = 1 + stacked.len();
-    let unrecorded = ejected.split_whitespace().count() - fresh - kv.get("ejected_by").unwrap_or("").split_whitespace().count();
-    let ejected_by = format!("{}{}{}", kv.get("ejected_by").unwrap_or(""), "- ".repeat(unrecorded), format!("{by} ").repeat(fresh));
+    let unrecorded = ejected.split_whitespace().count()
+        - fresh
+        - kv.get("ejected_by")
+            .unwrap_or("")
+            .split_whitespace()
+            .count();
+    let ejected_by = format!(
+        "{}{}{}",
+        kv.get("ejected_by").unwrap_or(""),
+        "- ".repeat(unrecorded),
+        format!("{by} ").repeat(fresh)
+    );
     set(&mut kv, "ejected_by", &ejected_by);
     if !rebuild {
         let tips = stacked.iter().fold(
@@ -5013,7 +5383,9 @@ fn eject(
     w.out(format!("head={new_head}"));
     w.out(format!("members={}", render_members(&survivors)));
     if let Some(e) = &unstopped {
-        w.err(format!("queue {label}: round {batch} still has a leg running ({e}) — stop it by hand"));
+        w.err(format!(
+            "queue {label}: round {batch} still has a leg running ({e}) — stop it by hand"
+        ));
         return FAIL;
     }
     if !unreturned.is_empty() {
@@ -5158,7 +5530,10 @@ pub(super) fn reconcile_unrecorded(w: &World, c: &Ctx, path: &Path) {
                     Err((3, _)) if landed_elsewhere(w, batch, path, head, &base) => {
                         let _ = fs::remove_file(e.path());
                     }
-                    Err((rc, out)) => w.err(format!("queue: WARNING — landing record for {batch} still refused (rc={rc}): {}", out.trim())),
+                    Err((rc, out)) => w.err(format!(
+                        "queue: WARNING — landing record for {batch} still refused (rc={rc}): {}",
+                        out.trim()
+                    )),
                 }
             }
             _ => {}
@@ -5662,7 +6037,9 @@ fn abandon_with(
     };
     let (kv, reason) = match abandoned {
         Some(_) if rounds_dir(&c).join(format!("{batch}.result")).exists() => {
-            w.out(format!("queue {label}: round {batch} is already abandoned and closed — nothing written"));
+            w.out(format!(
+                "queue {label}: round {batch} is already abandoned and closed — nothing written"
+            ));
             return OK;
         }
         Some(kv) => (kv, reason),
@@ -5707,7 +6084,10 @@ fn considered_abandon(w: &World, label: &str, kv: &Kv, reason: String) -> Result
     }
     let batch = kv.get("batch_id").unwrap_or("");
     let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
-    if w.lc.batch_state(batch).is_some_and(|(s, _)| s == "CI_RUNNING") {
+    if w.lc
+        .batch_state(batch)
+        .is_some_and(|(s, _)| s == "CI_RUNNING")
+    {
         w.err(format!(
             "queue {label}: refused — round {batch} is red ({red}) with {} members ({}) and a pass is running, so eject is refused until the pass reports its verdict and the round is OPEN, ATTRIBUTING or GREEN; wait for that, or set {ABANDON_CONSIDERED_ENV}=\"<why>\" to abandon it whole, recorded on the round's events. Nothing changed",
             ids.len(),
@@ -5803,7 +6183,13 @@ fn close_abandoned(
         }
     };
     let why = bounded_text(reason);
-    match lc_abandon_charging(w, batch, LC_ACTOR, &why, !UNCHARGED_ABANDON_CAUSES.contains(&cause)) {
+    match lc_abandon_charging(
+        w,
+        batch,
+        LC_ACTOR,
+        &why,
+        !UNCHARGED_ABANDON_CAUSES.contains(&cause),
+    ) {
         Ok(()) => {
             w.out(format!("queue {label}: {batch} abandoned on spira-lc"));
             name_surviving_driver(w, label, c, batch);

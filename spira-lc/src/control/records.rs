@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use lifecycle::batch::BatchRow;
-use lifecycle::bead::{LifecycleRow, BeadState};
+use lifecycle::bead::{BeadState, LifecycleRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spira_config::edges::Gate;
@@ -67,7 +67,11 @@ impl LifecycleRecord {
 
     /// The projection a blocker's dependents compare.
     pub fn gate(&self) -> Gate {
-        spira_config::edges::gate(self.row.state, self.row.tip.as_deref(), lifecycle::bead::known_red(&self.row))
+        spira_config::edges::gate(
+            self.row.state,
+            self.row.tip.as_deref(),
+            lifecycle::bead::known_red(&self.row),
+        )
     }
 
     /// Whether `self` is the record `other` was born as, whenever each was stamped.
@@ -212,7 +216,8 @@ pub fn fold_batch_events<'a>(
             continue;
         }
         if crate::passes::is_fetched(&a.event) {
-            fetched.push(serde_json::json!({ "event": a.event, "evidence": a.evidence, "at": a.at }));
+            fetched
+                .push(serde_json::json!({ "event": a.event, "evidence": a.evidence, "at": a.at }));
         }
         last_at = last_at.max(Some(a.at));
     }
@@ -250,7 +255,10 @@ mod tests {
             assert!(v.get(planning).is_none(), "{planning} in {v}");
         }
         assert_eq!(v["repo"], "harness");
-        assert!(v.get("claim").is_none() && v.get("carried_by").is_none(), "never written is absent: {v}");
+        assert!(
+            v.get("claim").is_none() && v.get("carried_by").is_none(),
+            "never written is absent: {v}"
+        );
         assert_eq!(
             decode::<LifecycleRecord>("lifecycle/sp-a", &Object::new(v)).unwrap(),
             r

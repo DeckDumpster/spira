@@ -4,11 +4,11 @@
 
 use groomer::section::{self, Reading, Transition};
 use reconciler_engine::lc::Lc;
-use spira_desired_state::sections::supply as kind;
 use spira_desired_state::section::parse_rfc3339;
+use spira_desired_state::sections::supply as kind;
 
-use runtime::ports::VirtualClock;
 use super::*;
+use runtime::ports::VirtualClock;
 
 struct Dispatch<'a, B: Backend>(&'a Rig<B>);
 
@@ -41,8 +41,21 @@ fn fixture_transitions() -> Vec<Transition> {
 
 fn at_midnight() -> Rig<MemBackend> {
     let clock = VirtualClock::new(MIDNIGHT * 1000);
-    let store = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: FLOOR_MS }).unwrap();
-    Rig { store, clock, n: Cell::new(0), heard: Default::default(), sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)) }
+    let store = Contract::open(
+        MemBackend::new(),
+        Ports::virtual_clock(&clock),
+        Config {
+            min_lock_ttl_ms: FLOOR_MS,
+        },
+    )
+    .unwrap();
+    Rig {
+        store,
+        clock,
+        n: Cell::new(0),
+        heard: Default::default(),
+        sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)),
+    }
 }
 
 fn publish(r: &Rig<MemBackend>, rows: &[Transition]) -> Result<Reading, String> {
@@ -54,11 +67,19 @@ fn published(r: &Rig<MemBackend>) -> Value {
 }
 
 fn t(at: u64, id: &str, from: &str, to: &str) -> Transition {
-    Transition { at, id: id.into(), from: from.into(), to: to.into() }
+    Transition {
+        at,
+        id: id.into(),
+        from: from.into(),
+        to: to.into(),
+    }
 }
 
 fn spec_for_supply(r: &Rig<MemBackend>) {
-    let fragment = parse_fragment(include_str!("../../../../desired-state/examples/supply.toml")).unwrap();
+    let fragment = parse_fragment(include_str!(
+        "../../../../desired-state/examples/supply.toml"
+    ))
+    .unwrap();
     for s in spira_desired_state::compose::section_specs(&compose(&[fragment]).unwrap()) {
         r.apply_spec(&s);
     }
@@ -105,7 +126,10 @@ fn a_return_to_ready_is_no_filing_and_a_drop_after_ready_leaves_it_unlandable() 
 fn a_day_with_no_filing_publishes_a_share_of_zero() {
     let r = at_midnight();
     let reading = publish(&r, &[]).unwrap();
-    assert_eq!((reading.filed, reading.landable, reading.dropped_share), (0, 0, 0.0));
+    assert_eq!(
+        (reading.filed, reading.landable, reading.dropped_share),
+        (0, 0, 0.0)
+    );
 }
 
 #[test_id(tqxgzb3)]
@@ -115,7 +139,6 @@ fn the_publisher_declares_no_action() {
     spec_for_supply(&r);
     publish(&r, &fixture_transitions()).unwrap();
     assert_eq!(published(&r)["actions"].as_array().map_or(0, Vec::len), 0);
-
 }
 
 #[test_id(tdlt1bd)]
@@ -125,13 +148,27 @@ fn the_section_turns_stale_when_the_publisher_stops_for_longer_than_its_max_age(
     publish(&r, &fixture_transitions()).unwrap();
     let cannot_see = |r: &Rig<MemBackend>| {
         let (_, snap) = r.call(&["section", "snapshot"], None);
-        let entry = snap["sections"].as_array().unwrap().iter().find(|e| e["section"]["kind"] == "Supply" && e["section"]["metadata"]["name"] == "supply").unwrap().clone();
-        entry["freshness"].to_string().contains("Stale").then(|| entry["freshness"].to_string())
+        let entry = snap["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                e["section"]["kind"] == "Supply" && e["section"]["metadata"]["name"] == "supply"
+            })
+            .unwrap()
+            .clone();
+        entry["freshness"]
+            .to_string()
+            .contains("Stale")
+            .then(|| entry["freshness"].to_string())
     };
     r.clock.advance(23 * HOUR);
     assert_eq!(cannot_see(&r), None, "inside its max_age of four intervals");
     r.clock.advance(2 * HOUR);
-    assert!(cannot_see(&r).is_some(), "past its max_age the section reads stale");
+    assert!(
+        cannot_see(&r).is_some(),
+        "past its max_age the section reads stale"
+    );
     publish(&r, &fixture_transitions()).unwrap();
     assert_eq!(cannot_see(&r), None, "the next publish makes it fresh");
 }
@@ -143,7 +180,10 @@ fn a_second_publish_replaces_the_first_on_its_revision() {
     publish(&r, &fixture_transitions()).unwrap();
     r.clock.advance(HOUR);
     publish(&r, &fixture_transitions()).unwrap();
-    assert_eq!(published(&r)["metadata"]["observedAt"], spira_desired_state::store::format_rfc3339(MIDNIGHT + 3_600));
+    assert_eq!(
+        published(&r)["metadata"]["observedAt"],
+        spira_desired_state::store::format_rfc3339(MIDNIGHT + 3_600)
+    );
 }
 
 #[test_id(tg1vepl)]
@@ -160,7 +200,10 @@ fn a_store_that_refuses_the_write_is_an_error_naming_the_verb() {
         }
     }
     let e = section::run(&Refuses, MIDNIGHT, INTERVAL, &[], 0).unwrap_err();
-    assert!(e.contains("publish Supply/supply") && e.contains("exit 3"), "{e}");
+    assert!(
+        e.contains("publish Supply/supply") && e.contains("exit 3"),
+        "{e}"
+    );
 }
 
 #[test_id(tdg8mry)]
@@ -173,7 +216,9 @@ fn a_store_that_cannot_answer_the_read_stops_the_publish_before_any_write() {
             (-1, json!({ "cannot_tell": "down" }))
         }
     }
-    assert!(section::run(&Down, MIDNIGHT, INTERVAL, &[], 0).unwrap_err().contains("section get Supply/supply"));
+    assert!(section::run(&Down, MIDNIGHT, INTERVAL, &[], 0)
+        .unwrap_err()
+        .contains("section get Supply/supply"));
 }
 
 #[test_id(t1x864x)]
@@ -183,18 +228,24 @@ fn the_groom_pass_reads_the_listed_rows_and_the_ready_sets_claimable_count() {
     impl Lc for Store {
         fn call(&self, args: &[String]) -> (i32, Value) {
             match args[0].as_str() {
-                "list" => (0, json!([
-                    { "bead_id": "a", "state": "READY", "updated_at": (MIDNIGHT - 60).to_string() },
-                    { "bead_id": "b", "state": "DROPPED", "updated_at": MIDNIGHT - 90 },
-                    { "bead_id": "c", "state": "READY", "updated_at": null },
-                    { "state": "READY", "updated_at": 1 },
-                ])),
-                "claimable" => (0, json!({ "beads": [
+                "list" => (
+                    0,
+                    json!([
+                        { "bead_id": "a", "state": "READY", "updated_at": (MIDNIGHT - 60).to_string() },
+                        { "bead_id": "b", "state": "DROPPED", "updated_at": MIDNIGHT - 90 },
+                        { "bead_id": "c", "state": "READY", "updated_at": null },
+                        { "state": "READY", "updated_at": 1 },
+                    ]),
+                ),
+                "claimable" => (
+                    0,
+                    json!({ "beads": [
                     { "verdict": "claimable", "runes": ["builder"] },
                     { "verdict": "claimable", "runes": ["ops"] },
                     { "verdict": "claimable", "runes": [] },
                     { "verdict": "blocked", "runes": [] },
-                ] })),
+                ] }),
+                ),
                 "section" if args[1] == "get" => (1, json!({})),
                 "section" => (0, json!({})),
                 other => panic!("unexpected verb {other}"),
@@ -202,7 +253,15 @@ fn the_groom_pass_reads_the_listed_rows_and_the_ready_sets_claimable_count() {
         }
     }
     let reading = section::publish(&Store, MIDNIGHT, INTERVAL).unwrap();
-    assert_eq!(reading, Reading { filed: 2, landable: 1, dropped_share: 0.5, claimable_ready: 2 });
+    assert_eq!(
+        reading,
+        Reading {
+            filed: 2,
+            landable: 1,
+            dropped_share: 0.5,
+            claimable_ready: 2
+        }
+    );
     assert_eq!(section::claimable_ready(&Store).unwrap(), 2);
 }
 
@@ -212,12 +271,19 @@ fn a_list_or_claim_view_that_fails_stops_the_pass_before_any_write() {
     struct Down;
     impl Lc for Down {
         fn call(&self, args: &[String]) -> (i32, Value) {
-            assert!(args[0] == "list" || args[0] == "claimable", "nothing is written: {args:?}");
+            assert!(
+                args[0] == "list" || args[0] == "claimable",
+                "nothing is written: {args:?}"
+            );
             (2, json!({ "cannot_tell": "down" }))
         }
     }
-    assert!(section::publish(&Down, MIDNIGHT, INTERVAL).unwrap_err().starts_with("list: exit 2"));
-    assert!(section::claimable_ready(&Down).unwrap_err().starts_with("claimable: exit 2"));
+    assert!(section::publish(&Down, MIDNIGHT, INTERVAL)
+        .unwrap_err()
+        .starts_with("list: exit 2"));
+    assert!(section::claimable_ready(&Down)
+        .unwrap_err()
+        .starts_with("claimable: exit 2"));
 }
 
 #[test_id(th40qhl)]
@@ -232,9 +298,14 @@ fn a_section_the_store_holds_but_the_schema_cannot_read_stops_the_publish() {
     struct Garbled;
     impl Lc for Garbled {
         fn call(&self, args: &[String]) -> (i32, Value) {
-            assert_eq!(args[1], "get", "nothing is written over a section that cannot be read");
+            assert_eq!(
+                args[1], "get",
+                "nothing is written over a section that cannot be read"
+            );
             (0, json!({ "section": { "kind": 3 } }))
         }
     }
-    assert!(section::run(&Garbled, MIDNIGHT, INTERVAL, &[], 0).unwrap_err().contains("Supply/supply is unreadable"));
+    assert!(section::run(&Garbled, MIDNIGHT, INTERVAL, &[], 0)
+        .unwrap_err()
+        .contains("Supply/supply is unreadable"));
 }

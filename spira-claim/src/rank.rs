@@ -83,7 +83,10 @@ pub fn parse_ready(text: &str) -> Result<Vec<ReadyRow>, String> {
         other => vec![other],
     };
     arr.into_iter()
-        .map(|r| serde_json::from_value::<ReadyRow>(r.clone()).map_err(|e| format!("bad ready row ({e}): {r}")))
+        .map(|r| {
+            serde_json::from_value::<ReadyRow>(r.clone())
+                .map_err(|e| format!("bad ready row ({e}): {r}"))
+        })
         .collect()
 }
 
@@ -106,7 +109,12 @@ pub fn parse_lookup(text: &str) -> Result<EpicLookup, String> {
 
 /// The distinct parents a ready set references, sorted; only those that are epics group.
 pub fn parents(rows: &[ReadyRow]) -> Vec<String> {
-    rows.iter().filter_map(|r| r.parent.clone()).filter(|p| !p.is_empty()).collect::<BTreeSet<_>>().into_iter().collect()
+    rows.iter()
+        .filter_map(|r| r.parent.clone())
+        .filter(|p| !p.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// An epic is started when any child's lifecycle row has left the queue: a dwarf holds it
@@ -115,7 +123,10 @@ pub fn parents(rows: &[ReadyRow]) -> Vec<String> {
 /// rule). A child read from its lifecycle row, never bd status (design §3.4, sp-mve9i); a
 /// child with no row has not started anything.
 pub fn epic_started(children: &[ReadyRow], lc: &HashMap<String, LifecycleRow>) -> bool {
-    children.iter().any(|c| lc.get(&c.id).is_some_and(|r| !matches!(r.state, BeadState::Ready | BeadState::Rework)))
+    children.iter().any(|c| {
+        lc.get(&c.id)
+            .is_some_and(|r| !matches!(r.state, BeadState::Ready | BeadState::Rework))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -146,40 +157,83 @@ impl Ranked {
         if self.rework == 0 {
             (self.express, 0, 0, 0, self.bead_priority)
         } else {
-            (self.express, 1, self.bead_priority, self.epic_priority, self.epic_started.into())
+            (
+                self.express,
+                1,
+                self.bead_priority,
+                self.epic_priority,
+                self.epic_started.into(),
+            )
         }
     }
     #[allow(clippy::type_complexity)]
     fn key(&self) -> ((u8, u8, i64, i64, i64), u8, &str, &str, &str) {
-        (self.tier(), self.resumable, &self.age, &self.id, &self.epic_id)
+        (
+            self.tier(),
+            self.resumable,
+            &self.age,
+            &self.id,
+            &self.epic_id,
+        )
     }
     pub fn tsv(&self) -> String {
         format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            self.epic_priority, self.epic_started, self.bead_priority, self.resumable, self.age, self.id, self.epic_id
+            self.epic_priority,
+            self.epic_started,
+            self.bead_priority,
+            self.resumable,
+            self.age,
+            self.id,
+            self.epic_id
         )
     }
 }
 
-pub fn rank_one(r: &ReadyRow, lookup: &EpicLookup, resumable: &BTreeSet<String>, rework: &BTreeSet<String>) -> Ranked {
+pub fn rank_one(
+    r: &ReadyRow,
+    lookup: &EpicLookup,
+    resumable: &BTreeSet<String>,
+    rework: &BTreeSet<String>,
+) -> Ranked {
     // The lookup lists only epics, so any other parent is no grouping at all.
-    let epic = r.parent.as_deref().and_then(|p| lookup.prio.get_key_value(p));
+    let epic = r
+        .parent
+        .as_deref()
+        .and_then(|p| lookup.prio.get_key_value(p));
     Ranked {
         epic_priority: epic.map_or(r.prio(), |(_, prio)| (*prio).min(r.prio())),
         express: if r.express { 0 } else { 1 },
-        epic_started: if epic.is_some_and(|(id, _)| lookup.started.contains(id)) { 0 } else { 1 },
+        epic_started: if epic.is_some_and(|(id, _)| lookup.started.contains(id)) {
+            0
+        } else {
+            1
+        },
         bead_priority: r.prio(),
         rework: if rework.contains(&r.id) { 0 } else { 1 },
         resumable: if resumable.contains(&r.id) { 0 } else { 1 },
-        age: r.created_at.clone().or_else(|| r.updated_at.clone()).unwrap_or_default(),
+        age: r
+            .created_at
+            .clone()
+            .or_else(|| r.updated_at.clone())
+            .unwrap_or_default(),
         id: r.id.clone(),
         epic_id: epic.map_or(&r.id, |(id, _)| id).clone(),
     }
 }
 
 /// Best first. Epic/event rows are dropped defensively (READY_ARGS excludes them already).
-pub fn rank(rows: &[ReadyRow], lookup: &EpicLookup, resumable: &BTreeSet<String>, rework: &BTreeSet<String>) -> Vec<Ranked> {
-    let mut v: Vec<Ranked> = rows.iter().filter(|r| !is_container(r)).map(|r| rank_one(r, lookup, resumable, rework)).collect();
+pub fn rank(
+    rows: &[ReadyRow],
+    lookup: &EpicLookup,
+    resumable: &BTreeSet<String>,
+    rework: &BTreeSet<String>,
+) -> Vec<Ranked> {
+    let mut v: Vec<Ranked> = rows
+        .iter()
+        .filter(|r| !is_container(r))
+        .map(|r| rank_one(r, lookup, resumable, rework))
+        .collect();
     v.sort_by(|a, b| a.key().cmp(&b.key()));
     v
 }
@@ -194,12 +248,19 @@ pub fn is_container(r: &ReadyRow) -> bool {
 /// in input order.
 pub fn top_tier(rows: &[ReadyRow], lookup: &EpicLookup, rework: &BTreeSet<String>) -> Vec<String> {
     let none = BTreeSet::new();
-    let ranked: Vec<(&ReadyRow, Ranked)> =
-        rows.iter().filter(|r| !is_container(r)).map(|r| (r, rank_one(r, lookup, &none, rework))).collect();
+    let ranked: Vec<(&ReadyRow, Ranked)> = rows
+        .iter()
+        .filter(|r| !is_container(r))
+        .map(|r| (r, rank_one(r, lookup, &none, rework)))
+        .collect();
     let Some(best) = ranked.iter().map(|(_, k)| k.tier()).min() else {
         return Vec::new();
     };
-    let (eprio, estarted, bprio) = if best.1 == 0 { (best.2, best.3, best.4) } else { (best.3, best.4, best.2) };
+    let (eprio, estarted, bprio) = if best.1 == 0 {
+        (best.2, best.3, best.4)
+    } else {
+        (best.3, best.4, best.2)
+    };
     ranked
         .iter()
         .filter(|(_, k)| k.tier() == best)
@@ -219,7 +280,10 @@ pub fn top_tier(rows: &[ReadyRow], lookup: &EpicLookup, rework: &BTreeSet<String
 
 /// Ids from a resumable file: comma- or whitespace-separated.
 pub fn parse_id_set(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(str::to_string).collect()
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 // ---- machine mode: the stacked-dependents claim rule --------------------------------------
@@ -260,7 +324,8 @@ pub fn mark_express(rows: &mut [ReadyRow], express: &BTreeSet<String>) {
 /// The beads whose lifecycle row carries Express (`spira-lc list`'s `express` column,
 /// string-valued like the rest).
 pub fn express_ids(text: &str) -> Result<BTreeSet<String>, String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("lifecycle snapshot is not JSON: {e}"))?;
+    let v: Value = serde_json::from_str(text.trim())
+        .map_err(|e| format!("lifecycle snapshot is not JSON: {e}"))?;
     let on = |r: &Value| match r.get("express") {
         Some(Value::Bool(b)) => *b,
         Some(Value::Number(n)) => n.as_u64().unwrap_or(0) != 0,
@@ -280,7 +345,8 @@ pub fn parse_lifecycle(text: &str) -> Result<HashMap<String, LifecycleRow>, Stri
     if t.is_empty() {
         return Err("empty lifecycle snapshot".into());
     }
-    let v: Value = serde_json::from_str(t).map_err(|e| format!("lifecycle snapshot is not JSON: {e}"))?;
+    let v: Value =
+        serde_json::from_str(t).map_err(|e| format!("lifecycle snapshot is not JSON: {e}"))?;
     let arr = match v {
         Value::Array(a) => a,
         Value::Null => Vec::new(),
@@ -288,12 +354,18 @@ pub fn parse_lifecycle(text: &str) -> Result<HashMap<String, LifecycleRow>, Stri
     };
     let mut out = HashMap::new();
     for r in arr {
-        let id = r.get("bead_id").and_then(Value::as_str).ok_or_else(|| format!("lifecycle row without bead_id: {r}"))?;
+        let id = r
+            .get("bead_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("lifecycle row without bead_id: {r}"))?;
         let st = r.get("state").and_then(Value::as_str).unwrap_or("");
-        let state = BeadState::from_str(st).ok_or_else(|| format!("lifecycle row {id}: bad state {st:?}"))?;
+        let state = BeadState::from_str(st)
+            .ok_or_else(|| format!("lifecycle row {id}: bad state {st:?}"))?;
         let holds_v = match r.get("holds") {
             Some(Value::String(s)) if s.trim().is_empty() => Value::Null,
-            Some(Value::String(s)) => serde_json::from_str(s).map_err(|e| format!("lifecycle row {id}: holds: {e}"))?,
+            Some(Value::String(s)) => {
+                serde_json::from_str(s).map_err(|e| format!("lifecycle row {id}: holds: {e}"))?
+            }
             Some(v) => v.clone(),
             None => Value::Null,
         };
@@ -314,13 +386,17 @@ pub fn parse_lifecycle(text: &str) -> Result<HashMap<String, LifecycleRow>, Stri
         };
         let snoozed_until = match r.get("reason") {
             Some(Value::String(reason)) if holds.contains(&HoldKind::Wait) => {
-                spira_store::lc_state::snooze_until(reason).filter(|t| *t > crate::ready::now_epoch())
+                spira_store::lc_state::snooze_until(reason)
+                    .filter(|t| *t > crate::ready::now_epoch())
             }
             _ => None,
         };
         let stack: Stack = match r.get("stack") {
-            Some(Value::String(s)) if !s.trim().is_empty() => serde_json::from_str(s).map_err(|e| format!("lifecycle row {id}: stack: {e}"))?,
-            Some(v @ Value::Object(_)) => serde_json::from_value(v.clone()).map_err(|e| format!("lifecycle row {id}: stack: {e}"))?,
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                serde_json::from_str(s).map_err(|e| format!("lifecycle row {id}: stack: {e}"))?
+            }
+            Some(v @ Value::Object(_)) => serde_json::from_value(v.clone())
+                .map_err(|e| format!("lifecycle row {id}: stack: {e}"))?,
             _ => Stack::new(),
         };
         let reason = match r.get("reason") {
@@ -333,7 +409,22 @@ pub fn parse_lifecycle(text: &str) -> Result<HashMap<String, LifecycleRow>, Stri
             Some(Value::String(s)) => matches!(s.trim(), "1" | "true"),
             _ => false,
         };
-        out.insert(id.to_string(), LifecycleRow { bead_id: id.to_string(), state, holds, stack_depth, tip, snoozed_until, stack_conflict: false, known_red, taken_over: r.get("takeover").is_some_and(|t| !t.is_null()), stack, reason });
+        out.insert(
+            id.to_string(),
+            LifecycleRow {
+                bead_id: id.to_string(),
+                state,
+                holds,
+                stack_depth,
+                tip,
+                snoozed_until,
+                stack_conflict: false,
+                known_red,
+                taken_over: r.get("takeover").is_some_and(|t| !t.is_null()),
+                stack,
+                reason,
+            },
+        );
     }
     Ok(out)
 }
@@ -341,7 +432,9 @@ pub fn parse_lifecycle(text: &str) -> Result<HashMap<String, LifecycleRow>, Stri
 pub fn mark_stack_conflicts(lc: &mut HashMap<String, LifecycleRow>, run: &std::path::Path) {
     for r in lc.values_mut() {
         r.stack_conflict = matches!(r.state, BeadState::Certified | BeadState::InDelivery)
-            && r.tip.as_deref().is_some_and(|t| spira_config::stack_conflict::holds(run, &r.bead_id, t));
+            && r.tip
+                .as_deref()
+                .is_some_and(|t| spira_config::stack_conflict::holds(run, &r.bead_id, t));
     }
 }
 
@@ -353,12 +446,20 @@ pub fn index_rows(rows: Vec<ReadyRow>) -> HashMap<String, ReadyRow> {
 /// What a candidate may wait on: its parent, then its `blocks` targets. A `blocks` edge onto the
 /// candidate's own parent is read as parent-child, not a second blocker.
 pub fn blockers(r: &ReadyRow) -> Vec<String> {
-    let parent = r.parent.iter().filter(|p| !p.is_empty() && **p != r.id).cloned();
+    let parent = r
+        .parent
+        .iter()
+        .filter(|p| !p.is_empty() && **p != r.id)
+        .cloned();
     parent.chain(declared_blockers(r)).collect()
 }
 
 /// A parent that does not hold its child back, by [`edges::blocks`].
-pub(crate) fn parent_exempt(cand: &ReadyRow, parent: &str, lc: &HashMap<String, LifecycleRow>) -> bool {
+pub(crate) fn parent_exempt(
+    cand: &ReadyRow,
+    parent: &str,
+    lc: &HashMap<String, LifecycleRow>,
+) -> bool {
     !edges::blocks(edges::Edge::Parent {
         parent: lc.get(parent).map(|row| (row.state, row.tip.is_some())),
         split: cand.labels.iter().any(|l| l == SPLIT_LABEL),
@@ -378,7 +479,11 @@ use spira_config::edges;
 use spira_config::nonwork::SPLIT_LABEL;
 
 pub fn all_blockers(rows: &[ReadyRow]) -> Vec<String> {
-    rows.iter().flat_map(blockers).collect::<BTreeSet<_>>().into_iter().collect()
+    rows.iter()
+        .flat_map(blockers)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// A work bead is anything that is not a container/decision/event.
@@ -388,13 +493,18 @@ fn is_work(r: &ReadyRow) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    Claimable { depth: u32 },
+    Claimable {
+        depth: u32,
+    },
     NoOwnRow,
     OwnState(BeadState),
     Held(HoldKind),
     Snoozed(i64),
     Blocked(String),
-    TooDeep { depth: u32, max: u32 },
+    TooDeep {
+        depth: u32,
+        max: u32,
+    },
     /// A REWORK row whose gate-red stack the claim would repeat: the machine refuses it.
     StackUnchanged,
     TakenOver,
@@ -402,7 +512,13 @@ pub enum Verdict {
 
 /// An incident waits for its fix to land, a pilgrimage walks the deployed feature and a Skuld
 /// session delivers the release: none of them stacks on a blocker that has not landed.
-pub fn stack_cap(cand: &ReadyRow, incident_label: &str, pilgrim_label: &str, skuld_label: &str, stack_max_depth: u32) -> u32 {
+pub fn stack_cap(
+    cand: &ReadyRow,
+    incident_label: &str,
+    pilgrim_label: &str,
+    skuld_label: &str,
+    stack_max_depth: u32,
+) -> u32 {
     let never_stacks = |label: &str| !label.is_empty() && cand.labels.iter().any(|l| l == label);
     if never_stacks(incident_label) || never_stacks(pilgrim_label) || never_stacks(skuld_label) {
         0
@@ -419,7 +535,13 @@ pub fn load_integrations(queue_dir: &std::path::Path, rows: &[ReadyRow]) -> Inte
     let repos: BTreeSet<&str> = rows.iter().filter_map(|r| r.label_value("repo:")).collect();
     repos
         .into_iter()
-        .flat_map(|repo| std::fs::read_to_string(queue_dir.join(repo).join("integrations")).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>())
+        .flat_map(|repo| {
+            std::fs::read_to_string(queue_dir.join(repo).join("integrations"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
         .filter_map(|l| {
             let mut it = l.split_whitespace().map(str::to_string);
             Some((it.next()?, it.collect()))
@@ -434,9 +556,15 @@ pub fn integration_ids(ints: &Integrations) -> Vec<String> {
 
 /// The open integration carrying `member`: one dwarf merges the members, so none is worked
 /// alone. An integration with no lifecycle row counts as open, as the round's own check does.
-pub fn carrier<'a>(member: &str, ints: &'a Integrations, lc: &HashMap<String, LifecycleRow>) -> Option<&'a str> {
+pub fn carrier<'a>(
+    member: &str,
+    ints: &'a Integrations,
+    lc: &HashMap<String, LifecycleRow>,
+) -> Option<&'a str> {
     ints.iter()
-        .find(|(id, ms)| ms.iter().any(|m| m == member) && lc.get(id).is_none_or(|r| !r.state.is_terminal()))
+        .find(|(id, ms)| {
+            ms.iter().any(|m| m == member) && lc.get(id).is_none_or(|r| !r.state.is_terminal())
+        })
         .map(|(id, _)| id.as_str())
 }
 
@@ -464,7 +592,9 @@ pub fn stack_plan(
     bd: &HashMap<String, ReadyRow>,
     stack_max_depth: u32,
 ) -> Result<(Stack, u32), Verdict> {
-    let Some(own) = lc.get(&cand.id) else { return Err(Verdict::NoOwnRow) };
+    let Some(own) = lc.get(&cand.id) else {
+        return Err(Verdict::NoOwnRow);
+    };
     if let Some(h) = own.holds.iter().find(|h| **h != HoldKind::Wait) {
         return Err(Verdict::Held(*h));
     }
@@ -486,17 +616,26 @@ pub fn stack_plan(
             continue;
         }
         let ok = match lc.get(&bid) {
-            None => spira_config::edges::blocker_finished(None, rec.map(|r| (r.issue_type.as_deref(), r.status.as_deref()))),
+            None => spira_config::edges::blocker_finished(
+                None,
+                rec.map(|r| (r.issue_type.as_deref(), r.status.as_deref())),
+            ),
             Some(row) => {
                 let is_parent = cand.parent.as_deref() == Some(bid.as_str());
                 let stackable = stack_max_depth > 0
                     && !is_parent
                     && !lifecycle::bead::provisional(row.state, row.reason.as_deref())
                     && !row.known_red
-                    && rec.is_some_and(|r| is_work(r) && r.label_value("repo:") == own_repo && own_repo.is_some());
+                    && rec.is_some_and(|r| {
+                        is_work(r) && r.label_value("repo:") == own_repo && own_repo.is_some()
+                    });
                 match row.state {
                     BeadState::Landed | BeadState::Done => true,
-                    BeadState::Certified | BeadState::InDelivery if stackable && row.stack_conflict => false,
+                    BeadState::Certified | BeadState::InDelivery
+                        if stackable && row.stack_conflict =>
+                    {
+                        false
+                    }
                     BeadState::Certified | BeadState::InDelivery if stackable => {
                         stacked_max = Some(stacked_max.unwrap_or(0).max(row.stack_depth));
                         if let Some(tip) = &row.tip {
@@ -516,9 +655,14 @@ pub fn stack_plan(
     }
     let depth = stacked_max.map_or(0, |d| d + 1);
     if depth > stack_max_depth {
-        return Err(Verdict::TooDeep { depth, max: stack_max_depth });
+        return Err(Verdict::TooDeep {
+            depth,
+            max: stack_max_depth,
+        });
     }
-    if own.state == BeadState::Rework && lifecycle::bead::rework_claim_stack_unchanged(&own.stack, own.reason.as_deref(), &stack) {
+    if own.state == BeadState::Rework
+        && lifecycle::bead::rework_claim_stack_unchanged(&own.stack, own.reason.as_deref(), &stack)
+    {
         return Err(Verdict::StackUnchanged);
     }
     Ok((stack, depth))
@@ -551,16 +695,31 @@ mod tests {
     #[test_id(tqgtutg)]
     #[test]
     fn a_childs_own_priority_outranks_a_higher_priority_epic() {
-        let rows = vec![row("a", 2, Some("E2"), "2026-01-01"), row("b", 3, Some("E1"), "2026-01-02")];
-        let lk = EpicLookup { prio: [("E2".into(), 2), ("E1".into(), 1)].into(), started: vec![] };
-        assert_eq!(ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())), ["a", "b"]);
+        let rows = vec![
+            row("a", 2, Some("E2"), "2026-01-01"),
+            row("b", 3, Some("E1"), "2026-01-02"),
+        ];
+        let lk = EpicLookup {
+            prio: [("E2".into(), 2), ("E1".into(), 1)].into(),
+            started: vec![],
+        };
+        assert_eq!(
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ["a", "b"]
+        );
     }
 
     #[test_id(t8a6h45)]
     #[test]
     fn a_p0_child_of_a_p1_epic_outranks_a_standalone_p1() {
-        let rows = vec![row("solo", 1, None, "2026-01-01"), row("kid", 0, Some("E"), "2026-02-01")];
-        let lk = EpicLookup { prio: [("E".into(), 1)].into(), started: vec![] };
+        let rows = vec![
+            row("solo", 1, None, "2026-01-01"),
+            row("kid", 0, Some("E"), "2026-02-01"),
+        ];
+        let lk = EpicLookup {
+            prio: [("E".into(), 1)].into(),
+            started: vec![],
+        };
         let r = rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new());
         assert_eq!(ids(&r), ["kid", "solo"]);
         assert_eq!(r[0].epic_priority, 0);
@@ -569,19 +728,43 @@ mod tests {
     #[test_id(tt6mhrf)]
     #[test]
     fn epic_grouping_only_breaks_ties_among_equal_bead_priority() {
-        let rows = vec![row("a", 1, Some("E1"), "2026-01-01"), row("b", 0, Some("E2"), "2026-01-02")];
-        let lk = EpicLookup { prio: [("E1".into(), 1), ("E2".into(), 1)].into(), started: vec!["E1".into()] };
-        assert_eq!(ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())), ["b", "a"]);
-        let lk = EpicLookup { prio: [("E1".into(), 0), ("E2".into(), 1)].into(), started: vec!["E1".into()] };
-        assert_eq!(ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())), ["b", "a"]);
+        let rows = vec![
+            row("a", 1, Some("E1"), "2026-01-01"),
+            row("b", 0, Some("E2"), "2026-01-02"),
+        ];
+        let lk = EpicLookup {
+            prio: [("E1".into(), 1), ("E2".into(), 1)].into(),
+            started: vec!["E1".into()],
+        };
+        assert_eq!(
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ["b", "a"]
+        );
+        let lk = EpicLookup {
+            prio: [("E1".into(), 0), ("E2".into(), 1)].into(),
+            started: vec!["E1".into()],
+        };
+        assert_eq!(
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ["b", "a"]
+        );
     }
 
     #[test_id(tg4o8ha)]
     #[test]
     fn started_epic_first_at_equal_priority() {
-        let rows = vec![row("a", 1, Some("E1"), "2026-01-01"), row("b", 1, Some("E2"), "2026-01-02")];
-        let lk = EpicLookup { prio: [("E1".into(), 1), ("E2".into(), 1)].into(), started: vec!["E2".into()] };
-        assert_eq!(ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())), ["b", "a"]);
+        let rows = vec![
+            row("a", 1, Some("E1"), "2026-01-01"),
+            row("b", 1, Some("E2"), "2026-01-02"),
+        ];
+        let lk = EpicLookup {
+            prio: [("E1".into(), 1), ("E2".into(), 1)].into(),
+            started: vec!["E2".into()],
+        };
+        assert_eq!(
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ["b", "a"]
+        );
     }
 
     #[test_id(tfjmmkp)]
@@ -593,16 +776,28 @@ mod tests {
             row("res", 1, Some("E"), "2026-03-01"),
             row("hi", 0, Some("E"), "2026-04-01"),
         ];
-        let lk = EpicLookup { prio: [("E".into(), 0)].into(), started: vec![] };
+        let lk = EpicLookup {
+            prio: [("E".into(), 0)].into(),
+            started: vec![],
+        };
         let res: BTreeSet<String> = ["res".to_string()].into();
-        assert_eq!(ids(&rank(&rows, &lk, &res, &BTreeSet::new())), ["hi", "res", "old", "new"]);
+        assert_eq!(
+            ids(&rank(&rows, &lk, &res, &BTreeSet::new())),
+            ["hi", "res", "old", "new"]
+        );
     }
 
     #[test_id(t74agoh)]
     #[test]
     fn a_standalone_p1_outranks_a_p2_child_of_a_p0_epic_and_is_its_own_epic() {
-        let rows = vec![row("solo", 1, None, "2026-01-01"), row("kid", 2, Some("E"), "2026-01-01")];
-        let lk = EpicLookup { prio: [("E".into(), 0)].into(), started: vec![] };
+        let rows = vec![
+            row("solo", 1, None, "2026-01-01"),
+            row("kid", 2, Some("E"), "2026-01-01"),
+        ];
+        let lk = EpicLookup {
+            prio: [("E".into(), 0)].into(),
+            started: vec![],
+        };
         let r = rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new());
         assert_eq!(ids(&r), ["solo", "kid"]);
         assert_eq!((r[0].epic_id.as_str(), r[0].epic_started), ("solo", 1));
@@ -611,32 +806,73 @@ mod tests {
     #[test_id(tda2bvw)]
     #[test]
     fn a_p2_child_of_a_started_p1_epic_ranks_between_a_fresh_p1_and_an_older_p2() {
-        let rows = vec![row("old", 2, None, "2026-01-01"), row("kid", 2, Some("E"), "2026-02-01"), row("p1", 1, None, "2026-03-01")];
-        let lk = EpicLookup { prio: [("E".into(), 1)].into(), started: vec!["E".into()] };
-        assert_eq!(ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())), ["p1", "kid", "old"]);
+        let rows = vec![
+            row("old", 2, None, "2026-01-01"),
+            row("kid", 2, Some("E"), "2026-02-01"),
+            row("p1", 1, None, "2026-03-01"),
+        ];
+        let lk = EpicLookup {
+            prio: [("E".into(), 1)].into(),
+            started: vec!["E".into()],
+        };
+        assert_eq!(
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ["p1", "kid", "old"]
+        );
     }
 
     #[test_id(tdegd5u)]
     #[test]
     fn at_equal_bead_priority_the_higher_priority_epic_goes_first_even_unstarted_and_newer() {
-        let rows = vec![row("a", 2, Some("E1"), "2026-01-01"), row("b", 2, Some("E0"), "2026-02-01")];
-        let lk = EpicLookup { prio: [("E0".into(), 0), ("E1".into(), 1)].into(), started: vec!["E1".into()] };
-        assert_eq!(ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())), ["b", "a"]);
+        let rows = vec![
+            row("a", 2, Some("E1"), "2026-01-01"),
+            row("b", 2, Some("E0"), "2026-02-01"),
+        ];
+        let lk = EpicLookup {
+            prio: [("E0".into(), 0), ("E1".into(), 1)].into(),
+            started: vec!["E1".into()],
+        };
+        assert_eq!(
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ["b", "a"]
+        );
     }
 
     #[test_id(tsb5mzl)]
     #[test]
     fn a_parent_absent_from_the_lookup_counts_as_no_parent_even_when_listed_started() {
-        let lk = EpicLookup { prio: Default::default(), started: vec!["T".into()] };
-        let r = rank_one(&row("kid", 2, Some("T"), "t"), &lk, &BTreeSet::new(), &BTreeSet::new());
-        assert_eq!((r.epic_priority, r.epic_started, r.epic_id.as_str()), (2, 1, "kid"));
+        let lk = EpicLookup {
+            prio: Default::default(),
+            started: vec!["T".into()],
+        };
+        let r = rank_one(
+            &row("kid", 2, Some("T"), "t"),
+            &lk,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(
+            (r.epic_priority, r.epic_started, r.epic_id.as_str()),
+            (2, 1, "kid")
+        );
     }
 
     #[test_id(ty6mkji)]
     #[test]
     fn epic_missing_from_lookup_uses_bead_priority() {
-        let rows = vec![row("a", 2, Some("Egone"), "2026-01-01"), row("b", 1, None, "2026-01-01")];
-        assert_eq!(ids(&rank(&rows, &EpicLookup::default(), &BTreeSet::new(), &BTreeSet::new())), ["b", "a"]);
+        let rows = vec![
+            row("a", 2, Some("Egone"), "2026-01-01"),
+            row("b", 1, None, "2026-01-01"),
+        ];
+        assert_eq!(
+            ids(&rank(
+                &rows,
+                &EpicLookup::default(),
+                &BTreeSet::new(),
+                &BTreeSet::new()
+            )),
+            ["b", "a"]
+        );
     }
 
     #[test_id(t5z0pfl)]
@@ -646,15 +882,31 @@ mod tests {
         a.priority = None;
         a.created_at = None;
         a.updated_at = Some("2026-05-05".into());
-        let r = rank_one(&a, &EpicLookup::default(), &BTreeSet::new(), &BTreeSet::new());
-        assert_eq!((r.epic_priority, r.bead_priority, r.age.as_str()), (99, 99, "2026-05-05"));
+        let r = rank_one(
+            &a,
+            &EpicLookup::default(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(
+            (r.epic_priority, r.bead_priority, r.age.as_str()),
+            (99, 99, "2026-05-05")
+        );
     }
 
     #[test_id(ty186n5)]
     #[test]
     fn ties_break_on_id_deterministically() {
         let rows = vec![row("b", 1, None, "t"), row("a", 1, None, "t")];
-        assert_eq!(ids(&rank(&rows, &EpicLookup::default(), &BTreeSet::new(), &BTreeSet::new())), ["a", "b"]);
+        assert_eq!(
+            ids(&rank(
+                &rows,
+                &EpicLookup::default(),
+                &BTreeSet::new(),
+                &BTreeSet::new()
+            )),
+            ["a", "b"]
+        );
     }
 
     #[test_id(te83y9p)]
@@ -662,7 +914,13 @@ mod tests {
     fn epics_are_never_ranked() {
         let mut e = row("E", 0, None, "t");
         e.issue_type = Some("epic".into());
-        assert!(rank(&[e.clone()], &EpicLookup::default(), &BTreeSet::new(), &BTreeSet::new()).is_empty());
+        assert!(rank(
+            &[e.clone()],
+            &EpicLookup::default(),
+            &BTreeSet::new(),
+            &BTreeSet::new()
+        )
+        .is_empty());
         assert!(top_tier(&[e], &EpicLookup::default(), &BTreeSet::new()).is_empty());
     }
 
@@ -671,8 +929,18 @@ mod tests {
     fn express_ranks_first_whatever_its_id() {
         let mut x = row("p0-z", 0, None, "2026-03-01");
         x.express = true;
-        let rows = vec![row("p0-a", 0, None, "2026-01-01"), row("p0-b", 0, None, "2026-02-01"), x, row("p1-e", 1, None, "2026-01-01")];
-        let r = rank(&rows, &EpicLookup::default(), &BTreeSet::new(), &BTreeSet::new());
+        let rows = vec![
+            row("p0-a", 0, None, "2026-01-01"),
+            row("p0-b", 0, None, "2026-02-01"),
+            x,
+            row("p1-e", 1, None, "2026-01-01"),
+        ];
+        let r = rank(
+            &rows,
+            &EpicLookup::default(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!(ids(&r), ["p0-z", "p0-a", "p0-b", "p1-e"]);
     }
 
@@ -684,11 +952,18 @@ mod tests {
     fn express_outranks_a_better_priority_and_rework() {
         let mut p1x = row("p1-x", 1, None, "2026-03-01");
         p1x.express = true;
-        let rows = vec![row("p0-a", 0, None, "2026-01-01"), row("p2rw", 2, None, "2026-01-01"), p1x];
+        let rows = vec![
+            row("p0-a", 0, None, "2026-01-01"),
+            row("p2rw", 2, None, "2026-01-01"),
+            p1x,
+        ];
         let rw: BTreeSet<String> = ["p2rw".to_string()].into();
         let r = rank(&rows, &EpicLookup::default(), &BTreeSet::new(), &rw);
         assert_eq!(ids(&r), ["p1-x", "p2rw", "p0-a"]);
-        assert_eq!(top_tier(&rows, &EpicLookup::default(), &rw), ["p1-x|spira/p1-x|spira|1|1|1"]);
+        assert_eq!(
+            top_tier(&rows, &EpicLookup::default(), &rw),
+            ["p1-x|spira/p1-x|spira|1|1|1"]
+        );
     }
 
     /// sp-2kntz0: an express P0 and a non-express P1 both outrank older fresh P2s, in that
@@ -704,7 +979,12 @@ mod tests {
             row("sp-p1", 1, None, "2026-11-07T20:35:17Z"),
             x,
         ];
-        let r = rank(&rows, &EpicLookup::default(), &BTreeSet::new(), &BTreeSet::new());
+        let r = rank(
+            &rows,
+            &EpicLookup::default(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!(ids(&r), ["sp-zzz", "sp-p1", "sp-aaa", "sp-bbb"]);
     }
 
@@ -716,25 +996,57 @@ mod tests {
     fn a_bead_filed_p1_and_amended_to_p0_ranks_at_p0() {
         let filed = r#"[{"id":"sp-am","priority":1,"created_at":"2026-11-07T02:00:00Z","labels":["repo:spira"],"issue_type":"task","dependencies":[]},
                         {"id":"sp-p1","priority":"1","created_at":"2026-11-07T01:00:00Z","labels":["repo:spira"],"issue_type":"task","dependencies":[]}]"#;
-        let r = rank(&parse_ready(filed).unwrap(), &EpicLookup::default(), &BTreeSet::new(), &BTreeSet::new());
+        let r = rank(
+            &parse_ready(filed).unwrap(),
+            &EpicLookup::default(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!((ids(&r), r[1].bead_priority), (vec!["sp-p1", "sp-am"], 1));
         let amended = filed.replacen(r#""priority":1,"#, r#""priority":"0","#, 1);
-        let r = rank(&parse_ready(&amended).unwrap(), &EpicLookup::default(), &BTreeSet::new(), &BTreeSet::new());
+        let r = rank(
+            &parse_ready(&amended).unwrap(),
+            &EpicLookup::default(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!((ids(&r), r[0].bead_priority), (vec!["sp-am", "sp-p1"], 0));
     }
 
     #[test_id(td4dckb)]
     #[test]
     fn equal_priority_non_express_takes_the_older_not_the_lower_id() {
-        let rows = vec![row("a-new", 0, None, "2026-02-01"), row("z-old", 0, None, "2026-01-01")];
-        assert_eq!(ids(&rank(&rows, &EpicLookup::default(), &BTreeSet::new(), &BTreeSet::new())), ["z-old", "a-new"]);
-        assert_eq!(top_tier(&rows, &EpicLookup::default(), &BTreeSet::new()).len(), 2);
+        let rows = vec![
+            row("a-new", 0, None, "2026-02-01"),
+            row("z-old", 0, None, "2026-01-01"),
+        ];
+        assert_eq!(
+            ids(&rank(
+                &rows,
+                &EpicLookup::default(),
+                &BTreeSet::new(),
+                &BTreeSet::new()
+            )),
+            ["z-old", "a-new"]
+        );
+        assert_eq!(
+            top_tier(&rows, &EpicLookup::default(), &BTreeSet::new()).len(),
+            2
+        );
     }
 
     #[test_id(tzcx88v)]
     #[test]
     fn tsv_matches_epic_rank_rows_columns() {
-        let r = rank_one(&row("sp-a", 1, Some("sp-E"), "2026-01-01T00:00:00Z"), &EpicLookup { prio: [("sp-E".into(), 0)].into(), started: vec!["sp-E".into()] }, &BTreeSet::new(), &BTreeSet::new());
+        let r = rank_one(
+            &row("sp-a", 1, Some("sp-E"), "2026-01-01T00:00:00Z"),
+            &EpicLookup {
+                prio: [("sp-E".into(), 0)].into(),
+                started: vec!["sp-E".into()],
+            },
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!(r.tsv(), "0\t0\t1\t1\t2026-01-01T00:00:00Z\tsp-a\tsp-E");
     }
 
@@ -748,7 +1060,10 @@ mod tests {
             row("p2rw-old", 2, None, "2026-02-01"),
             row("p1rw", 1, Some("E"), "2026-04-01"),
         ];
-        let lk = EpicLookup { prio: [("E".into(), 3)].into(), started: vec![] };
+        let lk = EpicLookup {
+            prio: [("E".into(), 3)].into(),
+            started: vec![],
+        };
         let rw: BTreeSet<String> = ["p2rw", "p2rw-old", "p1rw"].map(String::from).into();
         let r = rank(&rows, &lk, &BTreeSet::new(), &rw);
         assert_eq!(ids(&r), ["p1rw", "p2rw-old", "p2rw", "p0ready", "p1ready"]);
@@ -758,9 +1073,19 @@ mod tests {
     #[test_id(tlwyx8w)]
     #[test]
     fn top_tier_lines() {
-        let rows = vec![row("a", 1, Some("E"), "t"), row("b", 1, Some("E"), "t"), row("c", 2, Some("E"), "t")];
-        let lk = EpicLookup { prio: [("E".into(), 0)].into(), started: vec!["E".into()] };
-        assert_eq!(top_tier(&rows, &lk, &BTreeSet::new()), ["a|spira/a|spira|0|0|1", "b|spira/b|spira|0|0|1"]);
+        let rows = vec![
+            row("a", 1, Some("E"), "t"),
+            row("b", 1, Some("E"), "t"),
+            row("c", 2, Some("E"), "t"),
+        ];
+        let lk = EpicLookup {
+            prio: [("E".into(), 0)].into(),
+            started: vec!["E".into()],
+        };
+        assert_eq!(
+            top_tier(&rows, &lk, &BTreeSet::new()),
+            ["a|spira/a|spira|0|0|1", "b|spira/b|spira|0|0|1"]
+        );
     }
 
     /// sp-mve9i: a child's progress is its lifecycle row, whatever bd's status says.
@@ -769,8 +1094,28 @@ mod tests {
     fn epic_started_rule() {
         let mut c = row("c", 1, None, "t");
         c.status = Some("in_progress".into());
-        let at = |st: BeadState| HashMap::from([("c".to_string(), LifecycleRow { taken_over: false, bead_id: "c".into(), state: st, holds: BTreeSet::new(), stack_depth: 0, tip: None, snoozed_until: None, stack_conflict: false, known_red: false, stack: Stack::new(), reason: None })]);
-        assert!(!epic_started(&[c.clone()], &HashMap::new()), "no row: nothing started, though bd says in_progress");
+        let at = |st: BeadState| {
+            HashMap::from([(
+                "c".to_string(),
+                LifecycleRow {
+                    taken_over: false,
+                    bead_id: "c".into(),
+                    state: st,
+                    holds: BTreeSet::new(),
+                    stack_depth: 0,
+                    tip: None,
+                    snoozed_until: None,
+                    stack_conflict: false,
+                    known_red: false,
+                    stack: Stack::new(),
+                    reason: None,
+                },
+            )])
+        };
+        assert!(
+            !epic_started(&[c.clone()], &HashMap::new()),
+            "no row: nothing started, though bd says in_progress"
+        );
         assert!(!epic_started(&[c.clone()], &at(BeadState::Ready)));
         assert!(!epic_started(&[c.clone()], &at(BeadState::Rework)));
         assert!(epic_started(&[c.clone()], &at(BeadState::Working)));
@@ -785,19 +1130,39 @@ mod tests {
         assert!(parse_ready("null").unwrap().is_empty());
         assert!(parse_ready("not json").is_err());
         assert!(parse_ready(r#"[{"title":"no id"}]"#).is_err());
-        let r = parse_ready(r#"{"id":"a","priority":"2","labels":null,"dependencies":null}"#).unwrap();
+        let r =
+            parse_ready(r#"{"id":"a","priority":"2","labels":null,"dependencies":null}"#).unwrap();
         assert_eq!(r[0].priority, Some(2));
     }
 
     // ---- machine mode ----
 
     fn lcrow(id: &str, st: BeadState, holds: &[HoldKind], depth: u32) -> (String, LifecycleRow) {
-        (id.into(), LifecycleRow { taken_over: false, bead_id: id.into(), state: st, holds: holds.iter().copied().collect(), stack_depth: depth, tip: Some(format!("tip-{id}")), snoozed_until: None, stack_conflict: false, known_red: false, stack: Stack::new(), reason: None })
+        (
+            id.into(),
+            LifecycleRow {
+                taken_over: false,
+                bead_id: id.into(),
+                state: st,
+                holds: holds.iter().copied().collect(),
+                stack_depth: depth,
+                tip: Some(format!("tip-{id}")),
+                snoozed_until: None,
+                stack_conflict: false,
+                known_red: false,
+                stack: Stack::new(),
+                reason: None,
+            },
+        )
     }
 
     fn blocked_on(id: &str, blocker: &str) -> ReadyRow {
         let mut r = row(id, 1, None, "t");
-        r.dependencies.push(Dependency { issue_id: Some(id.into()), depends_on_id: Some(blocker.into()), dep_type: Some("blocks".into()) });
+        r.dependencies.push(Dependency {
+            issue_id: Some(id.into()),
+            depends_on_id: Some(blocker.into()),
+            dep_type: Some("blocks".into()),
+        });
         r
     }
 
@@ -818,7 +1183,11 @@ mod tests {
         assert_eq!(carrier("B", &ints, &open), Some("I"));
         assert_eq!(carrier("I", &ints, &open), None);
         let landed: HashMap<_, _> = [lcrow("I", BeadState::Landed, &[], 0)].into();
-        assert_eq!(carrier("A", &ints, &landed), None, "a landed integration carries nothing");
+        assert_eq!(
+            carrier("A", &ints, &landed),
+            None,
+            "a landed integration carries nothing"
+        );
     }
 
     #[test_id(thq8cgw)]
@@ -827,12 +1196,35 @@ mod tests {
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         let mut inc = blocked_on("B", "A");
         inc.labels.push("incident".into());
-        let certified: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0), lcrow("A", BeadState::Certified, &[], 0)].into();
+        let certified: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
         let cap = stack_cap(&inc, "incident", "pilgrimage", "draft", 4);
-        assert_eq!(claimable(&inc, &certified, &bd, cap), Verdict::Blocked("A".into()));
-        assert_eq!(claimable(&blocked_on("B", "A"), &certified, &bd, stack_cap(&blocked_on("B", "A"), "incident", "pilgrimage", "draft", 4)), Verdict::Claimable { depth: 1 }, "a non-incident still stacks");
-        let landed: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0), lcrow("A", BeadState::Landed, &[], 0)].into();
-        assert_eq!(claimable(&inc, &landed, &bd, cap), Verdict::Claimable { depth: 0 });
+        assert_eq!(
+            claimable(&inc, &certified, &bd, cap),
+            Verdict::Blocked("A".into())
+        );
+        assert_eq!(
+            claimable(
+                &blocked_on("B", "A"),
+                &certified,
+                &bd,
+                stack_cap(&blocked_on("B", "A"), "incident", "pilgrimage", "draft", 4)
+            ),
+            Verdict::Claimable { depth: 1 },
+            "a non-incident still stacks"
+        );
+        let landed: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
+            lcrow("A", BeadState::Landed, &[], 0),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&inc, &landed, &bd, cap),
+            Verdict::Claimable { depth: 0 }
+        );
     }
 
     #[test_id(t09deqo)]
@@ -841,45 +1233,95 @@ mod tests {
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         let mut pil = blocked_on("B", "A");
         pil.labels.push("walker".into());
-        let certified: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0), lcrow("A", BeadState::Certified, &[], 0)].into();
+        let certified: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
         let cap = stack_cap(&pil, "incident", "walker", "draft", 4);
         assert_eq!(cap, 0);
-        assert_eq!(stack_cap(&pil, "incident", "pilgrimage", "draft", 4), 4, "only the configured label never stacks");
-        assert_eq!(stack_cap(&pil, "incident", "", "", 4), 4, "an unset label matches nothing");
-        assert_eq!(claimable(&pil, &certified, &bd, cap), Verdict::Blocked("A".into()));
-        assert_eq!(stack_plan(&pil, &certified, &bd, cap), Err(Verdict::Blocked("A".into())));
-        let landed: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0), lcrow("A", BeadState::Landed, &[], 0)].into();
-        assert_eq!(claimable(&pil, &landed, &bd, cap), Verdict::Claimable { depth: 0 });
+        assert_eq!(
+            stack_cap(&pil, "incident", "pilgrimage", "draft", 4),
+            4,
+            "only the configured label never stacks"
+        );
+        assert_eq!(
+            stack_cap(&pil, "incident", "", "", 4),
+            4,
+            "an unset label matches nothing"
+        );
+        assert_eq!(
+            claimable(&pil, &certified, &bd, cap),
+            Verdict::Blocked("A".into())
+        );
+        assert_eq!(
+            stack_plan(&pil, &certified, &bd, cap),
+            Err(Verdict::Blocked("A".into()))
+        );
+        let landed: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
+            lcrow("A", BeadState::Landed, &[], 0),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&pil, &landed, &bd, cap),
+            Verdict::Claimable { depth: 0 }
+        );
     }
 
     #[test_id(tcy2yfe)]
     #[test]
     fn stacked_blocker_certified_is_claimable() {
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0), lcrow("A", BeadState::Certified, &[], 0)].into();
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::Claimable { depth: 1 });
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 }
+        );
     }
 
     #[test_id(tez863n)]
     #[test]
     fn a_rework_on_the_stack_the_gate_went_red_on_is_not_claimable_until_the_tip_moves() {
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
-        let mut lc: HashMap<_, _> = [lcrow("B", BeadState::Rework, &[], 0), lcrow("A", BeadState::Certified, &[], 0)].into();
+        let mut lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Rework, &[], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
         let b = lc.get_mut("B").unwrap();
         b.stack = Stack::from([("A".to_string(), "tip-A".to_string())]);
         b.reason = Some("suites-failed".into());
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::StackUnchanged);
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::StackUnchanged
+        );
         lc.get_mut("A").unwrap().tip = Some("moved".into());
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::Claimable { depth: 1 });
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 }
+        );
         lc.get_mut("A").unwrap().tip = Some("tip-A".into());
         lc.get_mut("B").unwrap().reason = Some("base_withdrawn: A x".into());
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::Claimable { depth: 1 }, "only a gate-red reason repeats");
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 },
+            "only a gate-red reason repeats"
+        );
     }
 
     #[test_id(tpu8oy8)]
     #[test]
     fn stack_plan_names_the_stacked_prerequisites_tip() {
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::Certified, &[], 0)].into();
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         let (stack, depth) = stack_plan(&blocked_on("B", "A"), &lc, &bd, 4).unwrap();
         assert_eq!(depth, 1);
@@ -889,11 +1331,18 @@ mod tests {
     #[test_id(tjnw8ic)]
     #[test]
     fn stack_plan_omits_a_landed_blocker_it_does_not_stack_on() {
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::Landed, &[], 0)].into();
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Landed, &[], 0),
+        ]
+        .into();
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         let (stack, depth) = stack_plan(&blocked_on("B", "A"), &lc, &bd, 4).unwrap();
         assert_eq!(depth, 0);
-        assert!(stack.is_empty(), "a landed prerequisite is satisfied, not stacked on");
+        assert!(
+            stack.is_empty(),
+            "a landed prerequisite is satisfied, not stacked on"
+        );
     }
 
     #[test_id(tmupjiq)]
@@ -905,19 +1354,33 @@ mod tests {
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         let mut a = lcrow("A", BeadState::Certified, &[], 0).1;
         a.known_red = true;
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), ("A".to_string(), a.clone())].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::Blocked("A".into()));
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            ("A".to_string(), a.clone()),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::Blocked("A".into())
+        );
         assert!(stack_plan(&blocked_on("B", "A"), &lc, &bd, 4).is_err());
         a.known_red = false;
         let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), ("A".to_string(), a)].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::Claimable { depth: 1 });
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 }
+        );
     }
 
     #[test_id(tx2ffmt)]
     #[test]
     fn stack_plan_too_deep_still_reports_the_attempted_stack() {
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::InDelivery, &[], 4)].into();
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::InDelivery, &[], 4),
+        ]
+        .into();
         let err = stack_plan(&blocked_on("B", "A"), &lc, &bd, 4).unwrap_err();
         assert_eq!(err, Verdict::TooDeep { depth: 5, max: 4 });
     }
@@ -929,15 +1392,27 @@ mod tests {
         let run = tmp.path().to_path_buf();
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         let child = blocked_on("B", "A");
-        let mut lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::Certified, &[], 0)].into();
+        let mut lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
         mark_stack_conflicts(&mut lc, &run);
-        assert_eq!(claimable(&child, &lc, &bd, 4), Verdict::Claimable { depth: 1 }, "no marker: stacked as before");
+        assert_eq!(
+            claimable(&child, &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 },
+            "no marker: stacked as before"
+        );
         spira_config::stack_conflict::record(&run, "A", "tip-A");
         mark_stack_conflicts(&mut lc, &run);
         assert_eq!(claimable(&child, &lc, &bd, 4), Verdict::Blocked("A".into()));
         lc.get_mut("A").unwrap().tip = Some("tip-A-rebased".into());
         mark_stack_conflicts(&mut lc, &run);
-        assert_eq!(claimable(&child, &lc, &bd, 4), Verdict::Claimable { depth: 1 }, "the parent's tip moved");
+        assert_eq!(
+            claimable(&child, &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 },
+            "the parent's tip moved"
+        );
     }
 
     #[test_id(tcw283c)]
@@ -947,14 +1422,32 @@ mod tests {
         let run = tmp.path().to_path_buf();
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         let child = blocked_on("B", "A");
-        let mut lc: HashMap<_, _> = [lcrow("B", BeadState::Rework, &[], 0), lcrow("A", BeadState::InDelivery, &[], 0)].into();
+        let mut lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Rework, &[], 0),
+            lcrow("A", BeadState::InDelivery, &[], 0),
+        ]
+        .into();
         spira_config::stack_conflict::record(&run, "A", "tip-A");
         mark_stack_conflicts(&mut lc, &run);
-        assert_eq!(claimable(&child, &lc, &bd, 4), Verdict::Blocked("A".into()), "a fresh marker blocks");
-        let old = std::time::SystemTime::now() - spira_config::stack_conflict::MAX_AGE - std::time::Duration::from_secs(60);
-        std::fs::File::options().write(true).open(run.join("stack-conflict").join("A")).unwrap().set_modified(old).unwrap();
+        assert_eq!(
+            claimable(&child, &lc, &bd, 4),
+            Verdict::Blocked("A".into()),
+            "a fresh marker blocks"
+        );
+        let old = std::time::SystemTime::now()
+            - spira_config::stack_conflict::MAX_AGE
+            - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(run.join("stack-conflict").join("A"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         mark_stack_conflicts(&mut lc, &run);
-        assert_eq!(claimable(&child, &lc, &bd, 4), Verdict::Claimable { depth: 1 });
+        assert_eq!(
+            claimable(&child, &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 }
+        );
     }
 
     #[test_id(t6779cj)]
@@ -964,20 +1457,35 @@ mod tests {
         let run = tmp.path().to_path_buf();
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         let child = blocked_on("B", "A");
-        let mut lc: HashMap<_, _> = [lcrow("B", BeadState::Rework, &[], 0), lcrow("A", BeadState::Certified, &[], 0)].into();
+        let mut lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Rework, &[], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
         spira_config::stack_conflict::record(&run, "A", "tip-A");
         mark_stack_conflicts(&mut lc, &run);
         assert_eq!(claimable(&child, &lc, &bd, 4), Verdict::Blocked("A".into()));
         lc.get_mut("A").unwrap().state = BeadState::Landed;
-        assert_eq!(claimable(&child, &lc, &bd, 4), Verdict::Claimable { depth: 0 }, "landed: one rebase, no stack");
+        assert_eq!(
+            claimable(&child, &lc, &bd, 4),
+            Verdict::Claimable { depth: 0 },
+            "landed: one rebase, no stack"
+        );
     }
 
     #[test_id(trakf1v)]
     #[test]
     fn stacked_blocker_only_submitted_waits() {
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::Submitted, &[], 0)].into();
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Submitted, &[], 0),
+        ]
+        .into();
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::Blocked("A".into()));
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::Blocked("A".into())
+        );
     }
 
     #[test_id(tqjht3h)]
@@ -986,13 +1494,35 @@ mod tests {
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         let dep = blocked_on("B", "A");
         for blocker in [BeadState::Working, BeadState::Submitted] {
-            let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", blocker, &[], 0)].into();
-            assert_eq!(claimable(&dep, &lc, &bd, 0), Verdict::Blocked("A".into()), "{blocker:?}");
+            let lc: HashMap<_, _> = [
+                lcrow("B", BeadState::Ready, &[], 0),
+                lcrow("A", blocker, &[], 0),
+            ]
+            .into();
+            assert_eq!(
+                claimable(&dep, &lc, &bd, 0),
+                Verdict::Blocked("A".into()),
+                "{blocker:?}"
+            );
         }
-        let landed: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::Landed, &[], 0)].into();
-        assert_eq!(claimable(&dep, &landed, &bd, 0), Verdict::Claimable { depth: 0 });
-        let parked: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[HoldKind::Manual], 0), lcrow("A", BeadState::Landed, &[], 0)].into();
-        assert_eq!(claimable(&dep, &parked, &bd, 0), Verdict::Held(HoldKind::Manual));
+        let landed: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Landed, &[], 0),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&dep, &landed, &bd, 0),
+            Verdict::Claimable { depth: 0 }
+        );
+        let parked: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Manual], 0),
+            lcrow("A", BeadState::Landed, &[], 0),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&dep, &parked, &bd, 0),
+            Verdict::Held(HoldKind::Manual)
+        );
     }
 
     #[test_id(truzm4x)]
@@ -1000,12 +1530,25 @@ mod tests {
     fn blocker_epic_waits_for_close() {
         let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0)].into();
         let open: HashMap<_, _> = [bdrec("E", "open", "epic", "spira")].into();
-        assert_eq!(claimable(&blocked_on("B", "E"), &lc, &open, 4), Verdict::Blocked("E".into()));
+        assert_eq!(
+            claimable(&blocked_on("B", "E"), &lc, &open, 4),
+            Verdict::Blocked("E".into())
+        );
         let closed: HashMap<_, _> = [bdrec("E", "closed", "epic", "spira")].into();
-        assert_eq!(claimable(&blocked_on("B", "E"), &lc, &closed, 4), Verdict::Claimable { depth: 0 });
+        assert_eq!(
+            claimable(&blocked_on("B", "E"), &lc, &closed, 4),
+            Verdict::Claimable { depth: 0 }
+        );
         // Even an epic with a lifecycle row certified does not stack.
-        let lc2: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("E", BeadState::Certified, &[], 0)].into();
-        assert_eq!(claimable(&blocked_on("B", "E"), &lc2, &open, 4), Verdict::Blocked("E".into()));
+        let lc2: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("E", BeadState::Certified, &[], 0),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&blocked_on("B", "E"), &lc2, &open, 4),
+            Verdict::Blocked("E".into())
+        );
     }
 
     #[test_id(t4ccc9d)]
@@ -1015,40 +1558,81 @@ mod tests {
         let open: HashMap<_, _> = [bdrec("E", "open", "epic", "spira")].into();
         let mut child = blocked_on("B", "E");
         child.parent = Some("E".into());
-        assert_eq!(claimable(&child, &lc, &open, 4), Verdict::Claimable { depth: 0 });
+        assert_eq!(
+            claimable(&child, &lc, &open, 4),
+            Verdict::Claimable { depth: 0 }
+        );
     }
 
     #[test_id(t76metl)]
     #[test]
     fn cross_repo_blocker_waits_for_landed() {
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::Certified, &[], 0)].into();
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "other")].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::Blocked("A".into()));
-        let lc2: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::Landed, &[], 0)].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc2, &bd, 4), Verdict::Claimable { depth: 0 });
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::Blocked("A".into())
+        );
+        let lc2: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Landed, &[], 0),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc2, &bd, 4),
+            Verdict::Claimable { depth: 0 }
+        );
     }
 
     #[test_id(tr6otlq)]
     #[test]
     fn depth_capped_stack() {
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::Certified, &[], 3)].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::Claimable { depth: 4 });
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::InDelivery, &[], 4)].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 4), Verdict::TooDeep { depth: 5, max: 4 });
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Certified, &[], 3),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::Claimable { depth: 4 }
+        );
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::InDelivery, &[], 4),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::TooDeep { depth: 5, max: 4 }
+        );
     }
 
     #[test_id(t8zy4hf)]
     #[test]
     fn stack_max_depth_zero_is_todays_rule() {
         let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", BeadState::Certified, &[], 0)].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &bd, 0), Verdict::Blocked("A".into()));
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 0),
+            Verdict::Blocked("A".into())
+        );
     }
 
     fn snooze_snapshot(until: i64, hold: &str) -> HashMap<String, LifecycleRow> {
         let reason = spira_store::lc_state::snooze_reason(until);
-        parse_lifecycle(&format!(r#"[{{"bead_id":"B","state":"READY","holds":["{hold}"],"reason":"{reason}"}}]"#)).unwrap()
+        parse_lifecycle(&format!(
+            r#"[{{"bead_id":"B","state":"READY","holds":["{hold}"],"reason":"{reason}"}}]"#
+        ))
+        .unwrap()
     }
 
     #[test_id(to1sd80)]
@@ -1056,8 +1640,13 @@ mod tests {
     fn a_row_reserved_for_a_directed_claim_is_not_claimable_by_a_pool() {
         let bd = HashMap::new();
         let b = row("B", 1, None, "t");
-        let free = parse_lifecycle(r#"[{"bead_id":"B","state":"READY","holds":[],"takeover":null}]"#).unwrap();
-        assert_eq!(claimable(&b, &free, &bd, 4), Verdict::Claimable { depth: 0 });
+        let free =
+            parse_lifecycle(r#"[{"bead_id":"B","state":"READY","holds":[],"takeover":null}]"#)
+                .unwrap();
+        assert_eq!(
+            claimable(&b, &free, &bd, 4),
+            Verdict::Claimable { depth: 0 }
+        );
         let reserved = parse_lifecycle(r#"[{"bead_id":"B","state":"READY","holds":[],"takeover":{"by":"op","owner":"direct@1.2"}}]"#).unwrap();
         assert_eq!(claimable(&b, &reserved, &bd, 4), Verdict::TakenOver);
     }
@@ -1068,9 +1657,24 @@ mod tests {
         let bd = HashMap::new();
         let b = row("B", 1, None, "t");
         let future = crate::ready::now_epoch() + 3600;
-        assert_eq!(claimable(&b, &snooze_snapshot(future, "wait"), &bd, 4), Verdict::Snoozed(future));
-        assert_eq!(claimable(&b, &snooze_snapshot(crate::ready::now_epoch() - 1, "wait"), &bd, 4), Verdict::Claimable { depth: 0 });
-        assert_eq!(claimable(&b, &snooze_snapshot(future, "manual"), &bd, 4), Verdict::Held(HoldKind::Manual), "only a wait hold snoozes");
+        assert_eq!(
+            claimable(&b, &snooze_snapshot(future, "wait"), &bd, 4),
+            Verdict::Snoozed(future)
+        );
+        assert_eq!(
+            claimable(
+                &b,
+                &snooze_snapshot(crate::ready::now_epoch() - 1, "wait"),
+                &bd,
+                4
+            ),
+            Verdict::Claimable { depth: 0 }
+        );
+        assert_eq!(
+            claimable(&b, &snooze_snapshot(future, "manual"), &bd, 4),
+            Verdict::Held(HoldKind::Manual),
+            "only a wait hold snoozes"
+        );
         assert!(crate::ready::lifecycle_ready_ids(&snooze_snapshot(future, "wait")).is_empty());
     }
 
@@ -1083,7 +1687,10 @@ mod tests {
         let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[HoldKind::Poison], 0)].into();
         assert_eq!(claimable(&b, &lc, &bd, 4), Verdict::Held(HoldKind::Poison));
         let lc: HashMap<_, _> = [lcrow("B", BeadState::Working, &[], 0)].into();
-        assert_eq!(claimable(&b, &lc, &bd, 4), Verdict::OwnState(BeadState::Working));
+        assert_eq!(
+            claimable(&b, &lc, &bd, 4),
+            Verdict::OwnState(BeadState::Working)
+        );
         let lc: HashMap<_, _> = [lcrow("B", BeadState::Rework, &[HoldKind::Wait], 0)].into();
         assert_eq!(claimable(&b, &lc, &bd, 4), Verdict::Claimable { depth: 0 });
     }
@@ -1095,13 +1702,26 @@ mod tests {
     fn blocker_with_no_lifecycle_row() {
         let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0)].into();
         let open: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &open, 4), Verdict::Claimable { depth: 0 }, "bd's open is not read for a work bead");
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &open, 4),
+            Verdict::Claimable { depth: 0 },
+            "bd's open is not read for a work bead"
+        );
         // unknown to bd too: blocked (fail closed)
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &HashMap::new(), 4), Verdict::Blocked("A".into()));
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &HashMap::new(), 4),
+            Verdict::Blocked("A".into())
+        );
         let gate: HashMap<_, _> = [bdrec("A", "open", "gate", "spira")].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &gate, 4), Verdict::Blocked("A".into()));
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &gate, 4),
+            Verdict::Blocked("A".into())
+        );
         let gate: HashMap<_, _> = [bdrec("A", "closed", "gate", "spira")].into();
-        assert_eq!(claimable(&blocked_on("B", "A"), &lc, &gate, 4), Verdict::Claimable { depth: 0 });
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &gate, 4),
+            Verdict::Claimable { depth: 0 }
+        );
     }
 
     /// A SUPERSEDED or DROPPED blocker is over: the machine's terminal word releases it,
@@ -1111,8 +1731,13 @@ mod tests {
     fn terminal_blocker_is_done_by_the_machine() {
         let open: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
         for st in [BeadState::Superseded, BeadState::Dropped] {
-            let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", st, &[], 0)].into();
-            assert_eq!(claimable(&blocked_on("B", "A"), &lc, &open, 4), Verdict::Claimable { depth: 0 }, "{st:?}");
+            let lc: HashMap<_, _> =
+                [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", st, &[], 0)].into();
+            assert_eq!(
+                claimable(&blocked_on("B", "A"), &lc, &open, 4),
+                Verdict::Claimable { depth: 0 },
+                "{st:?}"
+            );
         }
     }
 
@@ -1124,13 +1749,34 @@ mod tests {
         split.labels = vec!["repo:r".into(), SPLIT_LABEL.into()];
         let follow = row("P.2", 2, Some("P"), "t");
         let bd: HashMap<_, _> = [("P".to_string(), parent)].into();
-        let mut lc: HashMap<_, _> = [lcrow("P", BeadState::Rework, &[], 0), lcrow("P.1", BeadState::Ready, &[], 0), lcrow("P.2", BeadState::Ready, &[], 0)].into();
+        let mut lc: HashMap<_, _> = [
+            lcrow("P", BeadState::Rework, &[], 0),
+            lcrow("P.1", BeadState::Ready, &[], 0),
+            lcrow("P.2", BeadState::Ready, &[], 0),
+        ]
+        .into();
         assert_eq!(claimable(&split, &lc, &bd, 0), Verdict::Blocked("P".into()));
-        assert_eq!(claimable(&follow, &lc, &bd, 0), Verdict::Blocked("P".into()));
-        for st in [BeadState::Landed, BeadState::Done, BeadState::Superseded, BeadState::Dropped] {
+        assert_eq!(
+            claimable(&follow, &lc, &bd, 0),
+            Verdict::Blocked("P".into())
+        );
+        for st in [
+            BeadState::Landed,
+            BeadState::Done,
+            BeadState::Superseded,
+            BeadState::Dropped,
+        ] {
             lc.get_mut("P").unwrap().state = st;
-            assert_eq!(claimable(&split, &lc, &bd, 0), Verdict::Claimable { depth: 0 }, "{st:?}");
-            assert_eq!(claimable(&follow, &lc, &bd, 0), Verdict::Claimable { depth: 0 }, "{st:?}");
+            assert_eq!(
+                claimable(&split, &lc, &bd, 0),
+                Verdict::Claimable { depth: 0 },
+                "{st:?}"
+            );
+            assert_eq!(
+                claimable(&follow, &lc, &bd, 0),
+                Verdict::Claimable { depth: 0 },
+                "{st:?}"
+            );
         }
     }
 
@@ -1142,19 +1788,33 @@ mod tests {
         split.labels = vec!["repo:r".into(), SPLIT_LABEL.into()];
         let follow = row("P.2", 2, Some("P"), "t");
         let bd: HashMap<_, _> = [("P".to_string(), parent)].into();
-        let mut lc: HashMap<_, _> = [lcrow("P", BeadState::Ready, &[], 0), lcrow("P.1", BeadState::Ready, &[], 0), lcrow("P.2", BeadState::Ready, &[], 0)].into();
+        let mut lc: HashMap<_, _> = [
+            lcrow("P", BeadState::Ready, &[], 0),
+            lcrow("P.1", BeadState::Ready, &[], 0),
+            lcrow("P.2", BeadState::Ready, &[], 0),
+        ]
+        .into();
         lc.get_mut("P").unwrap().tip = None;
-        assert_eq!(claimable(&follow, &lc, &bd, 0), Verdict::Claimable { depth: 0 });
+        assert_eq!(
+            claimable(&follow, &lc, &bd, 0),
+            Verdict::Claimable { depth: 0 }
+        );
         assert_eq!(claimable(&split, &lc, &bd, 0), Verdict::Blocked("P".into()));
         lc.get_mut("P").unwrap().tip = Some("abc".into());
-        assert_eq!(claimable(&follow, &lc, &bd, 0), Verdict::Blocked("P".into()));
+        assert_eq!(
+            claimable(&follow, &lc, &bd, 0),
+            Verdict::Blocked("P".into())
+        );
     }
 
     #[test_id(tanw8yh)]
     #[test]
     fn only_parented_rows_add_a_parent_to_the_blockers_to_fetch() {
         assert!(all_blockers(&[row("A", 1, None, "t"), row("B", 1, None, "t")]).is_empty());
-        assert_eq!(all_blockers(&[row("A", 1, None, "t"), row("B", 1, Some("P"), "t")]), ["P"]);
+        assert_eq!(
+            all_blockers(&[row("A", 1, None, "t"), row("B", 1, Some("P"), "t")]),
+            ["P"]
+        );
     }
 
     #[test_id(tijz9mj)]
@@ -1162,20 +1822,38 @@ mod tests {
     fn a_child_of_an_open_epic_is_claimable_without_a_blocks_edge() {
         let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0)].into();
         let open: HashMap<_, _> = [bdrec("E", "open", "epic", "spira")].into();
-        assert_eq!(claimable(&row("B", 1, Some("E"), "t"), &lc, &open, 4), Verdict::Claimable { depth: 0 });
+        assert_eq!(
+            claimable(&row("B", 1, Some("E"), "t"), &lc, &open, 4),
+            Verdict::Claimable { depth: 0 }
+        );
     }
 
     #[test_id(tw3uwnr)]
     #[test]
     fn a_child_stacks_on_a_certified_blocker_but_waits_for_a_certified_parent() {
         let bd: HashMap<_, _> = [bdrec("P", "open", "task", "spira")].into();
-        let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("P", BeadState::Certified, &[], 0)].into();
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("P", BeadState::Certified, &[], 0),
+        ]
+        .into();
         let declared = blocked_on("B", "P");
-        assert_eq!(claimable(&declared, &lc, &bd, 4), Verdict::Claimable { depth: 1 });
-        assert_eq!(claimable(&declared, &lc, &bd, 0), Verdict::Blocked("P".into()));
+        assert_eq!(
+            claimable(&declared, &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 }
+        );
+        assert_eq!(
+            claimable(&declared, &lc, &bd, 0),
+            Verdict::Blocked("P".into())
+        );
         for st in [BeadState::Certified, BeadState::InDelivery] {
-            let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0), lcrow("P", st, &[], 0)].into();
-            assert_eq!(claimable(&row("B", 1, Some("P"), "t"), &lc, &bd, 4), Verdict::Blocked("P".into()), "{st:?}");
+            let lc: HashMap<_, _> =
+                [lcrow("B", BeadState::Ready, &[], 0), lcrow("P", st, &[], 0)].into();
+            assert_eq!(
+                claimable(&row("B", 1, Some("P"), "t"), &lc, &bd, 4),
+                Verdict::Blocked("P".into()),
+                "{st:?}"
+            );
         }
     }
 
@@ -1184,9 +1862,20 @@ mod tests {
     fn parent_child_and_relates_edges_do_not_block() {
         let lc: HashMap<_, _> = [lcrow("B", BeadState::Ready, &[], 0)].into();
         let mut b = row("B", 1, Some("E"), "t");
-        b.dependencies.push(Dependency { issue_id: Some("B".into()), depends_on_id: Some("E".into()), dep_type: Some("parent-child".into()) });
-        b.dependencies.push(Dependency { issue_id: Some("B".into()), depends_on_id: Some("X".into()), dep_type: Some("relates-to".into()) });
-        assert_eq!(claimable(&b, &lc, &HashMap::new(), 4), Verdict::Claimable { depth: 0 });
+        b.dependencies.push(Dependency {
+            issue_id: Some("B".into()),
+            depends_on_id: Some("E".into()),
+            dep_type: Some("parent-child".into()),
+        });
+        b.dependencies.push(Dependency {
+            issue_id: Some("B".into()),
+            depends_on_id: Some("X".into()),
+            dep_type: Some("relates-to".into()),
+        });
+        assert_eq!(
+            claimable(&b, &lc, &HashMap::new(), 4),
+            Verdict::Claimable { depth: 0 }
+        );
     }
 
     #[test_id(tfiolbf)]
@@ -1216,7 +1905,10 @@ mod tests {
         let ready = parse_ready(r#"[{"id":"sp-epicb","priority":1,"labels":["repo:spira"],"issue_type":"task","dependencies":[{"issue_id":"sp-epicb","depends_on_id":"sp-epic","type":"blocks"}]}]"#).unwrap();
         let records = parse_ready(&format!(r#"[{{"id":"sp-epic","status":"{epic_status}","issue_type":"epic","labels":["repo:spira"]}}]"#)).unwrap();
         let bd = index_rows(records);
-        ready.iter().filter(|r| matches!(claimable(r, &lc, &bd, 0), Verdict::Claimable { .. })).count()
+        ready
+            .iter()
+            .filter(|r| matches!(claimable(r, &lc, &bd, 0), Verdict::Claimable { .. }))
+            .count()
     }
 
     #[test_id(ti59qr8)]

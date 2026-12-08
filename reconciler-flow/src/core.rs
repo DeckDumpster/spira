@@ -60,20 +60,26 @@ const REWORK_THRESHOLD: f64 = 1.0;
 /// list design row 116 names for the existing per-stage dwell invariant, so a bead sitting in
 /// a terminal state (LANDED, DONE, SUPERSEDED, DROPPED) is never asked "how much longer than
 /// usual", which has no meaning once nothing follows.
-pub const DWELL_REGRESSION_STATES: [&str; 5] = ["READY", "WORKING", "SUBMITTED", "IN_DELIVERY", "REWORK"];
+pub const DWELL_REGRESSION_STATES: [&str; 5] =
+    ["READY", "WORKING", "SUBMITTED", "IN_DELIVERY", "REWORK"];
 
 /// The bead states dwell is judged in, each on its own; CERTIFIED and the terminal states are not.
 pub const BEAD_DWELL_STATES: [&str; 5] = ["READY", "WORKING", "SUBMITTED", "IN_DELIVERY", "REWORK"];
 
 /// The batch states a round is in flight in; the others are terminal.
-pub const BATCH_DWELL_STATES: [&str; 5] = ["OPEN", "CI_RUNNING", "GREEN", "ATTRIBUTING", "REBUILDING"];
+pub const BATCH_DWELL_STATES: [&str; 5] =
+    ["OPEN", "CI_RUNNING", "GREEN", "ATTRIBUTING", "REBUILDING"];
 
 pub fn dwell_key(machine: &str, state: &str) -> String {
     format!("flow:dwell:{machine}:{}", state.to_ascii_lowercase())
 }
 
 fn slowest_list(slowest: &[(String, f64)]) -> String {
-    slowest.iter().map(|(id, secs)| format!("{id} {secs:.0}s")).collect::<Vec<_>>().join(", ")
+    slowest
+        .iter()
+        .map(|(id, secs)| format!("{id} {secs:.0}s"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Current vs. trailing-baseline backlog size (a self-produced tsd series — see
@@ -94,7 +100,12 @@ pub fn backlog_trend_raw(o: &BacklogObserved) -> RawStatus {
     let ceiling = o.baseline * BACKLOG_GROWTH_RATIO;
     if (o.current as f64) > ceiling {
         RawStatus::Gap {
-            desired: format!("<= {:.1} ({:.0}% of 24h baseline {:.1})", ceiling, BACKLOG_GROWTH_RATIO * 100.0, o.baseline),
+            desired: format!(
+                "<= {:.1} ({:.0}% of 24h baseline {:.1})",
+                ceiling,
+                BACKLOG_GROWTH_RATIO * 100.0,
+                o.baseline
+            ),
             observed: o.current.to_string(),
             since_hint: None,
         }
@@ -135,7 +146,14 @@ pub fn velocity_raw(o: &VelocityObserved, floor_per_hour: Option<f64>) -> RawSta
                 BASELINE_RATIO * 100.0,
                 o.baseline_per_hour
             ),
-            observed: format!("{}: {} landed since {} ({:.2}/h) with {} waiting", o.repo, o.landed, reconciler_engine::clock::iso_of(o.window_start), o.current_per_hour, o.waiting),
+            observed: format!(
+                "{}: {} landed since {} ({:.2}/h) with {} waiting",
+                o.repo,
+                o.landed,
+                reconciler_engine::clock::iso_of(o.window_start),
+                o.current_per_hour,
+                o.waiting
+            ),
             since_hint: None,
         }
     } else {
@@ -148,13 +166,23 @@ pub fn velocity_of_repos(repos: &[VelocityObserved], floor_per_hour: Option<f64>
     let gaps: Vec<(String, String)> = repos
         .iter()
         .filter_map(|o| match velocity_raw(o, floor_per_hour) {
-            RawStatus::Gap { desired, observed, .. } => Some((desired, observed)),
+            RawStatus::Gap {
+                desired, observed, ..
+            } => Some((desired, observed)),
             _ => None,
         })
         .collect();
     match gaps.first() {
         None => RawStatus::Satisfied,
-        Some((desired, _)) => RawStatus::Gap { desired: desired.clone(), observed: gaps.iter().map(|(_, o)| o.as_str()).collect::<Vec<_>>().join("; "), since_hint: None },
+        Some((desired, _)) => RawStatus::Gap {
+            desired: desired.clone(),
+            observed: gaps
+                .iter()
+                .map(|(_, o)| o.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+            since_hint: None,
+        },
     }
 }
 
@@ -167,20 +195,38 @@ pub struct DwellObserved {
     pub slowest: Vec<(String, f64)>,
 }
 
-pub fn dwell_raw(o: &DwellObserved, limit_seconds: Option<u64>, baseline_p95_seconds: Option<f64>) -> RawStatus {
+pub fn dwell_raw(
+    o: &DwellObserved,
+    limit_seconds: Option<u64>,
+    baseline_p95_seconds: Option<f64>,
+) -> RawStatus {
     if o.n == 0 {
         return RawStatus::Satisfied;
     }
     let limit = limit_seconds.map(|l| (l as f64, "the configured limit".to_string()));
-    let baseline = baseline_p95_seconds.map(|b| (b * DWELL_BASELINE_RATIO, format!("{DWELL_BASELINE_RATIO:.0}x the trailing baseline p95 {b:.0}s")));
-    let Some((threshold, source)) = baseline.into_iter().chain(limit).min_by(|a, b| a.0.total_cmp(&b.0)) else {
+    let baseline = baseline_p95_seconds.map(|b| {
+        (
+            b * DWELL_BASELINE_RATIO,
+            format!("{DWELL_BASELINE_RATIO:.0}x the trailing baseline p95 {b:.0}s"),
+        )
+    });
+    let Some((threshold, source)) = baseline
+        .into_iter()
+        .chain(limit)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+    else {
         // No configured limit and no baseline yet: nothing to compare against.
         return RawStatus::Satisfied;
     };
     if o.p95_seconds > threshold {
         RawStatus::Gap {
             desired: format!("p95 <= {threshold:.0}s ({source})"),
-            observed: format!("p95 {:.0}s over {} transitions; slowest: {}", o.p95_seconds, o.n, slowest_list(&o.slowest)),
+            observed: format!(
+                "p95 {:.0}s over {} transitions; slowest: {}",
+                o.p95_seconds,
+                o.n,
+                slowest_list(&o.slowest)
+            ),
             since_hint: None,
         }
     } else {
@@ -240,11 +286,21 @@ fn slot_has_waiting_work(s: &SlotsSample) -> bool {
 /// "Room under the binding limit while ready work exists, across two `slots` samples a pass
 /// apart" (design §3): a single blip must not fire this. The limit is the scheduler's own; a
 /// full pool under a roomy ceiling, a throttle or a closed gate is not a gap.
-pub fn idle_capacity_raw(prev: &SlotsSample, current: &SlotsSample, limit: &BindingLimit) -> RawStatus {
+pub fn idle_capacity_raw(
+    prev: &SlotsSample,
+    current: &SlotsSample,
+    limit: &BindingLimit,
+) -> RawStatus {
     if slot_has_waiting_work(prev) && slot_has_waiting_work(current) && limit.held < limit.limit {
         RawStatus::Gap {
-            desired: format!("live == {} ({}) while ready work waits, or ready == 0", limit.name, limit.limit),
-            observed: format!("live {} < {} {} with {} ready, on two consecutive samples", limit.held, limit.name, limit.limit, current.ready),
+            desired: format!(
+                "live == {} ({}) while ready work waits, or ready == 0",
+                limit.name, limit.limit
+            ),
+            observed: format!(
+                "live {} < {} {} with {} ready, on two consecutive samples",
+                limit.held, limit.name, limit.limit, current.ready
+            ),
             since_hint: None,
         }
     } else {
@@ -319,7 +375,10 @@ pub struct DwellRegressionObserved {
 /// (or too few transitions in either window) is satisfied, since there is nothing yet to have
 /// regressed against.
 pub fn dwell_regression_raw(o: &DwellRegressionObserved) -> RawStatus {
-    if o.n < DWELL_REGRESSION_MIN_TRANSITIONS || o.baseline_n < DWELL_REGRESSION_MIN_TRANSITIONS || o.baseline_p90_seconds <= 0.0 {
+    if o.n < DWELL_REGRESSION_MIN_TRANSITIONS
+        || o.baseline_n < DWELL_REGRESSION_MIN_TRANSITIONS
+        || o.baseline_p90_seconds <= 0.0
+    {
         return RawStatus::Satisfied;
     }
     let ceiling = o.baseline_p90_seconds * DWELL_REGRESSION_RATIO;
@@ -346,14 +405,20 @@ mod tests {
     #[test_id(tr6pesr)]
     #[test]
     fn backlog_trend_satisfied_with_no_baseline_history() {
-        let s = backlog_trend_raw(&BacklogObserved { current: 500, baseline: 0.0 });
+        let s = backlog_trend_raw(&BacklogObserved {
+            current: 500,
+            baseline: 0.0,
+        });
         assert_eq!(s, RawStatus::Satisfied);
     }
 
     #[test_id(t0wdjzd)]
     #[test]
     fn backlog_trend_satisfied_within_growth_tolerance() {
-        let s = backlog_trend_raw(&BacklogObserved { current: 120, baseline: 100.0 });
+        let s = backlog_trend_raw(&BacklogObserved {
+            current: 120,
+            baseline: 100.0,
+        });
         assert_eq!(s, RawStatus::Satisfied);
     }
 
@@ -361,8 +426,14 @@ mod tests {
     #[test]
     fn backlog_trend_gap_when_growth_exceeds_tolerance() {
         // Positive control: a backlog well past the ratio must be caught, not waved through.
-        let s = backlog_trend_raw(&BacklogObserved { current: 200, baseline: 100.0 });
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        let s = backlog_trend_raw(&BacklogObserved {
+            current: 200,
+            baseline: 100.0,
+        });
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     // ── velocity ────────────────────────────────────────────────────────────────────────
@@ -372,7 +443,14 @@ mod tests {
     fn velocity_satisfied_with_nothing_waiting() {
         // The literal non-goal: a zero rate is fine when there is nothing to do.
         let s = velocity_raw(
-            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 0.0, baseline_per_hour: 4.0, waiting: 0 },
+            &VelocityObserved {
+                repo: "spira".into(),
+                landed: 0,
+                window_start: 0,
+                current_per_hour: 0.0,
+                baseline_per_hour: 4.0,
+                waiting: 0,
+            },
             None,
         );
         assert_eq!(s, RawStatus::Satisfied);
@@ -384,17 +462,34 @@ mod tests {
         // The design's own test case, verbatim: "a land rate of zero for 30 minutes with
         // certified work waiting".
         let s = velocity_raw(
-            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 0.0, baseline_per_hour: 4.0, waiting: 3 },
+            &VelocityObserved {
+                repo: "spira".into(),
+                landed: 0,
+                window_start: 0,
+                current_per_hour: 0.0,
+                baseline_per_hour: 4.0,
+                waiting: 3,
+            },
             None,
         );
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     #[test_id(tv5n1vf)]
     #[test]
     fn velocity_satisfied_at_healthy_rate_with_work_waiting() {
         let s = velocity_raw(
-            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 3.5, baseline_per_hour: 4.0, waiting: 3 },
+            &VelocityObserved {
+                repo: "spira".into(),
+                landed: 0,
+                window_start: 0,
+                current_per_hour: 3.5,
+                baseline_per_hour: 4.0,
+                waiting: 3,
+            },
             None,
         );
         assert_eq!(s, RawStatus::Satisfied);
@@ -406,17 +501,34 @@ mod tests {
         // Baseline is tiny (so BASELINE_RATIO alone would not fire) but an explicit floor
         // from the desired document still applies.
         let s = velocity_raw(
-            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 0.5, baseline_per_hour: 0.6, waiting: 1 },
+            &VelocityObserved {
+                repo: "spira".into(),
+                landed: 0,
+                window_start: 0,
+                current_per_hour: 0.5,
+                baseline_per_hour: 0.6,
+                waiting: 1,
+            },
             Some(1.0),
         );
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     #[test_id(tykrw5f)]
     #[test]
     fn velocity_satisfied_with_no_floor_and_no_baseline_yet() {
         let s = velocity_raw(
-            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 0.0, baseline_per_hour: 0.0, waiting: 5 },
+            &VelocityObserved {
+                repo: "spira".into(),
+                landed: 0,
+                window_start: 0,
+                current_per_hour: 0.0,
+                baseline_per_hour: 0.0,
+                waiting: 5,
+            },
             None,
         );
         assert_eq!(s, RawStatus::Satisfied);
@@ -426,12 +538,31 @@ mod tests {
     #[test]
     fn velocity_gap_names_the_repo_that_is_not_landing_and_not_the_one_that_is() {
         let repos = [
-            VelocityObserved { repo: "spira".into(), landed: 3, window_start: 1_764_708_915, current_per_hour: 6.0, baseline_per_hour: 4.0, waiting: 1 },
-            VelocityObserved { repo: "other".into(), landed: 0, window_start: 1_764_708_915, current_per_hour: 0.0, baseline_per_hour: 4.0, waiting: 2 },
+            VelocityObserved {
+                repo: "spira".into(),
+                landed: 3,
+                window_start: 1_764_708_915,
+                current_per_hour: 6.0,
+                baseline_per_hour: 4.0,
+                waiting: 1,
+            },
+            VelocityObserved {
+                repo: "other".into(),
+                landed: 0,
+                window_start: 1_764_708_915,
+                current_per_hour: 0.0,
+                baseline_per_hour: 4.0,
+                waiting: 2,
+            },
         ];
         match velocity_of_repos(&repos, None) {
             RawStatus::Gap { observed, .. } => {
-                assert!(observed.contains("other: 0 landed since 2025-12-02T20:55:15Z (0.00/h) with 2 waiting"), "{observed}");
+                assert!(
+                    observed.contains(
+                        "other: 0 landed since 2025-12-02T20:55:15Z (0.00/h) with 2 waiting"
+                    ),
+                    "{observed}"
+                );
                 assert!(!observed.contains("spira"), "{observed}");
             }
             other => panic!("expected a gap, got {other:?}"),
@@ -444,35 +575,81 @@ mod tests {
     #[test_id(tlw10ax)]
     #[test]
     fn dwell_satisfied_with_no_transitions() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 99999.0, n: 0, slowest: vec![] }, Some(3600), None);
+        let s = dwell_raw(
+            &DwellObserved {
+                p95_seconds: 99999.0,
+                n: 0,
+                slowest: vec![],
+            },
+            Some(3600),
+            None,
+        );
         assert_eq!(s, RawStatus::Satisfied);
     }
 
     #[test_id(te8ktzr)]
     #[test]
     fn dwell_gap_over_configured_limit() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 4000.0, n: 10, slowest: vec![] }, Some(3600), None);
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        let s = dwell_raw(
+            &DwellObserved {
+                p95_seconds: 4000.0,
+                n: 10,
+                slowest: vec![],
+            },
+            Some(3600),
+            None,
+        );
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     #[test_id(t76lbad)]
     #[test]
     fn dwell_satisfied_under_configured_limit() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 1000.0, n: 10, slowest: vec![] }, Some(3600), None);
+        let s = dwell_raw(
+            &DwellObserved {
+                p95_seconds: 1000.0,
+                n: 10,
+                slowest: vec![],
+            },
+            Some(3600),
+            None,
+        );
         assert_eq!(s, RawStatus::Satisfied);
     }
 
     #[test_id(tuhfapy)]
     #[test]
     fn dwell_gap_over_baseline_ratio_with_no_limit_configured() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 500.0, n: 10, slowest: vec![] }, None, Some(200.0));
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        let s = dwell_raw(
+            &DwellObserved {
+                p95_seconds: 500.0,
+                n: 10,
+                slowest: vec![],
+            },
+            None,
+            Some(200.0),
+        );
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     #[test_id(tczrxtm)]
     #[test]
     fn dwell_satisfied_with_nothing_configured_and_no_baseline() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 999999.0, n: 10, slowest: vec![] }, None, None);
+        let s = dwell_raw(
+            &DwellObserved {
+                p95_seconds: 999999.0,
+                n: 10,
+                slowest: vec![],
+            },
+            None,
+            None,
+        );
         assert_eq!(s, RawStatus::Satisfied);
     }
 
@@ -481,7 +658,11 @@ mod tests {
     #[test_id(t1xigjy)]
     #[test]
     fn round_health_satisfied_with_no_transitions() {
-        let s = round_health_raw(&RoundHealthObserved { flips: 0, transitions: 0, baseline_flip_rate: 0.05 });
+        let s = round_health_raw(&RoundHealthObserved {
+            flips: 0,
+            transitions: 0,
+            baseline_flip_rate: 0.05,
+        });
         assert_eq!(s, RawStatus::Satisfied);
     }
 
@@ -489,21 +670,36 @@ mod tests {
     #[test]
     fn round_health_satisfied_below_min_flips_regardless_of_rate() {
         // 1 flip of 1 transition is a 100% rate but too small a sample to mean anything.
-        let s = round_health_raw(&RoundHealthObserved { flips: 1, transitions: 1, baseline_flip_rate: 0.0 });
+        let s = round_health_raw(&RoundHealthObserved {
+            flips: 1,
+            transitions: 1,
+            baseline_flip_rate: 0.0,
+        });
         assert_eq!(s, RawStatus::Satisfied);
     }
 
     #[test_id(tcti15f)]
     #[test]
     fn round_health_gap_when_thrashing_well_above_baseline() {
-        let s = round_health_raw(&RoundHealthObserved { flips: 10, transitions: 20, baseline_flip_rate: 0.05 });
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        let s = round_health_raw(&RoundHealthObserved {
+            flips: 10,
+            transitions: 20,
+            baseline_flip_rate: 0.05,
+        });
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     #[test_id(t2m3iab)]
     #[test]
     fn round_health_satisfied_near_its_own_baseline() {
-        let s = round_health_raw(&RoundHealthObserved { flips: 2, transitions: 40, baseline_flip_rate: 0.05 });
+        let s = round_health_raw(&RoundHealthObserved {
+            flips: 2,
+            transitions: 40,
+            baseline_flip_rate: 0.05,
+        });
         assert_eq!(s, RawStatus::Satisfied);
     }
 
@@ -513,22 +709,43 @@ mod tests {
         // A near-zero baseline scaled by the ratio is still near zero, so without an
         // absolute floor this rate would pass by comparison to a baseline with no real
         // signal in it.
-        let s = round_health_raw(&RoundHealthObserved { flips: 5, transitions: 10, baseline_flip_rate: 0.0 });
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        let s = round_health_raw(&RoundHealthObserved {
+            flips: 5,
+            transitions: 10,
+            baseline_flip_rate: 0.0,
+        });
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     // ── idle capacity ───────────────────────────────────────────────────────────────────
 
     fn room(held: u64) -> BindingLimit {
-        BindingLimit { name: "pool".into(), limit: 8, held }
+        BindingLimit {
+            name: "pool".into(),
+            limit: 8,
+            held,
+        }
     }
 
     fn busy() -> SlotsSample {
-        SlotsSample { live: 8, ceiling: 8, ready: 12, capacity_paused: false }
+        SlotsSample {
+            live: 8,
+            ceiling: 8,
+            ready: 12,
+            capacity_paused: false,
+        }
     }
 
     fn idle() -> SlotsSample {
-        SlotsSample { live: 3, ceiling: 8, ready: 12, capacity_paused: false }
+        SlotsSample {
+            live: 3,
+            ceiling: 8,
+            ready: 12,
+            capacity_paused: false,
+        }
     }
 
     #[test_id(twpoitb)]
@@ -552,7 +769,10 @@ mod tests {
     fn idle_capacity_gap_when_idle_across_two_samples() {
         // Positive control: the literal case the invariant exists to catch.
         let s = idle_capacity_raw(&idle(), &idle(), &room(3));
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     #[test_id(tv6ul3j)]
@@ -566,7 +786,10 @@ mod tests {
     #[test_id(tzv0de7)]
     #[test]
     fn idle_capacity_satisfied_while_capacity_is_deliberately_paused() {
-        let paused = SlotsSample { capacity_paused: true, ..idle() };
+        let paused = SlotsSample {
+            capacity_paused: true,
+            ..idle()
+        };
         let s = idle_capacity_raw(&paused, &paused, &room(3));
         assert_eq!(s, RawStatus::Satisfied);
     }
@@ -586,7 +809,10 @@ mod tests {
     #[test]
     fn sentinel_overrun_gap_past_twice_the_period() {
         let s = sentinel_overrun_raw(241, 120);
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     #[test_id(tot8fpa)]
@@ -601,14 +827,20 @@ mod tests {
     #[test_id(tg22g65)]
     #[test]
     fn rework_satisfied_with_no_reopens() {
-        let s = rework_raw(&ReworkObserved { reopens: 0, landed: 0 });
+        let s = rework_raw(&ReworkObserved {
+            reopens: 0,
+            landed: 0,
+        });
         assert_eq!(s, RawStatus::Satisfied);
     }
 
     #[test_id(t11iyzl)]
     #[test]
     fn rework_satisfied_at_or_under_one_reopen_per_landed() {
-        let s = rework_raw(&ReworkObserved { reopens: 4, landed: 4 });
+        let s = rework_raw(&ReworkObserved {
+            reopens: 4,
+            landed: 4,
+        });
         assert_eq!(s, RawStatus::Satisfied);
     }
 
@@ -616,15 +848,27 @@ mod tests {
     #[test]
     fn rework_gap_over_one_reopen_per_landed() {
         // Positive control: the design's own default threshold, crossed.
-        let s = rework_raw(&ReworkObserved { reopens: 5, landed: 4 });
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        let s = rework_raw(&ReworkObserved {
+            reopens: 5,
+            landed: 4,
+        });
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     #[test_id(t0zuiqj)]
     #[test]
     fn rework_gap_when_reopens_exist_and_nothing_landed() {
-        let s = rework_raw(&ReworkObserved { reopens: 2, landed: 0 });
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        let s = rework_raw(&ReworkObserved {
+            reopens: 2,
+            landed: 0,
+        });
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     // ── stage dwell regression ──────────────────────────────────────────────────────────
@@ -679,7 +923,10 @@ mod tests {
             baseline_n: 20,
             slowest: vec![],
         });
-        assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+        assert!(
+            matches!(s, RawStatus::Gap { .. }),
+            "expected a gap, got {s:?}"
+        );
     }
 
     #[test_id(tbkd4ol)]
@@ -718,7 +965,12 @@ mod tests {
             baseline_n: 20,
             slowest: vec![("sp-slow".into(), 4000.0), ("sp-next".into(), 950.0)],
         });
-        let RawStatus::Gap { observed, .. } = s else { panic!("expected a gap, got {s:?}") };
-        assert_eq!(observed, "p90 901s over 10 transitions; slowest: sp-slow 4000s, sp-next 950s");
+        let RawStatus::Gap { observed, .. } = s else {
+            panic!("expected a gap, got {s:?}")
+        };
+        assert_eq!(
+            observed,
+            "p90 901s over 10 transitions; slowest: sp-slow 4000s, sp-next 950s"
+        );
     }
 }

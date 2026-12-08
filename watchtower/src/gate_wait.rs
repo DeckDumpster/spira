@@ -21,9 +21,16 @@ fn is_iso_timestamp(s: &str) -> bool {
         return false;
     }
     let digit = |i: usize| b.get(i).map(|c| c.is_ascii_digit()).unwrap_or(false);
-    (0..4).all(digit) && b[4] == b'-' && (5..7).all(digit) && b[7] == b'-' && (8..10).all(digit) && b[10] == b'T'
+    (0..4).all(digit)
+        && b[4] == b'-'
+        && (5..7).all(digit)
+        && b[7] == b'-'
+        && (8..10).all(digit)
+        && b[10] == b'T'
         && s.ends_with('Z')
-        && s[11..s.len() - 1].bytes().all(|c| c.is_ascii_digit() || c == b':')
+        && s[11..s.len() - 1]
+            .bytes()
+            .all(|c| c.is_ascii_digit() || c == b':')
 }
 
 fn waited_seconds(line: &str) -> Option<i64> {
@@ -76,7 +83,12 @@ pub struct Silence {
 /// The newest timestamp in `gate.log`, for the alarm body only; it decides nothing.
 /// The epoch second of every timestamped row of the log.
 pub fn row_times(gate_log_text: &str) -> Vec<i64> {
-    gate_log_text.lines().filter_map(|l| l.split_whitespace().next()).filter(|ts| is_iso_timestamp(ts)).filter_map(crate::log::parse_iso_utc).collect()
+    gate_log_text
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|ts| is_iso_timestamp(ts))
+        .filter_map(crate::log::parse_iso_utc)
+        .collect()
 }
 
 pub fn last_gate(gate_log_text: &str) -> Option<String> {
@@ -99,7 +111,13 @@ pub fn silence(
     let mut waiting: Vec<(String, String, i64)> = pending
         .iter()
         .filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox))
-        .map(|(_, j)| (j.bead.clone(), j.repo.clone(), now - (j.queued / 1_000_000_000) as i64))
+        .map(|(_, j)| {
+            (
+                j.bead.clone(),
+                j.repo.clone(),
+                now - (j.queued / 1_000_000_000) as i64,
+            )
+        })
         .filter(|(_, _, waited)| *waited > window_s)
         .collect();
     if waiting.is_empty() {
@@ -146,7 +164,13 @@ fn field_seconds(line: &str, key: &str) -> Option<i64> {
 /// percentile (nearest rank) over the window, when it reaches `deadline_s` across at least
 /// `min_rows` rows. Build time is not charged to that clock and raises nothing; a row with no
 /// `test_clock=` predates the field and is not a measurement.
-pub fn slow(gate_log_text: &str, now: i64, window_s: i64, deadline_s: i64, min_rows: usize) -> Option<Slow> {
+pub fn slow(
+    gate_log_text: &str,
+    now: i64,
+    window_s: i64,
+    deadline_s: i64,
+    min_rows: usize,
+) -> Option<Slow> {
     let clocks = test_clocks(gate_log_text, now, window_s);
     judge(&clocks, deadline_s, min_rows)
 }
@@ -157,18 +181,36 @@ fn judge(clocks: &[i64], deadline_s: i64, min_rows: usize) -> Option<Slow> {
     }
     let rank = (clocks.len() * 9).div_ceil(10);
     let p90 = clocks[rank - 1];
-    (p90 >= deadline_s).then_some(Slow { p90, rows: clocks.len() })
+    (p90 >= deadline_s).then_some(Slow {
+        p90,
+        rows: clocks.len(),
+    })
 }
 
 /// The first time, with no new row, that rows leaving the window change whether [`slow`] judges
 /// the gates slow; `None` when no departure does. A row leaving that moves nothing across the
 /// deadline is no reason to look again.
-pub fn slow_flips_at(gate_log_text: &str, now: i64, window_s: i64, deadline_s: i64, min_rows: usize) -> Option<i64> {
+pub fn slow_flips_at(
+    gate_log_text: &str,
+    now: i64,
+    window_s: i64,
+    deadline_s: i64,
+    min_rows: usize,
+) -> Option<i64> {
     let since = fmt_iso(now - window_s);
     let mut rows: Vec<(i64, i64)> = gate_log_text
         .lines()
-        .filter(|l| l.split_whitespace().next().is_some_and(|ts| ts >= since.as_str() && is_iso_timestamp(ts)))
-        .filter_map(|l| Some((crate::log::parse_iso_utc(l.split_whitespace().next()?)?, field_seconds(l, " test_clock=")?)))
+        .filter(|l| {
+            l.split_whitespace()
+                .next()
+                .is_some_and(|ts| ts >= since.as_str() && is_iso_timestamp(ts))
+        })
+        .filter_map(|l| {
+            Some((
+                crate::log::parse_iso_utc(l.split_whitespace().next()?)?,
+                field_seconds(l, " test_clock=")?,
+            ))
+        })
         .collect();
     rows.sort_unstable();
     let slow_with = |rest: &[(i64, i64)]| {
@@ -199,10 +241,17 @@ pub fn build_p90(gate_log_text: &str, now: i64, window_s: i64) -> Option<i64> {
     let since = fmt_iso(now - window_s);
     let mut v: Vec<i64> = gate_log_text
         .lines()
-        .filter(|l| l.split_whitespace().next().is_some_and(|ts| ts >= since.as_str() && is_iso_timestamp(ts)))
+        .filter(|l| {
+            l.split_whitespace()
+                .next()
+                .is_some_and(|ts| ts >= since.as_str() && is_iso_timestamp(ts))
+        })
         .filter_map(|l| {
             let clock = field_seconds(l, " test_clock=")?;
-            Some((field_seconds(l, " ran=")? - field_seconds(l, " waited=").unwrap_or(0) - clock).max(0))
+            Some(
+                (field_seconds(l, " ran=")? - field_seconds(l, " waited=").unwrap_or(0) - clock)
+                    .max(0),
+            )
         })
         .collect();
     v.sort_unstable();
@@ -234,26 +283,54 @@ mod tests {
     #[test]
     fn slow_reads_the_p90_test_clock_against_the_deadline_and_not_the_wall() {
         let t = fmt_iso(NOW - 10);
-        let row = |ran: i64, clock: i64| format!("{t} spira sp-a waited=0s ran={ran}s rc=0 pass test_clock={clock}s\n");
+        let row = |ran: i64, clock: i64| {
+            format!("{t} spira sp-a waited=0s ran={ran}s rc=0 pass test_clock={clock}s\n")
+        };
         let built_long: String = (0..10).map(|_| row(400, 60)).collect();
-        assert!(slow(&built_long, NOW, 86400, 300, 10).is_none(), "a long build is not slow tests");
+        assert!(
+            slow(&built_long, NOW, 86400, 300, 10).is_none(),
+            "a long build is not slow tests"
+        );
         let at_deadline: String = (0..10).map(|_| row(400, 300)).collect();
-        assert_eq!(slow(&at_deadline, NOW, 86400, 300, 10).map(|s| (s.p90, s.rows)), Some((300, 10)));
-        let one_outlier: String = (0..9).map(|_| row(100, 10)).chain([row(900, 300)]).collect();
-        assert!(slow(&one_outlier, NOW, 86400, 300, 10).is_none(), "a lone slow gate is the tail");
-        assert!(slow(&at_deadline, NOW, 86400, 300, 11).is_none(), "too few rows to call a distribution");
-        let old_rows: String = (0..10).map(|_| format!("{t} spira sp-a waited=0s ran=900s rc=0 pass\n")).collect();
-        assert!(slow(&old_rows, NOW, 86400, 300, 1).is_none(), "rows without test_clock measure nothing");
+        assert_eq!(
+            slow(&at_deadline, NOW, 86400, 300, 10).map(|s| (s.p90, s.rows)),
+            Some((300, 10))
+        );
+        let one_outlier: String = (0..9)
+            .map(|_| row(100, 10))
+            .chain([row(900, 300)])
+            .collect();
+        assert!(
+            slow(&one_outlier, NOW, 86400, 300, 10).is_none(),
+            "a lone slow gate is the tail"
+        );
+        assert!(
+            slow(&at_deadline, NOW, 86400, 300, 11).is_none(),
+            "too few rows to call a distribution"
+        );
+        let old_rows: String = (0..10)
+            .map(|_| format!("{t} spira sp-a waited=0s ran=900s rc=0 pass\n"))
+            .collect();
+        assert!(
+            slow(&old_rows, NOW, 86400, 300, 1).is_none(),
+            "rows without test_clock measure nothing"
+        );
     }
 
     #[test_id(ttk8vdg)]
     #[test]
     fn build_p90_is_the_wall_outside_the_wait_and_the_test_clock() {
         let t = fmt_iso(NOW - 10);
-        let row = |ran: i64, waited: i64, clock: i64| format!("{t} spira sp-a waited={waited}s ran={ran}s rc=0 pass test_clock={clock}s\n");
+        let row = |ran: i64, waited: i64, clock: i64| {
+            format!("{t} spira sp-a waited={waited}s ran={ran}s rc=0 pass test_clock={clock}s\n")
+        };
         let log: String = (0..10).map(|_| row(400, 40, 60)).collect();
         assert_eq!(build_p90(&log, NOW, 86400), Some(300));
-        assert_eq!(build_p90("", NOW, 86400), None, "no rows is unknown, not zero");
+        assert_eq!(
+            build_p90("", NOW, 86400),
+            None,
+            "no rows is unknown, not zero"
+        );
     }
 
     // covers: UC-ops-detection-remediation-26
@@ -262,9 +339,7 @@ mod tests {
     fn picks_the_longest_wait_inside_the_window() {
         let t1 = fmt_iso(NOW - 100);
         let t2 = fmt_iso(NOW - 50);
-        let log = format!(
-            "{t1} gate sp-a waited=30s ok\n{t2} gate sp-b waited=90s ok\n"
-        );
+        let log = format!("{t1} gate sp-a waited=30s ok\n{t2} gate sp-b waited=90s ok\n");
         let gw = compute(&log, NOW, 21600);
         assert_eq!(gw.oldest_wait, Some(90));
         assert_eq!(gw.oldest_branch, "sp-b");
@@ -316,7 +391,10 @@ mod tests {
     #[test_id(tvgeqkb)]
     #[test]
     fn a_claimed_gate_and_a_fresh_submission_are_not_silence_whatever_gate_log_says() {
-        let stale = last_gate(&format!("{} gate sp-a waited=1s ok\n", fmt_iso(NOW - 10_800)));
+        let stale = last_gate(&format!(
+            "{} gate sp-a waited=1s ok\n",
+            fmt_iso(NOW - 10_800)
+        ));
         assert!(stale.is_some());
         let pending = [(Where::Claimed, job("sp-uniiwg", 360))];
         assert!(silence(&pending, stale, NOW, 3600).is_none());
@@ -331,7 +409,10 @@ mod tests {
             (Where::Claimed, job("sp-claimed", 10_800)),
         ];
         let s = silence(&pending, Some("2026-12-02T00:13:42Z".into()), NOW, 3600).expect("silence");
-        assert_eq!(s.waiting, vec![("sp-old".to_string(), "spira".to_string(), 3601)]);
+        assert_eq!(
+            s.waiting,
+            vec![("sp-old".to_string(), "spira".to_string(), 3601)]
+        );
         assert_eq!(s.last_gate.as_deref(), Some("2026-12-02T00:13:42Z"));
         assert!(silence(&pending[1..], None, NOW, 3600).is_none());
     }
@@ -339,7 +420,10 @@ mod tests {
     #[test_id(tx6l07h)]
     #[test]
     fn last_gate_is_the_newest_timestamp_and_absent_for_an_empty_log() {
-        assert_eq!(last_gate("2026-12-01T01:00:00Z a\n2026-12-02T01:00:00Z b\nnoise\n").as_deref(), Some("2026-12-02T01:00:00Z"));
+        assert_eq!(
+            last_gate("2026-12-01T01:00:00Z a\n2026-12-02T01:00:00Z b\nnoise\n").as_deref(),
+            Some("2026-12-02T01:00:00Z")
+        );
         assert_eq!(last_gate(""), None);
     }
 
@@ -354,12 +438,24 @@ mod tests {
     #[test]
     fn a_row_leaving_the_window_arms_a_look_only_when_it_flips_the_slow_verdict() {
         let day = 86400;
-        let log = |rows: &[(i64, i64)]| rows.iter().map(|(ago, clock)| format!("{} spira sp-a waited=0s ran=1s rc=0 pass test_clock={clock}s\n", fmt_iso(NOW - ago))).collect::<String>();
+        let log = |rows: &[(i64, i64)]| {
+            rows.iter()
+                .map(|(ago, clock)| {
+                    format!(
+                        "{} spira sp-a waited=0s ran=1s rc=0 pass test_clock={clock}s\n",
+                        fmt_iso(NOW - ago)
+                    )
+                })
+                .collect::<String>()
+        };
         let fast: Vec<(i64, i64)> = (0..30).map(|i| (day - 100 - i * 60, 10)).collect();
         assert_eq!(slow_flips_at(&log(&fast), NOW, day, 300, 20), None, "thirty fast gates leaving one a minute flip nothing until too few remain to judge, and an unjudged window is not slow");
         let mut slow_tail = fast.clone();
         slow_tail.extend((0..4).map(|i| (day - 100 - 40 * 60 - i * 60, 400)));
         let flips = slow_flips_at(&log(&slow_tail), NOW, day, 300, 20);
-        assert!(flips.is_some_and(|t| t > NOW), "positive control: slow rows leaving let a fast majority judge fast: {flips:?}");
+        assert!(
+            flips.is_some_and(|t| t > NOW),
+            "positive control: slow rows leaving let a fast majority judge fast: {flips:?}"
+        );
     }
 }

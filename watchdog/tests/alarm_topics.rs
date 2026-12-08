@@ -43,21 +43,43 @@ impl Rig {
     /// An active scheduler whose last committed turn is older than the bound.
     fn wedged(dir: &testkit::TempDir, broker: &Broker) -> Rig {
         let cfg = Config::from_lookup(
-            |k| Ok(match k {
-                watchdog::KEY_BOUND => "90".to_string(),
-                watchdog::KEY_UNIT => UNIT.to_string(),
-                watchdog::KEY_RUN => dir.path().display().to_string(),
-                other => dir.join(other).display().to_string(),
-            }),
+            |k| {
+                Ok(match k {
+                    watchdog::KEY_BOUND => "90".to_string(),
+                    watchdog::KEY_UNIT => UNIT.to_string(),
+                    watchdog::KEY_RUN => dir.path().display().to_string(),
+                    other => dir.join(other).display().to_string(),
+                })
+            },
             Some(dir.path().display().to_string()),
         )
         .unwrap();
         let clock = VirtualClock::new(START_MS);
         let units = ScriptedUnits::new(Arc::new(clock.clone()));
-        units.install(UNIT, UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(0) });
-        let status = Status(RefCell::new(Reading::Turn { at_ms: START_MS - 91_000 }));
-        let pager = TopicPager(Reporter { bus: Bus::At(broker.socket().to_path_buf()), name: "spira-watchdog".into() });
-        Rig { cfg, clock, units, status, pager, broker: broker.socket().display().to_string() }
+        units.install(
+            UNIT,
+            UnitFacts {
+                state: UnitState::Active,
+                main_pid: Some(7),
+                exit: None,
+                since_ms: Some(0),
+            },
+        );
+        let status = Status(RefCell::new(Reading::Turn {
+            at_ms: START_MS - 91_000,
+        }));
+        let pager = TopicPager(Reporter {
+            bus: Bus::At(broker.socket().to_path_buf()),
+            name: "spira-watchdog".into(),
+        });
+        Rig {
+            cfg,
+            clock,
+            units,
+            status,
+            pager,
+            broker: broker.socket().display().to_string(),
+        }
     }
 
     fn pass(&self) -> Outcome {
@@ -69,7 +91,13 @@ impl Rig {
             other => Err(format!("{other} is not declared")),
         })
         .expect("the configuration names a broker");
-        let deps = Deps { clock: &self.clock, units: &self.units, status: &self.status, marker: &NoMarker, pager: &self.pager };
+        let deps = Deps {
+            clock: &self.clock,
+            units: &self.units,
+            status: &self.status,
+            marker: &NoMarker,
+            pager: &self.pager,
+        };
         watch(&self.cfg, &deps, Some(&alarm)).unwrap()
     }
 
@@ -80,7 +108,11 @@ impl Rig {
 }
 
 fn alarms(broker: &Broker) -> Vec<(String, Value)> {
-    broker.retained("alarm/#").into_iter().map(|(t, v)| (t, serde_json::from_str(&v).unwrap())).collect()
+    broker
+        .retained("alarm/#")
+        .into_iter()
+        .map(|(t, v)| (t, serde_json::from_str(&v).unwrap()))
+        .collect()
 }
 
 #[test_id(tzc2uco)]
@@ -91,13 +123,22 @@ fn a_wedged_scheduler_is_one_unchanged_alarm_until_a_healthy_pass_clears_it() {
 
     assert!(r.pass().scheduler_down());
 
-    let raised = vec![("alarm/watchdog".to_string(), json!({ "text": "last committed turn 91s ago, bound 90s", "since": 1000, "at": 1000 }))];
+    let raised = vec![(
+        "alarm/watchdog".to_string(),
+        json!({ "text": "last committed turn 91s ago, bound 90s", "since": 1000, "at": 1000 }),
+    )];
     assert_eq!(alarms(&broker), raised);
 
     assert!(r.pass_after(60_000).scheduler_down());
-    assert_eq!(alarms(&broker), raised, "the value does not move while the check keeps failing");
+    assert_eq!(
+        alarms(&broker),
+        raised,
+        "the value does not move while the check keeps failing"
+    );
 
-    *r.status.0.borrow_mut() = Reading::Turn { at_ms: r.clock.now_ms() };
+    *r.status.0.borrow_mut() = Reading::Turn {
+        at_ms: r.clock.now_ms(),
+    };
     assert_eq!(r.pass(), Outcome::Recovered { since_ms: START_MS });
     assert_eq!(alarms(&broker), vec![]);
 }
@@ -105,31 +146,68 @@ fn a_wedged_scheduler_is_one_unchanged_alarm_until_a_healthy_pass_clears_it() {
 #[test_id(t7uhh0e)]
 #[test]
 fn with_the_broker_stopped_the_passes_complete_and_the_page_is_still_owed() {
-    let (mut broker, d) = (Broker::up(), testkit::TempDir::new("watchdog-alarm-nobroker"));
+    let (mut broker, d) = (
+        Broker::up(),
+        testkit::TempDir::new("watchdog-alarm-nobroker"),
+    );
     let r = Rig::wedged(&d, &broker);
     broker.stop();
 
     let outcomes = [r.pass(), r.pass_after(60_000), r.pass_after(120_000)];
-    assert!(matches!(outcomes[2], Outcome::Down { page: Some(Err(_)), paged: false, .. }), "{}", outcomes[2]);
+    assert!(
+        matches!(
+            outcomes[2],
+            Outcome::Down {
+                page: Some(Err(_)),
+                paged: false,
+                ..
+            }
+        ),
+        "{}",
+        outcomes[2]
+    );
 
     broker.restart();
     let mut live = Subscriber::to_v5(broker.socket(), &["watch/#"]);
     let later = r.pass_after(240_000);
-    assert!(matches!(later, Outcome::Down { page: Some(Ok(())), paged: true, .. }), "{later}");
+    assert!(
+        matches!(
+            later,
+            Outcome::Down {
+                page: Some(Ok(())),
+                paged: true,
+                ..
+            }
+        ),
+        "{later}"
+    );
     let got = live.recv();
-    assert_eq!((got.topic.as_str(), got.retain), ("watch/spira-watchdog/event", false));
+    assert_eq!(
+        (got.topic.as_str(), got.retain),
+        ("watch/spira-watchdog/event", false)
+    );
     let report: Value = serde_json::from_slice(&got.payload).unwrap();
-    assert!(report["text"].as_str().is_some_and(|t| t.contains(&format!("scheduler {UNIT} is DOWN"))), "{report}");
+    assert!(
+        report["text"]
+            .as_str()
+            .is_some_and(|t| t.contains(&format!("scheduler {UNIT} is DOWN"))),
+        "{report}"
+    );
 }
 
 #[test_id(tyc7em8)]
 #[test]
 fn a_clear_the_broker_missed_is_sent_by_a_later_healthy_pass() {
-    let (mut broker, d) = (Broker::up(), testkit::TempDir::new("watchdog-alarm-missed-clear"));
+    let (mut broker, d) = (
+        Broker::up(),
+        testkit::TempDir::new("watchdog-alarm-missed-clear"),
+    );
     let r = Rig::wedged(&d, &broker);
     r.pass();
     broker.stop();
-    *r.status.0.borrow_mut() = Reading::Turn { at_ms: r.clock.now_ms() };
+    *r.status.0.borrow_mut() = Reading::Turn {
+        at_ms: r.clock.now_ms(),
+    };
     assert_eq!(r.pass(), Outcome::Recovered { since_ms: START_MS });
     broker.restart();
     let mut raw = Subscriber::to(broker.socket(), &["alarm/#"]);

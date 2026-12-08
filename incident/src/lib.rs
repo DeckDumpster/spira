@@ -6,9 +6,9 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod alarm;
-pub mod clear;
 pub mod alarms_pass;
 pub mod attempts;
+pub mod clear;
 pub mod decide;
 #[cfg(test)]
 mod fake;
@@ -16,8 +16,8 @@ pub mod intake;
 pub mod page;
 pub mod ports;
 pub mod real;
+pub mod run;
 pub mod settle;
 pub mod settle_real;
-pub mod supersede;
 pub mod stub_bd;
-pub mod run;
+pub mod supersede;

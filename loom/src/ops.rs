@@ -97,7 +97,11 @@ pub struct WorldState {
     pub sentinel_active: Option<bool>,
 }
 
-pub async fn read_world_state(run: &str, instance: &str, units: Option<&dyn runtime::units::Units>) -> WorldState {
+pub async fn read_world_state(
+    run: &str,
+    instance: &str,
+    units: Option<&dyn runtime::units::Units>,
+) -> WorldState {
     let halted_path = format!("{run}/world.halted");
     let halted = std::path::Path::new(&halted_path).exists();
     let (halted_since, halted_why) = if halted {
@@ -142,7 +146,10 @@ pub async fn read_world_state(run: &str, instance: &str, units: Option<&dyn runt
 /// `Units` port. A unit the manager knows nothing of reads inactive, as `is-active` said;
 /// `None` when neither could be read at all.
 pub fn check_sentinel(units: &dyn runtime::units::Units, instance: &str) -> Option<bool> {
-    let names = [format!("spira-sentinel-{instance}.timer"), "spira-sentinel.timer".to_string()];
+    let names = [
+        format!("spira-sentinel-{instance}.timer"),
+        "spira-sentinel.timer".to_string(),
+    ];
     let mut found_inactive = false;
     for name in &names {
         if let Ok(f) = units.facts(&runtime::units::UnitHandle::named(name)) {
@@ -166,12 +173,22 @@ pub use cockpit_ops::lcview::{claim_keys, is_claim_key};
 impl OpsSnapshot {
     /// `scheduler` is the `scheduler tasks` reply, `None` when there is none: it carries the
     /// loop times and says how long ago the cockpit's writer ran, which is the snapshot's age.
-    pub async fn take(run: &str, instance: &str, units: Option<&dyn runtime::units::Units>, scheduler: Option<&str>) -> OpsSnapshot {
+    pub async fn take(
+        run: &str,
+        instance: &str,
+        units: Option<&dyn runtime::units::Units>,
+        scheduler: Option<&str>,
+    ) -> OpsSnapshot {
         let (mut data, cockpit_error) = parse_env_file(&format!("{run}/cockpit.env"));
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
         for (key, task) in cockpit_ops::health::ages::LOOP_PULSE {
             let at = scheduler.and_then(|r| spira_config::scheduler_link::last_fired_secs(r, task));
-            data.insert(key.to_string(), at.map_or("?".to_string(), |t| t.to_string()));
+            data.insert(
+                key.to_string(),
+                at.map_or("?".to_string(), |t| t.to_string()),
+            );
         }
         for (key, value) in data.iter_mut() {
             *value = cockpit_ops::health::ages::age_form(key, value, now);
@@ -207,7 +224,10 @@ impl OpsSnapshot {
             world.sentinel_active.map_or(Value::Null, Value::Bool),
         );
 
-        OpsSnapshot { taken: Instant::now(), obj }
+        OpsSnapshot {
+            taken: Instant::now(),
+            obj,
+        }
     }
 
     /// The body, with the claimable keys read from `claim` now; with none, they are absent
@@ -321,7 +341,10 @@ mod tests {
     #[test]
     fn unreadable_file_returns_error() {
         let (_, err) = parse_env_file("nonexistent/path/cockpit.env");
-        assert!(err.is_some(), "unreadable file must produce an error string");
+        assert!(
+            err.is_some(),
+            "unreadable file must produce an error string"
+        );
     }
 
     use cockpit_ops::lcview::{apply_claim_views, ClaimView, Meta, Row, Snapshot};
@@ -329,20 +352,43 @@ mod tests {
     fn claim_snapshot(ids: &[&str]) -> Snapshot {
         let mut s = Snapshot::default();
         for (n, id) in ids.iter().enumerate() {
-            let claim = ClaimView { verdict: spira_claim::verdicts::Kind::Claimable, blocker: None, runes: vec!["builder".into()] };
-            s.rows.push(Row { id: id.to_string(), state: "READY".into(), claim: Some(claim), persona: Some("builder".into()), ..Default::default() });
-            s.meta.insert(id.to_string(), Meta { title: format!("title {id}"), priority: Some(n as i64), ..Default::default() });
+            let claim = ClaimView {
+                verdict: spira_claim::verdicts::Kind::Claimable,
+                blocker: None,
+                runes: vec!["builder".into()],
+            };
+            s.rows.push(Row {
+                id: id.to_string(),
+                state: "READY".into(),
+                claim: Some(claim),
+                persona: Some("builder".into()),
+                ..Default::default()
+            });
+            s.meta.insert(
+                id.to_string(),
+                Meta {
+                    title: format!("title {id}"),
+                    priority: Some(n as i64),
+                    ..Default::default()
+                },
+            );
         }
         apply_claim_views(&mut s);
         s
     }
 
     fn json_of(body: &str) -> Map<String, Value> {
-        serde_json::from_str::<Value>(body).unwrap().as_object().unwrap().clone()
+        serde_json::from_str::<Value>(body)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone()
     }
 
     fn rows_in(o: &Map<String, Value>) -> usize {
-        (0..10).filter(|i| o.contains_key(&format!("SP_NEXT{i}"))).count()
+        (0..10)
+            .filter(|i| o.contains_key(&format!("SP_NEXT{i}")))
+            .count()
     }
 
     #[test_id(tmoni08)]
@@ -354,10 +400,23 @@ mod tests {
         let snap = OpsSnapshot::take(d.path().to_str().unwrap(), "t", None, None).await;
 
         let four = json_of(&snap.body(Some(&claim_snapshot(&["sp-a", "sp-b", "sp-c", "sp-d"]))));
-        assert_eq!((four["SP_NEXT_N"].as_str(), four["SP_READY"].as_str(), four["SP_SLOTS_READY"].as_str()), (Some("4"), Some("4"), Some("4")));
+        assert_eq!(
+            (
+                four["SP_NEXT_N"].as_str(),
+                four["SP_READY"].as_str(),
+                four["SP_SLOTS_READY"].as_str()
+            ),
+            (Some("4"), Some("4"), Some("4"))
+        );
         assert_eq!(rows_in(&four), 4);
-        assert!(four["SP_NEXT0"].as_str().unwrap().contains("sp-a"), "{four:?}");
-        assert_eq!(four["SP_OPEN"], "5", "keys that are not claimability pass through");
+        assert!(
+            four["SP_NEXT0"].as_str().unwrap().contains("sp-a"),
+            "{four:?}"
+        );
+        assert_eq!(
+            four["SP_OPEN"], "5",
+            "keys that are not claimability pass through"
+        );
 
         let one = json_of(&snap.body(Some(&claim_snapshot(&["sp-a"]))));
         assert_eq!(one["SP_NEXT_N"], "1");
@@ -365,21 +424,53 @@ mod tests {
         assert!(!one.contains_key("SP_NEXT2_REPO"));
 
         let blind = json_of(&snap.body(None));
-        assert!(!blind.contains_key("SP_NEXT_N") && !blind.contains_key("SP_READY") && rows_in(&blind) == 0, "{blind:?}");
+        assert!(
+            !blind.contains_key("SP_NEXT_N")
+                && !blind.contains_key("SP_READY")
+                && rows_in(&blind) == 0,
+            "{blind:?}"
+        );
     }
 
     #[test_id(tfjjum9)]
     #[tokio::test]
     async fn ops_answers_ages_and_takes_the_snapshots_age_from_the_writers_last_fire() {
         let d = testkit::TempDir::new("loom-ops-ages");
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
-        std::fs::write(d.join("cockpit.env"), format!("SP_DWARF0_MIN='{}'\n", now - 600)).unwrap();
-        let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#, (now - 30) * 1000, (now - 90) * 1000);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            d.join("cockpit.env"),
+            format!("SP_DWARF0_MIN='{}'\n", now - 600),
+        )
+        .unwrap();
+        let reply = format!(
+            r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#,
+            (now - 30) * 1000,
+            (now - 90) * 1000
+        );
         let run = d.path().to_str().unwrap();
-        let live = json_of(&OpsSnapshot::take(run, "t", None, Some(&reply)).await.body(None));
-        let near = |v: &Value, want: u64| v.as_u64().or_else(|| v.as_str()?.parse().ok()).is_some_and(|got| (want..want + 5).contains(&got));
-        assert!(live["SP_DWARF0_MIN"] == "10" && near(&live["cockpit_env_age_s"], 30) && near(&live["SP_SENTINEL_AGE"], 90), "{live:?}");
+        let live = json_of(
+            &OpsSnapshot::take(run, "t", None, Some(&reply))
+                .await
+                .body(None),
+        );
+        let near = |v: &Value, want: u64| {
+            v.as_u64()
+                .or_else(|| v.as_str()?.parse().ok())
+                .is_some_and(|got| (want..want + 5).contains(&got))
+        };
+        assert!(
+            live["SP_DWARF0_MIN"] == "10"
+                && near(&live["cockpit_env_age_s"], 30)
+                && near(&live["SP_SENTINEL_AGE"], 90),
+            "{live:?}"
+        );
         let dark = json_of(&OpsSnapshot::take(run, "t", None, None).await.body(None));
-        assert!(dark["cockpit_env_age_s"].is_null() && dark["SP_SENTINEL_AGE"] == "?", "{dark:?}");
+        assert!(
+            dark["cockpit_env_age_s"].is_null() && dark["SP_SENTINEL_AGE"] == "?",
+            "{dark:?}"
+        );
     }
 }

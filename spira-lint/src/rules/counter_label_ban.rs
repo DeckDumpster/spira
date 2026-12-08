@@ -16,7 +16,10 @@ const BUMPS: &[&str] = &["bump_requeue", "bump_poison_cleared"];
 
 fn banned_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"label add.*(sp-attempt-|sp-reclaim|sp-requeue|sp-timeout-|sp-recur-)").expect("static regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"label add.*(sp-attempt-|sp-reclaim|sp-requeue|sp-timeout-|sp-recur-)")
+            .expect("static regex")
+    })
 }
 
 fn writes_label_re() -> &'static Regex {
@@ -78,20 +81,43 @@ impl Rule for CounterLabelBan {
             if e.path == LIB {
                 continue;
             }
-            let Some(content) = tree.content(e) else { continue };
+            let Some(content) = tree.content(e) else {
+                continue;
+            };
             for line in label_writes(content) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: "writes a counter label".into() });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: "writes a counter label".into(),
+                });
             }
         }
-        let lib = tree.entries.iter().find(|e| e.path == LIB).and_then(|e| tree.content(e));
+        let lib = tree
+            .entries
+            .iter()
+            .find(|e| e.path == LIB)
+            .and_then(|e| tree.content(e));
         let Some(lib) = lib else {
             return Err(LintError::EmptyScope);
         };
         for f in BUMPS {
             match function_body(lib, f) {
-                None => out.push(Finding { rule: NAME, path: LIB.into(), line: None, message: format!("{f} is not defined, so its label-free body cannot be checked") }),
+                None => out.push(Finding {
+                    rule: NAME,
+                    path: LIB.into(),
+                    line: None,
+                    message: format!(
+                        "{f} is not defined, so its label-free body cannot be checked"
+                    ),
+                }),
                 Some((line, body)) if writes_label_re().is_match(body.as_bytes()) => {
-                    out.push(Finding { rule: NAME, path: LIB.into(), line: Some(line), message: format!("{f} writes a label") })
+                    out.push(Finding {
+                        rule: NAME,
+                        path: LIB.into(),
+                        line: Some(line),
+                        message: format!("{f} writes a label"),
+                    })
                 }
                 Some(_) => {}
             }
@@ -116,7 +142,10 @@ mod tests {
     #[test_id(tis6cs8)]
     #[test]
     fn a_counter_label_write_is_found_and_a_comment_or_other_label_is_not() {
-        assert_eq!(label_writes(b"x\nbdq label add \"$b\" sp-attempt-3\n"), vec![2]);
+        assert_eq!(
+            label_writes(b"x\nbdq label add \"$b\" sp-attempt-3\n"),
+            vec![2]
+        );
         assert_eq!(label_writes(b"bdq label add b sp-reclaim\n"), vec![1]);
         assert!(label_writes(b"# bdq label add b sp-attempt-1\nbdq label add b plan\n").is_empty());
     }
@@ -139,17 +168,27 @@ mod tests {
         for (p, c) in files {
             t.write(p, c);
         }
-        let tree = Tree::from_paths(t.path(), files.iter().map(|(p, _)| *p), std::iter::empty::<&str>());
+        let tree = Tree::from_paths(
+            t.path(),
+            files.iter().map(|(p, _)| *p),
+            std::iter::empty::<&str>(),
+        );
         CounterLabelBan.check(&tree)
     }
 
-    const CLEAN_LIB: &str = "bump_requeue() { _bump_write_event \"$1\" requeued; }\nbump_poison_cleared() { :; }\n";
+    const CLEAN_LIB: &str =
+        "bump_requeue() { _bump_write_event \"$1\" requeued; }\nbump_poison_cleared() { :; }\n";
 
     #[test_id(tuzjml1)]
     #[test]
     fn check_finds_a_script_writer_and_ignores_suites_and_the_shim() {
         let bad = "bdq label add \"$b\" sp-attempt-2\n";
-        let f = run(&[("spira/lib.sh", CLEAN_LIB), ("spira/a.sh", bad), ("spira/test-a.sh", bad)]).unwrap();
+        let f = run(&[
+            ("spira/lib.sh", CLEAN_LIB),
+            ("spira/a.sh", bad),
+            ("spira/test-a.sh", bad),
+        ])
+        .unwrap();
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].path, "spira/a.sh");
         assert_eq!(f[0].line, Some(1));

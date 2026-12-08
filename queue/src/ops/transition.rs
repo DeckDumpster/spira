@@ -149,7 +149,10 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
     };
     let name = c.r.name.clone();
     if c.r.mode != LandMode::QueueLocal {
-        w.err(format!("queue to-forge: {name} is not in queue.local mode (mode={}) — nothing to transition", c.r.mode.as_str()));
+        w.err(format!(
+            "queue to-forge: {name} is not in queue.local mode (mode={}) — nothing to transition",
+            c.r.mode.as_str()
+        ));
         return FAIL;
     }
     if agrees(w, &c).is_err() {
@@ -196,7 +199,10 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
         return FAIL;
     };
     if c.r.mode != LandMode::QueueLocal {
-        w.err(format!("queue to-forge: {name} is not in queue.local mode (mode={}) — nothing to transition", c.r.mode.as_str()));
+        w.err(format!(
+            "queue to-forge: {name} is not in queue.local mode (mode={}) — nothing to transition",
+            c.r.mode.as_str()
+        ));
         return FAIL;
     }
     if refuse_in_delivery(w, "to-forge", &c, &path).is_err() {
@@ -286,7 +292,9 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
         "flipped to queue.forge",
         &format!("{name} moved from queue.local to queue.forge; base is now {new_base}. {base} archived at {archive}."),
     );
-    w.out(format!("queue to-forge: {name} is now queue.forge (base={new_base}); {base} archived at {archive}"));
+    w.out(format!(
+        "queue to-forge: {name} is now queue.forge (base={new_base}); {base} archived at {archive}"
+    ));
     OK
 }
 
@@ -299,7 +307,10 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
     };
     let name = c.r.name.clone();
     if c.r.mode != LandMode::Queue {
-        w.err(format!("queue to-local: {name} is not in queue.forge mode (mode={}) — nothing to transition", c.r.mode.as_str()));
+        w.err(format!(
+            "queue to-local: {name} is not in queue.forge mode (mode={}) — nothing to transition",
+            c.r.mode.as_str()
+        ));
         return FAIL;
     }
     if agrees(w, &c).is_err() {
@@ -337,7 +348,10 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
         return FAIL;
     };
     if c.r.mode != LandMode::Queue {
-        w.err(format!("queue to-local: {name} is not in queue.forge mode (mode={}) — nothing to transition", c.r.mode.as_str()));
+        w.err(format!(
+            "queue to-local: {name} is not in queue.forge mode (mode={}) — nothing to transition",
+            c.r.mode.as_str()
+        ));
         return FAIL;
     }
     if refuse_in_delivery(w, "to-local", &c, &path).is_err() {
@@ -353,9 +367,7 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
         .git
         .rev_parse(&path, &format!("refs/remotes/{remote}/{fbranch}"))
     else {
-        w.err(format!(
-            "queue to-local: cannot resolve {remote}/{fbranch}"
-        ));
+        w.err(format!("queue to-local: cannot resolve {remote}/{fbranch}"));
         return FAIL;
     };
     let archive = format!("refs/archive/{new_base}");
@@ -391,7 +403,9 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
         "flipped to queue.local",
         &format!("{name} moved from queue.forge to queue.local; base is now {new_base}, synced to {remote}/{fbranch} at {forge_sha}."),
     );
-    w.out(format!("queue to-local: {name} is now queue.local (base={new_base}, synced to {remote}/{fbranch})"));
+    w.out(format!(
+        "queue to-local: {name} is now queue.local (base={new_base}, synced to {remote}/{fbranch})"
+    ));
     OK
 }
 

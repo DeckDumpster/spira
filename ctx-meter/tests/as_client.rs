@@ -29,18 +29,36 @@ impl Rig {
         let release = dir.join("rel");
         std::fs::create_dir_all(release.join("bin")).unwrap();
         std::os::unix::fs::symlink(repo().join("spira"), release.join("spira")).unwrap();
-        let (prod, run) = (release.join("spira").display().to_string(), dir.join("run").display().to_string());
-        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_PROD", &prod), ("SPIRA_RUN", &run), ("SPIRA_DB", "")]);
+        let (prod, run) = (
+            release.join("spira").display().to_string(),
+            dir.join("run").display().to_string(),
+        );
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[("SPIRA_PROD", &prod), ("SPIRA_RUN", &run), ("SPIRA_DB", "")],
+        );
         Rig { dir, toml, release }
     }
 
     fn with_binary(self) -> Rig {
-        std::os::unix::fs::symlink(testkit::bin_exe("ctx-meter"), self.release.join("bin/ctx-meter")).unwrap();
+        std::os::unix::fs::symlink(
+            testkit::bin_exe("ctx-meter"),
+            self.release.join("bin/ctx-meter"),
+        )
+        .unwrap();
         self
     }
 
     fn paths(&self) -> Paths {
-        resolve(&self.release, &sys_path(), &self.toml.display().to_string(), self.dir.join("settings.json"), &self.dir.join("rt"), "").unwrap()
+        resolve(
+            &self.release,
+            &sys_path(),
+            &self.toml.display().to_string(),
+            self.dir.join("settings.json"),
+            &self.dir.join("rt"),
+            "",
+        )
+        .unwrap()
     }
 
     /// `bash -c <command>` under the environment the client gives it: a home, a bare `PATH`,
@@ -59,7 +77,9 @@ impl Rig {
         use std::io::Write;
         // BrokenPipe means the shell already exited; its status is the result.
         match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
-            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => panic!("writing the command's stdin: {e}"),
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+                panic!("writing the command's stdin: {e}")
+            }
             _ => {}
         }
         child.wait_with_output().unwrap()
@@ -67,14 +87,24 @@ impl Rig {
 }
 
 fn text(o: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }
 
 /// The registered command with its `--run <dir>` removed.
 fn without_run(command: &str) -> String {
     let words: Vec<&str> = command.split(' ').collect();
     let at = words.iter().position(|w| *w == "--run").unwrap();
-    words.iter().enumerate().filter(|(i, _)| *i != at && *i != at + 1).map(|(_, w)| *w).collect::<Vec<_>>().join(" ")
+    words
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != at && *i != at + 1)
+        .map(|(_, w)| *w)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 const METER_IN: &str = r#"{"context_window": {"current_usage": {}, "total_input_tokens": 12345}}"#;
@@ -90,8 +120,17 @@ fn the_registered_status_line_command_prints_the_meter_as_the_client_runs_it() {
     assert!(text(&out).contains("ctx 12k"), "{}", text(&out));
 
     let broken = rig.as_client(&without_run(&command), METER_IN);
-    assert_eq!(broken.status.code(), Some(2), "the meter ran without --run: {}", text(&broken));
-    assert!(text(&broken).contains("usage"), "it refused without saying why: {}", text(&broken));
+    assert_eq!(
+        broken.status.code(),
+        Some(2),
+        "the meter ran without --run: {}",
+        text(&broken)
+    );
+    assert!(
+        text(&broken).contains("usage"),
+        "it refused without saying why: {}",
+        text(&broken)
+    );
     assert!(broken.stdout.is_empty(), "{}", text(&broken));
 }
 

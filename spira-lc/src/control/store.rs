@@ -48,7 +48,10 @@ pub enum Outcome {
     /// A blocker's gate is no longer what the claim was judged against.
     BlockerMoved { rev: u64, blocker: String },
     /// The last readiness pass judged the record not claimable; nothing is written.
-    JudgedUnclaimable { blocked_by: Vec<String>, verdict: Option<String> },
+    JudgedUnclaimable {
+        blocked_by: Vec<String>,
+        verdict: Option<String>,
+    },
 }
 
 /// One state's run through the state index in [`Store::records_page`]'s merge.
@@ -79,7 +82,8 @@ pub struct Store<B: Backend> {
 }
 
 /// `Ok(None)` when the bead has no reference; `Err` when the content store could not answer.
-pub type ExternalRefs = std::sync::Arc<dyn Fn(&str) -> std::result::Result<Option<String>, String> + Send + Sync>;
+pub type ExternalRefs =
+    std::sync::Arc<dyn Fn(&str) -> std::result::Result<Option<String>, String> + Send + Sync>;
 
 /// Ops a pass puts in one txn, leaving room under etcd's limit for the request and events keys.
 const PASS_CHUNK: usize = state_store::limits::MAX_TXN_OPS - 2;
@@ -200,7 +204,11 @@ fn is_applied_renew(a: &Audit) -> bool {
 /// A history entry's value: the audits of one branch that name `id`, so a read of the history
 /// needs no `events/` key. `rev` is kept when the entry is rewritten after its own revision.
 pub(super) fn history_value(id: &str, audits: &[Audit], rev: Option<u64>) -> Result<Object> {
-    let own = audits.iter().filter(|a| a.lc_key == id).map(encode).collect::<Result<Vec<_>>>()?;
+    let own = audits
+        .iter()
+        .filter(|a| a.lc_key == id)
+        .map(encode)
+        .collect::<Result<Vec<_>>>()?;
     Ok(Object::new(match rev {
         Some(rev) => serde_json::json!({ "rev": rev, "audits": own }),
         None => serde_json::json!({ "audits": own }),
@@ -241,7 +249,9 @@ impl<B: Backend> Store<B> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let page = self.contract.range_in_state(prefix, &name, cursor.as_deref(), CHUNK, rev)?;
+            let page =
+                self.contract
+                    .range_in_state(prefix, &name, cursor.as_deref(), CHUNK, rev)?;
             for i in &page {
                 out.push(crate::control::records::decode(&i.key, &i.value)?);
             }
@@ -284,13 +294,25 @@ impl<B: Backend> Store<B> {
     }
 
     /// Hands the bridge a message read at `rev` to be said again; refused with no bridge.
-    pub(super) fn bridge_again(&self, rev: u64, m: bridge::Message) -> std::result::Result<(), String> {
-        self.bridge.get().ok_or("this process publishes no transitions")?.again(rev, m);
+    pub(super) fn bridge_again(
+        &self,
+        rev: u64,
+        m: bridge::Message,
+    ) -> std::result::Result<(), String> {
+        self.bridge
+            .get()
+            .ok_or("this process publishes no transitions")?
+            .again(rev, m);
         Ok(())
     }
 
     /// Hands the bridge the incident row at `key` as `rev` left it; `None` once deleted.
-    pub(super) fn bridge_incident(&self, rev: u64, key: &str, row: Option<&spira_store::incident::Row>) {
+    pub(super) fn bridge_incident(
+        &self,
+        rev: u64,
+        key: &str,
+        row: Option<&spira_store::incident::Row>,
+    ) {
         if let Some(bridge) = self.bridge.get() {
             bridge.incident(rev, key, row);
         }
@@ -298,11 +320,24 @@ impl<B: Backend> Store<B> {
 
     fn ship_transitions(&self, applied: &[Audit]) {
         let Some(shipper) = &self.shipper else { return };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        for a in applied.iter().filter(|a| a.applied && a.from_state != a.to_state) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        for a in applied
+            .iter()
+            .filter(|a| a.applied && a.from_state != a.to_state)
+        {
             let at = u64::try_from(a.at).ok().filter(|&t| t > 0).unwrap_or(now);
             let bead = spira_otel::vlogs::bead_id(&a.lc_key).unwrap_or_default();
-            shipper.ship(&spira_otel::vlogs::transition_record(&a.machine, &a.event, &a.from_state, &a.to_state, &bead, at, &a.actor));
+            shipper.ship(&spira_otel::vlogs::transition_record(
+                &a.machine,
+                &a.event,
+                &a.from_state,
+                &a.to_state,
+                &bead,
+                at,
+                &a.actor,
+            ));
         }
     }
 
@@ -422,15 +457,21 @@ impl<B: Backend> Store<B> {
         };
         let start = after.map(keys::lifecycle);
         if let Some(ids) = ids {
-            let mut ids: Vec<&String> =
-                ids.iter().filter(|i| after.is_none_or(|a| i.as_str() > a)).collect();
+            let mut ids: Vec<&String> = ids
+                .iter()
+                .filter(|i| after.is_none_or(|a| i.as_str() > a))
+                .collect();
             ids.sort_unstable();
             ids.dedup();
             for group in ids.chunks(chunk) {
                 let keys: Vec<String> = group.iter().map(|id| keys::lifecycle(id)).collect();
                 let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-                let items: Vec<Item> =
-                    self.contract.get_many_at(&key_refs, rev)?.into_iter().flatten().collect();
+                let items: Vec<Item> = self
+                    .contract
+                    .get_many_at(&key_refs, rev)?
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 if flush(&items)? {
                     break;
                 }
@@ -479,9 +520,9 @@ impl<B: Backend> Store<B> {
         } else {
             let mut cursor = start;
             loop {
-                let page = self
-                    .contract
-                    .range_at(keys::LIFECYCLE, cursor.as_deref(), chunk, rev)?;
+                let page =
+                    self.contract
+                        .range_at(keys::LIFECYCLE, cursor.as_deref(), chunk, rev)?;
                 if flush(&page)? {
                     return Ok(());
                 }
@@ -500,7 +541,9 @@ impl<B: Backend> Store<B> {
         let mut values = Vec::with_capacity(items.len());
         let mut lock_keys = Vec::new();
         for item in items {
-            let Some(id) = keys::id_of(keys::LIFECYCLE, &item.key) else { continue };
+            let Some(id) = keys::id_of(keys::LIFECYCLE, &item.key) else {
+                continue;
+            };
             let value: LifecycleRecord = decode(&item.key, &item.value)?;
             if value.row.state == BeadState::Working {
                 lock_keys.push((values.len(), keys::claim_lock(id)));
@@ -865,7 +908,13 @@ impl<B: Backend> Store<B> {
             .filter(|j| j.judged_for_claim && !j.claimable)
         {
             let (blocked_by, verdict) = (j.blocked_by.clone(), j.verdict.clone());
-            return Ok((Outcome::JudgedUnclaimable { blocked_by, verdict }, None));
+            return Ok((
+                Outcome::JudgedUnclaimable {
+                    blocked_by,
+                    verdict,
+                },
+                None,
+            ));
         }
         let edges = match directed {
             Some(_) => Vec::new(),

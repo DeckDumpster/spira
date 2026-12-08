@@ -36,7 +36,6 @@ pub struct Opts {
     pub conflict_considered: bool,
 }
 
-
 /// Exit codes (install.sh's own contract, DESIGN.md "Contract"): 0 ready, 1 preflight
 /// refused, 2 a phase failed, 3 installed but not ready, 5 conflict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,12 +71,32 @@ pub struct ConflictInputs {
 }
 
 pub fn phase_0_5_conflicts(instance: &str, c: &ConflictInputs) -> Result<(), guards::Conflict> {
-    guards::conflict_foreign(instance, c.installed_foreign_exec_dir.as_deref(), &c.our_home)?;
-    guards::conflict_dwarf(&[c.our_home.as_str()], c.dwarf_cmdlines.iter().map(|(p, s)| (p.as_str(), s.as_str())))?;
+    guards::conflict_foreign(
+        instance,
+        c.installed_foreign_exec_dir.as_deref(),
+        &c.our_home,
+    )?;
+    guards::conflict_dwarf(
+        &[c.our_home.as_str()],
+        c.dwarf_cmdlines
+            .iter()
+            .map(|(p, s)| (p.as_str(), s.as_str())),
+    )?;
     guards::conflict_lock(&c.gate_lock_path, c.gate_lock_held)?;
     guards::conflict_instance_arg(instance, c.conf_instance.as_deref(), &c.conf_file)?;
-    guards::conflict_instance_run(&c.run_dir, &c.our_sentinel_unit, c.other_sentinel_run_dirs.iter().map(|(a, b)| (a.as_str(), b.as_str())))?;
-    guards::conflict_dolt(&c.dolt_data, c.dolt_port, c.dolt_listening, c.dolt_servers.iter().map(|(a, b)| (a.as_str(), b.as_str())))?;
+    guards::conflict_instance_run(
+        &c.run_dir,
+        &c.our_sentinel_unit,
+        c.other_sentinel_run_dirs
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str())),
+    )?;
+    guards::conflict_dolt(
+        &c.dolt_data,
+        c.dolt_port,
+        c.dolt_listening,
+        c.dolt_servers.iter().map(|(a, b)| (a.as_str(), b.as_str())),
+    )?;
     Ok(())
 }
 
@@ -86,7 +105,27 @@ pub fn phase_0_5_conflicts(instance: &str, c: &ConflictInputs) -> Result<(), gua
 pub fn wait_for_dolt_query_ready(deps: &dyn Deps, port: u16, max_secs: u64) -> bool {
     let start = deps.now_secs();
     loop {
-        if deps.tool("dolt", &["--host", "127.0.0.1", "--port", &port.to_string(), "--no-tls", "--user", "root", "--password", "", "sql", "-q", "select 1"], &[]).is_ok() {
+        if deps
+            .tool(
+                "dolt",
+                &[
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    &port.to_string(),
+                    "--no-tls",
+                    "--user",
+                    "root",
+                    "--password",
+                    "",
+                    "sql",
+                    "-q",
+                    "select 1",
+                ],
+                &[],
+            )
+            .is_ok()
+        {
             return true;
         }
         if deps.now_secs().saturating_sub(start) >= max_secs {
@@ -137,12 +176,21 @@ pub struct StoreService<'a> {
 }
 
 /// Until `<lc> content memories --json` is answered, or `max_secs` pass.
-pub fn wait_for_service(deps: &dyn Deps, lc: &str, service: &StoreService, max_secs: u64) -> Result<(), String> {
+pub fn wait_for_service(
+    deps: &dyn Deps,
+    lc: &str,
+    service: &StoreService,
+    max_secs: u64,
+) -> Result<(), String> {
     let start = deps.now_secs();
     loop {
-        let Err(answer) = deps.tool(lc, &SERVICE_READ, &[]) else { return Ok(()) };
+        let Err(answer) = deps.tool(lc, &SERVICE_READ, &[]) else {
+            return Ok(());
+        };
         if deps.now_secs().saturating_sub(start) >= max_secs {
-            let said = Some(answer.trim()).filter(|a| !a.is_empty()).unwrap_or("nothing within the call's bound");
+            let said = Some(answer.trim())
+                .filter(|a| !a.is_empty())
+                .unwrap_or("nothing within the call's bound");
             return Err(format!("{} did not answer spira-lc content memories on {} within {max_secs}s; it said: {said}", service.unit, service.socket));
         }
         deps.sleep_secs(1);
@@ -151,7 +199,13 @@ pub fn wait_for_service(deps: &dyn Deps, lc: &str, service: &StoreService, max_s
 
 /// The install's one seed: `seed` runs `seed.sh`, and only once the service its writes go
 /// through answers.
-pub fn seed_statutes(deps: &dyn Deps, lc: &str, service: &StoreService, max_secs: u64, seed: &mut dyn FnMut() -> i32) -> Result<(), String> {
+pub fn seed_statutes(
+    deps: &dyn Deps,
+    lc: &str,
+    service: &StoreService,
+    max_secs: u64,
+    seed: &mut dyn FnMut() -> i32,
+) -> Result<(), String> {
     wait_for_service(deps, lc, service, max_secs)?;
     match seed() {
         0 => Ok(()),
@@ -166,14 +220,25 @@ const STORE_RESTART_SECS: &str = "30";
 /// Phase 4.5's start of the store service, once the control store exists. The failed state is
 /// cleared first: a unit past its start limit refuses a restart. `log` is the unit's
 /// `StandardError=append:` target, so a failure quotes it.
-pub fn start_store_service(systemctl: &dyn Systemctl, deps: &dyn Deps, unit: &str, log: &Path, max_secs: u64) -> Result<(), String> {
+pub fn start_store_service(
+    systemctl: &dyn Systemctl,
+    deps: &dyn Deps,
+    unit: &str,
+    log: &Path,
+    max_secs: u64,
+) -> Result<(), String> {
     // Neither refusal decides: whether the unit is active does.
     let _ = systemctl.reset_failed(unit);
     let restarted = systemctl.restart_within(unit, STORE_RESTART_SECS);
     let start = deps.now_secs();
     while !systemctl.is_active(unit) {
         if deps.now_secs().saturating_sub(start) >= max_secs {
-            let refused = restarted.err().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).map(|e| format!("; the restart said: {e}")).unwrap_or_default();
+            let refused = restarted
+                .err()
+                .map(|e| e.trim().to_string())
+                .filter(|e| !e.is_empty())
+                .map(|e| format!("; the restart said: {e}"))
+                .unwrap_or_default();
             return Err(format!("{unit} is not active {max_secs}s after its restart on the control store{refused}; {}", last_lines(log, STORE_LOG_LINES)));
         }
         deps.sleep_secs(1);
@@ -193,7 +258,11 @@ type Step<'a> = &'a mut dyn FnMut() -> Result<(), String>;
 /// What follows the units, in the only order a fresh host can run: a statute is written through
 /// the service, as the content writer, into the control store. A failure names its phase and
 /// ends the sequence.
-pub fn store_phases(content_users: Step, control_store: Step, statutes: Step) -> Result<(), (&'static str, String)> {
+pub fn store_phases(
+    content_users: Step,
+    control_store: Step,
+    statutes: Step,
+) -> Result<(), (&'static str, String)> {
     content_users().map_err(|e| ("content reader", e))?;
     control_store().map_err(|e| ("control store", e))?;
     statutes().map_err(|e| ("units", e))
@@ -204,7 +273,11 @@ const CREATE_TRIES: u32 = 3;
 /// Runs `spira-lc admin-create-beads` through `run` (its exit code and output). A refusal is
 /// final. Any other failure is retried up to [`CREATE_TRIES`] runs, and `drop_partial` is called only when
 /// the run said it had begun creating, so a database it found holding anything is never dropped.
-pub fn create_beads(deps: &dyn Deps, run: &mut dyn FnMut() -> (i32, String), drop_partial: &mut dyn FnMut()) -> Result<(), String> {
+pub fn create_beads(
+    deps: &dyn Deps,
+    run: &mut dyn FnMut() -> (i32, String),
+    drop_partial: &mut dyn FnMut(),
+) -> Result<(), String> {
     let mut ran = 0;
     loop {
         ran += 1;
@@ -212,7 +285,10 @@ pub fn create_beads(deps: &dyn Deps, run: &mut dyn FnMut() -> (i32, String), dro
         if code == 0 {
             return Ok(());
         }
-        if out.lines().any(|l| l.starts_with(spira_store::lifecycle_row::CREATING_BEADS_DATABASE)) {
+        if out
+            .lines()
+            .any(|l| l.starts_with(spira_store::lifecycle_row::CREATING_BEADS_DATABASE))
+        {
             drop_partial();
         }
         if code == spira_store::lc_call::REFUSED || ran >= CREATE_TRIES {
@@ -248,20 +324,41 @@ pub fn wait_for_tcp_closed(deps: &dyn Deps, port: u16, max_secs: u64) -> bool {
 /// `units-install` (the standalone binary) call, invoked here in-process rather than as a
 /// subprocess (root `install.sh` used to shell to `systemd/install.sh`; one binary now, so
 /// phase 4 is a function call, not a second process).
-pub fn phase_4_units(unit_dir: &Path, templates_dir: &Path, host: &HostValues, manifest: &Manifest, systemctl: &dyn Systemctl, suspended: &dyn Fn(&str) -> bool, world_halted: bool) -> install_units::Report {
-    let ctx = Ctx { unit_dir, templates_dir, host, manifest, systemctl, suspended, world_halted };
+pub fn phase_4_units(
+    unit_dir: &Path,
+    templates_dir: &Path,
+    host: &HostValues,
+    manifest: &Manifest,
+    systemctl: &dyn Systemctl,
+    suspended: &dyn Fn(&str) -> bool,
+    world_halted: bool,
+) -> install_units::Report {
+    let ctx = Ctx {
+        unit_dir,
+        templates_dir,
+        host,
+        manifest,
+        systemctl,
+        suspended,
+        world_halted,
+    };
     install_units::run(&ctx)
 }
 
 fn configured_path() -> String {
     let doc = spira_config::discover(None).and_then(|p| spira_config::load(&p).ok());
-    doc.and_then(|d| d.spira).and_then(|s| spira_config::said(s.get_str("SPIRA_PATH"))).unwrap_or_default()
+    doc.and_then(|d| d.spira)
+        .and_then(|s| spira_config::said(s.get_str("SPIRA_PATH")))
+        .unwrap_or_default()
 }
 
 /// Where the installed unit directory and the release's own PATH tail live — resolved once,
 /// here, in-process, refusing what [`checked_tail`] refuses.
 pub fn path_tail() -> Result<String, String> {
-    let tail = std::env::var("SPIRA_PATH").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(configured_path);
+    let tail = std::env::var("SPIRA_PATH")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(configured_path);
     checked_tail(tail)
 }
 
@@ -276,7 +373,9 @@ pub fn checked_tail(tail: String) -> Result<String, String> {
 
 /// Default unit directory (`$XDG_CONFIG_HOME/systemd/user`, else `$HOME/.config/systemd/user`).
 pub fn default_unit_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    env("XDG_CONFIG_HOME").map(|x| PathBuf::from(x).join("systemd/user")).or_else(|| env("HOME").map(|h| PathBuf::from(h).join(".config/systemd/user")))
+    env("XDG_CONFIG_HOME")
+        .map(|x| PathBuf::from(x).join("systemd/user"))
+        .or_else(|| env("HOME").map(|h| PathBuf::from(h).join(".config/systemd/user")))
 }
 
 #[cfg(test)]
@@ -286,17 +385,28 @@ mod tests {
     #[test_id(tcrftuu)]
     #[test]
     fn conflicts_run_in_order_and_the_first_hit_wins() {
-        let mut c = ConflictInputs { our_home: "home".into(), ..Default::default() };
+        let mut c = ConflictInputs {
+            our_home: "home".into(),
+            ..Default::default()
+        };
         c.installed_foreign_exec_dir = Some("other".into());
         c.dwarf_cmdlines = vec![("1".into(), "rel/bin/dwarf\0--home\0home\0builder".into())];
         let err = phase_0_5_conflicts("prod", &c).unwrap_err();
-        assert!(err.message.contains("foreign") || err.message.contains("exec from"), "{}", err.message);
+        assert!(
+            err.message.contains("foreign") || err.message.contains("exec from"),
+            "{}",
+            err.message
+        );
     }
 
     #[test_id(taqhhr6)]
     #[test]
     fn a_clean_box_has_no_conflicts() {
-        let c = ConflictInputs { our_home: "home".into(), our_unit_dir: "u".into(), ..Default::default() };
+        let c = ConflictInputs {
+            our_home: "home".into(),
+            our_unit_dir: "u".into(),
+            ..Default::default()
+        };
         assert!(phase_0_5_conflicts("prod", &c).is_ok());
     }
 
@@ -305,7 +415,12 @@ mod tests {
         clock: std::cell::Cell<u64>,
     }
     impl Deps for FakeDeps {
-        fn tool(&self, name: &str, _args: &[&str], _env: &[(&str, &str)]) -> Result<String, String> {
+        fn tool(
+            &self,
+            name: &str,
+            _args: &[&str],
+            _env: &[(&str, &str)],
+        ) -> Result<String, String> {
             if name == "dolt" {
                 let n = self.queries_ok_after.get();
                 if n == 0 {
@@ -332,14 +447,20 @@ mod tests {
     #[test_id(ttsb7g0)]
     #[test]
     fn dolt_query_ready_retries_until_the_port_answers_real_queries() {
-        let d = FakeDeps { queries_ok_after: std::cell::Cell::new(2), clock: std::cell::Cell::new(0) };
+        let d = FakeDeps {
+            queries_ok_after: std::cell::Cell::new(2),
+            clock: std::cell::Cell::new(0),
+        };
         assert!(wait_for_dolt_query_ready(&d, 3307, 30));
     }
 
     #[test_id(to50c1x)]
     #[test]
     fn dolt_query_ready_gives_up_at_the_bound() {
-        let d = FakeDeps { queries_ok_after: std::cell::Cell::new(9999), clock: std::cell::Cell::new(0) };
+        let d = FakeDeps {
+            queries_ok_after: std::cell::Cell::new(9999),
+            clock: std::cell::Cell::new(0),
+        };
         assert!(!wait_for_dolt_query_ready(&d, 3307, 5));
     }
 
@@ -364,7 +485,11 @@ mod tests {
     }
 
     fn listener(up_from: u64, up_until: u64) -> Listener {
-        Listener { up_from, up_until, clock: std::cell::Cell::new(0) }
+        Listener {
+            up_from,
+            up_until,
+            clock: std::cell::Cell::new(0),
+        }
     }
 
     // covers: UC-config-store-preflight-24
@@ -372,12 +497,26 @@ mod tests {
     #[test]
     fn phase_4_waits_for_the_store_port_to_open_and_gives_up_exactly_at_the_bound() {
         let late = listener(3, u64::MAX);
-        assert!(wait_for_tcp(&late, 3307, 10), "a port that opens inside the window passes");
-        assert_eq!(late.clock.get(), 3, "and the wait stops the moment it opens");
+        assert!(
+            wait_for_tcp(&late, 3307, 10),
+            "a port that opens inside the window passes"
+        );
+        assert_eq!(
+            late.clock.get(),
+            3,
+            "and the wait stops the moment it opens"
+        );
 
         let never = listener(u64::MAX, u64::MAX);
-        assert!(!wait_for_tcp(&never, 3307, 5), "positive control: a port that never opens is a timeout");
-        assert_eq!(never.clock.get(), 5, "the wait is bounded by the timeout, not open-ended");
+        assert!(
+            !wait_for_tcp(&never, 3307, 5),
+            "positive control: a port that never opens is a timeout"
+        );
+        assert_eq!(
+            never.clock.get(),
+            5,
+            "the wait is bounded by the timeout, not open-ended"
+        );
     }
 
     // covers: UC-config-store-preflight-24
@@ -385,11 +524,17 @@ mod tests {
     #[test]
     fn phase_4_waits_for_the_temporary_server_to_release_the_port_before_starting_the_unit() {
         let dying = listener(0, 2);
-        assert!(wait_for_tcp_closed(&dying, 3307, 10), "a server that goes away inside the window clears the wait");
+        assert!(
+            wait_for_tcp_closed(&dying, 3307, 10),
+            "a server that goes away inside the window clears the wait"
+        );
         assert_eq!(dying.clock.get(), 2);
 
         let stuck = listener(0, u64::MAX);
-        assert!(!wait_for_tcp_closed(&stuck, 3307, 4), "a server that never releases the port is reported, bounded");
+        assert!(
+            !wait_for_tcp_closed(&stuck, 3307, 4),
+            "a server that never releases the port is reported, bounded"
+        );
         assert_eq!(stuck.clock.get(), 4);
     }
 
@@ -401,8 +546,14 @@ mod tests {
     }
     impl Deps for Pinged {
         fn tool(&self, name: &str, args: &[&str], _env: &[(&str, &str)]) -> Result<String, String> {
-            self.asked.borrow_mut().push(format!("{name} {}", args.join(" ")));
-            if self.clock.get() >= self.ok_from { Ok(String::new()) } else { Err("connecting: refused".into()) }
+            self.asked
+                .borrow_mut()
+                .push(format!("{name} {}", args.join(" ")));
+            if self.clock.get() >= self.ok_from {
+                Ok(String::new())
+            } else {
+                Err("connecting: refused".into())
+            }
         }
         fn tcp_up(&self, _port: u16) -> bool {
             true
@@ -418,11 +569,22 @@ mod tests {
     #[test_id(tqpg3y7)]
     #[test]
     fn the_store_wait_asks_admin_store_ping_until_it_answers_and_gives_up_at_the_bound() {
-        let pinged = |ok_from| Pinged { ok_from, clock: Default::default(), asked: Default::default() };
+        let pinged = |ok_from| Pinged {
+            ok_from,
+            clock: Default::default(),
+            asked: Default::default(),
+        };
         let late = pinged(3);
         assert!(wait_for_store(&late, "lc", 10));
         assert_eq!(late.clock.get(), 3);
-        assert!(late.asked.borrow().iter().all(|a| a == "lc admin-store ping"), "{:?}", late.asked.borrow());
+        assert!(
+            late.asked
+                .borrow()
+                .iter()
+                .all(|a| a == "lc admin-store ping"),
+            "{:?}",
+            late.asked.borrow()
+        );
         let never = pinged(u64::MAX);
         assert!(!wait_for_store(&never, "lc", 5));
         assert_eq!(never.clock.get(), 5);
@@ -431,9 +593,16 @@ mod tests {
     /// Runs [`seed_statutes`] against a service that answers from `ok_from` on: the result, when
     /// the seed ran, and what the wait asked.
     fn seeding(ok_from: u64, seed_code: i32) -> (Result<(), String>, Vec<u64>, Vec<String>, u64) {
-        let d = Pinged { ok_from, clock: Default::default(), asked: Default::default() };
+        let d = Pinged {
+            ok_from,
+            clock: Default::default(),
+            asked: Default::default(),
+        };
         let mut seeded = Vec::new();
-        let service = StoreService { unit: "lc-serve.service", socket: "run/lc.sock" };
+        let service = StoreService {
+            unit: "lc-serve.service",
+            socket: "run/lc.sock",
+        };
         let out = seed_statutes(&d, "lc", &service, 5, &mut || {
             seeded.push(d.clock.get());
             seed_code
@@ -446,7 +615,10 @@ mod tests {
     fn the_statutes_are_seeded_only_once_the_service_answers_a_forwarded_read() {
         let (out, seeded, asked, _) = seeding(3, 0);
         assert_eq!((out, seeded), (Ok(()), vec![3]));
-        assert!(asked.iter().all(|a| a == "lc content memories --json"), "an admin verb never reaches the socket: {asked:?}");
+        assert!(
+            asked.iter().all(|a| a == "lc content memories --json"),
+            "an admin verb never reaches the socket: {asked:?}"
+        );
     }
 
     #[test_id(t9f1vwp)]
@@ -456,7 +628,13 @@ mod tests {
         assert!(seeded.is_empty(), "{seeded:?}");
         assert_eq!(waited, 5);
         let why = out.unwrap_err();
-        assert!(why.contains("lc-serve.service") && why.contains("run/lc.sock") && why.contains("within 5s") && why.contains("connecting: refused"), "{why}");
+        assert!(
+            why.contains("lc-serve.service")
+                && why.contains("run/lc.sock")
+                && why.contains("within 5s")
+                && why.contains("connecting: refused"),
+            "{why}"
+        );
     }
 
     #[test_id(tz9oyrm)]
@@ -467,7 +645,11 @@ mod tests {
 
     /// Runs [`start_store_service`] on a virtual clock: its result and the seconds it waited.
     fn starting(sc: &crate::systemctl::FakeSystemctl, log: &Path) -> (Result<(), String>, u64) {
-        let d = Pinged { ok_from: 0, clock: Default::default(), asked: Default::default() };
+        let d = Pinged {
+            ok_from: 0,
+            clock: Default::default(),
+            asked: Default::default(),
+        };
         let out = start_store_service(sc, &d, "lc-serve.service", log, 20);
         (out, d.clock.get())
     }
@@ -479,13 +661,18 @@ mod tests {
         sc.failed.borrow_mut().insert("lc-serve.service".into());
         let (out, waited) = starting(&sc, Path::new("unread.log"));
         assert_eq!((out, waited), (Ok(()), 0));
-        assert_eq!(*sc.order.borrow(), ["reset_failed lc-serve.service", "restart lc-serve.service"]);
+        assert_eq!(
+            *sc.order.borrow(),
+            ["reset_failed lc-serve.service", "restart lc-serve.service"]
+        );
     }
 
     /// A unit that reads inactive on every poll.
     fn never_active() -> crate::systemctl::FakeSystemctl {
         let sc = crate::systemctl::FakeSystemctl::default();
-        sc.finishes_after_polls.borrow_mut().insert("lc-serve.service".into(), 0);
+        sc.finishes_after_polls
+            .borrow_mut()
+            .insert("lc-serve.service".into(), 0);
         sc
     }
 
@@ -499,7 +686,12 @@ mod tests {
         let (out, waited) = starting(&never_active(), &log);
         let why = out.unwrap_err();
         assert!(why.contains("no control store at /x"), "{why}");
-        assert!(why.contains("lc-serve.service") && why.contains("line 12;") && !why.contains("line 11;"), "the last 20 lines alone: {why}");
+        assert!(
+            why.contains("lc-serve.service")
+                && why.contains("line 12;")
+                && !why.contains("line 11;"),
+            "the last 20 lines alone: {why}"
+        );
         assert_eq!(waited, 20);
     }
 
@@ -509,25 +701,43 @@ mod tests {
         let td = testkit::TempDir::new("store-service-nolog");
         let (out, _) = starting(&never_active(), &td.path().join("absent.log"));
         let why = out.unwrap_err();
-        assert!(why.contains("could not be read") && why.contains("absent.log") && why.contains("No such file"), "{why}");
+        assert!(
+            why.contains("could not be read")
+                && why.contains("absent.log")
+                && why.contains("No such file"),
+            "{why}"
+        );
     }
 
     #[test_id(tmrd5r8)]
     #[test]
     fn a_refused_restart_of_a_store_service_that_stays_down_is_quoted() {
         let sc = never_active();
-        sc.restart_refusals.borrow_mut().insert("lc-serve.service".into(), "start request repeated too quickly\n".into());
+        sc.restart_refusals.borrow_mut().insert(
+            "lc-serve.service".into(),
+            "start request repeated too quickly\n".into(),
+        );
         let why = starting(&sc, Path::new("absent.log")).0.unwrap_err();
-        assert!(why.contains("; the restart said: start request repeated too quickly;"), "{why}");
+        assert!(
+            why.contains("; the restart said: start request repeated too quickly;"),
+            "{why}"
+        );
     }
 
     /// A fresh host: the forwarded read is answered only once the content users and the control
     /// store both exist.
-    struct FreshHost<'a>(&'a std::cell::RefCell<Vec<&'static str>>, std::cell::Cell<u64>);
+    struct FreshHost<'a>(
+        &'a std::cell::RefCell<Vec<&'static str>>,
+        std::cell::Cell<u64>,
+    );
     impl Deps for FreshHost<'_> {
         fn tool(&self, _: &str, _: &[&str], _: &[(&str, &str)]) -> Result<String, String> {
             let done = self.0.borrow();
-            if done.contains(&"users") && done.contains(&"store") { Ok(String::new()) } else { Err("store not running".into()) }
+            if done.contains(&"users") && done.contains(&"store") {
+                Ok(String::new())
+            } else {
+                Err("store not running".into())
+            }
         }
         fn tcp_up(&self, _port: u16) -> bool {
             true
@@ -543,9 +753,19 @@ mod tests {
     /// [`store_phases`] on a fresh host, with the named step failing: the result and what ran.
     fn fresh_host(failing: &str) -> (Result<(), (&'static str, String)>, Vec<&'static str>) {
         let ran = std::cell::RefCell::new(Vec::new());
-        let step = |name: &'static str| if name == failing { Err("broke".to_string()) } else { ran.borrow_mut().push(name); Ok(()) };
+        let step = |name: &'static str| {
+            if name == failing {
+                Err("broke".to_string())
+            } else {
+                ran.borrow_mut().push(name);
+                Ok(())
+            }
+        };
         let host = FreshHost(&ran, Default::default());
-        let service = StoreService { unit: "lc-serve.service", socket: "run/lc.sock" };
+        let service = StoreService {
+            unit: "lc-serve.service",
+            socket: "run/lc.sock",
+        };
         let out = store_phases(&mut || step("users"), &mut || step("store"), &mut || {
             seed_statutes(&host, "lc", &service, 5, &mut || {
                 ran.borrow_mut().push("seed");
@@ -564,8 +784,14 @@ mod tests {
     #[test_id(tt4631b)]
     #[test]
     fn a_failed_store_step_names_its_phase_and_nothing_is_seeded() {
-        assert_eq!(fresh_host("users"), (Err(("content reader", "broke".into())), vec![]));
-        assert_eq!(fresh_host("store"), (Err(("control store", "broke".into())), vec!["users"]));
+        assert_eq!(
+            fresh_host("users"),
+            (Err(("content reader", "broke".into())), vec![])
+        );
+        assert_eq!(
+            fresh_host("store"),
+            (Err(("control store", "broke".into())), vec!["users"])
+        );
     }
 
     /// Runs [`create_beads`] over `answers`, in order: its result, how often it ran, how often it dropped.
@@ -573,7 +799,11 @@ mod tests {
         let mut ran = 0;
         let mut dropped = 0;
         let out = create_beads(
-            &Pinged { ok_from: 0, clock: Default::default(), asked: Default::default() },
+            &Pinged {
+                ok_from: 0,
+                clock: Default::default(),
+                asked: Default::default(),
+            },
             &mut || {
                 let (code, out) = answers[ran];
                 ran += 1;
@@ -598,10 +828,14 @@ mod tests {
     #[test_id(tc2t2cd)]
     #[test]
     fn a_database_this_run_never_began_to_create_is_never_dropped() {
-        let (out, ran, dropped) = creating(&[(3, "admin-create-beads: database d is a partial beads store")]);
+        let (out, ran, dropped) =
+            creating(&[(3, "admin-create-beads: database d is a partial beads store")]);
         assert_eq!((ran, dropped), (1, 0), "a refusal is final");
         assert!(out.unwrap_err().contains("partial"));
-        assert_eq!(creating(&[(2, "connecting: refused"), (0, "")]), (Ok(()), 2, 0));
+        assert_eq!(
+            creating(&[(2, "connecting: refused"), (0, "")]),
+            (Ok(()), 2, 0)
+        );
     }
 
     #[test_id(t2g8lef)]

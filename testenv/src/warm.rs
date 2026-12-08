@@ -362,9 +362,11 @@ mod tests {
         let rt = FakeRuntime::new();
         let (slot, _, record) = paths(&scratch, 0);
         mounts(&rt, slot.clone());
-        assert!(boot(&rt, &run, &scratch, &owner, 0, "t1", Duration::from_secs(5))
-            .unwrap()
-            .is_some());
+        assert!(
+            boot(&rt, &run, &scratch, &owner, 0, "t1", Duration::from_secs(5))
+                .unwrap()
+                .is_some()
+        );
         let name = read_spare(&record).unwrap().name;
         assert!(name.starts_with("spira-warm-0-"));
         assert_eq!(
@@ -392,7 +394,16 @@ mod tests {
         // image changed since the spare booted
         let rt = FakeRuntime::new();
         mounts(&rt, slot.clone());
-        boot(&rt, &run, &scratch, &owner, 0, "old", Duration::from_secs(5)).unwrap();
+        boot(
+            &rt,
+            &run,
+            &scratch,
+            &owner,
+            0,
+            "old",
+            Duration::from_secs(5),
+        )
+        .unwrap();
         let name = read_spare(&record).unwrap().name;
         assert!(
             matches!(claim(&rt, &scratch, &owner, 0, &slot, "new", None), Claim::Cold(w) if w.contains("image"))
@@ -481,7 +492,15 @@ mod tests {
         for (i, booted) in [(0usize, 100u64), (1, 200), (2, 300)] {
             let name = format!("spira-warm-{i}-x");
             rt.containers.lock().unwrap().push(name.clone());
-            write_spare(&paths(&scratch, i).2, &Spare { name, tag: "t".into(), booted }).unwrap();
+            write_spare(
+                &paths(&scratch, i).2,
+                &Spare {
+                    name,
+                    tag: "t".into(),
+                    booted,
+                },
+            )
+            .unwrap();
         }
         // Below the 15 MiB floor until the first drop frees real space, as a real
         // container's teardown would — then above it, so exactly one spare goes.
@@ -498,12 +517,21 @@ mod tests {
         });
         assert_eq!(dropped, 1);
         assert!(
-            rt.purged.lock().unwrap().contains(&"spira-warm-0-x".to_string()),
+            rt.purged
+                .lock()
+                .unwrap()
+                .contains(&"spira-warm-0-x".to_string()),
             "the oldest-booted spare goes first"
         );
         assert!(read_spare(&paths(&scratch, 0).2).is_none());
-        assert!(read_spare(&paths(&scratch, 1).2).is_some(), "slot 1 untouched");
-        assert!(read_spare(&paths(&scratch, 2).2).is_some(), "slot 2 untouched");
+        assert!(
+            read_spare(&paths(&scratch, 1).2).is_some(),
+            "slot 1 untouched"
+        );
+        assert!(
+            read_spare(&paths(&scratch, 2).2).is_some(),
+            "slot 2 untouched"
+        );
         assert_eq!(logs.lock().unwrap().len(), 1);
     }
 
@@ -518,15 +546,39 @@ mod tests {
         for (i, booted) in [(0usize, 100u64), (1, 200)] {
             let name = format!("spira-warm-{i}-x");
             rt.containers.lock().unwrap().push(name.clone());
-            write_spare(&paths(&scratch, i).2, &Spare { name, tag: "t".into(), booted }).unwrap();
+            write_spare(
+                &paths(&scratch, i).2,
+                &Spare {
+                    name,
+                    tag: "t".into(),
+                    booted,
+                },
+            )
+            .unwrap();
         }
         let (_, lock0, _) = paths(&scratch, 0);
         let _held = crate::worktree::try_lock(&lock0).unwrap();
         let dropped = shed(&rt, &owner, 2, 1_000_000, &base, &|_| Some(0), &|_| {});
-        assert_eq!(dropped, 1, "slot 0 is skipped; the idle slot 1 goes instead");
-        assert!(!rt.purged.lock().unwrap().contains(&"spira-warm-0-x".to_string()), "never a slot in use");
-        assert!(read_spare(&paths(&scratch, 0).2).is_some(), "the busy slot's record is untouched");
-        assert!(rt.purged.lock().unwrap().contains(&"spira-warm-1-x".to_string()));
+        assert_eq!(
+            dropped, 1,
+            "slot 0 is skipped; the idle slot 1 goes instead"
+        );
+        assert!(
+            !rt.purged
+                .lock()
+                .unwrap()
+                .contains(&"spira-warm-0-x".to_string()),
+            "never a slot in use"
+        );
+        assert!(
+            read_spare(&paths(&scratch, 0).2).is_some(),
+            "the busy slot's record is untouched"
+        );
+        assert!(rt
+            .purged
+            .lock()
+            .unwrap()
+            .contains(&"spira-warm-1-x".to_string()));
     }
 
     /// The filesystem has room but the user's quota does not: the combined probe is below the
@@ -539,9 +591,20 @@ mod tests {
         let rt = FakeRuntime::new();
         let name = "spira-warm-0-x".to_string();
         rt.containers.lock().unwrap().push(name.clone());
-        write_spare(&paths(&scratch, 0).2, &Spare { name: name.clone(), tag: "t".into(), booted: 1 }).unwrap();
+        write_spare(
+            &paths(&scratch, 0).2,
+            &Spare {
+                name: name.clone(),
+                tag: "t".into(),
+                booted: 1,
+            },
+        )
+        .unwrap();
         let mib = 1024 * 1024;
-        let quota = spira_config::room::Quota { limit: 20 * 1024 * mib, used: 19 * 1024 * mib };
+        let quota = spira_config::room::Quota {
+            limit: 20 * 1024 * mib,
+            used: 19 * 1024 * mib,
+        };
         let probe = move |_: &Path| spira_config::room::combine_mib(Some(6200), Some(quota));
         assert_eq!(shed(&rt, &owner, 1, 6144, &base, &probe, &|_| {}), 1);
         assert!(rt.purged.lock().unwrap().contains(&name));
@@ -556,7 +619,11 @@ mod tests {
         rt.containers.lock().unwrap().push("spira-warm-0-x".into());
         write_spare(
             &paths(&scratch, 0).2,
-            &Spare { name: "spira-warm-0-x".into(), tag: "t".into(), booted: 1 },
+            &Spare {
+                name: "spira-warm-0-x".into(),
+                tag: "t".into(),
+                booted: 1,
+            },
         )
         .unwrap();
         let dropped = shed(&rt, &owner, 1, 10, &base, &|_| Some(50), &|_| {});

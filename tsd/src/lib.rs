@@ -33,7 +33,8 @@ pub fn family_path(root: &Path, family: &str) -> PathBuf {
 /// [`parse_field_str`].
 pub fn parse_field(raw: &str) -> Result<(String, Value), String> {
     let (key, val) = split_field(raw)?;
-    let value = serde_json::from_str::<Value>(val).unwrap_or_else(|_| Value::String(val.to_string()));
+    let value =
+        serde_json::from_str::<Value>(val).unwrap_or_else(|_| Value::String(val.to_string()));
     Ok((key, value))
 }
 
@@ -56,7 +57,12 @@ fn split_field(raw: &str) -> Result<(String, &str), String> {
 /// Build one JSONL row (no trailing newline): the envelope merged with the producer's
 /// fields. A producer field that collides with an envelope key is refused — ts and host are
 /// the producer's own stamp, not a value it can also pass as a field.
-pub fn build_row(ts: &str, host: &str, family: &str, fields: &[(String, Value)]) -> Result<String, String> {
+pub fn build_row(
+    ts: &str,
+    host: &str,
+    family: &str,
+    fields: &[(String, Value)],
+) -> Result<String, String> {
     for (k, _) in fields {
         if ENVELOPE_KEYS.contains(&k.as_str()) {
             return Err(format!(
@@ -147,8 +153,8 @@ pub mod land;
 pub mod pass;
 pub mod prune;
 pub mod query;
-pub mod store;
 pub mod stop;
+pub mod store;
 
 pub fn default_host() -> String {
     std::fs::read_to_string(format!("{}/kernel/hostname", system_paths::PROC_SYS))
@@ -160,7 +166,9 @@ pub fn default_host() -> String {
 }
 
 pub fn now_iso() -> String {
-    let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     iso_utc(epoch)
 }
 
@@ -205,7 +213,10 @@ fn open_locked(path: &Path) -> Result<(std::fs::File, i32), String> {
         if unsafe { flock(fd, LOCK_EX) } != 0 {
             return Err(format!("{}: flock failed", path.display()));
         }
-        let held = f.metadata().map_err(|e| format!("{}: {e}", path.display()))?.ino();
+        let held = f
+            .metadata()
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .ino();
         if std::fs::metadata(path).is_ok_and(|m| m.ino() == held) {
             return Ok((f, fd));
         }
@@ -268,7 +279,10 @@ mod tests {
     #[test_id(t9e10nt)]
     #[test]
     fn parse_field_json_sniffs_scalars() {
-        assert_eq!(parse_field("duration_ms=1500").unwrap().1, Value::from(1500));
+        assert_eq!(
+            parse_field("duration_ms=1500").unwrap().1,
+            Value::from(1500)
+        );
         assert_eq!(parse_field("ok=true").unwrap().1, Value::from(true));
         assert_eq!(
             parse_field("suite=test-foo.sh").unwrap().1,
@@ -335,7 +349,12 @@ mod tests {
         assert_eq!(parse_ts("2026-09-29T19:18:40Z"), Some(1_790_709_520));
         assert_eq!(iso_utc(1_790_709_520), "2026-09-29T19:18:40Z");
         assert_eq!(parse_ts("2026-09-29"), parse_ts("2026-09-29T00:00:00Z"));
-        for bad in ["", "yesterday", "2026-13-01T00:00:00Z", "2026-09-29T19:18:40"] {
+        for bad in [
+            "",
+            "yesterday",
+            "2026-13-01T00:00:00Z",
+            "2026-09-29T19:18:40",
+        ] {
             assert_eq!(parse_ts(bad), None, "{bad}");
         }
     }
@@ -343,10 +362,18 @@ mod tests {
     #[test_id(tykiafb)]
     #[test]
     fn now_iso_parses_back_to_within_the_calls_own_before_and_after_epochs() {
-        let epoch = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let epoch = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
         let before = epoch();
         let parsed = parse_ts(&now_iso()).expect("now_iso parses");
         let after = epoch();
-        assert!((before..=after).contains(&parsed), "{before} <= {parsed} <= {after}");
+        assert!(
+            (before..=after).contains(&parsed),
+            "{before} <= {parsed} <= {after}"
+        );
     }
 }

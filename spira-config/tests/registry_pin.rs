@@ -32,11 +32,20 @@ fn a_pinned_release_serves_resolution_with_none_in_the_environment() {
             Ok(r) => r,
             Err(e) => panic!("resolve: {e}"),
         };
-        assert_eq!(resolved.values.get("SPIRA_PIN_PROBE").map(String::as_str), Some("from-the-pin"));
+        assert_eq!(
+            resolved.values.get("SPIRA_PIN_PROBE").map(String::as_str),
+            Some("from-the-pin")
+        );
     }
 
-    assert!(std::ptr::eq(pinned, pin_for_process(&home).expect("the same home pins again")));
+    assert!(std::ptr::eq(
+        pinned,
+        pin_for_process(&home).expect("the same home pins again")
+    ));
     let another = dir.path().join("another");
     let err = pin_for_process(&another).expect_err("a different home is refused");
-    assert!(err.contains(&home.display().to_string()) && err.contains(&another.display().to_string()), "{err}");
+    assert!(
+        err.contains(&home.display().to_string()) && err.contains(&another.display().to_string()),
+        "{err}"
+    );
 }

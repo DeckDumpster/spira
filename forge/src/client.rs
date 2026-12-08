@@ -3,11 +3,11 @@
 //! child. A caller holding a configured forge that is not the default (`forge`, by name) holds a
 //! fixture's stand-in, and runs that program instead, so a suite's fake never reaches GitHub.
 
-use spira_config::bounded::Counted as _;
 use crate::cmds::Out;
 use crate::finished::Finished;
 use crate::ports::{Gh, Proc};
 use crate::real::{RealGh, RealProc};
+use spira_config::bounded::Counted as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -34,7 +34,11 @@ impl Reply {
     }
 
     fn of(out: Out, err: Vec<String>) -> Reply {
-        Reply { code: out.code, out: out.lines.iter().map(|l| format!("{l}\n")).collect(), err: err.iter().map(|l| format!("{l}\n")).collect() }
+        Reply {
+            code: out.code,
+            out: out.lines.iter().map(|l| format!("{l}\n")).collect(),
+            err: err.iter().map(|l| format!("{l}\n")).collect(),
+        }
     }
 }
 
@@ -67,7 +71,9 @@ pub struct Configured {
 
 impl Configured {
     pub fn of(configured: &Path) -> Self {
-        Configured { route: route_of(configured) }
+        Configured {
+            route: route_of(configured),
+        }
     }
 }
 
@@ -106,17 +112,37 @@ pub fn call(cmd: &str, repo: &Path, args: &[&str], input: Option<&[u8]>) -> Repl
 fn program(bin: &Path, cmd: &str, repo: &Path, args: &[&str], input: Option<&[u8]>) -> Reply {
     let mut c = Command::new(bin);
     c.arg(cmd).arg(repo).args(args);
-    c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     let mut child = match c.counted().spawn() {
         Ok(c) => c,
-        Err(e) => return Reply { code: 127, out: String::new(), err: format!("could not run the forge {}: {e}\n", bin.display()) },
+        Err(e) => {
+            return Reply {
+                code: 127,
+                out: String::new(),
+                err: format!("could not run the forge {}: {e}\n", bin.display()),
+            }
+        }
     };
     if let (Some(bytes), Some(mut si)) = (input, child.stdin.take()) {
         let _ = si.write_all(bytes);
     }
     match child.wait_with_output() {
-        Ok(o) => Reply { code: o.status.code().unwrap_or(-1), out: String::from_utf8_lossy(&o.stdout).into_owned(), err: String::from_utf8_lossy(&o.stderr).into_owned() },
-        Err(e) => Reply { code: -1, out: String::new(), err: format!("forge wait failed: {e}\n") },
+        Ok(o) => Reply {
+            code: o.status.code().unwrap_or(-1),
+            out: String::from_utf8_lossy(&o.stdout).into_owned(),
+            err: String::from_utf8_lossy(&o.stderr).into_owned(),
+        },
+        Err(e) => Reply {
+            code: -1,
+            out: String::new(),
+            err: format!("forge wait failed: {e}\n"),
+        },
     }
 }
 
@@ -128,7 +154,11 @@ fn arg(args: &[String], i: usize) -> &str {
 pub(crate) fn workflow_rerun_verb(gh: &dyn Gh, repo: &Path, args: &[String]) -> Out {
     use crate::cmds::*;
     let sleep = |s| std::thread::sleep(std::time::Duration::from_secs(s));
-    let wait = match args.iter().position(|a| a == "--wait-cancel").map(|i| arg(args, i + 1).parse::<u64>()) {
+    let wait = match args
+        .iter()
+        .position(|a| a == "--wait-cancel")
+        .map(|i| arg(args, i + 1).parse::<u64>())
+    {
         Some(Err(_)) => return refused("workflow-rerun: --wait-cancel takes whole seconds".into()),
         w => w.and_then(Result::ok),
     };
@@ -138,11 +168,22 @@ pub(crate) fn workflow_rerun_verb(gh: &dyn Gh, repo: &Path, args: &[String]) -> 
 
 fn refused(e: String) -> Out {
     warn!("forge: {e}");
-    Out { code: 2, lines: vec![] }
+    Out {
+        code: 2,
+        lines: vec![],
+    }
 }
 
 /// The verb table: `forge <cmd> <repo> [args...]`, with `input` as the verb's stdin.
-pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, repo: &Path, args: &[String], input: Option<&[u8]>) -> Out {
+pub fn dispatch(
+    gh: &dyn Gh,
+    proc: &dyn Proc,
+    finished: &Finished,
+    cmd: &str,
+    repo: &Path,
+    args: &[String],
+    input: Option<&[u8]>,
+) -> Out {
     use crate::cmds::*;
     let workflow = match workflow_of(repo) {
         Ok(w) => w,
@@ -151,7 +192,15 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, re
     let workflow = workflow.as_str();
     let second_pr = std::env::var("QUEUE_SECOND_PR_CONSIDERED").unwrap_or_default();
     match cmd {
-        "pr-create" => pr_create(gh, repo, arg(args, 0), arg(args, 1), arg(args, 2), input.unwrap_or_default(), &second_pr),
+        "pr-create" => pr_create(
+            gh,
+            repo,
+            arg(args, 0),
+            arg(args, 1),
+            arg(args, 2),
+            input.unwrap_or_default(),
+            &second_pr,
+        ),
         "pr-preflight" => pr_preflight(gh, repo, arg(args, 0), &second_pr),
         "pr-number" => pr_number(gh, repo, arg(args, 0)),
         "pr-list-queue" => pr_list_queue(gh, repo),
@@ -176,10 +225,11 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, re
             // one source of config, through `spira_config::process::cfg_parse`, never a
             // competing environment override or a crate-local default (per Ryan
             // 2026-10-05).
-            let mut min_age: u64 = match spira_config::process::cfg_parse("SPIRA_STRANDED_RUNNER_MIN_AGE") {
-                Ok(v) => v,
-                Err(e) => return refused(e),
-            };
+            let mut min_age: u64 =
+                match spira_config::process::cfg_parse("SPIRA_STRANDED_RUNNER_MIN_AGE") {
+                    Ok(v) => v,
+                    Err(e) => return refused(e),
+                };
             let mut it = args.iter();
             while let Some(a) = it.next() {
                 if a == "--min-age" {
@@ -188,7 +238,10 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, re
                     }
                 }
             }
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             stranded_runners(gh, repo, now, min_age)
         }
         "run-metadata" => run_metadata(gh, repo, arg(args, 0)),
@@ -213,7 +266,10 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, re
         "branch-protection-status" => branch_protection_status(gh, repo, arg(args, 0)),
         other => {
             warn!("forge: unknown command: {other}");
-            Out { code: 1, lines: vec![] }
+            Out {
+                code: 1,
+                lines: vec![],
+            }
         }
     }
 }
@@ -221,7 +277,10 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, re
 fn registered_name(repo: &Path) -> Result<Option<String>, String> {
     let home = spira_config::resolve::locate_home_for_process()?;
     let env = std::env::vars().collect();
-    Ok(name_in(&spira_config::repos::Registry::from_env(env, &home), repo))
+    Ok(name_in(
+        &spira_config::repos::Registry::from_env(env, &home),
+        repo,
+    ))
 }
 
 pub(crate) fn name_in(registry: &spira_config::repos::Registry, repo: &Path) -> Option<String> {

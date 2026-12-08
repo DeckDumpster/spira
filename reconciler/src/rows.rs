@@ -28,31 +28,113 @@ pub struct Declared {
 }
 
 /// The duties that are rows of the engine.
-pub const DUTY_ROWS: [&str; 16] = ["units", "fleet", "lc-orphans", "batch-landed", "queue-mergeable", "queue-stranded-runs", "junk-row", "disk", "hold-lift", "cockpit", "release", "untagged-images", "queue-lock-age", "epic-edges", "main-health", transitions::NAME];
+pub const DUTY_ROWS: [&str; 16] = [
+    "units",
+    "fleet",
+    "lc-orphans",
+    "batch-landed",
+    "queue-mergeable",
+    "queue-stranded-runs",
+    "junk-row",
+    "disk",
+    "hold-lift",
+    "cockpit",
+    "release",
+    "untagged-images",
+    "queue-lock-age",
+    "epic-edges",
+    "main-health",
+    transitions::NAME,
+];
 
 /// One entry per row.
 pub const DECLARED: [Declared; 16] = [
-    Declared { row: "units", desired: &[Desired::Config(&["SPIRA_RELEASES"])] },
+    Declared {
+        row: "units",
+        desired: &[Desired::Config(&["SPIRA_RELEASES"])],
+    },
     Declared {
         row: "fleet",
-        desired: &[Desired::Prefixes(&["lifecycle/", "readiness/"]), Desired::View("ready_counts"), Desired::Config(&["SPIRA_MAX_LIVE_DWARVES", "SPIRA_MAX_DWARVES"])],
+        desired: &[
+            Desired::Prefixes(&["lifecycle/", "readiness/"]),
+            Desired::View("ready_counts"),
+            Desired::Config(&["SPIRA_MAX_LIVE_DWARVES", "SPIRA_MAX_DWARVES"]),
+        ],
     },
-    Declared { row: "cockpit", desired: &[Desired::Config(&["COCKPIT_DASHBOARDS", "COCKPIT_SESSIONS"])] },
-    Declared { row: "release", desired: &[Desired::Config(&["SPIRA_RELEASES"])] },
-    Declared { row: "disk", desired: &[Desired::Config(&["SPIRA_DISK_PATHS", "SPIRA_DISK_FLOOR_PCT"])] },
-    Declared { row: "untagged-images", desired: &[Desired::Config(&["SPIRA_UNTAGGED_IMAGES_MAX"])] },
-    Declared { row: "queue-mergeable", desired: &[Desired::Prefixes(&["batches/"]), Desired::View("batch_view"), Desired::Config(&["SPIRA_REPO_MAP"])] },
-    Declared { row: "queue-lock-age", desired: &[Desired::Config(&["SPIRA_PREFLIGHT_WALL_SECS"])] },
-    Declared { row: "queue-stranded-runs", desired: &[Desired::Config(&["SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_RECONCILER_CANCEL_WAIT_SECS"])] },
-    Declared { row: "lc-orphans", desired: &[Desired::Prefixes(&["lifecycle/", "batches/"]), Desired::View("round_view")] },
-    Declared { row: "batch-landed", desired: &[Desired::Prefixes(&["batches/"]), Desired::View("batch_view_ended")] },
-    Declared { row: "junk-row", desired: &[Desired::Prefixes(&["lifecycle/"])] },
-    Declared { row: transitions::NAME, desired: &[Desired::Prefixes(&["lifecycle/"])] },
-    Declared { row: "epic-edges", desired: &[Desired::Prefixes(&["planning/"])] },
-    Declared { row: "hold-lift", desired: &[Desired::Prefixes(&["lifecycle/"])] },
+    Declared {
+        row: "cockpit",
+        desired: &[Desired::Config(&["COCKPIT_DASHBOARDS", "COCKPIT_SESSIONS"])],
+    },
+    Declared {
+        row: "release",
+        desired: &[Desired::Config(&["SPIRA_RELEASES"])],
+    },
+    Declared {
+        row: "disk",
+        desired: &[Desired::Config(&[
+            "SPIRA_DISK_PATHS",
+            "SPIRA_DISK_FLOOR_PCT",
+        ])],
+    },
+    Declared {
+        row: "untagged-images",
+        desired: &[Desired::Config(&["SPIRA_UNTAGGED_IMAGES_MAX"])],
+    },
+    Declared {
+        row: "queue-mergeable",
+        desired: &[
+            Desired::Prefixes(&["batches/"]),
+            Desired::View("batch_view"),
+            Desired::Config(&["SPIRA_REPO_MAP"]),
+        ],
+    },
+    Declared {
+        row: "queue-lock-age",
+        desired: &[Desired::Config(&["SPIRA_PREFLIGHT_WALL_SECS"])],
+    },
+    Declared {
+        row: "queue-stranded-runs",
+        desired: &[Desired::Config(&[
+            "SPIRA_STRANDED_RUNNER_MIN_AGE",
+            "SPIRA_RECONCILER_CANCEL_WAIT_SECS",
+        ])],
+    },
+    Declared {
+        row: "lc-orphans",
+        desired: &[
+            Desired::Prefixes(&["lifecycle/", "batches/"]),
+            Desired::View("round_view"),
+        ],
+    },
+    Declared {
+        row: "batch-landed",
+        desired: &[
+            Desired::Prefixes(&["batches/"]),
+            Desired::View("batch_view_ended"),
+        ],
+    },
+    Declared {
+        row: "junk-row",
+        desired: &[Desired::Prefixes(&["lifecycle/"])],
+    },
+    Declared {
+        row: transitions::NAME,
+        desired: &[Desired::Prefixes(&["lifecycle/"])],
+    },
+    Declared {
+        row: "epic-edges",
+        desired: &[Desired::Prefixes(&["planning/"])],
+    },
+    Declared {
+        row: "hold-lift",
+        desired: &[Desired::Prefixes(&["lifecycle/"])],
+    },
     Declared {
         row: "main-health",
-        desired: &[Desired::Config(&["SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS", "SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS"])],
+        desired: &[Desired::Config(&[
+            "SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS",
+            "SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS",
+        ])],
     },
 ];
 
@@ -62,7 +144,19 @@ pub fn declared(row: &str) -> Option<&'static Declared> {
 
 /// Every config key some row's desired side reads.
 pub fn config_keys() -> Vec<&'static str> {
-    let mut keys: Vec<&'static str> = DECLARED.iter().flat_map(|d| d.desired.iter()).filter_map(|d| if let Desired::Config(k) = d { Some(*k) } else { None }).flatten().copied().collect();
+    let mut keys: Vec<&'static str> = DECLARED
+        .iter()
+        .flat_map(|d| d.desired.iter())
+        .filter_map(|d| {
+            if let Desired::Config(k) = d {
+                Some(*k)
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .copied()
+        .collect();
     keys.sort_unstable();
     keys.dedup();
     keys
@@ -70,8 +164,23 @@ pub fn config_keys() -> Vec<&'static str> {
 
 /// What wakes a row: the store prefixes its desired side lives under.
 pub fn reads_of(row: &str) -> Reads {
-    let prefixes = declared(row).into_iter().flat_map(|d| d.desired.iter()).filter_map(|d| if let Desired::Prefixes(p) = d { Some(*p) } else { None }).flatten().map(|p| p.to_string()).collect();
-    Reads { prefixes, ..Reads::default() }
+    let prefixes = declared(row)
+        .into_iter()
+        .flat_map(|d| d.desired.iter())
+        .filter_map(|d| {
+            if let Desired::Prefixes(p) = d {
+                Some(*p)
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .map(|p| p.to_string())
+        .collect();
+    Reads {
+        prefixes,
+        ..Reads::default()
+    }
 }
 
 /// The fleet row: what should be live is what is live plus the work the claim view judged claimable,
@@ -84,7 +193,13 @@ pub fn fleet_row(
     start: impl FnMut(i64) + Send + 'static,
     judge_after_ms: u64,
 ) -> Parts {
-    fleet_row_over(move || Some(projection.clone()), ceiling, live, start, judge_after_ms)
+    fleet_row_over(
+        move || Some(projection.clone()),
+        ceiling,
+        live,
+        start,
+        judge_after_ms,
+    )
 }
 
 /// The fleet row over a projection found each time it looks, for a process that installs its own after the rows are described.
@@ -105,20 +220,37 @@ pub fn fleet_row_over(
             let live = (live_for_desired.lock().unwrap_or_else(|p| p.into_inner()))().ok()?;
             let headroom = (ceiling - live).max(0);
             let startable = i64::try_from(counts.judged_claimable).ok()?.min(headroom);
-            *said.lock().unwrap_or_else(|p| p.into_inner()) = format!("claimable {}, judged {}, headroom {headroom}", counts.claimable, counts.judged_claimable);
+            *said.lock().unwrap_or_else(|p| p.into_inner()) = format!(
+                "claimable {}, judged {}, headroom {headroom}",
+                counts.claimable, counts.judged_claimable
+            );
             Some(json!(live + startable))
         })
-        .observe(move || match (live.lock().unwrap_or_else(|p| p.into_inner()))() {
-            Ok(n) => Observation::Known(json!(n)),
-            Err(why) => Observation::Unknown(why),
+        .observe(
+            move || match (live.lock().unwrap_or_else(|p| p.into_inner()))() {
+                Ok(n) => Observation::Known(json!(n)),
+                Err(why) => Observation::Unknown(why),
+            },
+        )
+        .gap(|desired, observed| {
+            (desired.as_i64().unwrap_or(0) - observed.as_i64().unwrap_or(0)).max(0) as f64
         })
-        .gap(|desired, observed| (desired.as_i64().unwrap_or(0) - observed.as_i64().unwrap_or(0)).max(0) as f64)
         .step("fleet", move |gap| {
             start(gap as i64);
             let why = stepped_on.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            Stepped { label: format!("call ({why})"), expected_gap: 0.0, horizon_ms: judge_after_ms }
+            Stepped {
+                label: format!("call ({why})"),
+                expected_gap: 0.0,
+                horizon_ms: judge_after_ms,
+            }
         })
-        .judge(|awaiting: &Awaiting, now| if now <= awaiting.expected_gap { Judgement::Effective } else { Judgement::Ineffectual })
+        .judge(|awaiting: &Awaiting, now| {
+            if now <= awaiting.expected_gap {
+                Judgement::Effective
+            } else {
+                Judgement::Ineffectual
+            }
+        })
         .reads(reads_of("fleet"))
 }
 

@@ -1,10 +1,10 @@
 //! `release build <commit>` (DESIGN.md "build").
 
-use spira_config::bounded::Counted as _;
 use crate::config::Config;
 use crate::fsutil;
 use crate::git::Git;
 use crate::manifest::{self, Manifest};
+use spira_config::bounded::Counted as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,7 +34,13 @@ impl Cargo for RealCargo {
         let store = spira_config::build::Store::from_env();
         // batch-job: cargo runs for as long as its work does
         let st = Command::new("cargo")
-            .args(["build", "--release", "--workspace", "--locked", "--target-dir"])
+            .args([
+                "build",
+                "--release",
+                "--workspace",
+                "--locked",
+                "--target-dir",
+            ])
             .arg(target)
             .args(spira_config::build::one_shot("release"))
             .envs(wrapper.env(store.as_ref()))
@@ -43,10 +49,13 @@ impl Cargo for RealCargo {
             .env_remove("CARGO_INCREMENTAL")
             .current_dir(tree)
             .stdout(std::io::stderr())
-            .counted().status()
+            .counted()
+            .status()
             .map_err(|e| format!("cannot run cargo: {e}"))?;
         if !st.success() {
-            return Err(format!("cargo build --release --workspace --locked failed ({st})"));
+            return Err(format!(
+                "cargo build --release --workspace --locked failed ({st})"
+            ));
         }
         Ok(())
     }
@@ -99,12 +108,24 @@ struct Phase {
 
 impl PhaseTimer {
     fn start() -> Self {
-        PhaseTimer { start: std::time::SystemTime::now(), began: std::time::Instant::now(), before: spira_otel::cgroup::Mark::own() }
+        PhaseTimer {
+            start: std::time::SystemTime::now(),
+            began: std::time::Instant::now(),
+            before: spira_otel::cgroup::Mark::own(),
+        }
     }
 
     fn finish(self, ok: bool) -> Phase {
-        let cost = self.before.zip(spira_otel::cgroup::Mark::own()).map(|(b, a)| a.cost_since(&b));
-        Phase { start: self.start, duration: self.began.elapsed(), ok, cost }
+        let cost = self
+            .before
+            .zip(spira_otel::cgroup::Mark::own())
+            .map(|(b, a)| a.cost_since(&b));
+        Phase {
+            start: self.start,
+            duration: self.began.elapsed(),
+            ok,
+            cost,
+        }
     }
 }
 
@@ -131,14 +152,27 @@ fn emit_phases(cfg: &Config, sha: &str, build: &Phase) {
     }
 }
 
-pub fn build(cfg: &Config, git: &dyn Git, cargo: &dyn Cargo, o: &BuildOpts) -> Result<Built, String> {
+pub fn build(
+    cfg: &Config,
+    git: &dyn Git,
+    cargo: &dyn Cargo,
+    o: &BuildOpts,
+) -> Result<Built, String> {
     let sha = git.resolve(o.repo, o.commit)?;
     let dir = cfg.releases.join(&sha);
     if fs::symlink_metadata(&dir).is_ok() {
-        eprintln!("release: {sha} already built at {} — releases are immutable; not rebuilding", dir.display());
-        return Ok(Built { sha, dir, fresh: false });
+        eprintln!(
+            "release: {sha} already built at {} — releases are immutable; not rebuilding",
+            dir.display()
+        );
+        return Ok(Built {
+            sha,
+            dir,
+            fresh: false,
+        });
     }
-    fs::create_dir_all(&cfg.releases).map_err(|e| format!("cannot create {}: {e}", cfg.releases.display()))?;
+    fs::create_dir_all(&cfg.releases)
+        .map_err(|e| format!("cannot create {}: {e}", cfg.releases.display()))?;
     let pid = std::process::id();
     let stage = cfg.releases.join(format!(".stage-{sha}-{pid}"));
     let _ = fsutil::remove_tree(&stage);
@@ -152,10 +186,15 @@ pub fn build(cfg: &Config, git: &dyn Git, cargo: &dyn Cargo, o: &BuildOpts) -> R
         }
     }
     if fs::symlink_metadata(stage.join("bin")).is_ok() {
-        return Err(format!("{sha} tracks bin/, which a release reserves for its binaries"));
+        return Err(format!(
+            "{sha} tracks bin/, which a release reserves for its binaries"
+        ));
     }
     if fs::symlink_metadata(stage.join(spira_config::release_env::MODEL_BIN_DIR)).is_ok() {
-        return Err(format!("{sha} tracks {}/, which a release reserves for the model's binaries", spira_config::release_env::MODEL_BIN_DIR));
+        return Err(format!(
+            "{sha} tracks {}/, which a release reserves for the model's binaries",
+            spira_config::release_env::MODEL_BIN_DIR
+        ));
     }
 
     // GENERATED CONFIG (sp-5fw50): spira/conf.d.keys.generated.sh is gitignored — derived from
@@ -167,7 +206,10 @@ pub fn build(cfg: &Config, git: &dyn Git, cargo: &dyn Cargo, o: &BuildOpts) -> R
     // The binaries: a named tested build (--bin-dir), or cargo's own build of the stage.
     let (out, _target_guard) = match &o.bin_dir {
         Some(d) => {
-            eprintln!("release: {sha} takes its binaries from {} (no cargo build)", d.display());
+            eprintln!(
+                "release: {sha} takes its binaries from {} (no cargo build)",
+                d.display()
+            );
             (d.clone(), Cleanup(None))
         }
         None => {
@@ -179,7 +221,8 @@ pub fn build(cfg: &Config, git: &dyn Git, cargo: &dyn Cargo, o: &BuildOpts) -> R
                     (t.clone(), Cleanup(Some(t)))
                 }
             };
-            fs::create_dir_all(&target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+            fs::create_dir_all(&target)
+                .map_err(|e| format!("cannot create {}: {e}", target.display()))?;
             eprintln!("release: building {sha} (target {})", target.display());
             let timer = PhaseTimer::start();
             let built = cargo.build(&stage, &target);
@@ -202,10 +245,16 @@ pub fn build(cfg: &Config, git: &dyn Git, cargo: &dyn Cargo, o: &BuildOpts) -> R
             missing.push(b.clone());
             continue;
         }
-        fs::copy(&src, bin_dir.join(b)).map_err(|e| format!("cannot copy {} into bin/: {e}", src.display()))?;
+        fs::copy(&src, bin_dir.join(b))
+            .map_err(|e| format!("cannot copy {} into bin/: {e}", src.display()))?;
     }
     if !missing.is_empty() {
-        return Err(format!("the workspace declares {} but the build at {} did not produce {}", missing.join(", "), out.display(), if missing.len() == 1 { "it" } else { "them" }));
+        return Err(format!(
+            "the workspace declares {} but the build at {} did not produce {}",
+            missing.join(", "),
+            out.display(),
+            if missing.len() == 1 { "it" } else { "them" }
+        ));
     }
 
     // COMPAT NAMES (sp-6onps-compat, a P0): spira/deps.toml's [[compat]] table, read the
@@ -223,18 +272,37 @@ pub fn build(cfg: &Config, git: &dyn Git, cargo: &dyn Cargo, o: &BuildOpts) -> R
 
     let clashes = clashes(&stage, &o.system_dirs);
     if !clashes.is_empty() {
-        return Err(format!("{sha} would shadow system commands: {}", clashes.join("; ")));
+        return Err(format!(
+            "{sha} would shadow system commands: {}",
+            clashes.join("; ")
+        ));
     }
 
-    spira_config::pin::create(&stage).map_err(|e| format!("{sha}: cannot create the release's pin file: {e}"))?;
+    spira_config::pin::create(&stage)
+        .map_err(|e| format!("{sha}: cannot create the release's pin file: {e}"))?;
 
-    let m = Manifest { commit: sha.clone(), built: Some(fsutil::now_rfc3339()), repo: cfg.home_repo(), entries: Manifest::scan(&stage)? };
-    fs::write(stage.join(manifest::FILE), m.render()).map_err(|e| format!("cannot write MANIFEST: {e}"))?;
+    let m = Manifest {
+        commit: sha.clone(),
+        built: Some(fsutil::now_rfc3339()),
+        repo: cfg.home_repo(),
+        entries: Manifest::scan(&stage)?,
+    };
+    fs::write(stage.join(manifest::FILE), m.render())
+        .map_err(|e| format!("cannot write MANIFEST: {e}"))?;
     fsutil::set_readonly(&stage)?;
-    fs::rename(&stage, &dir).map_err(|e| format!("cannot move {} to {}: {e}", stage.display(), dir.display()))?;
+    fs::rename(&stage, &dir)
+        .map_err(|e| format!("cannot move {} to {}: {e}", stage.display(), dir.display()))?;
     stage_guard.0 = None;
-    eprintln!("release: built {sha}: {} binaries, {} files", bins.len(), m.entries.len());
-    Ok(Built { sha, dir, fresh: true })
+    eprintln!(
+        "release: built {sha}: {} binaries, {} files",
+        bins.len(),
+        m.entries.len()
+    );
+    Ok(Built {
+        sha,
+        dir,
+        fresh: true,
+    })
 }
 
 /// Run `spira/conf-gen.sh` against a staged tree when it has one, refusing on failure. A
@@ -245,7 +313,13 @@ pub fn regenerate_config(stage: &Path) -> Result<(), String> {
         return Ok(());
     }
     // batch-job: runs a gate, build or forge script that takes as long as its work
-    let out = Command::new("bash").envs(spira_config::release_env::stage_child_path_env(stage)).arg(&gen).current_dir(stage).counted().output().map_err(|e| format!("cannot run {}: {e}", gen.display()))?;
+    let out = Command::new("bash")
+        .envs(spira_config::release_env::stage_child_path_env(stage))
+        .arg(&gen)
+        .current_dir(stage)
+        .counted()
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", gen.display()))?;
     if !out.status.success() {
         return Err(format!(
             "conf-gen.sh failed against the staged tree ({}) — refusing to build a release with no generated config: {}",
@@ -270,7 +344,13 @@ pub fn write_registry_index(stage: &Path) -> Result<(), String> {
     let mut tries = 0;
     let out = loop {
         // batch-job: reads and writes the staged registry once, as long as its files take
-        match Command::new(&bin).envs(spira_config::release_env::stage_child_path_env(stage)).arg("registry-index").arg(&home).counted().output() {
+        match Command::new(&bin)
+            .envs(spira_config::release_env::stage_child_path_env(stage))
+            .arg("registry-index")
+            .arg(&home)
+            .counted()
+            .output()
+        {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(20)); // clock-safe: bounded ETXTBSY backoff
@@ -279,11 +359,18 @@ pub fn write_registry_index(stage: &Path) -> Result<(), String> {
         }
     };
     if !out.status.success() {
-        return Err(format!("spira-config registry-index failed against the staged tree ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "spira-config registry-index failed against the staged tree ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let index = home.join(spira_config::registry::INDEX_FILE);
     if !index.is_file() {
-        return Err(format!("spira-config registry-index exited 0 but wrote no {}", index.display()));
+        return Err(format!(
+            "spira-config registry-index exited 0 but wrote no {}",
+            index.display()
+        ));
     }
     Ok(())
 }
@@ -293,8 +380,14 @@ pub fn write_registry_index(stage: &Path) -> Result<(), String> {
 pub fn clashes(rel: &Path, system_dirs: &[PathBuf]) -> Vec<String> {
     let mut out = Vec::new();
     for sub in ["bin", "spira"] {
-        let Ok(rd) = fs::read_dir(rel.join(sub)) else { continue };
-        let mut names: Vec<String> = rd.flatten().filter(|e| fsutil::is_executable(&e.path())).map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        let Ok(rd) = fs::read_dir(rel.join(sub)) else {
+            continue;
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter(|e| fsutil::is_executable(&e.path()))
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
         names.sort();
         for n in names {
             for d in system_dirs {
@@ -314,7 +407,12 @@ mod op_tests {
     use std::time::{Duration, SystemTime};
 
     fn phase(ok: bool) -> Phase {
-        Phase { start: SystemTime::UNIX_EPOCH, duration: Duration::from_secs(2), ok, cost: None }
+        Phase {
+            start: SystemTime::UNIX_EPOCH,
+            duration: Duration::from_secs(2),
+            ok,
+            cost: None,
+        }
     }
 
     #[test_id(tibegbe)]
@@ -322,7 +420,17 @@ mod op_tests {
     fn a_cargo_build_sends_one_build_record_carrying_its_result() {
         for (ok, result) in [(true, "ok"), (false, "failed")] {
             let ops = release_ops("abc123", &phase(ok));
-            let seen: Vec<_> = ops.iter().map(|o| (o.operation.as_str(), o.phase.as_deref().unwrap(), o.subject.as_str(), o.result.as_str())).collect();
+            let seen: Vec<_> = ops
+                .iter()
+                .map(|o| {
+                    (
+                        o.operation.as_str(),
+                        o.phase.as_deref().unwrap(),
+                        o.subject.as_str(),
+                        o.result.as_str(),
+                    )
+                })
+                .collect();
             assert_eq!(seen, [("release-build", "build", "abc123", result)]);
         }
     }

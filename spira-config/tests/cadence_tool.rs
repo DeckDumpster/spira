@@ -46,17 +46,36 @@ fn timer_box() -> Box {
     let d = dir.path();
     let release = d.join("release");
     std::fs::create_dir_all(release.join("bin")).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("spira-config"), release.join("bin/spira-config")).unwrap();
+    std::os::unix::fs::symlink(
+        testkit::bin_exe("spira-config"),
+        release.join("bin/spira-config"),
+    )
+    .unwrap();
     let units = d.join("units");
     std::fs::create_dir(&units).unwrap();
-    std::fs::write(units.join("spira-groom-t1.timer"), "[Timer]\nOnBootSec=5min\nOnUnitActiveSec=1h\n").unwrap();
-    std::fs::write(units.join("spira-sweep-t1.timer"), "[Timer]\nOnBootSec=5min\nOnUnitActiveSec=1h\n").unwrap();
-    std::fs::write(units.join("spira-idle-t1.timer"), "[Timer]\nOnBootSec=5min\nOnUnitActiveSec=1h\n").unwrap();
+    std::fs::write(
+        units.join("spira-groom-t1.timer"),
+        "[Timer]\nOnBootSec=5min\nOnUnitActiveSec=1h\n",
+    )
+    .unwrap();
+    std::fs::write(
+        units.join("spira-sweep-t1.timer"),
+        "[Timer]\nOnBootSec=5min\nOnUnitActiveSec=1h\n",
+    )
+    .unwrap();
+    std::fs::write(
+        units.join("spira-idle-t1.timer"),
+        "[Timer]\nOnBootSec=5min\nOnUnitActiveSec=1h\n",
+    )
+    .unwrap();
     testkit::write_exe(d.join("systemctl"), SYSTEMCTL);
     let toml = spira_config::process::fixture_toml(d, &[]);
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let env = vec![
-        ("PATH", format!("{}:/usr/bin:/bin", release.join("bin").display())),
+        (
+            "PATH",
+            format!("{}:/usr/bin:/bin", release.join("bin").display()),
+        ),
         ("HOME", d.display().to_string()),
         ("SPIRA_RELEASE", release.display().to_string()),
         ("SPIRA_HOME", home.display().to_string()),
@@ -66,22 +85,37 @@ fn timer_box() -> Box {
         ("SPIRA_SYSTEMCTL", d.join("systemctl").display().to_string()),
         ("STUB_UNITS", units.display().to_string()),
     ];
-    Box { _dir: dir, units, env }
+    Box {
+        _dir: dir,
+        units,
+        env,
+    }
 }
 
 /// Runs `snippet` after sourcing the script once: its own sourcing guard keeps `main` from
 /// running, and every command is a call of the script's own function, in a subshell as the
 /// script's `exit` demands. Sourcing is most of the cost of a run, so the cases share one.
 fn cadence(b: &Box, snippet: &str) -> String {
-    let script = testkit::manifest_dir().parent().unwrap().join("spira/cadence.sh");
+    let script = testkit::manifest_dir()
+        .parent()
+        .unwrap()
+        .join("spira/cadence.sh");
     let spelled = script.display().to_string();
     let mut c = Command::new("bash");
-    c.env_clear().args(["-c", &format!(". \"${{0%/*}}//cadence.sh\"\n{snippet}"), &spelled]);
+    c.env_clear().args([
+        "-c",
+        &format!(". \"${{0%/*}}//cadence.sh\"\n{snippet}"),
+        &spelled,
+    ]);
     for (k, v) in b.env.iter() {
         c.env(k, v);
     }
     let o = c.output().unwrap();
-    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }
 
 fn dropin(b: &Box, unit: &str) -> Option<String> {
@@ -91,7 +125,8 @@ fn dropin(b: &Box, unit: &str) -> Option<String> {
 // covers: UC-instance-lifecycle-32
 #[test_id(tz2u4w1)]
 #[test]
-fn a_cadence_change_keeps_an_anchor_and_a_change_that_leaves_no_next_elapse_is_refused_and_reverted() {
+fn a_cadence_change_keeps_an_anchor_and_a_change_that_leaves_no_next_elapse_is_refused_and_reverted(
+) {
     let b = timer_box();
     let out = cadence(
         &b,
@@ -107,22 +142,53 @@ cp "$STUB_UNITS/spira-groom-t1.timer.d/cadence.conf" "$STUB_UNITS/groom.before"
 ( cmd_verify ); echo "armed-rc=$?"
 "#,
     );
-    for want in ["never-rc=1", "REFUSED — '2020-01-01 00:00:00' left spira-groom-t1.timer", "reverted-running-rc=0", "stopped-rc=0"] {
+    for want in [
+        "never-rc=1",
+        "REFUSED — '2020-01-01 00:00:00' left spira-groom-t1.timer",
+        "reverted-running-rc=0",
+        "stopped-rc=0",
+    ] {
         assert!(out.contains(want), "{want}: {out}");
     }
     let before = std::fs::read_to_string(b.units.join("groom.before")).unwrap();
-    assert_eq!(dropin(&b, "spira-groom-t1.timer"), Some(before), "the previous drop-in is back byte for byte: {out}");
+    assert_eq!(
+        dropin(&b, "spira-groom-t1.timer"),
+        Some(before),
+        "the previous drop-in is back byte for byte: {out}"
+    );
     let restarts = std::fs::read_to_string(b.units.join("restarts")).unwrap();
-    assert!(!restarts.contains("spira-idle-t1.timer"), "a stopped timer is not started: {restarts}");
-    for want in ["set-rc=0", "refused-rc=1", "unknown-rc=1", "empty-rc=1", "armed-rc=0"] {
+    assert!(
+        !restarts.contains("spira-idle-t1.timer"),
+        "a stopped timer is not started: {restarts}"
+    );
+    for want in [
+        "set-rc=0",
+        "refused-rc=1",
+        "unknown-rc=1",
+        "empty-rc=1",
+        "armed-rc=0",
+    ] {
         assert!(out.contains(want), "{want}: {out}");
     }
     assert!(out.contains("REFUSED"), "{out}");
     assert!(out.contains("no installed timer matches"), "{out}");
     assert!(out.contains("refusing to report all-clear"), "{out}");
     let text = dropin(&b, "spira-groom-t1.timer").expect("the drop-in is written");
-    assert!(text.contains("OnUnitActiveSec=\nOnBootSec=\n"), "the template's schedule is cleared first: {text}");
-    assert!(text.contains("OnUnitActiveSec=7h\n") && text.contains("OnCalendar=*-*-* 00:00:00\n"), "a span with no calendar form keeps a daily anchor: {text}");
-    assert!(text.contains("# Why: slower") && text.contains("REVERT:"), "{text}");
-    assert_eq!(dropin(&b, "spira-sweep-t1.timer"), None, "the refused drop-in is reverted");
+    assert!(
+        text.contains("OnUnitActiveSec=\nOnBootSec=\n"),
+        "the template's schedule is cleared first: {text}"
+    );
+    assert!(
+        text.contains("OnUnitActiveSec=7h\n") && text.contains("OnCalendar=*-*-* 00:00:00\n"),
+        "a span with no calendar form keeps a daily anchor: {text}"
+    );
+    assert!(
+        text.contains("# Why: slower") && text.contains("REVERT:"),
+        "{text}"
+    );
+    assert_eq!(
+        dropin(&b, "spira-sweep-t1.timer"),
+        None,
+        "the refused drop-in is reverted"
+    );
 }

@@ -11,10 +11,17 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const KEYS: &[&str] = &["SP_RATELIM_7D_PCT", "SP_RATELIM_7D_ETA", "SP_RATELIM_7D_MIN", "SP_RATELIM_AGE"];
+const KEYS: &[&str] = &[
+    "SP_RATELIM_7D_PCT",
+    "SP_RATELIM_7D_ETA",
+    "SP_RATELIM_7D_MIN",
+    "SP_RATELIM_AGE",
+];
 
 fn all_question_marks() -> Kv {
-    KEYS.iter().map(|k| (k.to_string(), "?".to_string())).collect()
+    KEYS.iter()
+        .map(|k| (k.to_string(), "?".to_string()))
+        .collect()
 }
 
 const DAY: i64 = 86_400;
@@ -26,17 +33,41 @@ type Reading = (i64, Option<f64>);
 /// One window's `(ts, value)` readings, oldest first: the `length` seconds ending at the newest
 /// row, none once that row is older than `length`. The history gains a row only on change, so a
 /// window ending at `now` would shed rows, and move the estimate, on an idle box.
-fn window(rows: &VecDeque<Reading>, length: i64, now: i64, value: impl Fn(&Reading) -> Option<f64>) -> Vec<(i64, f64)> {
-    let Some(newest) = rows.iter().map(|r| r.0).max().filter(|n| *n >= now - length) else { return Vec::new() };
-    let mut out: Vec<(i64, f64)> = rows.iter().filter(|r| r.0 >= newest - length).filter_map(|r| Some((r.0, value(r)?))).collect();
+fn window(
+    rows: &VecDeque<Reading>,
+    length: i64,
+    now: i64,
+    value: impl Fn(&Reading) -> Option<f64>,
+) -> Vec<(i64, f64)> {
+    let Some(newest) = rows
+        .iter()
+        .map(|r| r.0)
+        .max()
+        .filter(|n| *n >= now - length)
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<(i64, f64)> = rows
+        .iter()
+        .filter(|r| r.0 >= newest - length)
+        .filter_map(|r| Some((r.0, value(r)?)))
+        .collect();
     out.sort_by_key(|r| r.0);
     out
 }
 
 /// Seconds until `util` reaches 1.0 at the slope from the first reading to the last: `?` for
 /// under ten minutes or a move under `min_move`, `-` if the window resets first.
-fn extrapolate(readings: &[(i64, f64)], min_move: f64, util: f64, reset: Option<i64>, now: i64) -> String {
-    let (Some(first), Some(last)) = (readings.first(), readings.last()) else { return "?".to_string() };
+fn extrapolate(
+    readings: &[(i64, f64)],
+    min_move: f64,
+    util: f64,
+    reset: Option<i64>,
+    now: i64,
+) -> String {
+    let (Some(first), Some(last)) = (readings.first(), readings.last()) else {
+        return "?".to_string();
+    };
     let span = last.0 - first.0;
     let mv = last.1 - first.1;
     if span < 600 || mv < min_move {
@@ -57,7 +88,10 @@ fn eta_7d(rows: &VecDeque<Reading>, util: Option<f64>, reset: Option<i64>, now: 
         Some(u) if u >= 1.0 => "0".to_string(),
         Some(u) => {
             let day = window(rows, DAY, now, |r| r.1);
-            let start = day.windows(2).rposition(|w| w[1].1 < w[0].1).map_or(0, |i| i + 1);
+            let start = day
+                .windows(2)
+                .rposition(|w| w[1].1 < w[0].1)
+                .map_or(0, |i| i + 1);
             extrapolate(&day[start..], HALF_POINT, u, reset, now)
         }
     }
@@ -91,29 +125,61 @@ struct Published {
 
 impl Account {
     fn publish(&mut self, run: &Path, dir: &Path, now: i64) -> Published {
-        let unread = || Published { kv: all_question_marks(), age: None };
-        let Some(reading) = claude_usage::read(run, dir) else { return unread() };
+        let unread = || Published {
+            kv: all_question_marks(),
+            age: None,
+        };
+        let Some(reading) = claude_usage::read(run, dir) else {
+            return unread();
+        };
         let live = |h: Option<Held>| h.filter(|h| h.reset > now);
         let seven = live(reading.seven_day);
-        let (Some(seen), Some(age)) = (reading.seen(), reading.age_stamp()) else { return unread() };
+        let (Some(seen), Some(age)) = (reading.seen(), reading.age_stamp()) else {
+            return unread();
+        };
 
         if self.rows.back().map(|r| r.0) != Some(seen) {
             self.rows.push_back((seen, seven.map(|h| h.util)));
         }
         let newest = self.rows.back().map_or(seen, |r| r.0);
-        while self.rows.front().is_some_and(|r| r.0 < newest.min(now) - DAY) {
+        while self
+            .rows
+            .front()
+            .is_some_and(|r| r.0 < newest.min(now) - DAY)
+        {
             self.rows.pop_front();
         }
 
-        let input = EtaInput { window: seven.map(|h| (h.util, h.reset)), rows: (self.rows.len(), self.rows.back().map(|r| r.0)) };
+        let input = EtaInput {
+            window: seven.map(|h| (h.util, h.reset)),
+            rows: (self.rows.len(), self.rows.back().map(|r| r.0)),
+        };
         let rows = &self.rows;
-        let mut kv = self.eta.answer(input, |was, is| was != is, None, now, || {
-            let mut kv = Kv::new();
-            push(&mut kv, "SP_RATELIM_7D_ETA", eta_7d(rows, seven.map(|h| h.util), seven.map(|h| h.reset), now));
-            kv
-        });
-        push(&mut kv, "SP_RATELIM_7D_PCT", seven.map_or("-".to_string(), |h| (h.util * 100.0).round().to_string()));
-        push(&mut kv, "SP_RATELIM_7D_MIN", seven.map_or("-".to_string(), |h| h.reset.to_string()));
+        let mut kv = self.eta.answer(
+            input,
+            |was, is| was != is,
+            None,
+            now,
+            || {
+                let mut kv = Kv::new();
+                push(
+                    &mut kv,
+                    "SP_RATELIM_7D_ETA",
+                    eta_7d(rows, seven.map(|h| h.util), seven.map(|h| h.reset), now),
+                );
+                kv
+            },
+        );
+        push(
+            &mut kv,
+            "SP_RATELIM_7D_PCT",
+            seven.map_or("-".to_string(), |h| (h.util * 100.0).round().to_string()),
+        );
+        push(
+            &mut kv,
+            "SP_RATELIM_7D_MIN",
+            seven.map_or("-".to_string(), |h| h.reset.to_string()),
+        );
         push(&mut kv, "SP_RATELIM_AGE", age.to_string());
         Published { kv, age: Some(age) }
     }
@@ -125,7 +191,10 @@ static ACCOUNTS: Mutex<Option<Accounts>> = Mutex::new(None);
 /// key is `?` rather than a guess at a default account.
 fn builder_dirs(spec: Result<String, String>) -> Vec<PathBuf> {
     let Ok(spec) = spec else { return Vec::new() };
-    spira_config::load(Path::new(&spec)).ok().and_then(|doc| doc.persona.get("builder").map(|p| p.claude_config_dirs())).unwrap_or_default()
+    spira_config::load(Path::new(&spec))
+        .ok()
+        .and_then(|doc| doc.persona.get("builder").map(|p| p.claude_config_dirs()))
+        .unwrap_or_default()
 }
 
 pub fn ratelim_keys() -> Kv {
@@ -141,10 +210,17 @@ fn ratelim_in(held: &Mutex<Option<Accounts>>, run: &Path, dirs: &[PathBuf], now:
     if held.as_ref().is_some_and(|a| a.run != run) {
         *held = None;
     }
-    let accounts = held.get_or_insert_with(|| Accounts { run: run.to_path_buf(), ..Accounts::default() });
+    let accounts = held.get_or_insert_with(|| Accounts {
+        run: run.to_path_buf(),
+        ..Accounts::default()
+    });
     let mut latest: Option<(i64, Kv)> = None;
     for dir in dirs {
-        let Published { kv, age } = accounts.by_dir.entry(dir.clone()).or_default().publish(run, dir, now);
+        let Published { kv, age } = accounts
+            .by_dir
+            .entry(dir.clone())
+            .or_default()
+            .publish(run, dir, now);
         if let Some(age) = age.filter(|a| latest.as_ref().is_none_or(|(best, _)| a > best)) {
             latest = Some((age, kv));
         }
@@ -158,7 +234,9 @@ mod tests {
     use spira_config::claude_usage::{event_windows, record, win_vals};
 
     fn get<'a>(k: &'a Kv, key: &str) -> &'a str {
-        k.iter().find(|(n, _)| n == key).map_or("<absent>", |(_, v)| v.as_str())
+        k.iter()
+            .find(|(n, _)| n == key)
+            .map_or("<absent>", |(_, v)| v.as_str())
     }
 
     const NOW: i64 = 1_800_000_000;
@@ -179,14 +257,21 @@ mod tests {
 
     fn assert_eta(got: &str, util: f64, moved: f64, span: i64) {
         let want = (1.0 - util) / (moved / span as f64);
-        let secs: i64 = got.parse().unwrap_or_else(|_| panic!("ETA {got:?}, want about {want:.0}"));
-        assert!(secs > 0 && (secs as f64 - want).abs() <= 1.0, "ETA {secs}, want about {want:.0}");
+        let secs: i64 = got
+            .parse()
+            .unwrap_or_else(|_| panic!("ETA {got:?}, want about {want:.0}"));
+        assert!(
+            secs > 0 && (secs as f64 - want).abs() <= 1.0,
+            "ETA {secs}, want about {want:.0}"
+        );
     }
 
     /// Writes `dir`'s reading as a session's usage tail does: a trace line through
     /// `event_windows`, then `record`.
     fn put(run: &Path, dir: &Path, five: Option<(f64, i64)>, seven: Option<(f64, i64)>, at: i64) {
-        let w = |x: Option<(f64, i64)>| x.map(|(u, r)| serde_json::json!({"utilization": u, "resetsAt": r}));
+        let w = |x: Option<(f64, i64)>| {
+            x.map(|(u, r)| serde_json::json!({"utilization": u, "resetsAt": r}))
+        };
         let line = serde_json::json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": w(five), "seven_day": w(seven)}}});
         let windows = event_windows(line.to_string().as_bytes()).unwrap();
         record(run, dir, &windows, at).unwrap();
@@ -208,7 +293,15 @@ mod tests {
         put(run.path(), a, None, Some((0.17, r + x)), t0);
         put(run.path(), b, None, Some((0.11, r)), t1);
         let k = pass(&Mutex::new(None), run.path(), &[a, b], NOW);
-        assert_eq!(k.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["SP_RATELIM_7D_ETA", "SP_RATELIM_7D_PCT", "SP_RATELIM_7D_MIN", "SP_RATELIM_AGE"]);
+        assert_eq!(
+            k.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            [
+                "SP_RATELIM_7D_ETA",
+                "SP_RATELIM_7D_PCT",
+                "SP_RATELIM_7D_MIN",
+                "SP_RATELIM_AGE"
+            ]
+        );
         assert_eq!(get(&k, "SP_RATELIM_7D_PCT"), "11");
         assert_eq!(get(&k, "SP_RATELIM_7D_MIN"), r.to_string());
         assert_eq!(get(&k, "SP_RATELIM_AGE"), t1.to_string());
@@ -220,9 +313,19 @@ mod tests {
     fn an_account_with_no_reading_file_is_unknown_and_the_other_account_is_unaffected() {
         let run = testkit::TempDir::new("ratelim-missing");
         let (a, b) = (Path::new("acc/builder"), Path::new("acc/builder2"));
-        put(run.path(), b, Some((0.40, NOW + 3600)), Some((0.11, NOW + DAY)), NOW - 30);
+        put(
+            run.path(),
+            b,
+            Some((0.40, NOW + 3600)),
+            Some((0.11, NOW + DAY)),
+            NOW - 30,
+        );
         let k = pass(&Mutex::new(None), run.path(), &[a, b], NOW);
-        assert_eq!(get(&k, "SP_RATELIM_7D_PCT"), "11", "the keys are the account that has a reading");
+        assert_eq!(
+            get(&k, "SP_RATELIM_7D_PCT"),
+            "11",
+            "the keys are the account that has a reading"
+        );
         let k = pass(&Mutex::new(None), run.path(), &[a], NOW);
         assert!(k.iter().all(|(_, v)| v == "?"), "{k:?}");
         assert_eq!(k.len(), 4);
@@ -233,9 +336,18 @@ mod tests {
     fn a_window_past_its_reset_is_a_dash_not_a_question_mark() {
         let run = testkit::TempDir::new("ratelim-reset");
         let a = Path::new("acc/builder");
-        put(run.path(), a, Some((0.40, NOW + DAY)), Some((0.11, NOW + 60)), NOW - 30);
+        put(
+            run.path(),
+            a,
+            Some((0.40, NOW + DAY)),
+            Some((0.11, NOW + 60)),
+            NOW - 30,
+        );
         let k = pass(&Mutex::new(None), run.path(), &[a], NOW + 60);
-        assert_eq!((get(&k, "SP_RATELIM_7D_PCT"), get(&k, "SP_RATELIM_7D_MIN")), ("-", "-"));
+        assert_eq!(
+            (get(&k, "SP_RATELIM_7D_PCT"), get(&k, "SP_RATELIM_7D_MIN")),
+            ("-", "-")
+        );
     }
 
     // covers: UC-cockpit-observability-16
@@ -268,7 +380,10 @@ mod tests {
         let first = pass(&held, run.path(), &[a], NOW - 3600);
         assert_eta(get(&first, "SP_RATELIM_7D_ETA"), 0.12, 0.02, 3600);
         let later = pass(&held, run.path(), &[a], NOW);
-        assert_eq!(get(&later, "SP_RATELIM_7D_ETA"), get(&first, "SP_RATELIM_7D_ETA"));
+        assert_eq!(
+            get(&later, "SP_RATELIM_7D_ETA"),
+            get(&first, "SP_RATELIM_7D_ETA")
+        );
         let restarted = pass(&Mutex::new(None), run.path(), &[a], NOW);
         assert_eq!(get(&restarted, "SP_RATELIM_7D_ETA"), "?");
     }
@@ -276,19 +391,29 @@ mod tests {
     #[test_id(tim46mu)]
     #[test]
     fn no_listed_account_publishes_nothing_but_question_marks() {
-        let k = pass(&Mutex::new(None), testkit::TempDir::new("ratelim-none").path(), &[], NOW);
+        let k = pass(
+            &Mutex::new(None),
+            testkit::TempDir::new("ratelim-none").path(),
+            &[],
+            NOW,
+        );
         assert_eq!(k.len(), 4);
         assert!(k.iter().all(|(_, v)| v == "?"), "{k:?}");
     }
 
     #[test_id(tr8e2xk)]
     #[test]
-    fn the_probe_entry_reads_the_config_it_is_given_and_a_config_naming_no_builder_account_publishes_only_question_marks() {
+    fn the_probe_entry_reads_the_config_it_is_given_and_a_config_naming_no_builder_account_publishes_only_question_marks(
+    ) {
         let dir = testkit::TempDir::new("ratelim-entry");
         let toml = spira_config::process::fixture_toml(dir.path(), &[]);
         let run = dir.path().join("run");
         let home = spira_config::resolve::locate_home_for_process().unwrap();
-        let _env = testkit::env(&[("SPIRA_HOME", home.to_str()), ("SPIRA_TOML", toml.to_str()), ("SPIRA_RUN", run.to_str())]);
+        let _env = testkit::env(&[
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_RUN", run.to_str()),
+        ]);
         let k = ratelim_keys();
         assert_eq!(get(&k, "SP_RATELIM_7D_PCT"), "?");
         assert_eq!(k.len(), 4);
@@ -300,27 +425,53 @@ mod tests {
         let run = testkit::TempDir::new("ratelim-held-at");
         let a = Path::new("acc/builder");
         put(run.path(), a, None, Some((0.17, NOW + DAY)), NOW - 3000);
-        let age = || get(&pass(&Mutex::new(None), run.path(), &[a], NOW), "SP_RATELIM_AGE").to_string();
+        let age = || {
+            get(
+                &pass(&Mutex::new(None), run.path(), &[a], NOW),
+                "SP_RATELIM_AGE",
+            )
+            .to_string()
+        };
         assert_eq!(age(), (NOW - 3000).to_string());
         claude_usage::hold(run.path(), a, NOW - 100).unwrap();
         assert_eq!(age(), (NOW - 100).to_string());
         claude_usage::hold(run.path(), a, NOW - 4000).unwrap();
-        assert_eq!(age(), (NOW - 3000).to_string(), "a hold older than the last event dates nothing");
+        assert_eq!(
+            age(),
+            (NOW - 3000).to_string(),
+            "a hold older than the last event dates nothing"
+        );
     }
 
     #[test_id(tqhvlju)]
     #[test]
-    fn the_accounts_are_the_builders_listed_claude_config_dirs_and_an_unreadable_config_lists_none() {
+    fn the_accounts_are_the_builders_listed_claude_config_dirs_and_an_unreadable_config_lists_none()
+    {
         let dir = testkit::TempDir::new("ratelim-config");
         let base = spira_config::process::fixture_toml(dir.path(), &[]);
         let over = dir.path().join("override.toml");
-        let (one, two, other) = (dir.path().join("acc/one"), dir.path().join("acc/two"), dir.path().join("acc/other"));
+        let (one, two, other) = (
+            dir.path().join("acc/one"),
+            dir.path().join("acc/two"),
+            dir.path().join("acc/other"),
+        );
         std::fs::write(&over, format!("[persona.builder]\nclaude_config_dir = [{one:?}, {two:?}]\n[persona.reviewer]\nclaude_config_dir = {other:?}\n")).unwrap();
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let _env = testkit::env(&[("SPIRA_HOME", home.to_str())]);
-        let spec = |files: &[&Path]| files.iter().map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>().join(":");
+        let spec = |files: &[&Path]| {
+            files
+                .iter()
+                .map(|f| f.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(":")
+        };
         assert_eq!(builder_dirs(Ok(spec(&[&base, &over]))), [one, two]);
-        assert!(builder_dirs(Ok(dir.path().join("absent.toml").to_string_lossy().into_owned())).is_empty());
+        assert!(builder_dirs(Ok(dir
+            .path()
+            .join("absent.toml")
+            .to_string_lossy()
+            .into_owned()))
+        .is_empty());
         assert!(builder_dirs(Err("SPIRA_TOML is not set".into())).is_empty());
     }
 
@@ -329,9 +480,21 @@ mod tests {
     #[test]
     fn weekly_eta_has_a_value_after_one_whole_point_step_in_six_hours() {
         let start = NOW - 6 * 3600;
-        let r = rows(&[series(start, NOW - 3 * 3600, Some(0.150)), series(NOW - 3 * 3600, NOW, Some(0.160))]);
-        assert_eta(&eta_7d_at(&r, 0.16, NOW + 30 * DAY), 0.16, 0.01, NOW - 5 - start);
-        assert_eq!(eta_7d_at(&r, 0.16, NOW + 6 * DAY), "-", "a window that resets first is never filled");
+        let r = rows(&[
+            series(start, NOW - 3 * 3600, Some(0.150)),
+            series(NOW - 3 * 3600, NOW, Some(0.160)),
+        ]);
+        assert_eta(
+            &eta_7d_at(&r, 0.16, NOW + 30 * DAY),
+            0.16,
+            0.01,
+            NOW - 5 - start,
+        );
+        assert_eq!(
+            eta_7d_at(&r, 0.16, NOW + 6 * DAY),
+            "-",
+            "a window that resets first is never filled"
+        );
     }
 
     // covers: UC-cockpit-observability-16
@@ -344,7 +507,12 @@ mod tests {
             series(NOW - 4800, NOW - 2400, Some(0.140)),
             series(NOW - 2400, NOW, Some(0.150)),
         ]);
-        assert_eta(&eta_7d_at(&r, 0.15, NOW + 6 * DAY), 0.15, 0.02, NOW - 5 - start);
+        assert_eta(
+            &eta_7d_at(&r, 0.15, NOW + 6 * DAY),
+            0.15,
+            0.02,
+            NOW - 5 - start,
+        );
     }
 
     // covers: UC-cockpit-observability-16
@@ -357,7 +525,12 @@ mod tests {
             series(reset_at, NOW - 2 * 3600, Some(0.020)),
             series(NOW - 2 * 3600, NOW, Some(0.030)),
         ]);
-        assert_eta(&eta_7d_at(&r, 0.03, NOW + 30 * DAY), 0.03, 0.01, NOW - 5 - reset_at);
+        assert_eta(
+            &eta_7d_at(&r, 0.03, NOW + 30 * DAY),
+            0.03,
+            0.01,
+            NOW - 5 - reset_at,
+        );
     }
 
     // covers: UC-cockpit-observability-16
@@ -366,8 +539,15 @@ mod tests {
     fn weekly_eta_is_unknown_without_a_step_dash_past_the_reset_and_zero_when_full() {
         let flat = rows(&[series(NOW - DAY, NOW, Some(0.160))]);
         assert_eq!(eta_7d_at(&flat, 0.16, NOW + 6 * DAY), "?", "flat");
-        assert_eq!(eta_7d_at(&VecDeque::new(), 0.16, NOW + 6 * DAY), "?", "no rows");
-        let step = rows(&[series(NOW - 1800, NOW - 900, Some(0.150)), series(NOW - 900, NOW, Some(0.160))]);
+        assert_eq!(
+            eta_7d_at(&VecDeque::new(), 0.16, NOW + 6 * DAY),
+            "?",
+            "no rows"
+        );
+        let step = rows(&[
+            series(NOW - 1800, NOW - 900, Some(0.150)),
+            series(NOW - 900, NOW, Some(0.160)),
+        ]);
         assert_eq!(eta_7d_at(&step, 0.16, NOW + 600), "-", "resets first");
         assert_eq!(eta_7d_at(&step, 1.0, NOW + 6 * DAY), "0", "full");
     }
@@ -378,8 +558,16 @@ mod tests {
     fn weekly_eta_looks_back_exactly_one_day() {
         let old = |v: f64| series(NOW - 30 * 3600, NOW - 25 * 3600, Some(v));
         let r = rows(&[old(0.150), series(NOW - 25 * 3600, NOW, Some(0.160))]);
-        assert_eq!(eta_7d_at(&r, 0.16, NOW + 365 * DAY), "?", "the only step is over a day old");
-        let r = rows(&[old(0.140), series(NOW - 25 * 3600, NOW - 7200, Some(0.150)), series(NOW - 7200, NOW, Some(0.160))]);
+        assert_eq!(
+            eta_7d_at(&r, 0.16, NOW + 365 * DAY),
+            "?",
+            "the only step is over a day old"
+        );
+        let r = rows(&[
+            old(0.140),
+            series(NOW - 25 * 3600, NOW - 7200, Some(0.150)),
+            series(NOW - 7200, NOW, Some(0.160)),
+        ]);
         assert_eta(&eta_7d_at(&r, 0.16, NOW + 365 * DAY), 0.16, 0.01, DAY);
     }
 
@@ -387,18 +575,30 @@ mod tests {
     #[test_id(tkdcpvp)]
     #[test]
     fn weekly_eta_is_unknown_for_a_step_seen_over_under_ten_minutes() {
-        let r = rows(&[series(NOW - 500, NOW - 250, Some(0.150)), series(NOW - 250, NOW, Some(0.160))]);
+        let r = rows(&[
+            series(NOW - 500, NOW - 250, Some(0.150)),
+            series(NOW - 250, NOW, Some(0.160)),
+        ]);
         assert_eq!(eta_7d_at(&r, 0.16, NOW + 90 * DAY), "?");
     }
 
     #[test_id(t4pqp0k)]
     #[test]
     fn win_vals_rejects_bool_and_out_of_range() {
-        let w = win_vals(&serde_json::json!({"utilization": true, "resetsAt": 100}), 50);
+        let w = win_vals(
+            &serde_json::json!({"utilization": true, "resetsAt": 100}),
+            50,
+        );
         assert!(w.util.is_none());
-        let w = win_vals(&serde_json::json!({"utilization": 1.5, "resetsAt": 100}), 50);
+        let w = win_vals(
+            &serde_json::json!({"utilization": 1.5, "resetsAt": 100}),
+            50,
+        );
         assert!(w.util.is_none());
-        let w = win_vals(&serde_json::json!({"utilization": 0.42, "resetsAt": 100}), 50);
+        let w = win_vals(
+            &serde_json::json!({"utilization": 0.42, "resetsAt": 100}),
+            50,
+        );
         assert_eq!(w.util, Some(0.42));
         assert_eq!(w.reset, Some(100));
     }
@@ -406,10 +606,15 @@ mod tests {
     #[test_id(tixmj0t)]
     #[test]
     fn win_vals_rejects_a_window_that_already_reset() {
-        let w = win_vals(&serde_json::json!({"utilization": 0.96, "resetsAt": 100}), 100);
+        let w = win_vals(
+            &serde_json::json!({"utilization": 0.96, "resetsAt": 100}),
+            100,
+        );
         assert!(w.util.is_none() && w.reset.is_none());
-        let w = win_vals(&serde_json::json!({"utilization": 0.96, "resetsAt": 100}), 500);
+        let w = win_vals(
+            &serde_json::json!({"utilization": 0.96, "resetsAt": 100}),
+            500,
+        );
         assert!(w.util.is_none());
     }
-
 }

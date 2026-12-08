@@ -20,7 +20,9 @@ use spira_store::lc_call::{LcClient, Reply, Transport};
 use store_view::Projection;
 
 /// The epic's children: `c1` and `c2` have branches in the push repository by the end, the rest never do.
-const CHILDREN: [&str; 12] = ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12"];
+const CHILDREN: [&str; 12] = [
+    "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12",
+];
 
 #[derive(Default)]
 struct Store {
@@ -43,7 +45,14 @@ impl Store {
 
 impl Transport for Store {
     fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
-        let ok = |out: String| Ok(Reply { code: 0, out, err: String::new(), read_ended: false });
+        let ok = |out: String| {
+            Ok(Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
+        };
         let row = |id: &str, state: &str| json!({ "bead_id": id, "state": state, "version": "1", "holds": "[]", "stack": "{}", "express": "0", "repo": "alpha", "tip": "t1", "updated_at": 4_000_000_000_i64 });
         let has = |w: &str| argv.iter().any(|a| a == w);
         self.asked.lock().unwrap().push(argv.join(" "));
@@ -99,12 +108,16 @@ fn serve(path: &Path, store: Arc<Store>) {
                     return;
                 }
                 let request: Value = serde_json::from_str(line.trim()).unwrap();
-                let argv: Vec<String> = serde_json::from_value(request.get("argv").cloned().unwrap_or(request)).unwrap();
+                let argv: Vec<String> =
+                    serde_json::from_value(request.get("argv").cloned().unwrap_or(request))
+                        .unwrap();
                 let (code, out) = match store.exchange(&argv, None, Duration::from_secs(1)) {
                     Ok(r) => (r.code, r.out),
                     Err(e) => (1, e),
                 };
-                let _ = (&conn).write_all(format!("{}\n{out}", json!({ "exit_code": code, "len": out.len() })).as_bytes());
+                let _ = (&conn).write_all(
+                    format!("{}\n{out}", json!({ "exit_code": code, "len": out.len() })).as_bytes(),
+                );
             });
         }
     });
@@ -113,7 +126,10 @@ fn serve(path: &Path, store: Arc<Store>) {
 /// A ready bead as `claimable` answers it.
 fn ready_bead(id: &str) -> Value {
     let row = json!({ "bead_id": id, "state": "READY", "version": "1", "holds": "[]", "stack": "{}", "express": "0", "repo": "alpha" });
-    let labels = json!(["spira", spira_config::process::cfg("SPIRA_PLAN_LABEL").unwrap()]);
+    let labels = json!([
+        "spira",
+        spira_config::process::cfg("SPIRA_PLAN_LABEL").unwrap()
+    ]);
     let content = json!({ "id": id, "title": id, "status": "open", "issue_type": "task", "priority": 0, "labels": labels });
     json!({ "bead_id": id, "verdict": "claimable", "runes": ["builder"], "row": row, "content": content })
 }
@@ -131,23 +147,40 @@ impl Transport for Shared {
 const FRESH_READS: u64 = 12;
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 fn settle(repo: &Path) {
-    let touched = Command::new("find").arg(repo.join(".git")).args(["-exec", "touch", "-d", "1 hour ago", "{}", "+"]).status().unwrap();
+    let touched = Command::new("find")
+        .arg(repo.join(".git"))
+        .args(["-exec", "touch", "-d", "1 hour ago", "{}", "+"])
+        .status()
+        .unwrap();
     assert!(touched.success());
 }
 
 fn now_s() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
 
 #[test_id(ts8q28s)]
 #[test]
-fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and_each_moved_input_is_read_again() {
+fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and_each_moved_input_is_read_again(
+) {
     let dir = testkit::TempDir::new("sentinel-pass-quiet-observe");
     let run = dir.join("run");
     std::fs::create_dir_all(&run).unwrap();
@@ -156,24 +189,54 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     let alpha = dir.join("alpha");
     std::fs::create_dir(&alpha).unwrap();
     git(&alpha, &["init", "-q", "-b", "main"]);
-    git(&alpha, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]);
+    git(
+        &alpha,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    );
     git(&alpha, &["branch", "spira/c1"]);
     settle(&alpha);
     let map = dir.join("repos");
     std::fs::write(&map, format!("alpha|{}|push|main\n", alpha.display())).unwrap();
 
-    let log: String = (0..20_000).map(|i| format!("{i:>47} landing line of the one megabyte log\n")).collect();
+    let log: String = (0..20_000)
+        .map(|i| format!("{i:>47} landing line of the one megabyte log\n"))
+        .collect();
     assert!(log.len() >= 1_000_000);
     std::fs::write(run.join("landing.log"), &log).unwrap();
     std::fs::write(run.join("dwarf-other-sp-w.pid"), "1\n").unwrap();
-    let lease = |until: i64| std::fs::write(run.join("dwarf-other-sp-w.lease"), format!("{until}\n")).unwrap();
+    let lease = |until: i64| {
+        std::fs::write(run.join("dwarf-other-sp-w.lease"), format!("{until}\n")).unwrap()
+    };
     lease(now_s() + 3600);
 
-    let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("git")).find(|p| p.is_file()).unwrap();
+    let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
     let (spawned, bin) = (dir.join("git-spawned"), dir.join("bin"));
     std::fs::create_dir(&bin).unwrap();
-    testkit::write_exe(bin.join("git"), &format!("#!/bin/sh\necho \"$@\" >> {}\nexec {} \"$@\"\n", spawned.display(), real_git.display()));
-    for (tool, answer) in [("podman", "case \"$1\" in volume) echo '[]';; esac"), ("systemctl", "")] {
+    testkit::write_exe(
+        bin.join("git"),
+        &format!(
+            "#!/bin/sh\necho \"$@\" >> {}\nexec {} \"$@\"\n",
+            spawned.display(),
+            real_git.display()
+        ),
+    );
+    for (tool, answer) in [
+        ("podman", "case \"$1\" in volume) echo '[]';; esac"),
+        ("systemctl", ""),
+    ] {
         testkit::write_exe(bin.join(tool), &format!("#!/bin/sh\n{answer}\n"));
     }
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
@@ -184,16 +247,49 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     }
     let (sock, runes) = (dir.join("lc.sock"), dir.join("runes"));
     std::fs::create_dir(&runes).unwrap();
-    std::fs::copy(testkit::manifest_dir().join("../spira/runes/builder.rune"), runes.join("builder.rune")).unwrap();
-    let declared = [("SPIRA_RUN", text(&run)), ("SPIRA_REPO_MAP", text(&map)), ("SPIRA_HOME_REPO", "alpha".into()), ("SPIRA_ID_PREFIX", "sp".into()), ("SPIRA_LC_SOCKET", text(&sock)), ("SPIRA_LC_LIFECYCLE_ON_STORE", "1".into()), ("SPIRA_LC_STORE_PATH", text(&dir.join("store"))), ("SPIRA_RUNES_DIR", text(&runes))];
-    let toml = spira_config::process::fixture_toml(dir.path(), &declared.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>());
+    std::fs::copy(
+        testkit::manifest_dir().join("../spira/runes/builder.rune"),
+        runes.join("builder.rune"),
+    )
+    .unwrap();
+    let declared = [
+        ("SPIRA_RUN", text(&run)),
+        ("SPIRA_REPO_MAP", text(&map)),
+        ("SPIRA_HOME_REPO", "alpha".into()),
+        ("SPIRA_ID_PREFIX", "sp".into()),
+        ("SPIRA_LC_SOCKET", text(&sock)),
+        ("SPIRA_LC_LIFECYCLE_ON_STORE", "1".into()),
+        ("SPIRA_LC_STORE_PATH", text(&dir.join("store"))),
+        ("SPIRA_RUNES_DIR", text(&runes)),
+    ];
+    let toml = spira_config::process::fixture_toml(
+        dir.path(),
+        &declared
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect::<Vec<_>>(),
+    );
     let home = spira_config::process::fixture_home();
-    let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&text(&run))), ("SPIRA_RELEASE", Some(&text(&release))), ("PATH", Some(&path)), ("SPIRA_RELEASE_BIN", Some(&text(&release.join("bin/release"))))]);
+    let _env = testkit::env(&[
+        ("SPIRA_TOML", Some(&text(&toml))),
+        ("SPIRA_HOME", Some(&text(&home))),
+        ("SPIRA_RUN", Some(&text(&run))),
+        ("SPIRA_RELEASE", Some(&text(&release))),
+        ("PATH", Some(&path)),
+        (
+            "SPIRA_RELEASE_BIN",
+            Some(&text(&release.join("bin/release"))),
+        ),
+    ]);
 
     let store = Arc::new(Store::default());
     serve(&sock, store.clone());
     let frozen = std::time::Instant::now();
-    let views = Projection::new(LcClient::over(Arc::new(Shared(store.clone())), true), Duration::from_secs(30), Arc::new(move || frozen));
+    let views = Projection::new(
+        LcClient::over(Arc::new(Shared(store.clone())), true),
+        Duration::from_secs(30),
+        Arc::new(move || frozen),
+    );
     let _watch = spira_runtime::store::run(views).expect("the first install stands");
     let installed = store_view::shared().unwrap();
     // clock-safe: a cap on the wait for the watch thread to start
@@ -207,17 +303,50 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     assert!(installed.watching());
 
     let units = Arc::new(ScriptedUnits::new(Arc::new(runtime::ports::WallClock)));
-    let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: run.clone(), repo_map: map.clone(), home_repo: "alpha".into(), lc_socket: dir.join("none.sock"), ..Default::default() }, units: Some(units), ..Default::default() };
+    let e = spira_runtime::Effects {
+        world: spira_runtime::world::World {
+            run_dir: run.clone(),
+            repo_map: map.clone(),
+            home_repo: "alpha".into(),
+            lc_socket: dir.join("none.sock"),
+            ..Default::default()
+        },
+        units: Some(units),
+        ..Default::default()
+    };
     let input = json!({ "pinned": { "SPIRA_SCOPE_LABEL": "spira", "SPIRA_RED_TRACKER_LABEL": "spira-red-tracker" } }).to_string();
-    let observe = || -> Value { serde_json::from_str(&spira_runtime::tasks::a::sentinel_pass::observe(&e, &input).expect("the observe answers")).unwrap() };
+    let observe = || -> Value {
+        serde_json::from_str(
+            &spira_runtime::tasks::a::sentinel_pass::observe(&e, &input)
+                .expect("the observe answers"),
+        )
+        .unwrap()
+    };
 
     let first = observe();
-    assert_eq!(first["unlanded"]["e1"], json!(["spira/c1 in alpha"]), "the fixture's epic is complete with one branch live: {first}");
+    assert_eq!(
+        first["unlanded"]["e1"],
+        json!(["spira/c1 in alpha"]),
+        "the fixture's epic is complete with one branch live: {first}"
+    );
     assert_eq!(first["holder_alive"]["sp-w"], json!(true));
-    assert!(first["plan_ready"].is_number(), "the fixture's ready count answers, or it could never be held: {first}");
+    assert!(
+        first["plan_ready"].is_number(),
+        "the fixture's ready count answers, or it could never be held: {first}"
+    );
     assert!(first["land_log_tail"].as_str().unwrap().lines().count() == 30);
 
-    let nine: Vec<&str> = sentinel::tower::CHECKS.into_iter().filter(|c| !["lock-holders-check", "sccache-wedge-check", "session-leftover-check"].contains(c)).collect();
+    let nine: Vec<&str> = sentinel::tower::CHECKS
+        .into_iter()
+        .filter(|c| {
+            ![
+                "lock-holders-check",
+                "sccache-wedge-check",
+                "session-leftover-check",
+            ]
+            .contains(c)
+        })
+        .collect();
     assert_eq!(nine.len(), 9);
     let detectors = || {
         let before = runtime::ports::thread_read_calls().unwrap();
@@ -229,34 +358,63 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     detectors();
     let allowed = detectors();
 
-    let show_refs = || std::fs::read_to_string(&spawned).unwrap_or_default().lines().filter(|l| l.contains("show-ref")).count();
-    assert!(show_refs() >= CHILDREN.len() - 1, "the first observe asked git about each child without a branch");
+    let show_refs = || {
+        std::fs::read_to_string(&spawned)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("show-ref"))
+            .count()
+    };
+    assert!(
+        show_refs() >= CHILDREN.len() - 1,
+        "the first observe asked git about each child without a branch"
+    );
     let asked = show_refs();
     let before = runtime::ports::thread_read_calls().unwrap();
     let second = observe();
     let reads = runtime::ports::read_calls_since(before).unwrap();
     eprintln!("second observe: {reads} read calls; the nine detectors alone: {allowed}");
     assert!(reads <= allowed + FRESH_READS, "a second observe over unmoved inputs read {reads} times, the nine detectors read {allowed}");
-    assert_eq!(show_refs(), asked, "a second observe started no git over unmoved refs");
-    assert!(second["now_ms"].as_u64() > first["now_ms"].as_u64(), "the clock is read on every pass");
+    assert_eq!(
+        show_refs(),
+        asked,
+        "a second observe started no git over unmoved refs"
+    );
+    assert!(
+        second["now_ms"].as_u64() > first["now_ms"].as_u64(),
+        "the clock is read on every pass"
+    );
     assert_eq!(second["plan_ready"], first["plan_ready"]);
 
     // A holder whose lease runs out between the passes.
     lease(now_s() - 10);
-    assert_eq!(observe()["holder_alive"]["sp-w"], json!(false), "a holder's lease is read on every pass");
+    assert_eq!(
+        observe()["holder_alive"]["sp-w"],
+        json!(false),
+        "a holder's lease is read on every pass"
+    );
 
     // A line appended to the landing log.
     let mut grown = log.clone();
     grown.push_str("a new line of the log\n");
     std::fs::write(run.join("landing.log"), grown).unwrap();
-    assert!(observe()["land_log_tail"].as_str().unwrap().ends_with("a new line of the log"));
+    assert!(observe()["land_log_tail"]
+        .as_str()
+        .unwrap()
+        .ends_with("a new line of the log"));
 
     // A new branch of the epic's second child in the push repository.
     git(&alpha, &["branch", "spira/c2"]);
-    assert_eq!(observe()["unlanded"]["e1"], json!(["spira/c1 in alpha", "spira/c2 in alpha"]));
+    assert_eq!(
+        observe()["unlanded"]["e1"],
+        json!(["spira/c1 in alpha", "spira/c2 in alpha"])
+    );
 
     // A stack-conflict marker.
-    assert!(observe()["conflict_markers"].as_object().unwrap().is_empty());
+    assert!(observe()["conflict_markers"]
+        .as_object()
+        .unwrap()
+        .is_empty());
     spira_config::stack_conflict::record(&run, "sp-cert", "t1");
     assert_eq!(observe()["conflict_markers"]["sp-cert"][0], json!("t1"));
 
@@ -271,19 +429,52 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
         // clock-safe: a poll interval under that cap
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_ne!(installed.claim_rev(), rev, "the double's write moved the claim revision");
+    assert_ne!(
+        installed.claim_rev(),
+        rev,
+        "the double's write moved the claim revision"
+    );
     let after = observe()["plan_ready"].as_u64().unwrap();
-    assert_eq!(after, ready.as_u64().unwrap() + 1, "a moved claim revision reads the plan pool again");
+    assert_eq!(
+        after,
+        ready.as_u64().unwrap() + 1,
+        "a moved claim revision reads the plan pool again"
+    );
 
     // A second repository in the map.
     let beta = dir.join("beta");
     std::fs::create_dir(&beta).unwrap();
     git(&beta, &["init", "-q", "-b", "main"]);
-    git(&beta, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]);
+    git(
+        &beta,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    );
     git(&beta, &["branch", "spira/c3"]);
     settle(&beta);
-    std::fs::write(&map, format!("alpha|{}|push|main\nbeta|{}|push|main\n", alpha.display(), beta.display())).unwrap();
-    assert_eq!(observe()["unlanded"]["e1"], json!(["spira/c1 in alpha", "spira/c2 in alpha", "spira/c3 in beta"]), "the map's second repository is asked");
+    std::fs::write(
+        &map,
+        format!(
+            "alpha|{}|push|main\nbeta|{}|push|main\n",
+            alpha.display(),
+            beta.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        observe()["unlanded"]["e1"],
+        json!(["spira/c1 in alpha", "spira/c2 in alpha", "spira/c3 in beta"]),
+        "the map's second repository is asked"
+    );
 
     // The scheduler's own commit, which names only `runtime/` keys: no detector and no strand read runs for it.
     let runtime_write = || {
@@ -306,7 +497,12 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
             std::thread::sleep(Duration::from_millis(5));
         }
     };
-    let counts = || (sentinel::tower::detector_runs(), sentinel::edge::strand_reads());
+    let counts = || {
+        (
+            sentinel::tower::detector_runs(),
+            sentinel::edge::strand_reads(),
+        )
+    };
     // A ref written under git_refs::RACY_SECS ago moves the refs digest once more when that window passes.
     settle(&alpha);
     settle(&beta);
@@ -315,18 +511,37 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     let (runs, strands) = counts();
     runtime_write();
     let held = observe();
-    assert_eq!(counts(), (runs, strands), "an observe after a store change naming only runtime/ keys ran a detector or a strand read");
+    assert_eq!(
+        counts(),
+        (runs, strands),
+        "an observe after a store change naming only runtime/ keys ran a detector or a strand read"
+    );
     assert_eq!(held["tower"], settled["tower"]);
     assert_eq!(held["strand"], settled["strand"]);
-    assert_eq!(held["tower"].as_array().unwrap().len(), sentinel::tower::CHECKS.len());
+    assert_eq!(
+        held["tower"].as_array().unwrap().len(),
+        sentinel::tower::CHECKS.len()
+    );
 
     // One detector's input: the dolt log moves, and that detector alone runs.
-    std::fs::write(run.join("dolt-beads.log"), "a line the drop detector reads\n").unwrap();
+    std::fs::write(
+        run.join("dolt-beads.log"),
+        "a line the drop detector reads\n",
+    )
+    .unwrap();
     observe();
-    assert_eq!(counts(), (runs + 1, strands), "a moved dolt log runs the dolt-drop check alone");
+    assert_eq!(
+        counts(),
+        (runs + 1, strands),
+        "a moved dolt log runs the dolt-drop check alone"
+    );
 
     // A registered repository's ref: the strand read runs again.
     git(&alpha, &["branch", "spira/c4"]);
     observe();
-    assert_eq!(counts().1, strands + 1, "a moved ref of a registered repository reads strand again");
+    assert_eq!(
+        counts().1,
+        strands + 1,
+        "a moved ref of a registered repository reads strand again"
+    );
 }

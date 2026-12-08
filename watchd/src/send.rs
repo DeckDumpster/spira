@@ -32,7 +32,9 @@ pub fn send(bd: &dyn Bd, env: &Env, letter: &Letter) -> Result<(), String> {
         requested_by: "",
     };
     let result = mail::cmds::send(bd, env, &args, letter.body.to_string());
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     if let Some(a) = mail::cmds::attempt_of_send(&args, letter.body, &result, now) {
         if let Err(e) = a.write(&env.run_dir, &tsd::default_host()) {
             eprintln!("mail: send attempt not recorded: {e}");
@@ -47,8 +49,24 @@ pub fn send(bd: &dyn Bd, env: &Env, letter: &Letter) -> Result<(), String> {
 /// An alert to the operator about a reader that is not reading. Without the override it would be
 /// rerouted to the concierge, which is the mailbox such an alert is usually about.
 pub fn alert_operator(bd: &dyn Bd, env: &Env, subject: &str, body: &str) -> Result<(), String> {
-    let env = Env { operator_considered: Some("watchd alerts the operator about readers that are not reading".into()), condition: crate::notify::condition_of(subject), ..env.clone() };
-    send(bd, &env, &Letter { mailbox: "operator", subject, kind: "alert", default: "", body })
+    let env = Env {
+        operator_considered: Some(
+            "watchd alerts the operator about readers that are not reading".into(),
+        ),
+        condition: crate::notify::condition_of(subject),
+        ..env.clone()
+    };
+    send(
+        bd,
+        &env,
+        &Letter {
+            mailbox: "operator",
+            subject,
+            kind: "alert",
+            default: "",
+            body,
+        },
+    )
 }
 
 pub fn alert_operator_configured(subject: &str, body: &str) -> Result<(), String> {
@@ -124,10 +142,21 @@ pub(crate) mod tests {
         let tmp = testkit::TempDir::new("watchd-alert");
         let root = tmp.path().to_path_buf();
         std::fs::create_dir_all(root.join("run")).unwrap();
-        alert_operator(&NoStore::default(), &env(&root), "events unread", "## Alert\nx\n").unwrap();
-        let sent: Vec<_> = std::fs::read_dir(root.join("mail/operator/new")).unwrap().flatten().collect();
+        alert_operator(
+            &NoStore::default(),
+            &env(&root),
+            "events unread",
+            "## Alert\nx\n",
+        )
+        .unwrap();
+        let sent: Vec<_> = std::fs::read_dir(root.join("mail/operator/new"))
+            .unwrap()
+            .flatten()
+            .collect();
         assert_eq!(sent.len(), 1);
-        assert!(std::fs::read_to_string(sent[0].path()).unwrap().contains("\nX-Spira-Kind: alert\n"));
+        assert!(std::fs::read_to_string(sent[0].path())
+            .unwrap()
+            .contains("\nX-Spira-Kind: alert\n"));
         assert!(!root.join("mail/concierge/new").exists());
     }
 
@@ -139,11 +168,16 @@ pub(crate) mod tests {
         std::fs::create_dir_all(root.join("run")).unwrap();
         let sent = |subject: &str| {
             alert_operator(&NoStore::default(), &env(&root), subject, "## Alert\nx\n").unwrap();
-            let mut files: Vec<_> = std::fs::read_dir(root.join("mail/operator/new")).unwrap().flatten().collect();
+            let mut files: Vec<_> = std::fs::read_dir(root.join("mail/operator/new"))
+                .unwrap()
+                .flatten()
+                .collect();
             files.sort_by_key(|f| f.metadata().unwrap().modified().unwrap());
             std::fs::read_to_string(files.last().unwrap().path()).unwrap()
         };
-        assert!(sent(crate::notify::BACKLOG_SUBJECT).contains("\nX-Spira-Condition: watchd:notify\n"));
+        assert!(
+            sent(crate::notify::BACKLOG_SUBJECT).contains("\nX-Spira-Condition: watchd:notify\n")
+        );
         assert!(!sent("some other alert").contains("X-Spira-Condition"));
     }
 
@@ -154,28 +188,60 @@ pub(crate) mod tests {
         let root = tmp.path().to_path_buf();
         std::fs::create_dir_all(root.join("run")).unwrap();
         let bd = NoStore::default();
-        let letter = Letter { mailbox: "concierge", subject: "watcher down", kind: "incident", default: "", body: "the body\n" };
+        let letter = Letter {
+            mailbox: "concierge",
+            subject: "watcher down",
+            kind: "incident",
+            default: "",
+            body: "the body\n",
+        };
         send(&bd, &env(&root), &letter).unwrap();
         let new = root.join("mail/concierge/new");
         let files: Vec<_> = std::fs::read_dir(&new).unwrap().flatten().collect();
         assert_eq!(files.len(), 1);
         let text = std::fs::read_to_string(files[0].path()).unwrap();
-        assert!(text.contains("From: Watchd <watchd@spira>") && text.contains("Subject: watcher down") && text.contains("the body"), "{text}");
+        assert!(
+            text.contains("From: Watchd <watchd@spira>")
+                && text.contains("Subject: watcher down")
+                && text.contains("the body"),
+            "{text}"
+        );
     }
 
     // covers: UC-operator-channel-05
     #[test_id(ti3xwzy)]
     #[test]
     fn notifys_two_escalations_clear_the_mail_lint_unmodified() {
-        use crate::notify::{BACKLOG_DEFAULT, BACKLOG_SUBJECT, BACKLOG_WHY, HEALTH_DEFAULT, HEALTH_SUBJECT, HEALTH_WHY};
+        use crate::notify::{
+            BACKLOG_DEFAULT, BACKLOG_SUBJECT, BACKLOG_WHY, HEALTH_DEFAULT, HEALTH_SUBJECT,
+            HEALTH_WHY,
+        };
         let tmp = testkit::TempDir::new("watchd-lint");
         let root = tmp.path().to_path_buf();
         std::fs::create_dir_all(root.join("run")).unwrap();
-        let strict = Env { kinds_dir: testkit::manifest_dir().join("../spira/mail/kinds"), lint_considered: None, ..env(&root) };
-        for (subject, default, why) in [(BACKLOG_SUBJECT, BACKLOG_DEFAULT, BACKLOG_WHY), (HEALTH_SUBJECT, HEALTH_DEFAULT, HEALTH_WHY)] {
-            let body = crate::ops::ask_alert_body(subject, default, why, "[2000-01-01T00:00:00Z] FAIL planted");
-            alert_operator(&NoStore::default(), &strict, subject, &body).unwrap_or_else(|e| panic!("{subject}: {e}"));
+        let strict = Env {
+            kinds_dir: testkit::manifest_dir().join("../spira/mail/kinds"),
+            lint_considered: None,
+            ..env(&root)
+        };
+        for (subject, default, why) in [
+            (BACKLOG_SUBJECT, BACKLOG_DEFAULT, BACKLOG_WHY),
+            (HEALTH_SUBJECT, HEALTH_DEFAULT, HEALTH_WHY),
+        ] {
+            let body = crate::ops::ask_alert_body(
+                subject,
+                default,
+                why,
+                "[2000-01-01T00:00:00Z] FAIL planted",
+            );
+            alert_operator(&NoStore::default(), &strict, subject, &body)
+                .unwrap_or_else(|e| panic!("{subject}: {e}"));
         }
-        assert_eq!(std::fs::read_dir(root.join("mail/operator/new")).unwrap().count(), 2);
+        assert_eq!(
+            std::fs::read_dir(root.join("mail/operator/new"))
+                .unwrap()
+                .count(),
+            2
+        );
     }
 }

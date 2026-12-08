@@ -6,12 +6,12 @@
 //! by design leaves to its caller. Nothing in this module knows about briefs or runes
 //! (sp-f0qhr).
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
 use crate::bd::BeadRow;
 use crate::ports::{Exec, Git};
 use crate::util::Out;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// One `spira-claim select --top-tier` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +31,14 @@ pub fn parse_tier(text: &str) -> Vec<TierLine> {
             if p.len() < 6 || p[0].is_empty() {
                 return None;
             }
-            Some(TierLine { id: p[0].into(), branch: p[1].into(), repo: p[2].into(), eprio: p[3].into(), estarted: p[4].into(), bprio: p[5].into() })
+            Some(TierLine {
+                id: p[0].into(),
+                branch: p[1].into(),
+                repo: p[2].into(),
+                eprio: p[3].into(),
+                estarted: p[4].into(),
+                bprio: p[5].into(),
+            })
         })
         .collect()
 }
@@ -39,7 +46,11 @@ pub fn parse_tier(text: &str) -> Vec<TierLine> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
     /// Ranked ids, best first, and which of them are resumable (and the tier label).
-    Ranked { ids: Vec<String>, resumable: Vec<String>, tier: Option<String> },
+    Ranked {
+        ids: Vec<String>,
+        resumable: Vec<String>,
+        tier: Option<String>,
+    },
     /// A lookup or rank that never completed: `awake <f> claim-error <why>`, exit 1.
     ClaimError { log: String, ledger: String },
 }
@@ -71,7 +82,12 @@ impl Selector<'_> {
 
     pub fn select(&self, ready_json: &str) -> Selection {
         let ready = ready_json.as_bytes().to_vec();
-        let lk = self.exec.exec(self.claim_bin, &["epics".to_string()], Some(ready.clone()), None);
+        let lk = self.exec.exec(
+            self.claim_bin,
+            &["epics".to_string()],
+            Some(ready.clone()),
+            None,
+        );
         if !lk.success() {
             return Selection::ClaimError {
                 log: format!(
@@ -87,13 +103,35 @@ impl Selector<'_> {
         let lkf = lk_file.display().to_string();
 
         // The top tier only: resumability costs one git process per candidate.
-        let tier = self.exec.exec(self.claim_bin, &self.select_args(&["select", "--rune", self.rune, "--epics", &lkf, "--top-tier"]), Some(ready.clone()), None);
-        let band = if tier.success() { parse_tier(&tier.stdout) } else { Vec::new() };
+        let tier = self.exec.exec(
+            self.claim_bin,
+            &self.select_args(&["select", "--rune", self.rune, "--epics", &lkf, "--top-tier"]),
+            Some(ready.clone()),
+            None,
+        );
+        let band = if tier.success() {
+            parse_tier(&tier.stdout)
+        } else {
+            Vec::new()
+        };
         let (resumable, tier_label) = self.resumable(&band);
 
         let _ = std::fs::write(&rs_file, resumable.join(","));
         let rsf = rs_file.display().to_string();
-        let ranked = self.exec.exec(self.claim_bin, &self.select_args(&["select", "--rune", self.rune, "--epics", &lkf, "--resumable", &rsf]), Some(ready), None);
+        let ranked = self.exec.exec(
+            self.claim_bin,
+            &self.select_args(&[
+                "select",
+                "--rune",
+                self.rune,
+                "--epics",
+                &lkf,
+                "--resumable",
+                &rsf,
+            ]),
+            Some(ready),
+            None,
+        );
         let _ = std::fs::remove_file(&lk_file);
         let _ = std::fs::remove_file(&rs_file);
         if !ranked.success() {
@@ -105,8 +143,18 @@ impl Selector<'_> {
                 ledger: format!("claim-error epic_rank_rows failed rc={}", ranked.code),
             };
         }
-        let ids = ranked.stdout.lines().filter_map(|l| l.split('\t').nth(5)).filter(|s| !s.is_empty()).map(String::from).collect();
-        Selection::Ranked { ids, resumable, tier: tier_label }
+        let ids = ranked
+            .stdout
+            .lines()
+            .filter_map(|l| l.split('\t').nth(5))
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        Selection::Ranked {
+            ids,
+            resumable,
+            tier: tier_label,
+        }
     }
 
     /// Every top-tier candidate whose branch is ahead of its base — all of them, not just the
@@ -133,16 +181,34 @@ impl Selector<'_> {
             .collect();
         let (mut ids, mut label) = (Vec::new(), None);
         for t in band {
-            let br = if t.branch.is_empty() { format!("spira/{}", t.id) } else { t.branch.clone() };
-            let Some((root, base)) = repos.get(&t.repo) else { continue };
+            let br = if t.branch.is_empty() {
+                format!("spira/{}", t.id)
+            } else {
+                t.branch.clone()
+            };
+            let Some((root, base)) = repos.get(&t.repo) else {
+                continue;
+            };
             if base.is_empty() {
                 continue;
             }
-            let n = self.git.git(Path::new(root), &["rev-list", "--count", &format!("{base}..{br}")]);
-            let n: i64 = if n.success() { n.text().trim().parse().unwrap_or(0) } else { 0 };
+            let n = self.git.git(
+                Path::new(root),
+                &["rev-list", "--count", &format!("{base}..{br}")],
+            );
+            let n: i64 = if n.success() {
+                n.text().trim().parse().unwrap_or(0)
+            } else {
+                0
+            };
             if n > 0 {
                 ids.push(t.id.clone());
-                label = Some(format!("P{}{}/P{}", t.eprio, if t.estarted == "0" { "/started" } else { "" }, t.bprio)); // not a path: a priority label
+                label = Some(format!(
+                    "P{}{}/P{}",
+                    t.eprio,
+                    if t.estarted == "0" { "/started" } else { "" },
+                    t.bprio
+                )); // not a path: a priority label
             }
         }
         (ids, label)
@@ -178,7 +244,15 @@ pub enum Holds {
 /// whatever stream it arrived on, and no word in it is matched). `Ok(None)`: the machine
 /// answered and has no row for `id`.
 fn show_row(o: &Out) -> Result<Option<spira_store::lc_state::Row>, String> {
-    let said = || o.stderr.lines().chain(o.stdout.lines()).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    let said = || {
+        o.stderr
+            .lines()
+            .chain(o.stdout.lines())
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
     match o.code {
         0 => spira_store::lc_state::parse_show(&o.stdout).map_err(|e| format!("{e} ({})", said())),
         1 => Ok(None),
@@ -212,7 +286,13 @@ pub(crate) fn ask_row(
 /// The holds on a bead, `wait` excluded (it does not block a claim), from the row's typed
 /// `holds` field. A store that cannot tell is retried; one that still cannot tell, or that has
 /// no row for the bead, is `Unknown`, never a list of hold names.
-pub fn read_holds(exec: &dyn Exec, id: &str, tries: u32, delay: Duration, sleep: &(dyn Fn(Duration) + Sync)) -> Holds {
+pub fn read_holds(
+    exec: &dyn Exec,
+    id: &str,
+    tries: u32,
+    delay: Duration,
+    sleep: &(dyn Fn(Duration) + Sync),
+) -> Holds {
     match ask_row(exec, id, tries, delay, sleep) {
         Ok(Some(r)) => Holds::Known(r.holds.into_iter().filter(|h| h != "wait").collect()),
         Ok(None) => Holds::Unknown(format!("spira-lc has no lifecycle row for {id}")),
@@ -224,7 +304,15 @@ pub fn read_holds(exec: &dyn Exec, id: &str, tries: u32, delay: Duration, sleep:
 /// have been lost after the write landed) is settled by reading the row back — WORKING under
 /// `holder` is applied, anything else read is refused, and a read-back that cannot tell
 /// either is `LC_UNKNOWN`, so the loop never claims a second bead while it may hold one.
-pub fn settle_claim(rc: i32, exec: &dyn Exec, id: &str, holder: &str, tries: u32, delay: Duration, sleep: &(dyn Fn(Duration) + Sync)) -> i32 {
+pub fn settle_claim(
+    rc: i32,
+    exec: &dyn Exec,
+    id: &str,
+    holder: &str,
+    tries: u32,
+    delay: Duration,
+    sleep: &(dyn Fn(Duration) + Sync),
+) -> i32 {
     if rc == LC_APPLIED || rc == LC_REFUSED {
         return rc;
     }
@@ -237,10 +325,20 @@ pub fn settle_claim(rc: i32, exec: &dyn Exec, id: &str, holder: &str, tries: u32
 
 /// The row a claim just won reads WORKING under `holder`: a resume of a REWORK bead is a
 /// Claim like any other, and a session started on a row still REWORK has a submit refused.
-pub fn verify_held(exec: &dyn Exec, id: &str, holder: &str, tries: u32, delay: Duration, sleep: &(dyn Fn(Duration) + Sync)) -> Result<(), String> {
+pub fn verify_held(
+    exec: &dyn Exec,
+    id: &str,
+    holder: &str,
+    tries: u32,
+    delay: Duration,
+    sleep: &(dyn Fn(Duration) + Sync),
+) -> Result<(), String> {
     match ask_row(exec, id, tries, delay, sleep)? {
         Some(r) if r.working() && r.holder.as_deref() == Some(holder) => Ok(()),
-        Some(r) => Err(format!("{id} reads {} held by {:?} at version {:?}, not WORKING under {holder}", r.state, r.holder, r.version)),
+        Some(r) => Err(format!(
+            "{id} reads {} held by {:?} at version {:?}, not WORKING under {holder}",
+            r.state, r.holder, r.version
+        )),
         None => Err(format!("{id} has no lifecycle row")),
     }
 }
@@ -248,28 +346,52 @@ pub fn verify_held(exec: &dyn Exec, id: &str, holder: &str, tries: u32, delay: D
 /// Which WORKING row, if any, `mine`'s name holds under another session still running, read
 /// from `spira-lc list --state WORKING`'s JSON rows. Err when the machine cannot answer: a
 /// claim that cannot check for a double hold refuses rather than assume there is none.
-pub fn double_hold(exec: &dyn Exec, mine: &str, live: &dyn Fn(&str) -> bool) -> Result<Option<String>, String> {
-    let o = exec.exec("spira-lc", &crate::ports::s(&["list", "--state", "WORKING"]), None, None);
+pub fn double_hold(
+    exec: &dyn Exec,
+    mine: &str,
+    live: &dyn Fn(&str) -> bool,
+) -> Result<Option<String>, String> {
+    let o = exec.exec(
+        "spira-lc",
+        &crate::ports::s(&["list", "--state", "WORKING"]),
+        None,
+        None,
+    );
     if o.code != 0 {
-        return Err(format!("spira-lc list --state WORKING exited {}: {}", o.code, o.first_err_line()));
+        return Err(format!(
+            "spira-lc list --state WORKING exited {}: {}",
+            o.code,
+            o.first_err_line()
+        ));
     }
     let rows = spira_store::lc_state::parse_rows(&o.stdout)?;
     Ok(rows.into_iter().find_map(|r| {
         let holder = r.holder.as_deref().filter(|_| r.working())?;
-        (live(holder) && spira_config::session::same_name_other_session(holder, mine)).then_some(r.bead_id)
+        (live(holder) && spira_config::session::same_name_other_session(holder, mine))
+            .then_some(r.bead_id)
     }))
 }
 
 /// Splits `rune-ready --json --dropped` into the ready rows' JSON and one line per REWORK bead
 /// the claim path left out. A bare array (no `dropped`) passes through whole.
 pub fn split_ready(json: &str, who: &str) -> (String, Vec<String>) {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return (json.to_string(), Vec::new()) };
-    let Some(rows) = v.get("rows").filter(|_| v.get("dropped").is_some()) else { return (json.to_string(), Vec::new()) };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return (json.to_string(), Vec::new());
+    };
+    let Some(rows) = v.get("rows").filter(|_| v.get("dropped").is_some()) else {
+        return (json.to_string(), Vec::new());
+    };
     let lines = v["dropped"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|d| format!("{who}: REWORK {} not offered to this claim: {}", d["id"].as_str().unwrap_or("?"), d["rule"].as_str().unwrap_or("?")))
+        .map(|d| {
+            format!(
+                "{who}: REWORK {} not offered to this claim: {}",
+                d["id"].as_str().unwrap_or("?"),
+                d["rule"].as_str().unwrap_or("?")
+            )
+        })
         .collect();
     (rows.to_string(), lines)
 }
@@ -282,7 +404,10 @@ pub struct Attempt {
 
 impl From<i32> for Attempt {
     fn from(rc: i32) -> Self {
-        Attempt { rc, reason: String::new() }
+        Attempt {
+            rc,
+            reason: String::new(),
+        }
     }
 }
 
@@ -341,10 +466,19 @@ mod tests {
     #[test_id(t34hl4o)]
     #[test]
     fn split_ready_separates_rows_from_the_rework_beads_left_out() {
-        let (rows, lines) = split_ready(r#"{"rows":[{"id":"sp-f"}],"dropped":[{"id":"sp-r","rule":"occupied"}]}"#, "b");
+        let (rows, lines) = split_ready(
+            r#"{"rows":[{"id":"sp-f"}],"dropped":[{"id":"sp-r","rule":"occupied"}]}"#,
+            "b",
+        );
         assert_eq!(rows, r#"[{"id":"sp-f"}]"#);
-        assert_eq!(lines, ["b: REWORK sp-r not offered to this claim: occupied"]);
-        assert_eq!(split_ready(r#"[{"id":"sp-f"}]"#, "b"), (r#"[{"id":"sp-f"}]"#.to_string(), vec![]));
+        assert_eq!(
+            lines,
+            ["b: REWORK sp-r not offered to this claim: occupied"]
+        );
+        assert_eq!(
+            split_ready(r#"[{"id":"sp-f"}]"#, "b"),
+            (r#"[{"id":"sp-f"}]"#.to_string(), vec![])
+        );
     }
 
     struct FakeExec {
@@ -355,9 +489,18 @@ mod tests {
         rank: Out,
     }
     impl Exec for FakeExec {
-        fn exec(&self, prog: &str, args: &[String], stdin: Option<Vec<u8>>, _cwd: Option<&Path>) -> Out {
+        fn exec(
+            &self,
+            prog: &str,
+            args: &[String],
+            stdin: Option<Vec<u8>>,
+            _cwd: Option<&Path>,
+        ) -> Out {
             let sin = stdin.map(|b| String::from_utf8(b).unwrap());
-            self.calls.lock().unwrap().push((prog.to_string(), args.to_vec(), sin));
+            self.calls
+                .lock()
+                .unwrap()
+                .push((prog.to_string(), args.to_vec(), sin));
             if args[0] == "epics" {
                 return self.epics.clone();
             }
@@ -385,22 +528,47 @@ mod tests {
         }
     }
 
-    fn sel<'a>(e: &'a FakeExec, repos: &'a spira_config::repos::Registry, g: &'a FakeGit, dir: &'a Path) -> Selector<'a> {
-        Selector { exec: e, git: g, claim_bin: "spira-claim", rune: "builder", scratch: dir, pid: 7, repos }
+    fn sel<'a>(
+        e: &'a FakeExec,
+        repos: &'a spira_config::repos::Registry,
+        g: &'a FakeGit,
+        dir: &'a Path,
+    ) -> Selector<'a> {
+        Selector {
+            exec: e,
+            git: g,
+            claim_bin: "spira-claim",
+            rune: "builder",
+            scratch: dir,
+            pid: 7,
+            repos,
+        }
     }
 
     #[test_id(tc8tdx7)]
     #[test]
     fn lookup_or_rank_failure_is_claim_error_not_idle() {
         let dir = scratch("t2");
-        let e = FakeExec { calls: Mutex::new(vec![]), epics: Out::fail(2, "x"), tier: Out::ok(""), rank: Out::ok("") };
+        let e = FakeExec {
+            calls: Mutex::new(vec![]),
+            epics: Out::fail(2, "x"),
+            tier: Out::ok(""),
+            rank: Out::ok(""),
+        };
         let repos = spira_config::repos::Registry::default();
         let g = FakeGit(0);
         match sel(&e, &repos, &g, &dir).select("[]") {
-            Selection::ClaimError { ledger, .. } => assert_eq!(ledger, "claim-error epic_parent_lookup failed rc=2"),
+            Selection::ClaimError { ledger, .. } => {
+                assert_eq!(ledger, "claim-error epic_parent_lookup failed rc=2")
+            }
             o => panic!("{o:?}"),
         }
-        let e2 = FakeExec { calls: Mutex::new(vec![]), epics: Out::ok("{}"), tier: Out::fail(2, ""), rank: Out::fail(7, "") };
+        let e2 = FakeExec {
+            calls: Mutex::new(vec![]),
+            epics: Out::ok("{}"),
+            tier: Out::fail(2, ""),
+            rank: Out::fail(7, ""),
+        };
         match sel(&e2, &repos, &g, &dir).select("[]") {
             Selection::ClaimError { ledger, log } => {
                 assert_eq!(ledger, "claim-error epic_rank_rows failed rc=7");
@@ -413,22 +581,47 @@ mod tests {
     #[test_id(te9hk3y)]
     #[test]
     fn lc_claim_loop_takes_the_first_applied_and_never_steals_a_refused_one() {
-        let ids = vec!["sp-held".to_string(), "sp-down".into(), "sp-ok".into(), "sp-never".into()];
+        let ids = vec![
+            "sp-held".to_string(),
+            "sp-down".into(),
+            "sp-ok".into(),
+            "sp-never".into(),
+        ];
         let mut tried = Vec::new();
-        let (c, logs, unreachable) = lc_claim_loop(&ids, &["sp-ok".into()], Some("P1/P2"), "builder/eitri", |_| true, |id| {
-            tried.push(id.to_string());
-            match id {
-                "sp-held" => LC_REFUSED,
-                "sp-down" => 2,
-                _ => LC_APPLIED,
-            }
-        });
+        let (c, logs, unreachable) = lc_claim_loop(
+            &ids,
+            &["sp-ok".into()],
+            Some("P1/P2"),
+            "builder/eitri",
+            |_| true,
+            |id| {
+                tried.push(id.to_string());
+                match id {
+                    "sp-held" => LC_REFUSED,
+                    "sp-down" => 2,
+                    _ => LC_APPLIED,
+                }
+            },
+        );
         assert_eq!(c.as_deref(), Some("sp-ok"));
         assert!(!unreachable);
-        assert_eq!(tried, vec!["sp-held", "sp-down", "sp-ok"], "stops at the first applied claim");
-        assert!(logs[0].contains("refused ranked candidate sp-held"), "{logs:?}");
-        assert!(logs[1].contains("could not be reached for ranked candidate sp-down (rc=2)"), "{logs:?}");
-        assert_eq!(logs[2], "builder/eitri: resuming sp-ok (P1/P2) — it already has work on its branch");
+        assert_eq!(
+            tried,
+            vec!["sp-held", "sp-down", "sp-ok"],
+            "stops at the first applied claim"
+        );
+        assert!(
+            logs[0].contains("refused ranked candidate sp-held"),
+            "{logs:?}"
+        );
+        assert!(
+            logs[1].contains("could not be reached for ranked candidate sp-down (rc=2)"),
+            "{logs:?}"
+        );
+        assert_eq!(
+            logs[2],
+            "builder/eitri: resuming sp-ok (P1/P2) — it already has work on its branch"
+        );
     }
 
     #[test_id(ttk18ud)]
@@ -436,8 +629,21 @@ mod tests {
     fn a_refused_candidates_log_line_carries_the_lifecycles_reason_word_for_word() {
         let ids = vec!["sp-a".to_string()];
         let said = "refused: judged not claimable (blocked by sp-b)";
-        let (_, logs, _) = lc_claim_loop(&ids, &[], None, "b/x", |_| true, |_| Attempt { rc: LC_REFUSED, reason: format!("{said}\n") });
-        assert!(logs[0].contains(&format!("refused ranked candidate sp-a: {said} —")), "{logs:?}");
+        let (_, logs, _) = lc_claim_loop(
+            &ids,
+            &[],
+            None,
+            "b/x",
+            |_| true,
+            |_| Attempt {
+                rc: LC_REFUSED,
+                reason: format!("{said}\n"),
+            },
+        );
+        assert!(
+            logs[0].contains(&format!("refused ranked candidate sp-a: {said} —")),
+            "{logs:?}"
+        );
     }
 
     #[test_id(tbkwzey)]
@@ -479,10 +685,17 @@ mod tests {
     fn a_refused_claim_that_cannot_be_confirmed_released_claims_nothing_else() {
         let ids = vec!["sp-a".to_string(), "sp-b".into()];
         let mut tried = Vec::new();
-        let (c, logs, unreachable) = lc_claim_loop(&ids, &[], None, "b/x", |_| false, |id| {
-            tried.push(id.to_string());
-            LC_REFUSED
-        });
+        let (c, logs, unreachable) = lc_claim_loop(
+            &ids,
+            &[],
+            None,
+            "b/x",
+            |_| false,
+            |id| {
+                tried.push(id.to_string());
+                LC_REFUSED
+            },
+        );
         assert!(c.is_none() && unreachable, "{logs:?}");
         assert_eq!(tried, vec!["sp-a"]);
     }
@@ -495,7 +708,14 @@ mod tests {
         assert!(c.is_none() && unreachable);
         let (c, _, unreachable) = lc_claim_loop(&ids, &[], None, "b/x", |_| true, |_| LC_REFUSED);
         assert!(c.is_none() && !unreachable, "refusals are an answer: idle");
-        let (c, _, unreachable) = lc_claim_loop(&[], &[], None, "b/x", |_| true, |_| -> i32 { unreachable!() });
+        let (c, _, unreachable) = lc_claim_loop(
+            &[],
+            &[],
+            None,
+            "b/x",
+            |_| true,
+            |_| -> i32 { unreachable!() },
+        );
         assert!(c.is_none() && !unreachable);
     }
 
@@ -520,7 +740,10 @@ mod tests {
         fn ready(ids: &[&str]) -> Store {
             let s = Store::default();
             for id in ids {
-                s.rows.lock().unwrap().insert(id.to_string(), ("READY".into(), String::new()));
+                s.rows
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string(), ("READY".into(), String::new()));
             }
             s
         }
@@ -548,7 +771,13 @@ mod tests {
             }
         }
         fn held_by(&self, holder: &str) -> Vec<String> {
-            self.rows.lock().unwrap().iter().filter(|(_, (st, h))| st == "WORKING" && h == holder).map(|(id, _)| id.clone()).collect()
+            self.rows
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, (st, h))| st == "WORKING" && h == holder)
+                .map(|(id, _)| id.clone())
+                .collect()
         }
         fn take(n: &Mutex<u32>) -> bool {
             let mut n = n.lock().unwrap();
@@ -560,16 +789,30 @@ mod tests {
         }
     }
     impl Exec for Store {
-        fn exec(&self, prog: &str, args: &[String], _stdin: Option<Vec<u8>>, _cwd: Option<&Path>) -> Out {
+        fn exec(
+            &self,
+            prog: &str,
+            args: &[String],
+            _stdin: Option<Vec<u8>>,
+            _cwd: Option<&Path>,
+        ) -> Out {
             assert_eq!(prog, "spira-lc");
             self.calls.lock().unwrap().push(args.join(" "));
-            let cannot = || Out { code: 2, stdout: "cannot tell: deadline\n".into(), stderr: "cannot tell: deadline".into() };
+            let cannot = || Out {
+                code: 2,
+                stdout: "cannot tell: deadline\n".into(),
+                stderr: "cannot tell: deadline".into(),
+            };
             match args[0].as_str() {
                 "holds" => {
                     if Store::take(&self.cannot_tell_holds) {
                         return cannot();
                     }
-                    Out::ok(self.holds_text.clone().unwrap_or_else(|| self.holds.join("\n")))
+                    Out::ok(
+                        self.holds_text
+                            .clone()
+                            .unwrap_or_else(|| self.holds.join("\n")),
+                    )
                 }
                 "show" => {
                     if Store::take(&self.cannot_tell_show) || Store::take(&self.cannot_tell_holds) {
@@ -590,55 +833,115 @@ mod tests {
     #[test_id(t6hbcf0)]
     #[test]
     fn holds_answering_cannot_tell_is_never_a_hold() {
-        let st = Store { cannot_tell_holds: Mutex::new(u32::MAX), ..Store::ready(&["sp-a"]) };
+        let st = Store {
+            cannot_tell_holds: Mutex::new(u32::MAX),
+            ..Store::ready(&["sp-a"])
+        };
         let h = read_holds(&st, "sp-a", 3, Duration::ZERO, &no_sleep);
-        assert!(matches!(&h, Holds::Unknown(why) if why.contains("cannot tell")), "cannot tell must read as unknown, not as hold names: {h:?}");
-        assert_eq!(st.calls.lock().unwrap().len(), 3, "cannot tell is retried, then given up as unknown");
+        assert!(
+            matches!(&h, Holds::Unknown(why) if why.contains("cannot tell")),
+            "cannot tell must read as unknown, not as hold names: {h:?}"
+        );
+        assert_eq!(
+            st.calls.lock().unwrap().len(),
+            3,
+            "cannot tell is retried, then given up as unknown"
+        );
     }
 
     #[test_id(t0svj9a)]
     #[test]
     fn holds_cannot_tell_then_an_answer_is_that_answer() {
-        let st = Store { cannot_tell_holds: Mutex::new(1), holds: vec!["ask".into(), "wait".into()], ..Store::ready(&["sp-a"]) };
+        let st = Store {
+            cannot_tell_holds: Mutex::new(1),
+            holds: vec!["ask".into(), "wait".into()],
+            ..Store::ready(&["sp-a"])
+        };
         let slept = Mutex::new(Vec::new());
-        let h = read_holds(&st, "sp-a", 3, Duration::from_secs(1), &|d| slept.lock().unwrap().push(d));
+        let h = read_holds(&st, "sp-a", 3, Duration::from_secs(1), &|d| {
+            slept.lock().unwrap().push(d)
+        });
         assert_eq!(h, Holds::Known(vec!["ask".into()]));
-        assert_eq!(*slept.lock().unwrap(), vec![Duration::from_secs(1)], "one backoff before the retry");
-        let st = Store { holds: vec![], ..Store::ready(&["sp-a"]) };
-        assert_eq!(read_holds(&st, "sp-a", 3, Duration::ZERO, &no_sleep), Holds::Known(vec![]));
+        assert_eq!(
+            *slept.lock().unwrap(),
+            vec![Duration::from_secs(1)],
+            "one backoff before the retry"
+        );
+        let st = Store {
+            holds: vec![],
+            ..Store::ready(&["sp-a"])
+        };
+        assert_eq!(
+            read_holds(&st, "sp-a", 3, Duration::ZERO, &no_sleep),
+            Holds::Known(vec![])
+        );
     }
 
     #[test_id(tb0beeh)]
     #[test]
     fn a_claim_whose_reply_is_lost_holds_exactly_that_one_bead() {
         let me = "dwarf-eitri@1.2";
-        let st = Store { lost_reply: vec!["sp-a".into()], ..Store::ready(&["sp-a", "sp-b", "sp-c"]) };
+        let st = Store {
+            lost_reply: vec!["sp-a".into()],
+            ..Store::ready(&["sp-a", "sp-b", "sp-c"])
+        };
         let ids = vec!["sp-a".to_string(), "sp-b".into(), "sp-c".into()];
-        let (won, _, unreachable) = lc_claim_loop(&ids, &[], None, "b/eitri", |_| true, |id| {
-            let rc = st.claim(id, me);
-            settle_claim(rc, &st, id, me, 3, Duration::ZERO, &no_sleep)
-        });
-        assert_eq!(st.held_by(me), vec!["sp-a"], "the lost-reply claim landed: the dwarf holds it and nothing else");
+        let (won, _, unreachable) = lc_claim_loop(
+            &ids,
+            &[],
+            None,
+            "b/eitri",
+            |_| true,
+            |id| {
+                let rc = st.claim(id, me);
+                settle_claim(rc, &st, id, me, 3, Duration::ZERO, &no_sleep)
+            },
+        );
+        assert_eq!(
+            st.held_by(me),
+            vec!["sp-a"],
+            "the lost-reply claim landed: the dwarf holds it and nothing else"
+        );
         assert_eq!(won.as_deref(), Some("sp-a"));
         assert!(!unreachable);
     }
 
     #[test_id(t2bvw8z)]
     #[test]
-    fn resuming_a_rework_bead_leaves_its_row_working_under_this_holder_and_its_submit_is_accepted() {
+    fn resuming_a_rework_bead_leaves_its_row_working_under_this_holder_and_its_submit_is_accepted()
+    {
         let me = "dwarf-eitri@1.2";
         let st = Store::default();
-        st.rows.lock().unwrap().insert("sp-a".into(), ("REWORK".into(), String::new()));
-        assert!(st.submit("sp-a", me).is_err(), "a REWORK row refuses a submit");
-        assert!(verify_held(&st, "sp-a", me, 1, Duration::ZERO, &no_sleep).is_err(), "REWORK is not held");
+        st.rows
+            .lock()
+            .unwrap()
+            .insert("sp-a".into(), ("REWORK".into(), String::new()));
+        assert!(
+            st.submit("sp-a", me).is_err(),
+            "a REWORK row refuses a submit"
+        );
+        assert!(
+            verify_held(&st, "sp-a", me, 1, Duration::ZERO, &no_sleep).is_err(),
+            "REWORK is not held"
+        );
         let ids = vec!["sp-a".to_string()];
-        let (won, logs, _) = lc_claim_loop(&ids, &["sp-a".into()], None, "b/eitri", |_| true, |id| {
-            let rc = st.claim(id, me);
-            settle_claim(rc, &st, id, me, 1, Duration::ZERO, &no_sleep)
-        });
+        let (won, logs, _) = lc_claim_loop(
+            &ids,
+            &["sp-a".into()],
+            None,
+            "b/eitri",
+            |_| true,
+            |id| {
+                let rc = st.claim(id, me);
+                settle_claim(rc, &st, id, me, 1, Duration::ZERO, &no_sleep)
+            },
+        );
         assert_eq!(won.as_deref(), Some("sp-a"));
         assert!(logs.iter().any(|l| l.contains("resuming sp-a")), "{logs:?}");
-        assert_eq!(verify_held(&st, "sp-a", me, 1, Duration::ZERO, &no_sleep), Ok(()));
+        assert_eq!(
+            verify_held(&st, "sp-a", me, 1, Duration::ZERO, &no_sleep),
+            Ok(())
+        );
         assert_eq!(st.held_by(me), vec!["sp-a"]);
         assert_eq!(st.submit("sp-a", me), Ok(()));
     }
@@ -647,8 +950,12 @@ mod tests {
     #[test]
     fn a_claim_that_left_the_row_in_rework_is_refused_with_the_rows_state_and_version() {
         let st = Store::default();
-        st.rows.lock().unwrap().insert("sp-a".into(), ("REWORK".into(), String::new()));
-        let why = verify_held(&st, "sp-a", "dwarf-eitri@1.2", 1, Duration::ZERO, &no_sleep).unwrap_err();
+        st.rows
+            .lock()
+            .unwrap()
+            .insert("sp-a".into(), ("REWORK".into(), String::new()));
+        let why =
+            verify_held(&st, "sp-a", "dwarf-eitri@1.2", 1, Duration::ZERO, &no_sleep).unwrap_err();
         assert!(why.contains("REWORK") && why.contains("\"7\""), "{why}");
     }
 
@@ -656,22 +963,44 @@ mod tests {
     #[test]
     fn a_row_held_by_another_holder_is_not_verified_held() {
         let st = Store::default();
-        st.rows.lock().unwrap().insert("sp-a".into(), ("WORKING".into(), "dwarf-other@9.9".into()));
-        let why = verify_held(&st, "sp-a", "dwarf-eitri@1.2", 1, Duration::ZERO, &no_sleep).unwrap_err();
-        assert!(why.contains("WORKING") && why.contains("dwarf-other@9.9") && why.contains("\"7\""), "{why}");
+        st.rows
+            .lock()
+            .unwrap()
+            .insert("sp-a".into(), ("WORKING".into(), "dwarf-other@9.9".into()));
+        let why =
+            verify_held(&st, "sp-a", "dwarf-eitri@1.2", 1, Duration::ZERO, &no_sleep).unwrap_err();
+        assert!(
+            why.contains("WORKING") && why.contains("dwarf-other@9.9") && why.contains("\"7\""),
+            "{why}"
+        );
     }
 
     #[test_id(tc6wnp3)]
     #[test]
     fn a_lost_claim_reply_that_cannot_be_read_back_claims_nothing_else() {
         let me = "dwarf-eitri@1.2";
-        let st = Store { lost_reply: vec!["sp-a".into()], cannot_tell_show: Mutex::new(u32::MAX), ..Store::ready(&["sp-a", "sp-b"]) };
+        let st = Store {
+            lost_reply: vec!["sp-a".into()],
+            cannot_tell_show: Mutex::new(u32::MAX),
+            ..Store::ready(&["sp-a", "sp-b"])
+        };
         let ids = vec!["sp-a".to_string(), "sp-b".into()];
-        let (won, logs, unreachable) = lc_claim_loop(&ids, &[], None, "b/eitri", |_| true, |id| {
-            let rc = st.claim(id, me);
-            settle_claim(rc, &st, id, me, 2, Duration::ZERO, &no_sleep)
-        });
-        assert_eq!(st.held_by(me), vec!["sp-a"], "never a second claim while the first is unknown");
+        let (won, logs, unreachable) = lc_claim_loop(
+            &ids,
+            &[],
+            None,
+            "b/eitri",
+            |_| true,
+            |id| {
+                let rc = st.claim(id, me);
+                settle_claim(rc, &st, id, me, 2, Duration::ZERO, &no_sleep)
+            },
+        );
+        assert_eq!(
+            st.held_by(me),
+            vec!["sp-a"],
+            "never a second claim while the first is unknown"
+        );
         assert!(won.is_none() && unreachable, "{logs:?}");
     }
 
@@ -680,12 +1009,22 @@ mod tests {
     fn a_lost_claim_reply_that_did_not_land_tries_the_next() {
         let me = "dwarf-eitri@1.2";
         let st = Store::ready(&["sp-b"]);
-        st.rows.lock().unwrap().insert("sp-a".into(), ("WORKING".into(), "dwarf-other@9.9".into()));
+        st.rows
+            .lock()
+            .unwrap()
+            .insert("sp-a".into(), ("WORKING".into(), "dwarf-other@9.9".into()));
         let ids = vec!["sp-a".to_string(), "sp-b".into()];
-        let (won, _, _) = lc_claim_loop(&ids, &[], None, "b/eitri", |_| true, |id| {
-            let rc = if id == "sp-a" { 2 } else { st.claim(id, me) };
-            settle_claim(rc, &st, id, me, 3, Duration::ZERO, &no_sleep)
-        });
+        let (won, _, _) = lc_claim_loop(
+            &ids,
+            &[],
+            None,
+            "b/eitri",
+            |_| true,
+            |id| {
+                let rc = if id == "sp-a" { 2 } else { st.claim(id, me) };
+                settle_claim(rc, &st, id, me, 3, Duration::ZERO, &no_sleep)
+            },
+        );
         assert_eq!(won.as_deref(), Some("sp-b"));
         assert_eq!(st.held_by(me), vec!["sp-b"]);
     }
@@ -694,19 +1033,39 @@ mod tests {
     #[test]
     fn holds_are_the_rows_typed_field_never_words_on_stdout() {
         // `spira-lc holds` once printed its usage text at exit 0, and the words read as holds.
-        let st = Store { holds_text: Some("usage: spira-lc holds <bead-id>\n".into()), ..Store::ready(&["sp-a"]) };
-        assert_eq!(read_holds(&st, "sp-a", 1, Duration::ZERO, &no_sleep), Holds::Known(vec![]));
-        let st = Store { holds: vec!["poison".into(), "wait".into()], holds_text: Some("usage\n".into()), ..Store::ready(&["sp-a"]) };
-        assert_eq!(read_holds(&st, "sp-a", 1, Duration::ZERO, &no_sleep), Holds::Known(vec!["poison".into()]));
+        let st = Store {
+            holds_text: Some("usage: spira-lc holds <bead-id>\n".into()),
+            ..Store::ready(&["sp-a"])
+        };
+        assert_eq!(
+            read_holds(&st, "sp-a", 1, Duration::ZERO, &no_sleep),
+            Holds::Known(vec![])
+        );
+        let st = Store {
+            holds: vec!["poison".into(), "wait".into()],
+            holds_text: Some("usage\n".into()),
+            ..Store::ready(&["sp-a"])
+        };
+        assert_eq!(
+            read_holds(&st, "sp-a", 1, Duration::ZERO, &no_sleep),
+            Holds::Known(vec!["poison".into()])
+        );
     }
 
     #[test_id(tacfgr8)]
     #[test]
     fn holds_whose_row_cannot_be_read_is_unknown_even_at_exit_0() {
         // The client-side `holds` answers exit 0 with empty output when its own show fails.
-        let st = Store { holds_text: Some(String::new()), cannot_tell_show: Mutex::new(u32::MAX), ..Store::ready(&["sp-a"]) };
+        let st = Store {
+            holds_text: Some(String::new()),
+            cannot_tell_show: Mutex::new(u32::MAX),
+            ..Store::ready(&["sp-a"])
+        };
         let h = read_holds(&st, "sp-a", 2, Duration::ZERO, &no_sleep);
-        assert!(matches!(h, Holds::Unknown(_)), "a row that cannot be read is not a row with no holds: {h:?}");
+        assert!(
+            matches!(h, Holds::Unknown(_)),
+            "a row that cannot be read is not a row with no holds: {h:?}"
+        );
     }
 
     fn working(id: &str, holder: &str) -> serde_json::Value {
@@ -717,11 +1076,28 @@ mod tests {
     #[test]
     fn double_hold_reads_the_typed_working_rows() {
         let me = "dwarf-eitri@100.5";
-        let rows = serde_json::json!([working("sp-x", "dwarf-other@7.7"), working("sp-y", "dwarf-eitri@200.9")]).to_string();
-        let st = Store { list: Some(Out::ok(rows.clone())), ..Store::default() };
-        assert_eq!(double_hold(&st, me, &|_| true), Ok(Some(String::from("sp-y"))));
-        assert_eq!(double_hold(&st, me, &|_| false), Ok::<_, String>(None), "a dead session's row is the reaper's");
-        let st = Store { list: Some(Out::ok(String::from("[]"))), ..Store::default() };
+        let rows = serde_json::json!([
+            working("sp-x", "dwarf-other@7.7"),
+            working("sp-y", "dwarf-eitri@200.9")
+        ])
+        .to_string();
+        let st = Store {
+            list: Some(Out::ok(rows.clone())),
+            ..Store::default()
+        };
+        assert_eq!(
+            double_hold(&st, me, &|_| true),
+            Ok(Some(String::from("sp-y")))
+        );
+        assert_eq!(
+            double_hold(&st, me, &|_| false),
+            Ok::<_, String>(None),
+            "a dead session's row is the reaper's"
+        );
+        let st = Store {
+            list: Some(Out::ok(String::from("[]"))),
+            ..Store::default()
+        };
         assert_eq!(double_hold(&st, me, &|_| true), Ok::<_, String>(None));
     }
 
@@ -729,9 +1105,25 @@ mod tests {
     #[test]
     fn double_hold_that_cannot_read_the_rows_refuses() {
         let me = "dwarf-eitri@100.5";
-        let st = Store { list: Some(Out { code: 2, stdout: String::new(), stderr: "cannot tell: deadline".into() }), ..Store::default() };
-        assert!(double_hold(&st, me, &|_| true).is_err(), "no answer is not 'no double hold'");
-        let st = Store { list: Some(Out::ok(String::from("sp-y\tWORKING\tdwarf-eitri@200.9\n"))), ..Store::default() };
-        assert!(double_hold(&st, me, &|_| true).is_err(), "a text view is not the typed rows");
+        let st = Store {
+            list: Some(Out {
+                code: 2,
+                stdout: String::new(),
+                stderr: "cannot tell: deadline".into(),
+            }),
+            ..Store::default()
+        };
+        assert!(
+            double_hold(&st, me, &|_| true).is_err(),
+            "no answer is not 'no double hold'"
+        );
+        let st = Store {
+            list: Some(Out::ok(String::from("sp-y\tWORKING\tdwarf-eitri@200.9\n"))),
+            ..Store::default()
+        };
+        assert!(
+            double_hold(&st, me, &|_| true).is_err(),
+            "a text view is not the typed rows"
+        );
     }
 }

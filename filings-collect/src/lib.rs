@@ -34,7 +34,9 @@ pub struct Filing {
 }
 
 fn safe(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 /// `NAME=SSH_TARGET:HOME` entries, whitespace-separated.
@@ -50,7 +52,11 @@ pub fn parse_hosts(spec: &str) -> Result<Vec<Host>, String> {
         if out.iter().any(|h| h.name == name) {
             return Err(format!("SPIRA_FILINGS_HOSTS names {name:?} twice"));
         }
-        out.push(Host { name: name.into(), ssh: ssh.into(), home: home.into() });
+        out.push(Host {
+            name: name.into(),
+            ssh: ssh.into(),
+            home: home.into(),
+        });
     }
     Ok(out)
 }
@@ -73,7 +79,13 @@ pub fn parse_filing(json: &str) -> Result<Filing, String> {
     if !safe(&class) || !safe(&repo) {
         return Err("`class` and `repo` must be plain names".into());
     }
-    Ok(Filing { class, action, repo, title: field("title")?, body: field("body")? })
+    Ok(Filing {
+        class,
+        action,
+        repo,
+        title: field("title")?,
+        body: field("body")?,
+    })
 }
 
 pub fn new_bead_body(host: &Host, name: &str, f: &Filing) -> String {
@@ -82,11 +94,19 @@ pub fn new_bead_body(host: &Host, name: &str, f: &Filing) -> String {
     } else {
         "\n\n## Build\n\nAct on the findings listed above in this repo, then confirm the producing check reports none of them.".into()
     };
-    format!("{}{build}\n\nCollected from {}: {name}\n", f.body.trim_end(), host.name)
+    format!(
+        "{}{build}\n\nCollected from {}: {name}\n",
+        f.body.trim_end(),
+        host.name
+    )
 }
 
 pub fn append_body(host: &Host, name: &str, f: &Filing) -> String {
-    format!("## Filing {name} from {}\n\n{}\n", host.name, f.body.trim_end())
+    format!(
+        "## Filing {name} from {}\n\n{}\n",
+        host.name,
+        f.body.trim_end()
+    )
 }
 
 pub trait World {

@@ -33,7 +33,14 @@ impl Rig for Sqlite {
     fn fresh(&self) -> SqliteBackend {
         let n = self.n.fetch_add(1, Ordering::SeqCst);
         let path = self.dir.path().join(format!("store-{n}.db"));
-        SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).expect("open")
+        SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .expect("open")
     }
     /// One opener per file, so a second handle shares the first's connections; a real
     /// close and reopen is its own test below.
@@ -50,58 +57,110 @@ macro_rules! scenarios {
 }
 
 scenarios!(
-    #[test_id(tv8lizc)] cas_conflict_on_a_stale_mod_rev,
-    #[test_id(tdzzxyu)] a_refused_txn_writes_nothing_but_its_events_key_carrying_the_refusal,
-    #[test_id(t4weasp)] one_main_per_txn_with_main_sub_per_key,
-    #[test_id(tdufkjx)] the_next_main_stays_greater_after_deleting_the_newest_keys_and_reopening,
-    #[test_id(twkmk0v)] create_with_an_equal_value_succeeds_and_a_different_value_conflicts,
-    #[test_id(tpfgxxf)] list_pages_and_list_rev_come_from_one_snapshot_while_a_commit_lands_between_pages,
-    #[test_id(t7q157v)] watch_resumes_from_a_revision,
-    #[test_id(tlw1c9s)] a_watch_on_a_quiet_prefix_returns_progress_rev,
-    #[test_id(ttxv85u)] closing_the_watches_answers_a_held_watch_and_every_later_one_with_progress,
-    #[test_id(t2utpkd)] closing_the_watches_still_delivers_events_already_committed,
-    #[test_id(tzvuojn)] watch_returns_too_old_after_compaction,
-    #[test_id(th8xogq)] a_value_overwritten_or_deleted_inside_the_ring_reads_as_of_a_revision_between_the_writes,
-    #[test_id(txodxgp)] get_many_answers_what_get_answers_per_key_at_the_head_and_below_it,
-    #[test_id(t3r67uj)] a_lock_expires_on_the_virtual_clock,
-    #[test_id(t90ml94)] a_paused_holders_fenced_write_is_refused_after_expiry_and_reacquisition,
-    #[test_id(tgctsbf)] reopen_extends_every_lock,
-    #[test_id(tnw7a5t)] a_lock_ttl_below_the_minimum_is_refused,
-    #[test_id(tp2ajh1)] a_finalizer_blocks_delete_until_the_write_clearing_it_removes_the_key,
-    #[test_id(tjg3ou4)] an_owner_reference_orphan_is_collected,
-    #[test_id(t3wcipb)] an_owner_deleted_with_more_dependents_than_a_pass_is_drained_over_passes,
-    #[test_id(toexjdy)] a_put_naming_an_owner_the_batch_writes_or_one_that_lives_queues_no_marker,
-    #[test_id(typnmkc)] an_owner_recreated_before_collection_keeps_its_dependents,
-    #[test_id(tgndzh1)] owned_by_names_a_keys_dependents_until_they_drop_the_reference,
-    #[test_id(tgjw3a7)] a_request_retry_after_an_ambiguous_commit_reports_already_applied,
-    #[test_id(trqeas4)] retries_of_lock_create_delete_and_a_refusal_report_the_original_outcome,
-    #[test_id(to4kdjp)] the_gc_never_expires_a_receipt,
-    #[test_id(t5syc95)] a_txn_touching_only_telemetry_writes_no_events_key_and_its_refusal_stores_nothing,
-    #[test_id(t8hbe1c)] a_txn_touching_telemetry_and_intents_writes_one_events_key_with_both_sub_events,
-    #[test_id(t2m1yrw)] a_put_under_intents_alone_writes_one_events_key,
-    #[test_id(tmczog4)] a_put_under_telemetry_or_intents_without_ttl_secs_is_refused,
-    #[test_id(t82syw1)] ttl_keys_are_gone_after_their_ttl_and_present_one_tick_before,
-    #[test_id(t9bxsqg)] a_rewrite_restarts_a_keys_ttl,
-    #[test_id(ttzkmk4)] a_reopen_renews_no_lifetime,
-    #[test_id(t8zh4mk)] a_gc_expiry_writes_no_events_key,
-    #[test_id(ty2zkdb)] a_retained_prefix_put_may_carry_a_ttl_and_expires_only_with_one,
-    #[test_id(t9lokqr)] a_multi_prefix_list_reads_one_snapshot_while_a_commit_lands_between_prefixes,
-    #[test_id(t636zsk)] txn_ops_at_the_limit_pass_and_one_over_is_refused,
-    #[test_id(txra1dn)] txn_compares_at_the_limit_pass_and_one_over_is_refused,
-    #[test_id(t1143tq)] a_cut_at_the_member_cap_passes_the_limits_and_one_more_is_refused,
-    #[test_id(tau1pjo)] a_key_twice_in_one_txn_is_refused,
-    #[test_id(t6tg85d)] caller_writes_to_the_contracts_own_prefixes_are_refused,
-    #[test_id(t1sa7z1)] a_txn_that_acquires_a_lock_and_writes_a_fenced_key_applies_whole_or_not_at_all,
-    #[test_id(teiulle)] a_txn_acquiring_a_lock_held_by_another_holder_fails_whole,
-    #[test_id(txzd8wt)] lock_check_fails_the_txn_after_the_lock_expired_or_was_retaken,
-    #[test_id(tdvkft7)] get_and_list_return_a_locks_expiry_and_renew_moves_it_forward,
-    #[test_id(thpv0k5)] a_renew_under_a_new_ttl_keeps_the_token_and_moves_the_expiry,
-    #[test_id(t4fw2hl)] a_lock_renew_op_keeps_the_token_restarts_the_ttl_and_runs_only_while_held,
-    #[test_id(t0ko33c)] a_state_filtered_range_reads_the_keys_in_that_state_at_the_head_and_below_it,
-    #[test_id(tpi7j20)] a_kind_since_range_reads_the_keys_of_that_kind_after_that_time_at_the_head_and_below_it,
-    #[test_id(tdw6bp9)] a_seq_range_reads_the_keys_above_a_seq_in_seq_order_at_the_head_and_below_it,
-    #[test_id(tohf4df)] gc_range_skips_the_history_prefix,
-    #[test_id(t8c6rne)] committed_at_is_the_wall_time_of_the_first_audited_commit_at_or_after_a_main,
+    #[test_id(tv8lizc)]
+    cas_conflict_on_a_stale_mod_rev,
+    #[test_id(tdzzxyu)]
+    a_refused_txn_writes_nothing_but_its_events_key_carrying_the_refusal,
+    #[test_id(t4weasp)]
+    one_main_per_txn_with_main_sub_per_key,
+    #[test_id(tdufkjx)]
+    the_next_main_stays_greater_after_deleting_the_newest_keys_and_reopening,
+    #[test_id(twkmk0v)]
+    create_with_an_equal_value_succeeds_and_a_different_value_conflicts,
+    #[test_id(tpfgxxf)]
+    list_pages_and_list_rev_come_from_one_snapshot_while_a_commit_lands_between_pages,
+    #[test_id(t7q157v)]
+    watch_resumes_from_a_revision,
+    #[test_id(tlw1c9s)]
+    a_watch_on_a_quiet_prefix_returns_progress_rev,
+    #[test_id(ttxv85u)]
+    closing_the_watches_answers_a_held_watch_and_every_later_one_with_progress,
+    #[test_id(t2utpkd)]
+    closing_the_watches_still_delivers_events_already_committed,
+    #[test_id(tzvuojn)]
+    watch_returns_too_old_after_compaction,
+    #[test_id(th8xogq)]
+    a_value_overwritten_or_deleted_inside_the_ring_reads_as_of_a_revision_between_the_writes,
+    #[test_id(txodxgp)]
+    get_many_answers_what_get_answers_per_key_at_the_head_and_below_it,
+    #[test_id(t3r67uj)]
+    a_lock_expires_on_the_virtual_clock,
+    #[test_id(t90ml94)]
+    a_paused_holders_fenced_write_is_refused_after_expiry_and_reacquisition,
+    #[test_id(tgctsbf)]
+    reopen_extends_every_lock,
+    #[test_id(tnw7a5t)]
+    a_lock_ttl_below_the_minimum_is_refused,
+    #[test_id(tp2ajh1)]
+    a_finalizer_blocks_delete_until_the_write_clearing_it_removes_the_key,
+    #[test_id(tjg3ou4)]
+    an_owner_reference_orphan_is_collected,
+    #[test_id(t3wcipb)]
+    an_owner_deleted_with_more_dependents_than_a_pass_is_drained_over_passes,
+    #[test_id(toexjdy)]
+    a_put_naming_an_owner_the_batch_writes_or_one_that_lives_queues_no_marker,
+    #[test_id(typnmkc)]
+    an_owner_recreated_before_collection_keeps_its_dependents,
+    #[test_id(tgndzh1)]
+    owned_by_names_a_keys_dependents_until_they_drop_the_reference,
+    #[test_id(tgjw3a7)]
+    a_request_retry_after_an_ambiguous_commit_reports_already_applied,
+    #[test_id(trqeas4)]
+    retries_of_lock_create_delete_and_a_refusal_report_the_original_outcome,
+    #[test_id(to4kdjp)]
+    the_gc_never_expires_a_receipt,
+    #[test_id(t5syc95)]
+    a_txn_touching_only_telemetry_writes_no_events_key_and_its_refusal_stores_nothing,
+    #[test_id(t8hbe1c)]
+    a_txn_touching_telemetry_and_intents_writes_one_events_key_with_both_sub_events,
+    #[test_id(t2m1yrw)]
+    a_put_under_intents_alone_writes_one_events_key,
+    #[test_id(tmczog4)]
+    a_put_under_telemetry_or_intents_without_ttl_secs_is_refused,
+    #[test_id(t82syw1)]
+    ttl_keys_are_gone_after_their_ttl_and_present_one_tick_before,
+    #[test_id(t9bxsqg)]
+    a_rewrite_restarts_a_keys_ttl,
+    #[test_id(ttzkmk4)]
+    a_reopen_renews_no_lifetime,
+    #[test_id(t8zh4mk)]
+    a_gc_expiry_writes_no_events_key,
+    #[test_id(ty2zkdb)]
+    a_retained_prefix_put_may_carry_a_ttl_and_expires_only_with_one,
+    #[test_id(t9lokqr)]
+    a_multi_prefix_list_reads_one_snapshot_while_a_commit_lands_between_prefixes,
+    #[test_id(t636zsk)]
+    txn_ops_at_the_limit_pass_and_one_over_is_refused,
+    #[test_id(txra1dn)]
+    txn_compares_at_the_limit_pass_and_one_over_is_refused,
+    #[test_id(t1143tq)]
+    a_cut_at_the_member_cap_passes_the_limits_and_one_more_is_refused,
+    #[test_id(tau1pjo)]
+    a_key_twice_in_one_txn_is_refused,
+    #[test_id(t6tg85d)]
+    caller_writes_to_the_contracts_own_prefixes_are_refused,
+    #[test_id(t1sa7z1)]
+    a_txn_that_acquires_a_lock_and_writes_a_fenced_key_applies_whole_or_not_at_all,
+    #[test_id(teiulle)]
+    a_txn_acquiring_a_lock_held_by_another_holder_fails_whole,
+    #[test_id(txzd8wt)]
+    lock_check_fails_the_txn_after_the_lock_expired_or_was_retaken,
+    #[test_id(tdvkft7)]
+    get_and_list_return_a_locks_expiry_and_renew_moves_it_forward,
+    #[test_id(thpv0k5)]
+    a_renew_under_a_new_ttl_keeps_the_token_and_moves_the_expiry,
+    #[test_id(t4fw2hl)]
+    a_lock_renew_op_keeps_the_token_restarts_the_ttl_and_runs_only_while_held,
+    #[test_id(t0ko33c)]
+    a_state_filtered_range_reads_the_keys_in_that_state_at_the_head_and_below_it,
+    #[test_id(tpi7j20)]
+    a_kind_since_range_reads_the_keys_of_that_kind_after_that_time_at_the_head_and_below_it,
+    #[test_id(tdw6bp9)]
+    a_seq_range_reads_the_keys_above_a_seq_in_seq_order_at_the_head_and_below_it,
+    #[test_id(tohf4df)]
+    gc_range_skips_the_history_prefix,
+    #[test_id(t8c6rne)]
+    committed_at_is_the_wall_time_of_the_first_audited_commit_at_or_after_a_main,
 );
 
 /// Scenarios with no unit test here: each runs over 100 ms (sp-bym7j8) and stays in the suite
@@ -111,7 +170,11 @@ const OVER_BUDGET: &[&str] = &["request_bytes_at_the_limit_pass_and_one_over_is_
 #[test_id(tl61bap)]
 #[test]
 fn every_scenario_of_the_suite_is_its_own_test_here() {
-    let want: Vec<&str> = SCENARIOS.iter().copied().filter(|s| !OVER_BUDGET.contains(s)).collect();
+    let want: Vec<&str> = SCENARIOS
+        .iter()
+        .copied()
+        .filter(|s| !OVER_BUDGET.contains(s))
+        .collect();
     assert_eq!(COVERED, want.as_slice());
 }
 
@@ -132,7 +195,14 @@ fn put(c: &Contract<SqliteBackend>, key: &str, v: serde_json::Value, id: &str) -
 }
 
 fn open(path: &Path) -> SqliteBackend {
-    SqliteBackend::open(path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap()
+    SqliteBackend::open(
+        path,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            ..Options::default()
+        },
+    )
+    .unwrap()
 }
 
 fn keys_at(b: &SqliteBackend, prefix: &str, at: u64) -> Vec<(String, Vec<u8>)> {
@@ -169,12 +239,22 @@ fn after_deleting_the_highest_revision_keys_and_reopening_the_next_main_is_great
     drop(b);
     let b = open(&path);
     let head = b.head().unwrap();
-    assert!(head >= last, "the counter is read back from its meta row, never from the keys: head {head}, last {last}");
+    assert!(
+        head >= last,
+        "the counter is read back from its meta row, never from the keys: head {head}, last {last}"
+    );
     let clock = VirtualClock::new(1_000);
     let c = contract(b, &clock);
     let next = put(&c, "n/c", json!(3), "after-reopen");
-    assert!(next > last, "a reopened store never reissues a revision: next {next}, last {last}");
-    assert_eq!(next, head + 1, "the next txn follows the head the reopen read back");
+    assert!(
+        next > last,
+        "a reopened store never reissues a revision: next {next}, last {last}"
+    );
+    assert_eq!(
+        next,
+        head + 1,
+        "the next txn follows the head the reopen read back"
+    );
 }
 
 /// The ring is empty after a restart and its floor is the head the file held at close: a read
@@ -195,7 +275,10 @@ fn straight_after_a_restart_history_below_the_close_head_is_too_old_and_the_head
     let head = c.head().unwrap();
     assert!(head > close, "the open jumped the head");
     assert_eq!(c.get_at("t/a", r1), Err(Error::TooOld { compacted: close }));
-    assert_eq!(c.watch("t/", r1, 0), Err(Error::TooOld { compacted: close }));
+    assert_eq!(
+        c.watch("t/", r1, 0),
+        Err(Error::TooOld { compacted: close })
+    );
     assert_eq!(
         c.watch("t/", close, 0).unwrap(),
         state_store::Watched::Progress { progress_rev: head }
@@ -212,7 +295,11 @@ fn a_revision_the_ring_has_turned_past_is_too_old_to_read_or_watch() {
     let clock = VirtualClock::new(1_000);
     let b = SqliteBackend::open(
         &dir.path().join("s.db"),
-        Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, history_bytes: 4_000, ..Options::default() },
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            history_bytes: 4_000,
+            ..Options::default()
+        },
     )
     .unwrap();
     let c = contract(b, &clock);
@@ -224,7 +311,10 @@ fn a_revision_the_ring_has_turned_past_is_too_old_to_read_or_watch() {
     let floor = c.backend().compacted().unwrap();
     assert!(floor > r1);
     assert_eq!(c.get_at("t/a", r1), Err(Error::TooOld { compacted: floor }));
-    assert_eq!(c.watch("t/", r1, 0), Err(Error::TooOld { compacted: floor }));
+    assert_eq!(
+        c.watch("t/", r1, 0),
+        Err(Error::TooOld { compacted: floor })
+    );
     assert!(c.get_at("t/a", floor).is_ok());
 }
 
@@ -243,7 +333,13 @@ fn a_second_open_of_the_same_file_is_refused() {
     let dir = TempDir::new("sqlite-exclusive");
     let path = dir.path().join("s.db");
     let first = open(&path);
-    match SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }) {
+    match SqliteBackend::open(
+        &path,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            ..Options::default()
+        },
+    ) {
         Err(Error::Backend(m)) => assert!(m.contains("already open"), "{m}"),
         Err(e) => panic!("refused for another reason: {e}"),
         Ok(_) => panic!("a second opener was let in"),
@@ -418,7 +514,15 @@ fn a_snapshot_copy_taken_while_another_thread_commits_holds_one_revision() {
         rev
     });
     let live = c.backend().clone();
-    let copy = SqliteBackend::open(&dest, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, jump_on_open: false, ..Options::default() }).unwrap();
+    let copy = SqliteBackend::open(
+        &dest,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            jump_on_open: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     assert_eq!(copy.head().unwrap(), rev);
     assert_eq!(keys_at(&copy, "", rev), keys_at(&live, "", rev));
 }
@@ -454,20 +558,37 @@ fn gc_range_skips_events_and_history_and_pages_across_them() {
 fn a_snapshot_copy_does_not_carry_the_pages_deleted_rows_left_free_in_the_live_file() {
     let dir = TempDir::new("sqlite-snapshot-vacuum");
     let path = dir.path().join("s.db");
-    let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, day_receipts: false, ..Options::default() }).unwrap();
+    let b = SqliteBackend::open(
+        &path,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            day_receipts: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     let clock = VirtualClock::new(0);
     let c = contract(b, &clock);
     for i in 0..200 {
-        put(&c, &format!("k/{i}"), json!("x".repeat(16_384)), &format!("p{i}"));
+        put(
+            &c,
+            &format!("k/{i}"),
+            json!("x".repeat(16_384)),
+            &format!("p{i}"),
+        );
     }
     for i in 0..200 {
-        c.delete(&format!("k/{i}"), None, &req(&format!("d{i}"))).unwrap();
+        c.delete(&format!("k/{i}"), None, &req(&format!("d{i}")))
+            .unwrap();
     }
     let dest = dir.path().join("snap.db");
     c.backend().snapshot_to(&dest).unwrap();
     let live = std::fs::metadata(&path).unwrap().len();
     let snap = std::fs::metadata(&dest).unwrap().len();
-    assert!(snap * 4 < live, "snapshot {snap} bytes beside a live file of {live}");
+    assert!(
+        snap * 4 < live,
+        "snapshot {snap} bytes beside a live file of {live}"
+    );
 }
 
 #[test_id(tmrteqf)]
@@ -485,7 +606,11 @@ fn a_snapshot_is_compacted_straight_to_its_destination_in_rollback_mode() {
     // Header bytes 18 and 19 are 2 only for a file a WAL travels with: the copy-then-VACUUM
     // path wrote a WAL of the whole store beside it.
     let head = std::fs::read(&dest).unwrap();
-    assert_eq!((head[18], head[19]), (1, 1), "the snapshot is not a WAL-mode file");
+    assert_eq!(
+        (head[18], head[19]),
+        (1, 1),
+        "the snapshot is not a WAL-mode file"
+    );
     assert!(!dir.path().join("copy.db-wal").exists());
     let copy = SqliteBackend::open(
         &dest,
@@ -505,7 +630,12 @@ const D0: u64 = 20_000 * DAY_MS;
 
 /// Reads in day-file tests are never ended by time: the read clock is separate from `wall` and never advances.
 fn day_opts(wall: &VirtualClock) -> Options {
-    Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, wall: Arc::new(wall.clone()), clock: Arc::new(VirtualClock::new(0)), ..Options::default() }
+    Options {
+        max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+        wall: Arc::new(wall.clone()),
+        clock: Arc::new(VirtualClock::new(0)),
+        ..Options::default()
+    }
 }
 
 fn receipt_files(dir: &Path) -> Vec<String> {
@@ -523,8 +653,14 @@ fn day_file(dir: &Path, date: &str) -> PathBuf {
 }
 
 fn count(path: &Path, sql: &str) -> i64 {
-    let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let n = conn.prepare(sql).unwrap().query_row([], |r| r.get(0)).unwrap();
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let n = conn
+        .prepare(sql)
+        .unwrap()
+        .query_row([], |r| r.get(0))
+        .unwrap();
     n
 }
 
@@ -542,8 +678,20 @@ fn a_receipt_lands_in_the_day_file_of_its_commit_and_answers_a_retry_through_the
     let t = Txn::new().put("a", Object::new(json!(1)));
     let first = c.txn(&t, &req("once")).unwrap();
     let file = day_file(dir.path(), "2024-10-04");
-    assert_eq!(count(&file, "SELECT count(*) FROM rows WHERE CAST(key AS TEXT) = 'requests/once'"), 1);
-    assert_eq!(count(&path, "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'requests/%'"), 0);
+    assert_eq!(
+        count(
+            &file,
+            "SELECT count(*) FROM rows WHERE CAST(key AS TEXT) = 'requests/once'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &path,
+            "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'requests/%'"
+        ),
+        0
+    );
     assert!(c.txn(&t, &req("once")).unwrap().already_applied);
     wall.advance_to(D0 + 2 * DAY_MS - 60_000);
     let again = c.txn(&t, &req("once")).unwrap();
@@ -568,16 +716,29 @@ fn a_failure_between_the_side_commit_and_the_main_commit_leaves_no_row_above_the
     };
     let b = SqliteBackend::open(
         &dir.path().join("s.db"),
-        Options { commit_probe: Some(probe), ..day_opts(&wall) },
+        Options {
+            commit_probe: Some(probe),
+            ..day_opts(&wall)
+        },
     )
     .unwrap();
     let head = b.head().unwrap();
     assert!(b.commit(head, &[receipt("x", b"first", head + 1)]).is_err());
     assert_eq!(b.head().unwrap(), head);
     let file = day_file(dir.path(), "2024-10-04");
-    assert_eq!(count(&file, &format!("SELECT count(*) FROM rows WHERE main > {head}")), 0);
-    b.commit(head, &[receipt("x", b"second", head + 1)]).unwrap();
-    let got = b.get(&state_store::request_key("x"), head + 1).unwrap().unwrap();
+    assert_eq!(
+        count(
+            &file,
+            &format!("SELECT count(*) FROM rows WHERE main > {head}")
+        ),
+        0
+    );
+    b.commit(head, &[receipt("x", b"second", head + 1)])
+        .unwrap();
+    let got = b
+        .get(&state_store::request_key("x"), head + 1)
+        .unwrap()
+        .unwrap();
     assert_eq!(got.value, b"second");
 }
 
@@ -598,11 +759,18 @@ fn a_side_row_above_the_head_is_gone_when_the_store_reopens() {
         .execute(rusqlite::params![b"requests/torn".as_slice(), head + 1])
         .unwrap();
     let b = SqliteBackend::open(&path, day_opts(&wall)).unwrap();
-    assert_eq!(count(&file, "SELECT count(*) FROM rows"), 1, "trimmed before the first read");
+    assert_eq!(
+        count(&file, "SELECT count(*) FROM rows"),
+        1,
+        "trimmed before the first read"
+    );
     let at = b.head().unwrap();
     assert!(b.get("requests/torn", at).unwrap().is_none());
     b.commit(at, &[receipt("torn", b"real", at + 1)]).unwrap();
-    assert_eq!(b.get("requests/torn", at + 1).unwrap().unwrap().value, b"real");
+    assert_eq!(
+        b.get("requests/torn", at + 1).unwrap().unwrap().value,
+        b"real"
+    );
 }
 
 fn open_fds_naming(prefix: &str) -> Vec<String> {
@@ -632,7 +800,10 @@ fn a_retired_day_file_waits_for_the_read_in_flight_and_then_leaves_nothing_behin
     };
     let b = SqliteBackend::open(
         &dir.path().join("s.db"),
-        Options { read_probe: Some(probe), ..day_opts(&wall) },
+        Options {
+            read_probe: Some(probe),
+            ..day_opts(&wall)
+        },
     )
     .unwrap();
     let head = b.commit(0, &[receipt("old", b"v", 1)]).unwrap();
@@ -666,12 +837,17 @@ fn thirty_days_of_commits_never_leave_more_than_two_day_files_and_today_is_one()
     for i in 0..120u64 {
         wall.advance_to(D0 + i * 6 * 3_600_000);
         let head = b.head().unwrap();
-        b.commit(head, &[receipt(&format!("r{i}"), b"v", head + 1)]).unwrap();
+        b.commit(head, &[receipt(&format!("r{i}"), b"v", head + 1)])
+            .unwrap();
         let files = receipt_files(dir.path());
         assert!(files.len() <= 2, "{files:?} after commit {i}");
         let today = D0 + i * 6 * 3_600_000;
         let day = today / DAY_MS - 20_000;
-        let (month, dom) = if day < 28 { (10, 4 + day) } else { (11, day - 27) };
+        let (month, dom) = if day < 28 {
+            (10, 4 + day)
+        } else {
+            (11, day - 27)
+        };
         let name = format!("s.receipts-2024-{month:02}-{dom:02}.db");
         assert!(files.contains(&name), "{name} missing from {files:?}");
     }
@@ -698,10 +874,19 @@ fn main_file_receipts_drain_five_hundred_a_commit_once_they_are_a_day_old() {
         }
     }
     let b = SqliteBackend::open(&path, day_opts(&wall)).unwrap();
-    let left = |table: &str| count(&path, &format!("SELECT count(*) FROM {table} WHERE CAST(key AS TEXT) LIKE 'requests/%'"));
+    let left = |table: &str| {
+        count(
+            &path,
+            &format!("SELECT count(*) FROM {table} WHERE CAST(key AS TEXT) LIKE 'requests/%'"),
+        )
+    };
     let live = |b: &SqliteBackend, i: u64| {
         let head = b.head().unwrap();
-        b.commit(head, &[put_write(&format!("live/{i}"), b"1", head + 1, None)]).unwrap();
+        b.commit(
+            head,
+            &[put_write(&format!("live/{i}"), b"1", head + 1, None)],
+        )
+        .unwrap();
     };
     wall.advance_to(D0 + DAY_MS - 1);
     live(&b, 1);
@@ -715,7 +900,13 @@ fn main_file_receipts_drain_five_hundred_a_commit_once_they_are_a_day_old() {
     }
     assert_eq!(seen, [700, 200, 0]);
     assert_eq!(left("versions"), 0);
-    assert_eq!(count(&path, "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'live/%'"), 6);
+    assert_eq!(
+        count(
+            &path,
+            "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'live/%'"
+        ),
+        6
+    );
 }
 
 fn family_files(dir: &Path, family: &str) -> Vec<String> {
@@ -753,17 +944,33 @@ fn an_event_lands_in_the_day_file_of_its_commit_and_not_in_the_main_file() {
     let rev = put(&c, "a", json!(1), "w1");
     let file = dir.path().join("s.events-2024-10-04.db");
     let key = state_store::events_key(rev);
-    assert_eq!(count(&file, &format!("SELECT count(*) FROM rows WHERE CAST(key AS TEXT) = '{key}'")), 1);
-    assert_eq!(count(&path, "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'events/%'"), 0);
+    assert_eq!(
+        count(
+            &file,
+            &format!("SELECT count(*) FROM rows WHERE CAST(key AS TEXT) = '{key}'")
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &path,
+            "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'events/%'"
+        ),
+        0
+    );
     assert!(c.backend().get(&key, rev).unwrap().is_some());
 }
 
 #[test_id(tmf7arr)]
 #[test]
-fn thirty_days_of_audited_commits_keep_fifteen_event_files_and_an_event_reads_back_for_fourteen_days() {
+fn thirty_days_of_audited_commits_keep_fifteen_event_files_and_an_event_reads_back_for_fourteen_days(
+) {
     let dir = TempDir::new("sqlite-event-thirty");
     let wall = VirtualClock::new(D0);
-    let c = contract(SqliteBackend::open(&dir.path().join("s.db"), day_opts(&wall)).unwrap(), &wall);
+    let c = contract(
+        SqliteBackend::open(&dir.path().join("s.db"), day_opts(&wall)).unwrap(),
+        &wall,
+    );
     let mut revs = Vec::new();
     for i in 0..120u64 {
         wall.advance_to(D0 + i * 6 * 3_600_000);
@@ -773,28 +980,52 @@ fn thirty_days_of_audited_commits_keep_fifteen_event_files_and_an_event_reads_ba
     }
     let head = c.backend().head().unwrap();
     for (day, rev) in revs {
-        let read = c.backend().get(&state_store::events_key(rev), head).unwrap();
+        let read = c
+            .backend()
+            .get(&state_store::events_key(rev), head)
+            .unwrap();
         assert_eq!(read.is_some(), 29 - day <= 14, "event of day {day}");
     }
 }
 
 #[test_id(tgi8ujd)]
 #[test]
-fn a_failed_main_commit_leaves_neither_an_event_nor_a_receipt_above_the_head_in_process_or_after_a_reopen() {
+fn a_failed_main_commit_leaves_neither_an_event_nor_a_receipt_above_the_head_in_process_or_after_a_reopen(
+) {
     let dir = TempDir::new("sqlite-event-fail");
     let wall = VirtualClock::new(D0);
     let path = dir.path().join("s.db");
     let (fail, probe) = failing_once();
-    let b = SqliteBackend::open(&path, Options { commit_probe: Some(probe), ..day_opts(&wall) }).unwrap();
+    let b = SqliteBackend::open(
+        &path,
+        Options {
+            commit_probe: Some(probe),
+            ..day_opts(&wall)
+        },
+    )
+    .unwrap();
     let c = contract(b.clone(), &wall);
     put(&c, "a", json!(1), "first");
     let head = b.head().unwrap();
     fail.store(true, Ordering::SeqCst);
-    assert!(c.txn(&Txn::new().put("b", Object::new(json!(2))), &req("second")).is_err());
+    assert!(c
+        .txn(&Txn::new().put("b", Object::new(json!(2))), &req("second"))
+        .is_err());
     assert_eq!(b.head().unwrap(), head);
-    let (events, receipts) = (dir.path().join("s.events-2024-10-04.db"), day_file(dir.path(), "2024-10-04"));
+    let (events, receipts) = (
+        dir.path().join("s.events-2024-10-04.db"),
+        day_file(dir.path(), "2024-10-04"),
+    );
     for file in [&events, &receipts] {
-        assert_eq!(count(file, &format!("SELECT count(*) FROM rows WHERE main > {head}")), 0, "{}", file.display());
+        assert_eq!(
+            count(
+                file,
+                &format!("SELECT count(*) FROM rows WHERE main > {head}")
+            ),
+            0,
+            "{}",
+            file.display()
+        );
     }
     drop(c);
     drop(b);
@@ -808,7 +1039,15 @@ fn a_failed_main_commit_leaves_neither_an_event_nor_a_receipt_above_the_head_in_
     }
     let _b = open_day(&path, &wall);
     for file in [&events, &receipts] {
-        assert_eq!(count(file, &format!("SELECT count(*) FROM rows WHERE main > {head}")), 0, "{}", file.display());
+        assert_eq!(
+            count(
+                file,
+                &format!("SELECT count(*) FROM rows WHERE main > {head}")
+            ),
+            0,
+            "{}",
+            file.display()
+        );
     }
 }
 
@@ -832,7 +1071,14 @@ fn a_retired_events_file_waits_for_the_range_in_flight_and_then_leaves_nothing_b
             }
         }) as Arc<dyn Fn() + Send + Sync>
     };
-    let b = SqliteBackend::open(&dir.path().join("s.db"), Options { read_probe: Some(probe), ..day_opts(&wall) }).unwrap();
+    let b = SqliteBackend::open(
+        &dir.path().join("s.db"),
+        Options {
+            read_probe: Some(probe),
+            ..day_opts(&wall)
+        },
+    )
+    .unwrap();
     let ev = |main: u64| put_write(&state_store::events_key(main), b"{}", main, None);
     b.commit(0, &[ev(1)]).unwrap();
     let file = dir.path().join("s.events-2024-10-04.db");
@@ -871,7 +1117,10 @@ fn seed_events(path: &Path, rows: &[(u64, Option<u64>)]) {
                  VALUES (CAST(?1 AS BLOB), 1, 0, ?2, 1, 0, 1)"
             ))
             .unwrap()
-            .execute(rusqlite::params![format!("events/{i:020}"), value.as_bytes()])
+            .execute(rusqlite::params![
+                format!("events/{i:020}"),
+                value.as_bytes()
+            ])
             .unwrap();
         }
     }
@@ -885,10 +1134,17 @@ fn many_unstamped_then_one_stamped() -> Vec<(u64, Option<u64>)> {
 }
 
 fn events_left(path: &Path) -> i64 {
-    count(path, "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'events/%'")
+    count(
+        path,
+        "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'events/%'",
+    )
 }
 
-fn seeded_store(dir: &TempDir, wall: &VirtualClock, rows: &[(u64, Option<u64>)]) -> (PathBuf, SqliteBackend) {
+fn seeded_store(
+    dir: &TempDir,
+    wall: &VirtualClock,
+    rows: &[(u64, Option<u64>)],
+) -> (PathBuf, SqliteBackend) {
     let path = dir.path().join("s.db");
     let b = open_day(&path, wall);
     b.commit(0, &[put_write("live/a", b"1", 1, None)]).unwrap();
@@ -900,7 +1156,11 @@ fn seeded_store(dir: &TempDir, wall: &VirtualClock, rows: &[(u64, Option<u64>)])
 
 fn live_commit(b: &SqliteBackend, i: u64) {
     let head = b.head().unwrap();
-    b.commit(head, &[put_write(&format!("live/{i}"), b"1", head + 1, None)]).unwrap();
+    b.commit(
+        head,
+        &[put_write(&format!("live/{i}"), b"1", head + 1, None)],
+    )
+    .unwrap();
 }
 
 #[test_id(tu7a0oy)]
@@ -908,8 +1168,9 @@ fn live_commit(b: &SqliteBackend, i: u64) {
 fn main_file_events_older_than_fourteen_days_drain_five_hundred_a_commit_and_the_rest_stay() {
     let dir = TempDir::new("sqlite-event-drain");
     let wall = VirtualClock::new(D0 + 30 * DAY_MS);
-    let rows: Vec<(u64, Option<u64>)> =
-        (1..=1_200).map(|i| (i, Some(if i <= 1_000 { D0 } else { D0 + 29 * DAY_MS }))).collect();
+    let rows: Vec<(u64, Option<u64>)> = (1..=1_200)
+        .map(|i| (i, Some(if i <= 1_000 { D0 } else { D0 + 29 * DAY_MS })))
+        .collect();
     let (path, b) = seeded_store(&dir, &wall, &rows);
     let mut seen = Vec::new();
     for i in 0..5 {
@@ -917,7 +1178,11 @@ fn main_file_events_older_than_fourteen_days_drain_five_hundred_a_commit_and_the
         seen.push(events_left(&path));
     }
     assert_eq!(seen, [700, 200, 200, 200, 200]);
-    assert_eq!(count(&path, "SELECT count(*) FROM versions"), 0, "the legacy rows drain whatever their age");
+    assert_eq!(
+        count(&path, "SELECT count(*) FROM versions"),
+        0,
+        "the legacy rows drain whatever their age"
+    );
 }
 
 #[test_id(twq2pa9)]
@@ -925,7 +1190,12 @@ fn main_file_events_older_than_fourteen_days_drain_five_hundred_a_commit_and_the
 fn unstamped_main_file_events_are_as_old_as_the_first_stamped_one_after_them() {
     let dir = TempDir::new("sqlite-event-unstamped");
     let wall = VirtualClock::new(D0 + 30 * DAY_MS);
-    let rows = [(1, None), (2, None), (3, Some(D0)), (4, Some(D0 + 29 * DAY_MS))];
+    let rows = [
+        (1, None),
+        (2, None),
+        (3, Some(D0)),
+        (4, Some(D0 + 29 * DAY_MS)),
+    ];
     let (path, b) = seeded_store(&dir, &wall, &rows);
     live_commit(&b, 1);
     assert_eq!(events_left(&path), 1);
@@ -933,7 +1203,11 @@ fn unstamped_main_file_events_are_as_old_as_the_first_stamped_one_after_them() {
     let rows = [(1, None), (2, Some(D0 + 29 * DAY_MS))];
     let (path, b) = seeded_store(&dir, &wall, &rows);
     live_commit(&b, 1);
-    assert_eq!(events_left(&path), 2, "nothing older than the window is stamped");
+    assert_eq!(
+        events_left(&path),
+        2,
+        "nothing older than the window is stamped"
+    );
 }
 
 #[test_id(tjvrvmh)]
@@ -946,7 +1220,10 @@ fn a_reopen_over_many_unstamped_main_file_events_drains_a_bounded_page_a_commit(
     live_commit(&b, 0);
     let rows = b.take_drain_rows();
     assert!(rows > 0, "the commit drained nothing");
-    assert!(rows <= (2 * DRAIN_PER_COMMIT) as u64, "the first commit examined {rows} rows");
+    assert!(
+        rows <= (2 * DRAIN_PER_COMMIT) as u64,
+        "the first commit examined {rows} rows"
+    );
     assert_eq!(events_left(&path), 20_001, "nothing in the window is older");
 }
 
@@ -992,13 +1269,20 @@ fn a_scan_resumes_from_its_persisted_cursor_and_drains_once_the_stamped_event_ag
         let (_, c) = seeded_store(&dir, &wall, &many_unstamped_then_one_stamped());
         steps(&c, 0)
     };
-    assert!(resumed + 8 <= cold, "resumed after {resumed} commits, a cold scan takes {cold}");
+    assert!(
+        resumed + 8 <= cold,
+        "resumed after {resumed} commits, a cold scan takes {cold}"
+    );
     assert_eq!(events_left(&path), 20_001, "nothing in the window is older");
     wall.advance(30 * DAY_MS);
     for i in 0..45 {
         live_commit(&b, 300 + i);
     }
-    assert_eq!(events_left(&path), 0, "the unstamped events drain once the stamped one is out of the window");
+    assert_eq!(
+        events_left(&path),
+        0,
+        "the unstamped events drain once the stamped one is out of the window"
+    );
 }
 
 #[test_id(t0907pl)]
@@ -1019,8 +1303,15 @@ fn a_reopen_mid_deletion_does_not_rescan_the_unstamped_events_it_already_passed(
     let b = open_day(&path, &wall);
     live_commit(&b, 1_000);
     let rows = b.take_drain_rows();
-    assert!(rows <= DRAIN_PER_COMMIT as u64, "the first commit after the reopen examined {rows} rows");
-    assert_eq!(events_left(&path), before - DRAIN_PER_COMMIT as i64, "the reopen did not go on deleting");
+    assert!(
+        rows <= DRAIN_PER_COMMIT as u64,
+        "the first commit after the reopen examined {rows} rows"
+    );
+    assert_eq!(
+        events_left(&path),
+        before - DRAIN_PER_COMMIT as i64,
+        "the reopen did not go on deleting"
+    );
 }
 
 #[test_id(t8kd08q)]
@@ -1045,9 +1336,19 @@ fn log_over_a_mixed_batch_sequence_is_the_same_on_the_memory_and_the_sqlite_back
     let s = SqliteBackend::open(&dir.path().join("s.db"), day_opts(&wall)).unwrap();
     let m = state_store::MemBackend::new();
     let batches = [
-        vec![put_write("a", b"1", 1, None), receipt("r1", b"x", 1), put_write("b", b"1", 1, None)],
+        vec![
+            put_write("a", b"1", 1, None),
+            receipt("r1", b"x", 1),
+            put_write("b", b"1", 1, None),
+        ],
         vec![put_write("a", b"2", 2, Some(Rev::new(1, 0)))],
-        vec![receipt("r2", b"y", 3), Write::Delete { key: "b".into(), prev: Rev::new(1, 2) }],
+        vec![
+            receipt("r2", b"y", 3),
+            Write::Delete {
+                key: "b".into(),
+                prev: Rev::new(1, 2),
+            },
+        ],
         vec![receipt("r3", b"z", 4), receipt("r4", b"z", 4)],
         vec![receipt("r5", b"w", 5)],
     ];
@@ -1056,7 +1357,11 @@ fn log_over_a_mixed_batch_sequence_is_the_same_on_the_memory_and_the_sqlite_back
         s.commit(i as u64, batch).unwrap();
         m.commit(i as u64, batch).unwrap();
     }
-    assert_eq!(receipt_files(dir.path()).len(), 2, "the log spans two day files");
+    assert_eq!(
+        receipt_files(dir.path()).len(),
+        2,
+        "the log spans two day files"
+    );
     assert_eq!(s.log(0, 10).unwrap(), m.log(0, 10).unwrap());
     assert_eq!(s.log(2, 2).unwrap(), m.log(2, 2).unwrap());
 }
@@ -1079,21 +1384,46 @@ fn a_receipt_is_written_once_and_a_failed_cleanup_refuses_every_commit_until_a_r
             Err(Error::Backend("injected".into()))
         }) as Arc<dyn Fn() -> state_store::Result<()> + Send + Sync>
     };
-    let b = SqliteBackend::open(&path, Options { commit_probe: Some(sabotage), ..day_opts(&wall) }).unwrap();
+    let b = SqliteBackend::open(
+        &path,
+        Options {
+            commit_probe: Some(sabotage),
+            ..day_opts(&wall)
+        },
+    )
+    .unwrap();
     let rewrite = put_write("requests/a", b"2", 1, Some(Rev::new(1, 0)));
     assert!(b.commit(0, &[rewrite]).is_err());
     assert_eq!(b.head().unwrap(), 0, "the refusal wrote nothing");
     assert!(!file.exists());
-    let e = b.commit(0, &[receipt("a", b"1", 1)]).unwrap_err().to_string();
+    let e = b
+        .commit(0, &[receipt("a", b"1", 1)])
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("could not take back"), "{e}");
-    let refused = b.commit(0, &[put_write("live/a", b"1", 1, None)]).unwrap_err().to_string();
+    let refused = b
+        .commit(0, &[put_write("live/a", b"1", 1, None)])
+        .unwrap_err()
+        .to_string();
     assert!(refused.contains(&*file.display().to_string()), "{refused}");
     drop(b);
-    rusqlite::Connection::open(&file).unwrap().prepare("DROP TRIGGER stuck").unwrap().execute([]).unwrap();
+    rusqlite::Connection::open(&file)
+        .unwrap()
+        .prepare("DROP TRIGGER stuck")
+        .unwrap()
+        .execute([])
+        .unwrap();
     let b = SqliteBackend::open(&path, day_opts(&wall)).unwrap();
-    assert_eq!(count(&file, &format!("SELECT count(*) FROM rows WHERE main > {}", 0)), 0);
+    assert_eq!(
+        count(
+            &file,
+            &format!("SELECT count(*) FROM rows WHERE main > {}", 0)
+        ),
+        0
+    );
     let head = b.head().unwrap();
-    b.commit(head, &[put_write("live/a", b"1", head + 1, None)]).unwrap();
+    b.commit(head, &[put_write("live/a", b"1", head + 1, None)])
+        .unwrap();
 }
 
 #[test_id(tmzpx0b)]
@@ -1113,14 +1443,41 @@ fn deleting_a_receipt_removes_it_from_a_day_file_or_the_main_file_and_the_log_na
         .unwrap()
         .execute([])
         .unwrap();
-    b.commit(1, &[Write::Delete { key: "requests/filed".into(), prev: Rev::new(1, 0) }]).unwrap();
-    b.commit(2, &[Write::Delete { key: "requests/legacy".into(), prev: Rev::new(1, 0) }]).unwrap();
+    b.commit(
+        1,
+        &[Write::Delete {
+            key: "requests/filed".into(),
+            prev: Rev::new(1, 0),
+        }],
+    )
+    .unwrap();
+    b.commit(
+        2,
+        &[Write::Delete {
+            key: "requests/legacy".into(),
+            prev: Rev::new(1, 0),
+        }],
+    )
+    .unwrap();
     assert!(b.get("requests/filed", 3).unwrap().is_none());
     assert!(b.get("requests/legacy", 3).unwrap().is_none());
-    assert_eq!(count(&day_file(dir.path(), "2024-10-04"), "SELECT count(*) FROM rows"), 0);
-    assert_eq!(b.get("requests/filed", 1).unwrap().unwrap().value, b"f", "as of the revision before the delete");
+    assert_eq!(
+        count(
+            &day_file(dir.path(), "2024-10-04"),
+            "SELECT count(*) FROM rows"
+        ),
+        0
+    );
+    assert_eq!(
+        b.get("requests/filed", 1).unwrap().unwrap().value,
+        b"f",
+        "as of the revision before the delete"
+    );
     let log = b.log(1, 10).unwrap();
-    assert_eq!(log.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["requests/filed", "requests/legacy"]);
+    assert_eq!(
+        log.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+        ["requests/filed", "requests/legacy"]
+    );
     assert!(log.iter().all(|e| e.value.is_none()));
 }
 
@@ -1130,13 +1487,22 @@ fn a_store_opened_without_day_receipts_keeps_them_in_its_one_file_and_never_drai
     let dir = TempDir::new("sqlite-receipt-main");
     let wall = VirtualClock::new(D0);
     let path = dir.path().join("s.db");
-    let opts = Options { day_receipts: false, ..day_opts(&wall) };
+    let opts = Options {
+        day_receipts: false,
+        ..day_opts(&wall)
+    };
     let b = SqliteBackend::open(&path, opts).unwrap();
     b.commit(0, &[receipt("a", b"1", 1)]).unwrap();
     wall.advance_to(D0 + 3 * DAY_MS);
     b.commit(1, &[put_write("live/a", b"1", 2, None)]).unwrap();
     assert!(receipt_files(dir.path()).is_empty());
-    assert_eq!(count(&path, "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'requests/%'"), 1);
+    assert_eq!(
+        count(
+            &path,
+            "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE 'requests/%'"
+        ),
+        1
+    );
     assert_eq!(b.get("requests/a", 2).unwrap().unwrap().value, b"1");
 }
 
@@ -1146,19 +1512,48 @@ fn a_range_lays_receipts_among_the_main_files_keys_at_the_head_and_below_it() {
     let dir = TempDir::new("sqlite-receipt-range");
     let wall = VirtualClock::new(D0);
     let b = SqliteBackend::open(&dir.path().join("s.db"), day_opts(&wall)).unwrap();
-    b.commit(0, &[put_write("a", b"1", 1, None), receipt("r1", b"x", 1), put_write("z", b"1", 1, None)]).unwrap();
+    b.commit(
+        0,
+        &[
+            put_write("a", b"1", 1, None),
+            receipt("r1", b"x", 1),
+            put_write("z", b"1", 1, None),
+        ],
+    )
+    .unwrap();
     wall.advance_to(D0 + DAY_MS);
-    b.commit(1, &[receipt("r2", b"y", 2), put_write("a", b"2", 2, Some(Rev::new(1, 0)))]).unwrap();
-    let keys = |at: u64| -> Vec<String> { b.range("", None, 100, at).unwrap().into_iter().map(|(k, _)| k).collect() };
+    b.commit(
+        1,
+        &[
+            receipt("r2", b"y", 2),
+            put_write("a", b"2", 2, Some(Rev::new(1, 0))),
+        ],
+    )
+    .unwrap();
+    let keys = |at: u64| -> Vec<String> {
+        b.range("", None, 100, at)
+            .unwrap()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect()
+    };
     assert_eq!(keys(2), ["a", "requests/r1", "requests/r2", "z"]);
     assert_eq!(keys(1), ["a", "requests/r1", "z"]);
     let page = b.range("requests/", Some("requests/r1"), 1, 2).unwrap();
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].0, "requests/r2");
-    let outside: Vec<String> =
-        b.range_outside(&["a"], None, 100, 2).unwrap().into_iter().map(|(k, _)| k).collect();
+    let outside: Vec<String> = b
+        .range_outside(&["a"], None, 100, 2)
+        .unwrap()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
     assert_eq!(outside, ["requests/r1", "requests/r2", "z"]);
-    assert!(b.gc_range(None, 100, 2).unwrap().iter().all(|(k, _)| !k.starts_with("requests/")));
+    assert!(b
+        .gc_range(None, 100, 2)
+        .unwrap()
+        .iter()
+        .all(|(k, _)| !k.starts_with("requests/")));
 }
 
 #[test_id(t7esvcz)]
@@ -1171,11 +1566,26 @@ fn a_snapshot_copy_carries_the_receipts_up_to_its_revision_in_one_file() {
     let dest = dir.path().join("snap.db");
     let rev = b.snapshot_to(&dest).unwrap();
     b.commit(1, &[receipt("r2", b"y", 2)]).unwrap();
-    let copy = SqliteBackend::open(&dest, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, jump_on_open: false, ..Options::default() }).unwrap();
+    let copy = SqliteBackend::open(
+        &dest,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            jump_on_open: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     assert_eq!(copy.get("requests/r1", rev).unwrap().unwrap().value, b"x");
     assert!(copy.get("requests/r2", rev).unwrap().is_none());
-    assert_eq!(receipt_files(dir.path()).len(), 1, "the copy made no day file of its own");
-    assert!(copy.range_in_state("requests/", "none", None, 10, rev).unwrap().is_empty());
+    assert_eq!(
+        receipt_files(dir.path()).len(),
+        1,
+        "the copy made no day file of its own"
+    );
+    assert!(copy
+        .range_in_state("requests/", "none", None, 10, rev)
+        .unwrap()
+        .is_empty());
 }
 
 #[test_id(ty7mgyj)]
@@ -1183,9 +1593,17 @@ fn a_snapshot_copy_carries_the_receipts_up_to_its_revision_in_one_file() {
 fn a_snapshot_copy_of_five_hundred_day_file_rows_commits_in_a_bounded_number_of_transactions() {
     let dir = TempDir::new("sqlite-snapshot-batched");
     let wall = VirtualClock::new(D0);
-    let c = contract(SqliteBackend::open(&dir.path().join("s.db"), day_opts(&wall)).unwrap(), &wall);
+    let c = contract(
+        SqliteBackend::open(&dir.path().join("s.db"), day_opts(&wall)).unwrap(),
+        &wall,
+    );
     for i in 0..500 {
-        let r = c.txn(&Txn::new().put(&format!("k{i}"), Object::new(json!(i))), &req(&format!("r{i}"))).unwrap();
+        let r = c
+            .txn(
+                &Txn::new().put(&format!("k{i}"), Object::new(json!(i))),
+                &req(&format!("r{i}")),
+            )
+            .unwrap();
         assert!(r.succeeded);
     }
     let rows: i64 = day_file_rows(dir.path());
@@ -1193,17 +1611,37 @@ fn a_snapshot_copy_of_five_hundred_day_file_rows_commits_in_a_bounded_number_of_
     let dest = dir.path().join("snap.db");
     let rev = c.backend().snapshot_to(&dest).unwrap();
     let header = std::fs::read(&dest).unwrap();
-    assert_eq!((header[18], header[19]), (1, 1), "the copy stays in rollback mode");
+    assert_eq!(
+        (header[18], header[19]),
+        (1, 1),
+        "the copy stays in rollback mode"
+    );
     let counter = u32::from_be_bytes(header[24..28].try_into().unwrap());
     assert!(counter <= 20, "{counter} transactions for {rows} rows");
-    let copy = SqliteBackend::open(&dest, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, jump_on_open: false, ..Options::default() }).unwrap();
+    let copy = SqliteBackend::open(
+        &dest,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            jump_on_open: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     for i in [0, 250, 499] {
-        assert!(copy.get(&state_store::request_key(&format!("r{i}")), rev).unwrap().is_some(), "r{i}");
+        assert!(
+            copy.get(&state_store::request_key(&format!("r{i}")), rev)
+                .unwrap()
+                .is_some(),
+            "r{i}"
+        );
     }
 }
 
 fn day_file_rows(dir: &Path) -> i64 {
-    receipt_files(dir).iter().map(|n| count(&dir.join(n), "SELECT count(*) FROM rows")).sum()
+    receipt_files(dir)
+        .iter()
+        .map(|n| count(&dir.join(n), "SELECT count(*) FROM rows"))
+        .sum()
 }
 
 #[test_id(trdx3d6)]
@@ -1227,10 +1665,31 @@ fn a_store_opened_without_day_receipts_starts_no_drain_clock() {
     let dir = TempDir::new("sqlite-receipt-clock");
     let wall = VirtualClock::new(D0);
     let path = dir.path().join("s.db");
-    drop(SqliteBackend::open(&path, Options { day_receipts: false, ..day_opts(&wall) }).unwrap());
-    assert_eq!(count(&path, "SELECT count(*) FROM meta WHERE name = 'receipts_from_at'"), 0);
+    drop(
+        SqliteBackend::open(
+            &path,
+            Options {
+                day_receipts: false,
+                ..day_opts(&wall)
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        count(
+            &path,
+            "SELECT count(*) FROM meta WHERE name = 'receipts_from_at'"
+        ),
+        0
+    );
     drop(SqliteBackend::open(&path, day_opts(&wall)).unwrap());
-    assert_eq!(count(&path, "SELECT count(*) FROM meta WHERE name = 'receipts_from_at'"), 1);
+    assert_eq!(
+        count(
+            &path,
+            "SELECT count(*) FROM meta WHERE name = 'receipts_from_at'"
+        ),
+        1
+    );
 }
 
 #[test_id(tssggju)]
@@ -1242,16 +1701,43 @@ fn a_failed_main_commit_leaves_a_receipt_the_batch_deleted() {
     let fail = Arc::new(AtomicBool::new(false));
     let probe = {
         let fail = Arc::clone(&fail);
-        Arc::new(move || if fail.load(Ordering::SeqCst) { Err(Error::Backend("injected".into())) } else { Ok(()) })
-            as Arc<dyn Fn() -> state_store::Result<()> + Send + Sync>
+        Arc::new(move || {
+            if fail.load(Ordering::SeqCst) {
+                Err(Error::Backend("injected".into()))
+            } else {
+                Ok(())
+            }
+        }) as Arc<dyn Fn() -> state_store::Result<()> + Send + Sync>
     };
-    let b = SqliteBackend::open(&path, Options { commit_probe: Some(probe), ..day_opts(&wall) }).unwrap();
+    let b = SqliteBackend::open(
+        &path,
+        Options {
+            commit_probe: Some(probe),
+            ..day_opts(&wall)
+        },
+    )
+    .unwrap();
     b.commit(0, &[receipt("a", b"1", 1)]).unwrap();
     fail.store(true, Ordering::SeqCst);
-    let del = Write::Delete { key: state_store::request_key("a"), prev: Rev::new(1, 0) };
+    let del = Write::Delete {
+        key: state_store::request_key("a"),
+        prev: Rev::new(1, 0),
+    };
     assert!(b.commit(1, &[del]).is_err());
-    assert_eq!(b.get(&state_store::request_key("a"), 1).unwrap().unwrap().value, b"1");
-    assert_eq!(count(&day_file(dir.path(), "2024-10-04"), "SELECT count(*) FROM rows"), 1);
+    assert_eq!(
+        b.get(&state_store::request_key("a"), 1)
+            .unwrap()
+            .unwrap()
+            .value,
+        b"1"
+    );
+    assert_eq!(
+        count(
+            &day_file(dir.path(), "2024-10-04"),
+            "SELECT count(*) FROM rows"
+        ),
+        1
+    );
 }
 
 #[test_id(t430082)]
@@ -1267,12 +1753,19 @@ fn an_open_whose_trim_of_rows_above_the_head_cannot_complete_fails() {
     });
     let file = day_file(dir.path(), "2024-10-04");
     let conn = rusqlite::Connection::open(&file).unwrap();
-    conn.prepare("INSERT INTO rows VALUES (X'61', 9, 0, X'62', 9, 0)").unwrap().execute([]).unwrap();
-    conn.prepare("CREATE TRIGGER stuck BEFORE DELETE ON rows BEGIN SELECT RAISE(ABORT, 'stuck'); END").unwrap().execute([]).unwrap();
+    conn.prepare("INSERT INTO rows VALUES (X'61', 9, 0, X'62', 9, 0)")
+        .unwrap()
+        .execute([])
+        .unwrap();
+    conn.prepare(
+        "CREATE TRIGGER stuck BEFORE DELETE ON rows BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+    )
+    .unwrap()
+    .execute([])
+    .unwrap();
     drop(conn);
     assert!(SqliteBackend::open(&path, day_opts(&wall)).is_err());
 }
-
 
 const BUSY_RETRIES: u32 = 10_000;
 
@@ -1299,7 +1792,12 @@ fn put_next(b: &SqliteBackend) {
 fn no_commit_runs_a_wal_checkpoint() {
     let dir = TempDir::new("sqlite-no-commit-checkpoint");
     let path = dir.path().join("s.db");
-    let opts = Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: u64::MAX, wal_line_bytes: u64::MAX, ..Options::default() };
+    let opts = Options {
+        max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+        checkpoint_every: u64::MAX,
+        wal_line_bytes: u64::MAX,
+        ..Options::default()
+    };
     let b = SqliteBackend::open(&path, opts).unwrap();
     let mut moved = Vec::new();
     for i in 0..state_store_sqlite::JUMP + 10 {
@@ -1309,7 +1807,10 @@ fn no_commit_runs_a_wal_checkpoint() {
             moved.push(i);
         }
     }
-    assert!(moved.is_empty(), "commits {moved:?} moved the WAL backfill mark");
+    assert!(
+        moved.is_empty(),
+        "commits {moved:?} moved the WAL backfill mark"
+    );
 }
 
 #[test_id(tbxg0mt)]
@@ -1317,13 +1818,25 @@ fn no_commit_runs_a_wal_checkpoint() {
 fn a_checkpoint_completes_after_checkpoint_every_commits() {
     let dir = TempDir::new("sqlite-background-checkpoint");
     let path = dir.path().join("s.db");
-    let opts = Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, wal_line_bytes: u64::MAX, ..Options::default() };
+    let opts = Options {
+        max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+        wal_line_bytes: u64::MAX,
+        ..Options::default()
+    };
     let b = SqliteBackend::open(&path, opts).unwrap();
     for _ in 0..state_store_sqlite::CHECKPOINT_EVERY {
         put_next(&b);
     }
-    assert!(state_store_sqlite::bench::await_checkpoint(&b, 0, CHECKPOINT_CAP).is_some(), "no checkpoint completed");
-    assert_eq!(std::fs::metadata(format!("{}-wal", path.display())).unwrap().len(), 0);
+    assert!(
+        state_store_sqlite::bench::await_checkpoint(&b, 0, CHECKPOINT_CAP).is_some(),
+        "no checkpoint completed"
+    );
+    assert_eq!(
+        std::fs::metadata(format!("{}-wal", path.display()))
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 fn seed_versions(path: &Path, rows: i64, prefixes: &[&str]) {
@@ -1341,7 +1854,11 @@ fn seed_versions(path: &Path, rows: i64, prefixes: &[&str]) {
 
 fn commit_live(b: &SqliteBackend, i: u64) {
     let head = b.head().unwrap();
-    b.commit(head, &[put_write(&format!("live/{i}"), b"1", head + 1, None)]).unwrap();
+    b.commit(
+        head,
+        &[put_write(&format!("live/{i}"), b"1", head + 1, None)],
+    )
+    .unwrap();
 }
 
 #[test_id(tn6whuo)]
@@ -1378,7 +1895,14 @@ fn a_store_opened_without_day_receipts_never_drains_its_version_rows() {
     b.commit(0, &[put_write("live/a", b"1", 1, None)]).unwrap();
     drop(b);
     seed_versions(&path, 1200, &["readiness/", "lifecycle/"]);
-    let b = SqliteBackend::open(&path, Options { day_receipts: false, ..day_opts(&wall) }).unwrap();
+    let b = SqliteBackend::open(
+        &path,
+        Options {
+            day_receipts: false,
+            ..day_opts(&wall)
+        },
+    )
+    .unwrap();
     for i in 1..4 {
         commit_live(&b, i);
     }
@@ -1482,7 +2006,10 @@ fn none_mode_store_with_free_pages(path: &Path) {
     none_mode_store(path);
     seed_versions(path, 1200, &["readiness/"]);
     let conn = rusqlite::Connection::open(path).unwrap();
-    conn.prepare("DELETE FROM versions").unwrap().execute([]).unwrap();
+    conn.prepare("DELETE FROM versions")
+        .unwrap()
+        .execute([])
+        .unwrap();
     assert!(count(path, "PRAGMA freelist_count") > 0);
 }
 
@@ -1504,13 +2031,29 @@ fn compact_converts_a_none_mode_store_so_the_commit_reclaim_returns_pages() {
     let mut mains = Vec::new();
     for i in 0..40 {
         let head = b.head().unwrap();
-        b.commit(head, &[put_write(&format!("live/{i}"), &[7u8; 3000], head + 1, None)]).unwrap();
+        b.commit(
+            head,
+            &[put_write(
+                &format!("live/{i}"),
+                &[7u8; 3000],
+                head + 1,
+                None,
+            )],
+        )
+        .unwrap();
         mains.push(head + 1);
     }
     let before = count(&path, "PRAGMA page_count");
     for (i, main) in mains.into_iter().enumerate() {
         let head = b.head().unwrap();
-        b.commit(head, &[Write::Delete { key: format!("live/{i}"), prev: Rev::new(main, 0) }]).unwrap();
+        b.commit(
+            head,
+            &[Write::Delete {
+                key: format!("live/{i}"),
+                prev: Rev::new(main, 0),
+            }],
+        )
+        .unwrap();
     }
     assert!(count(&path, "PRAGMA page_count") < before);
 }
@@ -1521,10 +2064,22 @@ fn compact_refuses_while_the_store_is_open_and_writes_nothing() {
     let dir = TempDir::new("sqlite-compact-open");
     let path = dir.path().join("s.db");
     none_mode_store_with_free_pages(&path);
-    let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+    let b = SqliteBackend::open(
+        &path,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     let sum = std::fs::read(&path).unwrap();
-    let err = state_store_sqlite::compact::compact(&path).unwrap_err().to_string();
-    assert!(err.contains("the store is open") && err.contains("stop lc-serve first"), "{err}");
+    let err = state_store_sqlite::compact::compact(&path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("the store is open") && err.contains("stop lc-serve first"),
+        "{err}"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), sum);
     drop(b);
 }
@@ -1548,8 +2103,17 @@ fn compact_folds_a_crash_image_wal_into_the_main_file_before_it_rewrites() {
         .unwrap();
     let image = dir.path().join("image.db");
     std::fs::copy(&live, &image).unwrap();
-    std::fs::copy(format!("{}-wal", live.display()), format!("{}-wal", image.display())).unwrap();
-    assert!(std::fs::metadata(format!("{}-wal", image.display())).unwrap().len() > 0);
+    std::fs::copy(
+        format!("{}-wal", live.display()),
+        format!("{}-wal", image.display()),
+    )
+    .unwrap();
+    assert!(
+        std::fs::metadata(format!("{}-wal", image.display()))
+            .unwrap()
+            .len()
+            > 0
+    );
     let report = state_store_sqlite::compact::compact(&image).unwrap();
     drop(conn);
     assert!(report.wal_bytes_before > 0);
@@ -1565,13 +2129,18 @@ fn compact_refuses_naming_the_wal_when_a_reader_keeps_it_from_folding_and_writes
     let path = dir.path().join("s.db");
     none_mode_store_with_free_pages(&path);
     let conn = wal_conn(&path);
-    conn.execute_batch("CREATE TABLE held(n INTEGER); INSERT INTO held VALUES (1);").unwrap();
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
-    conn.execute_batch("BEGIN; SELECT count(*) FROM held;").unwrap();
+    conn.execute_batch("CREATE TABLE held(n INTEGER); INSERT INTO held VALUES (1);")
+        .unwrap();
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    conn.execute_batch("BEGIN; SELECT count(*) FROM held;")
+        .unwrap();
     let other = rusqlite::Connection::open(&path).unwrap();
     other.execute_batch("INSERT INTO held VALUES (2);").unwrap();
     let sum = std::fs::read(&path).unwrap();
-    let err = state_store_sqlite::compact::compact(&path).unwrap_err().to_string();
+    let err = state_store_sqlite::compact::compact(&path)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains(&format!("{}-wal", path.display())), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), sum);
     drop(other);
@@ -1584,7 +2153,15 @@ fn a_snapshot_of_a_none_mode_store_is_incremental_and_so_is_its_restore() {
     let dir = TempDir::new("sqlite-snapshot-incremental");
     let path = dir.path().join("s.db");
     none_mode_store_with_free_pages(&path);
-    let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, day_receipts: false, ..Options::default() }).unwrap();
+    let b = SqliteBackend::open(
+        &path,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            day_receipts: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     b.commit(0, &[put_write("live/a", b"1", 1, None)]).unwrap();
     assert_eq!(count(&path, "PRAGMA auto_vacuum"), 0);
     let snap = dir.path().join("snap.db");
@@ -1615,7 +2192,13 @@ const CHECKPOINT_CAP: std::time::Duration = std::time::Duration::from_secs(60);
 /// background thread never takes a pass: the workload runs each interval's checkpoint itself
 /// when `checkpoint`, so host load cannot decide when it happens.
 fn bounded_wal_workload(path: &Path, checkpoint: bool) -> SqliteBackend {
-    let opts = Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: u64::MAX, wal_line_bytes: u64::MAX, readers: 4, ..Options::default() };
+    let opts = Options {
+        max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+        checkpoint_every: u64::MAX,
+        wal_line_bytes: u64::MAX,
+        readers: 4,
+        ..Options::default()
+    };
     let b = SqliteBackend::open(path, opts).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let reader = {
@@ -1643,7 +2226,15 @@ fn bounded_wal_workload(path: &Path, checkpoint: bool) -> SqliteBackend {
 fn frames_per_commit() -> u32 {
     let dir = TempDir::new("sqlite-frames-per-commit");
     let p = dir.path().join("f.db");
-    let b = SqliteBackend::open(&p, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: u64::MAX, ..Options::default() }).unwrap();
+    let b = SqliteBackend::open(
+        &p,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            checkpoint_every: u64::MAX,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     let before = mx_frame(&p);
     for _ in 0..10 {
         put_next(&b);
@@ -1668,12 +2259,25 @@ fn the_wal_stays_within_three_checkpoint_intervals_while_reads_never_stop() {
 fn a_checkpoint_pass_on_an_idle_store_restarts_the_wal() {
     let dir = TempDir::new("sqlite-checkpoint-pass-idle");
     let path = dir.path().join("s.db");
-    let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: u64::MAX, ..Options::default() }).unwrap();
+    let b = SqliteBackend::open(
+        &path,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            checkpoint_every: u64::MAX,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     for _ in 0..4 {
         put_next(&b);
     }
     assert!(state_store_sqlite::bench::checkpoint_pass(&b).unwrap());
-    assert_eq!(std::fs::metadata(format!("{}-wal", path.display())).unwrap().len(), 0);
+    assert_eq!(
+        std::fs::metadata(format!("{}-wal", path.display()))
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 #[test_id(tjpiwcb)]
@@ -1695,8 +2299,16 @@ const CHILD_ENV: &str = "SQLITE_TEST_CHILD";
 fn fill_main_file(b: &SqliteBackend, n: u64) {
     for batch in 0..n / 50 {
         let head = b.head().unwrap();
-        let writes: Vec<Write> =
-            (0..50).map(|i| put_write(&format!("bulk/{batch:06}/{i:02}"), &[3; 4096], head + 1, None)).collect();
+        let writes: Vec<Write> = (0..50)
+            .map(|i| {
+                put_write(
+                    &format!("bulk/{batch:06}/{i:02}"),
+                    &[3; 4096],
+                    head + 1,
+                    None,
+                )
+            })
+            .collect();
         b.commit(head, &writes).unwrap();
     }
 }
@@ -1707,7 +2319,9 @@ fn fill_main_file(b: &SqliteBackend, n: u64) {
 #[test_id(t2p98h7)]
 #[test]
 fn child_work_when_asked() {
-    let Ok(spec) = std::env::var(CHILD_ENV) else { return };
+    let Ok(spec) = std::env::var(CHILD_ENV) else {
+        return;
+    };
     let (mode, path) = spec.split_once(':').unwrap();
     let path = Path::new(path);
     match mode {
@@ -1727,13 +2341,28 @@ fn child_work_when_asked() {
                     drop(c);
                 }
             });
-            let metrics = spira_otel::metrics::MetricsSink::new(Some(&addr), "checkpoint-retries", std::time::Duration::from_secs(2));
-            let b = SqliteBackend::open(path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, checkpoint_every: 4, metrics: Some(metrics), ..Options::default() }).unwrap();
+            let metrics = spira_otel::metrics::MetricsSink::new(
+                Some(&addr),
+                "checkpoint-retries",
+                std::time::Duration::from_secs(2),
+            );
+            let b = SqliteBackend::open(
+                path,
+                Options {
+                    max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                    checkpoint_every: 4,
+                    metrics: Some(metrics),
+                    ..Options::default()
+                },
+            )
+            .unwrap();
             for _ in 0..8 {
                 put_next(&b);
             }
             for _ in 0..5 {
-                pushed.recv().expect("the checkpointer keeps retrying the failed checkpoint");
+                pushed
+                    .recv()
+                    .expect("the checkpointer keeps retrying the failed checkpoint");
             }
             std::process::exit(0);
         }
@@ -1754,11 +2383,20 @@ fn run_child(spec: String, file_limit_blocks: Option<u64>) -> std::process::Outp
         }
     };
     let out = c
-        .args(["--exact", "child_work_when_asked::t2p98h7", "--test-threads=1", "--nocapture"])
+        .args([
+            "--exact",
+            "child_work_when_asked::t2p98h7",
+            "--test-threads=1",
+            "--nocapture",
+        ])
         .env(CHILD_ENV, spec)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     out
 }
 
@@ -1768,14 +2406,24 @@ fn a_checkpoint_failure_is_logged_once_with_sqlites_error() {
     let dir = TempDir::new("sqlite-checkpoint-failure");
     let path = dir.path().join("s.db");
     {
-        let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         fill_main_file(&b, 2_400);
         b.checkpoint().unwrap();
     }
     assert!(std::fs::metadata(&path).unwrap().len() > 8 << 20);
     let out = run_child(format!("fail:{}", path.display()), Some(1_000));
     let err = String::from_utf8_lossy(&out.stderr);
-    let lines: Vec<&str> = err.lines().filter(|l| l.starts_with("sqlite-checkpoint:")).collect();
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("sqlite-checkpoint:"))
+        .collect();
     assert_eq!(lines.len(), 1, "{err}");
     assert!(lines[0].contains(&path.display().to_string()), "{err}");
 }
@@ -1786,7 +2434,14 @@ fn a_large_store_left_by_an_unclean_stop_has_only_a_bounded_wal_to_recover() {
     let dir = TempDir::new("sqlite-bounded-recovery");
     let path = dir.path().join("s.db");
     {
-        let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         fill_main_file(&b, 17_000);
         b.checkpoint().unwrap();
     }
@@ -1795,8 +2450,19 @@ fn a_large_store_left_by_an_unclean_stop_has_only_a_bounded_wal_to_recover() {
     let wal = PathBuf::from(format!("{}-wal", path.display()));
     let bound = u64::from(frames_per_commit()) * 3 * BOUND_EVERY;
     let frames = std::fs::metadata(&wal).unwrap().len() / 4120;
-    assert!(frames <= bound, "the WAL the next open recovers holds {frames} frames, over {bound}");
-    SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, outbox: false, ..Options::default() }).unwrap();
+    assert!(
+        frames <= bound,
+        "the WAL the next open recovers holds {frames} frames, over {bound}"
+    );
+    SqliteBackend::open(
+        &path,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            outbox: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
 }
 
 #[test_id(tj9drpq)]
@@ -1887,7 +2553,11 @@ impl HeldRead {
         let armed = Arc::new(AtomicBool::new(false));
         let probe = {
             let (armed, wal) = (armed.clone(), wal.clone());
-            let (held_tx, release_rx, probed_tx) = (Mutex::new(held_tx), Mutex::new(release_rx), Mutex::new(probed_tx));
+            let (held_tx, release_rx, probed_tx) = (
+                Mutex::new(held_tx),
+                Mutex::new(release_rx),
+                Mutex::new(probed_tx),
+            );
             Arc::new(move || {
                 if armed.swap(false, Ordering::SeqCst) {
                     held_tx.lock().unwrap().send(()).unwrap();
@@ -1916,8 +2586,17 @@ impl HeldRead {
                 let _ = b.range("", None, 10, head);
             })
         };
-        held_rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the reader never opened");
-        HeldRead { b, wal, path, release, probed, reader: Some(reader) }
+        held_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the reader never opened");
+        HeldRead {
+            b,
+            wal,
+            path,
+            release,
+            probed,
+            reader: Some(reader),
+        }
     }
 
     fn grow_wal_past(&self, frames: u32) {
@@ -1956,9 +2635,14 @@ fn a_restart_past_the_wal_line_waits_out_a_read_in_flight() {
     let mut h = HeldRead::open(&dir, u64::from(HELD_LINE_FRAMES) * 4096);
     h.grow_wal_past(HELD_LINE_FRAMES);
     let pass = h.start_pass();
-    wait_for("the restart to hold the read gate", || state_store::phases::wal_forcing() || pass.is_finished());
+    wait_for("the restart to hold the read gate", || {
+        state_store::phases::wal_forcing() || pass.is_finished()
+    });
     h.release_reader();
-    assert!(pass.join().unwrap().unwrap(), "the restart gave up on a read in flight past the line");
+    assert!(
+        pass.join().unwrap().unwrap(),
+        "the restart gave up on a read in flight past the line"
+    );
     assert_eq!(std::fs::metadata(&h.wal).unwrap().len(), 0);
 }
 
@@ -1977,14 +2661,21 @@ fn a_read_queued_on_a_reader_does_not_start_while_a_restart_holds_the_gate() {
             let _ = b.range("", None, 10, head);
         })
     };
-    wait_for("the queued read to wait for a reader", || waiting.snapshot().open == Some("reader_wait"));
+    wait_for("the queued read to wait for a reader", || {
+        waiting.snapshot().open == Some("reader_wait")
+    });
     let pass = h.start_pass();
-    wait_for("the restart to hold the read gate", || state_store::phases::wal_forcing() || pass.is_finished());
+    wait_for("the restart to hold the read gate", || {
+        state_store::phases::wal_forcing() || pass.is_finished()
+    });
     h.release_reader();
     assert!(pass.join().unwrap().unwrap());
     queued.join().unwrap();
     let seen = h.probed.recv().unwrap();
-    assert_eq!(seen, 0, "the queued read opened its transaction before the restart finished: the WAL held {seen} B");
+    assert_eq!(
+        seen, 0,
+        "the queued read opened its transaction before the restart finished: the WAL held {seen} B"
+    );
 }
 
 #[test_id(tpy2lrz)]
@@ -1994,18 +2685,27 @@ fn a_restart_below_the_wal_line_still_gives_up_while_a_read_is_held() {
     let mut h = HeldRead::open(&dir, u64::from(HELD_LINE_FRAMES) * 4096);
     assert!(mx_frame(&h.path) <= HELD_LINE_FRAMES);
     let pass = h.start_pass();
-    assert!(!pass.join().unwrap().unwrap(), "the restart finished while a read was still held");
+    assert!(
+        !pass.join().unwrap().unwrap(),
+        "the restart finished while a read was still held"
+    );
     h.release_reader();
 }
 
 #[test_id(ty5gke5)]
 #[test]
-fn the_background_checkpointer_starts_a_pass_when_the_wal_reaches_the_line_whatever_the_commit_count() {
+fn the_background_checkpointer_starts_a_pass_when_the_wal_reaches_the_line_whatever_the_commit_count(
+) {
     const LINE: u64 = 1 << 20;
     let dir = TempDir::new("sqlite-wal-line-trigger");
     let path = dir.path().join("s.db");
     let wal = format!("{}-wal", path.display());
-    let opts = Options { checkpoint_every: u64::MAX, wal_line_bytes: LINE, readers: 4, ..Options::default() };
+    let opts = Options {
+        checkpoint_every: u64::MAX,
+        wal_line_bytes: LINE,
+        readers: 4,
+        ..Options::default()
+    };
     let b = SqliteBackend::open(&path, opts).unwrap();
     let commit_bytes = u64::from(frames_per_commit()) * (4096 + 24);
     let wal_len = || std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
@@ -2024,8 +2724,15 @@ fn the_background_checkpointer_starts_a_pass_when_the_wal_reaches_the_line_whate
         }
         largest = largest.max(wal_len());
     }
-    assert!(largest <= LINE + 2 * commit_bytes, "the WAL grew to {largest} B, past the line {LINE} B plus two commits");
-    assert!(b.checkpoints_completed() >= 3, "only {} passes ran over 4 MiB at a 1 MiB line", b.checkpoints_completed());
+    assert!(
+        largest <= LINE + 2 * commit_bytes,
+        "the WAL grew to {largest} B, past the line {LINE} B plus two commits"
+    );
+    assert!(
+        b.checkpoints_completed() >= 3,
+        "only {} passes ran over 4 MiB at a 1 MiB line",
+        b.checkpoints_completed()
+    );
 }
 
 #[test_id(t0n2lh3)]
@@ -2035,7 +2742,12 @@ fn a_wal_past_half_its_line_is_reset_before_it_reaches_the_line() {
     let dir = TempDir::new("sqlite-wal-half-line-trigger");
     let path = dir.path().join("s.db");
     let wal = format!("{}-wal", path.display());
-    let opts = Options { checkpoint_every: u64::MAX, wal_line_bytes: LINE, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() };
+    let opts = Options {
+        checkpoint_every: u64::MAX,
+        wal_line_bytes: LINE,
+        max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+        ..Options::default()
+    };
     let b = SqliteBackend::open(&path, opts).unwrap();
     let wal_len = || std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
     let before = b.checkpoints_completed();
@@ -2051,7 +2763,10 @@ fn a_wal_past_half_its_line_is_reset_before_it_reaches_the_line() {
         "the WAL reached {largest} B, past half the line {LINE} B, and no pass ran"
     );
     largest = largest.max(wal_len());
-    assert!(largest < LINE, "the WAL grew to {largest} B, up to the line {LINE} B");
+    assert!(
+        largest < LINE,
+        "the WAL grew to {largest} B, up to the line {LINE} B"
+    );
 }
 
 /// A [`VirtualClock`] that notes when the thread named `pass` first reads it: the restart reads
@@ -2082,12 +2797,16 @@ fn the_wal_stays_under_nine_mib_while_two_readers_never_pause_and_one_is_held_op
     let wal = format!("{}-wal", path.display());
     let clock = VirtualClock::new(0);
     let pass_began = Arc::new(AtomicBool::new(false));
-    let test_clock = PassClock { time: clock.clone(), pass_began: pass_began.clone() };
+    let test_clock = PassClock {
+        time: clock.clone(),
+        pass_began: pass_began.clone(),
+    };
     let (armed_tx, armed_rx) = std::sync::mpsc::channel::<u64>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let (ended_tx, ended_rx) = std::sync::mpsc::channel::<()>();
     let probe = {
-        let (clock, armed_tx, release_rx) = (clock.clone(), Mutex::new(armed_tx), Mutex::new(release_rx));
+        let (clock, armed_tx, release_rx) =
+            (clock.clone(), Mutex::new(armed_tx), Mutex::new(release_rx));
         Arc::new(move || {
             if std::thread::current().name() == Some("held") {
                 armed_tx.lock().unwrap().send(clock.now_ms()).unwrap();
@@ -2163,7 +2882,10 @@ fn the_wal_stays_under_nine_mib_while_two_readers_never_pause_and_one_is_held_op
             clock.advance_to(held_deadline + 1);
             release_tx.send(()).unwrap();
             ended_rx.recv().unwrap();
-            assert!(pass.join().unwrap().unwrap(), "the restart past the line gave up with the held read ended");
+            assert!(
+                pass.join().unwrap().unwrap(),
+                "the restart past the line gave up with the held read ended"
+            );
             held_deadline = armed_rx.recv().unwrap() + MAX_READ_MS;
         } else {
             clock.advance(50);
@@ -2176,8 +2898,15 @@ fn the_wal_stays_under_nine_mib_while_two_readers_never_pause_and_one_is_held_op
     for r in readers {
         r.join().unwrap();
     }
-    assert!(largest <= 9 * 1_048_576, "the WAL grew to {largest} B, past {} B", 9 * 1_048_576);
-    assert!(largest > LINE / 2, "the workload never built a WAL worth bounding: {largest} B");
+    assert!(
+        largest <= 9 * 1_048_576,
+        "the WAL grew to {largest} B, past {} B",
+        9 * 1_048_576
+    );
+    assert!(
+        largest > LINE / 2,
+        "the workload never built a WAL worth bounding: {largest} B"
+    );
 }
 
 type Seen = Arc<Mutex<Vec<state_store::Watched>>>;
@@ -2190,15 +2919,23 @@ fn watching_probe(
 ) -> Arc<dyn Fn() -> state_store::Result<()> + Send + Sync> {
     let (watcher, from, seen) = (watcher.clone(), from.clone(), seen.clone());
     Arc::new(move || {
-        let Some(w) = watcher.get() else { return Ok(()) };
+        let Some(w) = watcher.get() else {
+            return Ok(());
+        };
         let n = from.load(Ordering::SeqCst);
         let first = w.watch("w/", n, 0).unwrap();
         let again = match &first {
-            state_store::Watched::Progress { progress_rev } => w.watch("w/", *progress_rev, 0).unwrap(),
+            state_store::Watched::Progress { progress_rev } => {
+                w.watch("w/", *progress_rev, 0).unwrap()
+            }
             other => other.clone(),
         };
         seen.lock().unwrap().extend([first, again]);
-        if fail { Err(Error::Backend("injected".into())) } else { Ok(()) }
+        if fail {
+            Err(Error::Backend("injected".into()))
+        } else {
+            Ok(())
+        }
     })
 }
 
@@ -2211,7 +2948,14 @@ fn a_watch_inside_a_commit_is_progress_at_the_revision_before_it_and_the_event_a
     let from = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     let probe = watching_probe(&watcher, &from, &seen, false);
-    let b = SqliteBackend::open(&dir.path().join("s.db"), Options { commit_probe: Some(probe), ..day_opts(&wall) }).unwrap();
+    let b = SqliteBackend::open(
+        &dir.path().join("s.db"),
+        Options {
+            commit_probe: Some(probe),
+            ..day_opts(&wall)
+        },
+    )
+    .unwrap();
     let c = contract(b.clone(), &wall);
     let prior = put(&c, "w/a", json!(1), "1");
     watcher.set(contract(b, &wall)).ok().unwrap();
@@ -2219,12 +2963,22 @@ fn a_watch_inside_a_commit_is_progress_at_the_revision_before_it_and_the_event_a
     let n = put(&c, "w/b", json!(2), "2");
     assert_eq!(
         *seen.lock().unwrap(),
-        vec![state_store::Watched::Progress { progress_rev: prior }; 2],
+        vec![
+            state_store::Watched::Progress {
+                progress_rev: prior
+            };
+            2
+        ],
         "inside commit {n} a watch from {prior} sees nothing and its re-watch is accepted"
     );
-    let state_store::Watched::Events { events, through } = c.watch("w/", prior, 0).unwrap() else { panic!("no event at {n}") };
+    let state_store::Watched::Events { events, through } = c.watch("w/", prior, 0).unwrap() else {
+        panic!("no event at {n}")
+    };
     assert_eq!((events.len(), through), (1, n));
-    assert_eq!(c.watch("w/", n, 0).unwrap(), state_store::Watched::Progress { progress_rev: n });
+    assert_eq!(
+        c.watch("w/", n, 0).unwrap(),
+        state_store::Watched::Progress { progress_rev: n }
+    );
 }
 
 #[test_id(tk4w8pe)]
@@ -2236,12 +2990,27 @@ fn a_watch_delivers_nothing_for_a_commit_the_probe_fails() {
     let from = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     let probe = watching_probe(&watcher, &from, &seen, true);
-    let b = SqliteBackend::open(&dir.path().join("s.db"), Options { commit_probe: Some(probe), ..day_opts(&wall) }).unwrap();
+    let b = SqliteBackend::open(
+        &dir.path().join("s.db"),
+        Options {
+            commit_probe: Some(probe),
+            ..day_opts(&wall)
+        },
+    )
+    .unwrap();
     let c = contract(b.clone(), &wall);
     let head = c.head().unwrap();
     watcher.set(contract(b, &wall)).ok().unwrap();
     from.store(head, Ordering::SeqCst);
-    assert!(c.txn(&Txn::new().put("w/a", Object::new(json!(1))), &req("1")).is_err());
-    assert_eq!(*seen.lock().unwrap(), vec![state_store::Watched::Progress { progress_rev: head }; 2]);
-    assert_eq!(c.watch("w/", head, 0).unwrap(), state_store::Watched::Progress { progress_rev: head });
+    assert!(c
+        .txn(&Txn::new().put("w/a", Object::new(json!(1))), &req("1"))
+        .is_err());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![state_store::Watched::Progress { progress_rev: head }; 2]
+    );
+    assert_eq!(
+        c.watch("w/", head, 0).unwrap(),
+        state_store::Watched::Progress { progress_rev: head }
+    );
 }

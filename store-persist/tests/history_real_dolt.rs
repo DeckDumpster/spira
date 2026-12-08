@@ -12,7 +12,12 @@ const KEEP: u64 = 6;
 const COMMITS: u64 = 120;
 
 fn dolt_on_path() -> bool {
-    Command::new("dolt").arg("version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
+    Command::new("dolt")
+        .arg("version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
 }
 
 macro_rules! need_dolt {
@@ -32,15 +37,24 @@ struct Repo {
 impl Sql for Repo {
     fn run(&self, script: &str, csv: bool) -> Result<String, String> {
         let mut cmd = Command::new("dolt");
-        cmd.current_dir(&self.dir).env("HOME", &self.home).env("DOLT_ROOT_PATH", &self.home).arg("sql");
+        cmd.current_dir(&self.dir)
+            .env("HOME", &self.home)
+            .env("DOLT_ROOT_PATH", &self.home)
+            .arg("sql");
         if csv {
             cmd.args(["-r", "csv"]);
         }
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("dolt must be on PATH for this test");
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("dolt must be on PATH for this test");
         // Fed from a thread: dolt answers as it reads, so a script and its output that each
         // outgrow a pipe deadlock if the script is written before the output is drained.
         let (mut stdin, script) = (child.stdin.take().unwrap(), script.to_owned());
-        let feed = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, script.as_bytes()));
+        let feed =
+            std::thread::spawn(move || std::io::Write::write_all(&mut stdin, script.as_bytes()));
         let out = child.wait_with_output().unwrap();
         feed.join().unwrap().unwrap();
         if out.status.success() {
@@ -53,14 +67,25 @@ impl Sql for Repo {
 
 impl Repo {
     fn tool(&self, args: &[&str]) {
-        let st = Command::new("dolt").current_dir(&self.dir).env("HOME", &self.home).env("DOLT_ROOT_PATH", &self.home).args(args).output().unwrap();
-        assert!(st.status.success(), "dolt {args:?}: {}", String::from_utf8_lossy(&st.stderr));
+        let st = Command::new("dolt")
+            .current_dir(&self.dir)
+            .env("HOME", &self.home)
+            .env("DOLT_ROOT_PATH", &self.home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            st.status.success(),
+            "dolt {args:?}: {}",
+            String::from_utf8_lossy(&st.stderr)
+        );
     }
     fn noms(&self) -> u64 {
         tree_bytes(&self.dir.join(".dolt/noms"))
     }
     fn rows(&self) -> String {
-        self.run("SELECT id, body FROM t ORDER BY id;\n", true).unwrap()
+        self.run("SELECT id, body FROM t ORDER BY id;\n", true)
+            .unwrap()
     }
 }
 
@@ -74,7 +99,13 @@ fn fixture_of(tmp: &Path, name: &str, commits: u64) -> Repo {
     std::fs::create_dir_all(&home).unwrap();
     let r = Repo { dir, home };
     r.tool(&["config", "--global", "--add", "user.name", "t"]);
-    r.tool(&["config", "--global", "--add", "user.email", "t@example.invalid"]);
+    r.tool(&[
+        "config",
+        "--global",
+        "--add",
+        "user.email",
+        "t@example.invalid",
+    ]);
     r.tool(&["init", "-b", "main"]);
     let mut script = String::from("CREATE TABLE t (id INT PRIMARY KEY, body VARCHAR(2000));\nCALL DOLT_COMMIT('-Am', 'schema');\n");
     for i in 0..commits {
@@ -113,11 +144,26 @@ fn a_squash_leaves_keep_plus_one_commits_the_same_data_and_the_uncommitted_write
     let tmp = TempDir::new("store-persist-history");
     let r = fixture_of(tmp.path(), "db", KEEP * 4);
     assert_eq!(history::len(&r).unwrap(), KEEP * 4 + 2);
-    let (rows, dirty) = (r.rows(), r.run("SELECT COUNT(*) AS n FROM dolt_diff_summary('HEAD', 'WORKING');\n", true).unwrap());
+    let (rows, dirty) = (
+        r.rows(),
+        r.run(
+            "SELECT COUNT(*) AS n FROM dolt_diff_summary('HEAD', 'WORKING');\n",
+            true,
+        )
+        .unwrap(),
+    );
     squash_and_collect(&r, KEEP);
     assert_eq!(history::len(&r).unwrap(), history::length_after(KEEP));
     assert_eq!(r.rows(), rows, "the data at HEAD is byte-identical");
-    assert_eq!(r.run("SELECT COUNT(*) AS n FROM dolt_diff_summary('HEAD', 'WORKING');\n", true).unwrap(), dirty, "the working set is untouched");
+    assert_eq!(
+        r.run(
+            "SELECT COUNT(*) AS n FROM dolt_diff_summary('HEAD', 'WORKING');\n",
+            true
+        )
+        .unwrap(),
+        dirty,
+        "the working set is untouched"
+    );
     let branches = r.run("SELECT name FROM dolt_branches;\n", true).unwrap();
     assert_eq!(branches.trim(), "name\nmain", "no side branch is left");
 }
@@ -129,13 +175,18 @@ fn a_squash_catches_up_commits_made_while_the_side_branch_was_built() {
     let tmp = TempDir::new("store-persist-history-late");
     let r = fixture_of(tmp.path(), "db", KEEP * 4);
     assert_eq!(history::len(&r).unwrap(), KEEP * 4 + 2);
-    r.run("CALL DOLT_COMMIT('-Am', 'before');\n", false).unwrap();
+    r.run("CALL DOLT_COMMIT('-Am', 'before');\n", false)
+        .unwrap();
     let tip = history::squash(&r, KEEP).unwrap();
     r.run("INSERT INTO t VALUES (5000, 'late one'); CALL DOLT_COMMIT('-Am', 'late 1');\nINSERT INTO t VALUES (5001, 'late two'); CALL DOLT_COMMIT('-Am', 'late 2');\n", false).unwrap();
     let rows = r.rows();
     history::graft(&r, &tip).unwrap();
     assert_eq!(r.rows(), rows);
-    assert_eq!(history::len(&r).unwrap(), history::length_after(KEEP) + 2, "the two late commits follow the bounded history");
+    assert_eq!(
+        history::len(&r).unwrap(),
+        history::length_after(KEEP) + 2,
+        "the two late commits follow the bounded history"
+    );
 }
 
 #[test_id(td3pxzy)]
@@ -147,9 +198,17 @@ fn an_interrupted_rewrite_is_cleared_before_the_next_one_starts() {
     assert_eq!(history::len(&r).unwrap(), KEEP * 4 + 2);
     let tip = history::squash(&r, KEEP).unwrap();
     assert!(!tip.is_empty());
-    assert!(r.run("SELECT name FROM dolt_branches;\n", true).unwrap().contains("store_persist_squash"));
+    assert!(r
+        .run("SELECT name FROM dolt_branches;\n", true)
+        .unwrap()
+        .contains("store_persist_squash"));
     history::abandon(&r).unwrap();
-    assert_eq!(r.run("SELECT name FROM dolt_branches;\n", true).unwrap().trim(), "name\nmain");
+    assert_eq!(
+        r.run("SELECT name FROM dolt_branches;\n", true)
+            .unwrap()
+            .trim(),
+        "name\nmain"
+    );
     history::squash(&r, KEEP).unwrap();
 }
 
@@ -172,7 +231,10 @@ fn the_store_after_a_squash_fits_the_depth_curve_within_twice() {
     let full = fixture(tmp.path(), "db");
     let floor = fixture(tmp.path(), "floor");
     copy_tree(&full.dir, &tmp.path().join("bounded"));
-    let bounded = Repo { dir: tmp.path().join("bounded"), home: full.home.clone() };
+    let bounded = Repo {
+        dir: tmp.path().join("bounded"),
+        home: full.home.clone(),
+    };
     squash_and_collect(&floor, 2);
     full.run("CALL DOLT_GC('--full');\n", false).unwrap();
     squash_and_collect(&bounded, KEEP);
@@ -195,8 +257,10 @@ struct Counting<'a> {
 
 impl Sql for Counting<'_> {
     fn run(&self, script: &str, csv: bool) -> Result<String, String> {
-        self.picks.set(self.picks.get() + script.matches("DOLT_CHERRY_PICK").count());
-        self.rebases.set(self.rebases.get() + script.matches("DOLT_REBASE").count());
+        self.picks
+            .set(self.picks.get() + script.matches("DOLT_CHERRY_PICK").count());
+        self.rebases
+            .set(self.rebases.get() + script.matches("DOLT_REBASE").count());
         self.repo.run(script, csv)
     }
 }
@@ -209,14 +273,24 @@ fn pk_fixture(tmp: &Path, name: &str, n: u64, pk_at: u64) -> Repo {
     std::fs::create_dir_all(&home).unwrap();
     let r = Repo { dir, home };
     r.tool(&["config", "--global", "--add", "user.name", "t"]);
-    r.tool(&["config", "--global", "--add", "user.email", "t@example.invalid"]);
+    r.tool(&[
+        "config",
+        "--global",
+        "--add",
+        "user.email",
+        "t@example.invalid",
+    ]);
     r.tool(&["init", "-b", "main"]);
     let mut script = String::from("CREATE TABLE t (id INT PRIMARY KEY, body VARCHAR(200));\nCALL DOLT_COMMIT('-Am', 'schema');\n");
     for i in 0..n {
         if i == pk_at {
-            script.push_str("ALTER TABLE t DROP PRIMARY KEY;\nALTER TABLE t ADD PRIMARY KEY (id, body);\n");
+            script.push_str(
+                "ALTER TABLE t DROP PRIMARY KEY;\nALTER TABLE t ADD PRIMARY KEY (id, body);\n",
+            );
         }
-        script.push_str(&format!("INSERT INTO t VALUES ({i}, 'row {i}');\nCALL DOLT_COMMIT('-Am', 'bd: update {i}');\n"));
+        script.push_str(&format!(
+            "INSERT INTO t VALUES ({i}, 'row {i}');\nCALL DOLT_COMMIT('-Am', 'bd: update {i}');\n"
+        ));
     }
     script.push_str("INSERT INTO t VALUES (9999, 'uncommitted');\n");
     r.run(&script, false).unwrap();
@@ -225,7 +299,11 @@ fn pk_fixture(tmp: &Path, name: &str, n: u64, pk_at: u64) -> Repo {
 
 fn assert_squashed_intact(r: &Repo, exact: bool) -> usize {
     let (rows, schema) = (r.rows(), r.run("SHOW CREATE TABLE t;\n", true).unwrap());
-    let c = Counting { repo: r, picks: 0.into(), rebases: 0.into() };
+    let c = Counting {
+        repo: r,
+        picks: 0.into(),
+        rebases: 0.into(),
+    };
     let tip = history::squash(&c, KEEP).unwrap();
     history::graft(&c, &tip).unwrap();
     let len = history::len(r).unwrap();
@@ -235,9 +313,25 @@ fn assert_squashed_intact(r: &Repo, exact: bool) -> usize {
         assert!(len <= history::length_after(KEEP), "log of {len}");
     }
     assert_eq!(r.rows(), rows, "rows at HEAD");
-    assert_eq!(r.run("SHOW CREATE TABLE t;\n", true).unwrap(), schema, "schema at HEAD");
-    assert_eq!(r.run("SELECT COUNT(*) AS n FROM t WHERE id = 9999;\n", true).unwrap().trim(), "n\n1", "the uncommitted row survives");
-    assert_eq!(r.run("SELECT name FROM dolt_branches;\n", true).unwrap().trim(), "name\nmain", "no side branch is left");
+    assert_eq!(
+        r.run("SHOW CREATE TABLE t;\n", true).unwrap(),
+        schema,
+        "schema at HEAD"
+    );
+    assert_eq!(
+        r.run("SELECT COUNT(*) AS n FROM t WHERE id = 9999;\n", true)
+            .unwrap()
+            .trim(),
+        "n\n1",
+        "the uncommitted row survives"
+    );
+    assert_eq!(
+        r.run("SELECT name FROM dolt_branches;\n", true)
+            .unwrap()
+            .trim(),
+        "name\nmain",
+        "no side branch is left"
+    );
     assert_eq!(c.rebases.get(), 0, "no rebase replays history");
     c.picks.get()
 }
@@ -267,7 +361,10 @@ fn the_cherry_picks_and_the_log_length_do_not_grow_with_the_history() {
     let tmp = TempDir::new("store-persist-history-bounded");
     let small = pk_fixture(tmp.path(), "small", 20, 3);
     let large = pk_fixture(tmp.path(), "large", 80, 3);
-    let (a, b) = (assert_squashed_intact(&small, true), assert_squashed_intact(&large, true));
+    let (a, b) = (
+        assert_squashed_intact(&small, true),
+        assert_squashed_intact(&large, true),
+    );
     assert_eq!(a, b);
     assert!((a as u64) < KEEP);
 }

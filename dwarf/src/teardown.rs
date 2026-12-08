@@ -36,8 +36,15 @@ fn submit_refusal(reason: &str) -> Option<&str> {
 fn others_refused(log: &str, since: &str, bead: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in log.lines() {
-        let Some((stamp, rest)) = line.split_once(' ') else { continue };
-        let Some(who) = rest.split_once(SUBMIT_REFUSED).and_then(|(_, r)| r.trim().split(':').next()) else { continue };
+        let Some((stamp, rest)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some(who) = rest
+            .split_once(SUBMIT_REFUSED)
+            .and_then(|(_, r)| r.trim().split(':').next())
+        else {
+            continue;
+        };
         if stamp >= since && who != bead && !who.is_empty() && !out.iter().any(|o| o == who) {
             out.push(who.to_string());
         }
@@ -60,7 +67,10 @@ fn remove_tree(p: &Path) -> bool {
     fn open_up(p: &Path) {
         let Ok(m) = p.symlink_metadata() else { return };
         if m.is_dir() {
-            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(m.permissions().mode() | 0o700));
+            let _ = std::fs::set_permissions(
+                p,
+                std::fs::Permissions::from_mode(m.permissions().mode() | 0o700),
+            );
             if let Ok(rd) = std::fs::read_dir(p) {
                 rd.flatten().for_each(|e| open_up(&e.path()));
             }
@@ -99,7 +109,8 @@ impl std::fmt::Display for Kept {
 
 /// The stamp and text of a page line of the refused-submit log.
 fn page_line(line: &str) -> Option<(&str, &str)> {
-    line.split_once(' ').filter(|(_, rest)| rest.starts_with(SUBMIT_BLOCKED))
+    line.split_once(' ')
+        .filter(|(_, rest)| rest.starts_with(SUBMIT_BLOCKED))
 }
 
 /// The page over the refusals in `log` stamped at or after `since`, if two beads or more are
@@ -111,13 +122,24 @@ fn page_over(log: &str, since: &str) -> Option<String> {
         (stamp >= since).then_some(who)
     })?;
     let others = others_refused(log, since, bead);
-    (!others.is_empty()).then(|| format!("{SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60))
+    (!others.is_empty()).then(|| {
+        format!(
+            "{SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}",
+            others.join(", "),
+            SUBMIT_BLOCKED_WINDOW_S / 60
+        )
+    })
 }
 
 /// Replaces what `log` holds with what `edit` makes of it, under the log's lock.
 fn rewrite_locked(log: &Path, edit: impl FnOnce(&str) -> String) -> std::io::Result<String> {
     use std::io::{Read, Seek, Write};
-    let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(log)?;
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(log)?;
     f.lock()?;
     let mut held = String::new();
     f.read_to_string(&mut held)?;
@@ -137,22 +159,36 @@ fn lines_where<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 /// Appends `line` to `log`, dropping what was stamped before `since`; what the log then holds.
 /// A page outlives its stamp: only [`Run::judge_submit_blocked`] ends it.
 pub(crate) fn remember_within(log: &Path, since: &str, line: &str) -> std::io::Result<String> {
-    rewrite_locked(log, |held| lines_where(held.lines().filter(|l| page_line(l).is_some() || l.split(' ').next().is_some_and(|at| at >= since)).chain([line])))
+    rewrite_locked(log, |held| {
+        lines_where(
+            held.lines()
+                .filter(|l| {
+                    page_line(l).is_some() || l.split(' ').next().is_some_and(|at| at >= since)
+                })
+                .chain([line]),
+        )
+    })
 }
 
 impl Run<'_> {
     /// A refused `work submit` ends a session with nothing the dwarf can do: say so on
     /// `watch/dwarf/event` (once for the bead), and judge the page again.
     pub fn report_refused_submit(&self, bead: &str, reason: &str) {
-        let Some(refusal) = submit_refusal(reason) else { return };
+        let Some(refusal) = submit_refusal(reason) else {
+            return;
+        };
         let now = self.now();
         let log = self.conf.run.join(SUBMIT_REFUSED_LOG);
         let since = util::iso_utc(now - SUBMIT_BLOCKED_WINDOW_S);
         let refused = format!("{SUBMIT_REFUSED} {bead}: {refusal}");
-        if let Err(e) = remember_within(&log, &since, &format!("{} {refused}", util::iso_utc(now))) {
+        if let Err(e) = remember_within(&log, &since, &format!("{} {refused}", util::iso_utc(now)))
+        {
             self.log(&format!("{}: {} not written: {e}", self.f(), log.display()));
         }
-        if let Err(e) = self.reporter().report(&format!("[dwarf] {refused}"), u64::try_from(now).unwrap_or(0)) {
+        if let Err(e) = self.reporter().report(
+            &format!("[dwarf] {refused}"),
+            u64::try_from(now).unwrap_or(0),
+        ) {
             self.log(&format!("{}: {e}", self.f()));
         }
         self.judge_submit_blocked();
@@ -167,14 +203,23 @@ impl Run<'_> {
         let log = self.conf.run.join(SUBMIT_REFUSED_LOG);
         let reporter = self.reporter();
         let judged = rewrite_locked(&log, |held| {
-            let refusals = lines_where(held.lines().filter(|l| page_line(l).is_none() && l.split(' ').next().is_some_and(|at| at >= since.as_str())));
-            let page = page_over(&refusals, &since).map(|new| held.lines().find(|l| page_line(l).is_some()).map_or_else(|| format!("{} {new}", util::iso_utc(now)), str::to_string));
+            let refusals = lines_where(held.lines().filter(|l| {
+                page_line(l).is_none() && l.split(' ').next().is_some_and(|at| at >= since.as_str())
+            }));
+            let page = page_over(&refusals, &since).map(|new| {
+                held.lines()
+                    .find(|l| page_line(l).is_some())
+                    .map_or_else(|| format!("{} {new}", util::iso_utc(now)), str::to_string)
+            });
             let value = page.as_deref().and_then(page_line).map(|(stamp, text)| {
                 let since = strand::timefmt::parse_rfc3339(stamp).unwrap_or_default();
                 serde_json::json!({ "level": "P0", "text": text, "since": since, "at": since })
             });
             if let Err(e) = reporter.retain(SUBMIT_BLOCKED_TOPIC, value.as_ref()) {
-                self.log(&format!("{}: {SUBMIT_BLOCKED_TOPIC} not published: {e}", self.f()));
+                self.log(&format!(
+                    "{}: {SUBMIT_BLOCKED_TOPIC} not published: {e}",
+                    self.f()
+                ));
             }
             refusals + &lines_where(page.as_deref().into_iter())
         });
@@ -184,19 +229,32 @@ impl Run<'_> {
     }
 
     fn reporter(&self) -> spira_pub::report::Reporter {
-        spira_pub::report::Reporter { bus: self.bus.clone(), name: "dwarf".into() }
+        spira_pub::report::Reporter {
+            bus: self.bus.clone(),
+            name: "dwarf".into(),
+        }
     }
 
     /// The session's `TMPDIR`: inside its worktree, where the worktree reap already cleans.
     pub(crate) fn session_tmpdir(work: &Path) -> PathBuf {
-        work.join(spira_config::RUNTIME_DIR).join(format!("{}{}", spira_config::SESSION_TMP_PREFIX, std::process::id()))
+        work.join(spira_config::RUNTIME_DIR).join(format!(
+            "{}{}",
+            spira_config::SESSION_TMP_PREFIX,
+            std::process::id()
+        ))
     }
 
     pub fn make_session_tmpdir(work: &Path) -> Result<PathBuf, (PathBuf, std::io::Error)> {
         let dir = Self::session_tmpdir(work);
         let ignore = work.join(spira_config::RUNTIME_DIR).join(".gitignore");
         std::fs::create_dir_all(&dir)
-            .and_then(|()| if ignore.exists() { Ok(()) } else { std::fs::write(&ignore, "*\n") })
+            .and_then(|()| {
+                if ignore.exists() {
+                    Ok(())
+                } else {
+                    std::fs::write(&ignore, "*\n")
+                }
+            })
             .map(|()| dir.clone())
             .map_err(|e| (dir, e))
     }
@@ -204,18 +262,29 @@ impl Run<'_> {
     pub(crate) fn export_session_tmpdir(&self, work: &Path) {
         match Self::make_session_tmpdir(work) {
             Ok(tmp) => self.d.env.set("TMPDIR", &tmp.display().to_string()),
-            Err((tmp, e)) => self.log(&format!("{}: session TMPDIR {} not created ({e}); scratch falls to the inherited temp root", self.s.bead, tmp.display())),
+            Err((tmp, e)) => self.log(&format!(
+                "{}: session TMPDIR {} not created ({e}); scratch falls to the inherited temp root",
+                self.s.bead,
+                tmp.display()
+            )),
         }
     }
 
     pub(crate) fn remove_tmpdir(&self) {
-        let Some(work) = self.s.work.as_deref() else { return };
+        let Some(work) = self.s.work.as_deref() else {
+            return;
+        };
         let dir = Self::session_tmpdir(work);
         if !dir.is_dir() {
             return;
         }
         let bytes = remove_session_tmpdir(&dir);
-        self.log(&format!("{}: removed session TMPDIR {} ({} MiB)", self.f(), dir.display(), bytes >> 20));
+        self.log(&format!(
+            "{}: removed session TMPDIR {} ({} MiB)",
+            self.f(),
+            dir.display(),
+            bytes >> 20
+        ));
     }
 
     fn stop_heartbeat(&self) {
@@ -232,29 +301,50 @@ impl Run<'_> {
         let bead = &self.s.bead;
         let program = match spira_config::release_env::tool("testenv") {
             Ok(p) => p,
-            Err(e) => return self.log(&format!("{}: {bead}: session containers not removed: {e}", self.f())),
+            Err(e) => {
+                return self.log(&format!(
+                    "{}: {bead}: session containers not removed: {e}",
+                    self.f()
+                ))
+            }
         };
-        let out = self.d.exec.exec(&program, &s(&["session-reap", "--bead", bead]), None, None);
-        match spira_config::session_containers::read_output(&out.stdout, out.success(), &out.stderr) {
+        let out = self
+            .d
+            .exec
+            .exec(&program, &s(&["session-reap", "--bead", bead]), None, None);
+        match spira_config::session_containers::read_output(&out.stdout, out.success(), &out.stderr)
+        {
             Ok(reaped) => {
                 for line in spira_config::session_containers::say(&reaped).0 {
                     self.log(&format!("{}: {bead}: {line}", self.f()));
                 }
             }
-            Err(e) => self.log(&format!("{}: {bead}: session containers not removed: {e}", self.f())),
+            Err(e) => self.log(&format!(
+                "{}: {bead}: session containers not removed: {e}",
+                self.f()
+            )),
         }
     }
 
     /// Only a fixture this process built is dropped (a borrower must never drop a lender's).
     fn fixture_drop(&self) {
-        let (Some(lib), Some(_)) = (self.s.fixture_lib.as_ref(), self.s.fixture.as_ref()) else { return };
-        let lib = if lib.is_file() { lib.clone() } else { self.home().join("testdb.sh") };
+        let (Some(lib), Some(_)) = (self.s.fixture_lib.as_ref(), self.s.fixture.as_ref()) else {
+            return;
+        };
+        let lib = if lib.is_file() {
+            lib.clone()
+        } else {
+            self.home().join("testdb.sh")
+        };
         if !lib.is_file() {
             return;
         }
         let mut data = lib.display().to_string().into_bytes();
         data.push(0);
-        let _ = self.d.exec.exec("bash", &s(&["-c", FIXTURE_DROP]), Some(data), None);
+        let _ = self
+            .d
+            .exec
+            .exec("bash", &s(&["-c", FIXTURE_DROP]), Some(data), None);
     }
 
     pub(crate) fn ask_blocked(&self, id: &str) -> bool {
@@ -263,7 +353,21 @@ impl Run<'_> {
         if ids.is_empty() {
             return false;
         }
-        let targets = util::json_only(&self.d.bd.bd(&s(&["list", "--all", "--limit", "0", "--id", &ids.join(","), "--json"])).stdout);
+        let targets = util::json_only(
+            &self
+                .d
+                .bd
+                .bd(&s(&[
+                    "list",
+                    "--all",
+                    "--limit",
+                    "0",
+                    "--id",
+                    &ids.join(","),
+                    "--json",
+                ]))
+                .stdout,
+        );
         decide::open_ask_blocker(&row, &targets, id, &self.conf.ask_label())
     }
 
@@ -272,13 +376,30 @@ impl Run<'_> {
     fn fast_tier_red(&self) -> Option<crate::fast_tier::Red> {
         let work = self.s.work.as_deref()?;
         let base_fq = self.base_fq_for(&self.current_stack());
-        crate::fast_tier::red(self.d.git, self.d.exec, &self.s.repo, work, &self.s.branch, &base_fq, &self.s.bead, false)
+        crate::fast_tier::red(
+            self.d.git,
+            self.d.exec,
+            &self.s.repo,
+            work,
+            &self.s.branch,
+            &base_fq,
+            &self.s.bead,
+            false,
+        )
     }
 
     fn head_tip(&self) -> String {
-        let work = self.s.work.as_deref().unwrap_or(Path::new(system_paths::DEV_NULL));
+        let work = self
+            .s
+            .work
+            .as_deref()
+            .unwrap_or(Path::new(system_paths::DEV_NULL));
         let o = self.d.git.git(work, &["rev-parse", "HEAD"]);
-        if o.success() { o.text().trim().to_string() } else { String::new() }
+        if o.success() {
+            o.text().trim().to_string()
+        } else {
+            String::new()
+        }
     }
 
     /// The previous fast-tier red's digest when it judged this very tip: a retry must change an
@@ -295,14 +416,29 @@ impl Run<'_> {
     fn keep_fast_tier_output(&self, red: &crate::fast_tier::Red) -> Kept {
         let lc = |args: &[String]| -> Result<String, String> {
             let o = self.d.exec.exec("spira-lc", args, None, None);
-            if o.success() { Ok(o.stdout) } else { Err(o.stderr.lines().next().unwrap_or("").to_string()) }
+            if o.success() {
+                Ok(o.stdout)
+            } else {
+                Err(o.stderr.lines().next().unwrap_or("").to_string())
+            }
         };
         let days = self.conf.i("SPIRA_SENDBACK_KEEP_DAYS") as u32;
         let files = [("fast-tier.out".to_string(), red.text.as_bytes().to_vec())];
-        match spira_config::ejection::keep_and_reference(&lc, self.run_dir(), &[&self.s.bead], "fast-tier", &files, days) {
+        match spira_config::ejection::keep_and_reference(
+            &lc,
+            self.run_dir(),
+            &[&self.s.bead],
+            "fast-tier",
+            &files,
+            days,
+        ) {
             Ok(id) => Kept::Entry(id),
             Err(e) => {
-                self.log(&format!("{}: {} fast-tier output not kept: {e}", self.f(), self.s.bead));
+                self.log(&format!(
+                    "{}: {} fast-tier output not kept: {e}",
+                    self.f(),
+                    self.s.bead
+                ));
                 Kept::Failed(e.to_string())
             }
         }
@@ -316,13 +452,27 @@ impl Run<'_> {
         let kept = self.keep_fast_tier_output(red);
         if red.harness {
             self.bead_reopen("fast-tier-harness", &format!("Reopened by dwarf: the in-session fast tier could not run on {br} (a tool failed, not the work) and the handoff was refused. No attempt charged.\n\n{digest}\n\n{kept}"));
-            self.log(&format!("{}: {} REOPENED — fast tier harness failure, no attempt charged", self.f(), self.s.bead));
+            self.log(&format!(
+                "{}: {} REOPENED — fast tier harness failure, no attempt charged",
+                self.f(),
+                self.s.bead
+            ));
             return;
         }
-        self.record_fact(fact_kind::FAST_TIER_RED, &crate::fast_tier::with_tip(&digest, &self.head_tip()));
+        self.record_fact(
+            fact_kind::FAST_TIER_RED,
+            &crate::fast_tier::with_tip(&digest, &self.head_tip()),
+        );
         self.bead_reopen("fast-tier-red", &format!("Reopened by dwarf: {br} failed the in-session fast tier (lint, build fence, rebase check) and was not handed to certification.\n\n{digest}\n\n{kept}"));
-        self.log(&format!("{}: {} REOPENED — fast tier red, handoff refused", self.f(), self.s.bead));
-        self.ledger.write(self.now(), &format!("reopened {} {} fast-tier-red", self.f(), self.s.bead));
+        self.log(&format!(
+            "{}: {} REOPENED — fast tier red, handoff refused",
+            self.f(),
+            self.s.bead
+        ));
+        self.ledger.write(
+            self.now(),
+            &format!("reopened {} {} fast-tier-red", self.f(), self.s.bead),
+        );
     }
 
     /// The unlanded prerequisite this claim was stacked on whose certified tip changed a file
@@ -338,8 +488,14 @@ impl Run<'_> {
             main = self.s.base.clone();
         }
         self.current_stack().iter().find_map(|(prereq, tip)| {
-            let o = self.d.git.git(&self.s.repo, &["diff", "--name-only", &format!("{main}...{tip}")]);
-            let changed = o.success() && o.stdout.lines().any(|f| paths.iter().any(|p| p == f.trim()));
+            let o = self.d.git.git(
+                &self.s.repo,
+                &["diff", "--name-only", &format!("{main}...{tip}")],
+            );
+            let changed = o.success()
+                && o.stdout
+                    .lines()
+                    .any(|f| paths.iter().any(|p| p == f.trim()));
             changed.then(|| (prereq.clone(), tip.clone()))
         })
     }
@@ -354,7 +510,11 @@ impl Run<'_> {
             crate::fast_tier::BLOCKER_CONFLICT_CAUSE,
             &format!("Reopened by dwarf: {} conflicts with files changed by its blocker {prereq}, which has not landed. The bead waits for {prereq} to land (one rebase then); no attempt charged.\n\n{digest}", self.s.branch),
         );
-        self.log(&format!("{}: {} waits for blocker {prereq} — rebase conflict on its files, no attempt charged", self.f(), self.s.bead));
+        self.log(&format!(
+            "{}: {} waits for blocker {prereq} — rebase conflict on its files, no attempt charged",
+            self.f(),
+            self.s.bead
+        ));
     }
 
     /// A session that ends without submitting, when the bead's last fast-tier red named a
@@ -364,17 +524,36 @@ impl Run<'_> {
         if !crate::fast_tier::names_compile_error(&red) {
             return;
         }
-        let log = self.s.logf.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let log = self
+            .s
+            .logf
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
         if log.contains("cargo check") || log.contains("build-fence") {
             return;
         }
-        self.record_fact(fact_kind::BLIND_REWORK, "ended without submitting; never ran cargo check against the last fast-tier red");
+        self.record_fact(
+            fact_kind::BLIND_REWORK,
+            "ended without submitting; never ran cargo check against the last fast-tier red",
+        );
         self.note("Blind rework: the previous closeout's fast tier named a compile error, and this session ended without submitting or ever running cargo check against it. Reproduce the error first.");
     }
 
     /// Commits naming this bead between the base and the branch.
     fn has_own_commit(&self) -> bool {
-        let o = self.d.git.git(&self.s.repo, &["log", "--format=%s%n%b", &format!("{}..{}", self.base_fq_for(&self.current_stack()), self.s.branch)]);
+        let o = self.d.git.git(
+            &self.s.repo,
+            &[
+                "log",
+                "--format=%s%n%b",
+                &format!(
+                    "{}..{}",
+                    self.base_fq_for(&self.current_stack()),
+                    self.s.branch
+                ),
+            ],
+        );
         o.success() && o.stdout.contains(&self.s.bead)
     }
 
@@ -384,7 +563,11 @@ impl Run<'_> {
         let f = self.rune.name.clone();
         self.stop_heartbeat();
         let lc = self.lc_bead(&id);
-        self.s.submitted_at = lc.as_ref().filter(|r| r.state == "SUBMITTED").and_then(|r| r.since).filter(|&at| at >= self.s.claimed_at.unwrap_or(0));
+        self.s.submitted_at = lc
+            .as_ref()
+            .filter(|r| r.state == "SUBMITTED")
+            .and_then(|r| r.since)
+            .filter(|&at| at >= self.s.claimed_at.unwrap_or(0));
         if lc.as_ref().is_some_and(|r| r.working()) {
             self.phase("teardown");
         }
@@ -407,19 +590,49 @@ impl Run<'_> {
         // blocking_holds), so its ask hold was placed during this session, or raced the claim
         // unseen when the store could not tell (sp-druc64). One a directed claim inherited
         // counts only once it is raised again.
-        let asked = lc.as_ref().is_some_and(|r| r.held("ask") && self.s.inherited_ask.is_none_or(|at| r.ask_since != Some(at)));
+        let asked = lc.as_ref().is_some_and(|r| {
+            r.held("ask")
+                && self
+                    .s
+                    .inherited_ask
+                    .is_none_or(|at| r.ask_since != Some(at))
+        });
         let disposition = lc.as_ref().and_then(|r| r.disposition.as_deref());
-        let disposition_note = lc.as_ref().and_then(|r| r.disposition_note.clone()).unwrap_or_default();
-        let logf = self.s.logf.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        let disposition_note = lc
+            .as_ref()
+            .and_then(|r| r.disposition_note.clone())
+            .unwrap_or_default();
+        let logf = self
+            .s
+            .logf
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
 
-        let mut i = DispositionIn { status: st.clone(), session_rc: self.s.session_rc, committed: false, session_started: self.s.session_started, harness_red: self.s.harness_red.is_some(), lease_refused: self.s.lease_refused.is_some(), ..Default::default() };
-        let (mut reset, mut thrash_note, mut thrash_tip, mut streak) = (String::new(), String::new(), String::new(), 0i64);
+        let mut i = DispositionIn {
+            status: st.clone(),
+            session_rc: self.s.session_rc,
+            committed: false,
+            session_started: self.s.session_started,
+            harness_red: self.s.harness_red.is_some(),
+            lease_refused: self.s.lease_refused.is_some(),
+            ..Default::default()
+        };
+        let (mut reset, mut thrash_note, mut thrash_tip, mut streak) =
+            (String::new(), String::new(), String::new(), 0i64);
         let (mut lapsed_quiet, mut lapsed_last) = (String::new(), String::new());
         let mut unlanded_reason = String::new();
         let work = self.s.work.clone();
         let short_tip = |this: &Self| {
-            let o = this.d.git.git(work.as_deref().unwrap_or(Path::new(system_paths::DEV_NULL)), &["rev-parse", "--short", "HEAD"]);
-            if o.success() { o.text() } else { "?".into() }
+            let o = this.d.git.git(
+                work.as_deref().unwrap_or(Path::new(system_paths::DEV_NULL)),
+                &["rev-parse", "--short", "HEAD"],
+            );
+            if o.success() {
+                o.text()
+            } else {
+                "?".into()
+            }
         };
         // The cut point of the branch from main; equal to the tip when the item committed nothing.
         let cut_point = |this: &Self| {
@@ -433,14 +646,28 @@ impl Run<'_> {
             if !mb.success() {
                 return String::new();
             }
-            let o = this.d.git.git(dir, &["rev-parse", "--short", mb.text().trim()]);
-            if o.success() { o.text() } else { String::new() }
+            let o = this
+                .d
+                .git
+                .git(dir, &["rev-parse", "--short", mb.text().trim()]);
+            if o.success() {
+                o.text()
+            } else {
+                String::new()
+            }
         };
         // Full hash, matching session_start_tip's own format (sp-1zxru-2) — short_tip's
         // truncated form is for notes/thrash-tip identity, not this equality check.
         let full_tip = |this: &Self| {
-            let o = this.d.git.git(work.as_deref().unwrap_or(Path::new(system_paths::DEV_NULL)), &["rev-parse", "HEAD"]);
-            if o.success() { o.text().trim().to_string() } else { "?".into() }
+            let o = this.d.git.git(
+                work.as_deref().unwrap_or(Path::new(system_paths::DEV_NULL)),
+                &["rev-parse", "HEAD"],
+            );
+            if o.success() {
+                o.text().trim().to_string()
+            } else {
+                "?".into()
+            }
         };
         let requeue_cause = self.s.requeue_cause.clone();
         // capacity_reset_at, in-process now (wave 4.26). `Some(0)` ("hit, but no
@@ -460,8 +687,20 @@ impl Run<'_> {
             thrash_note = disposition_note.clone();
             let tip = short_tip(self);
             thrash_tip = own_tip(&tip, cut_point(self).trim());
-            let n = if thrash_note.is_empty() { "?" } else { &thrash_note };
-            streak = self.sv("thrash_streak_bump", &s(&[&id, &tip, n, cut_point(self).trim()])).text().trim().parse().unwrap_or(0);
+            let n = if thrash_note.is_empty() {
+                "?"
+            } else {
+                &thrash_note
+            };
+            streak = self
+                .sv(
+                    "thrash_streak_bump",
+                    &s(&[&id, &tip, n, cut_point(self).trim()]),
+                )
+                .text()
+                .trim()
+                .parse()
+                .unwrap_or(0);
             i.thrash_charged = streak >= self.conf.i("SPIRA_THRASH_STREAK_CAP");
         } else if disposition == Some("lapsed") {
             i.lapsed = true;
@@ -485,7 +724,9 @@ impl Run<'_> {
             i.operator_wait = true;
         } else if self.sv("lc_bead_verified", &s(&[&id])).success() {
             i.submitted = true;
-        } else if ledger::trace_segment(self.s.logf.as_deref(), 50_000, &self.conf.trace_mark()).is_some_and(|seg| decide::session_yield_headless(&seg)) {
+        } else if ledger::trace_segment(self.s.logf.as_deref(), 50_000, &self.conf.trace_mark())
+            .is_some_and(|seg| decide::session_yield_headless(&seg))
+        {
             i.yield_headless = true;
         } else if !self.s.session_started {
             // pre-session death
@@ -518,8 +759,20 @@ impl Run<'_> {
             NoteKey::Capacity => {
                 let at: i64 = reset.trim().parse().unwrap_or(0);
                 let dir = self.s.claude_config_dir.as_deref();
-                let pause = crate::capacity::Account { rune: self.f(), dir }.pause_file(&self.conf);
-                if let Some(line) = crate::capacity::pause_set_in(&pause, dir, &self.conf.ledger(), self.now(), self.conf.capacity_backoff(), at, &id) {
+                let pause = crate::capacity::Account {
+                    rune: self.f(),
+                    dir,
+                }
+                .pause_file(&self.conf);
+                if let Some(line) = crate::capacity::pause_set_in(
+                    &pause,
+                    dir,
+                    &self.conf.ledger(),
+                    self.now(),
+                    self.conf.capacity_backoff(),
+                    at,
+                    &id,
+                ) {
                     self.log(&line);
                 }
                 self.release();
@@ -532,18 +785,33 @@ impl Run<'_> {
                 self.release();
                 self.bump_requeue(&cause);
                 if self.checkpoint_across_stop() {
-                    self.log(&format!("{f}: {id} slain by a world stop — checkpointed, no attempt charged"));
+                    self.log(&format!(
+                        "{f}: {id} slain by a world stop — checkpointed, no attempt charged"
+                    ));
                     return self.finish(rc, &status);
                 }
-                let why = if disposition_note.trim().is_empty() { "no reason was recorded with the stop request" } else { disposition_note.as_str() };
-                self.note(&format!("Session stopped: {} ({}) at {}. Reason: {why}. Released, no attempt charged.", self.s.dwarf, self.s.holder, crate::util::iso_utc(self.now())));
+                let why = if disposition_note.trim().is_empty() {
+                    "no reason was recorded with the stop request"
+                } else {
+                    disposition_note.as_str()
+                };
+                self.note(&format!(
+                    "Session stopped: {} ({}) at {}. Reason: {why}. Released, no attempt charged.",
+                    self.s.dwarf,
+                    self.s.holder,
+                    crate::util::iso_utc(self.now())
+                ));
                 self.log(&format!("{f}: {id} slain — released, no attempt charged"));
                 return self.finish(rc, &status);
             }
             NoteKey::ThrashCharged => {
                 self.release();
                 self.bump_requeue(&cause);
-                let n = if thrash_note.is_empty() { "?" } else { &thrash_note };
+                let n = if thrash_note.is_empty() {
+                    "?"
+                } else {
+                    &thrash_note
+                };
                 self.note(&format!("STICKING POINT: {n}\n\nRequeued (thrash): the deliverable did not move for {thrash_minutes}m while turns advanced, and this is the {streak}th consecutive thrash with branch {} {} — nothing has been committed since the last one. An attempt IS charged this time: the sticking point above is the next dwarf's first move, not something to rediscover by reading back through this bead's notes.", self.s.branch, stuck_at(&thrash_tip)));
                 self.log(&format!("{f}: {id} thrash-requeued — attempt charged (streak {streak}, {} unchanged; last: {n})", stuck_at(&thrash_tip)));
                 return self.finish(rc, &status);
@@ -551,19 +819,33 @@ impl Run<'_> {
             NoteKey::Thrash => {
                 self.release();
                 self.bump_requeue(&cause);
-                let n = if thrash_note.is_empty() { "?" } else { &thrash_note };
+                let n = if thrash_note.is_empty() {
+                    "?"
+                } else {
+                    &thrash_note
+                };
                 self.note(&format!("Requeued (thrash): the deliverable did not move for {thrash_minutes}m while turns advanced. Last action: {n}. No attempt charged — the next dwarf should start from this sticking point."));
                 self.log(&format!("{f}: {id} thrash-requeued — no attempt charged (streak {streak}, {}; last: {n})", stuck_at(&thrash_tip)));
                 return self.finish(rc, &status);
             }
             NoteKey::Lapsed => {
-                let q = if lapsed_quiet.is_empty() { "?" } else { &lapsed_quiet };
-                let l = if lapsed_last.is_empty() { "?" } else { &lapsed_last };
+                let q = if lapsed_quiet.is_empty() {
+                    "?"
+                } else {
+                    &lapsed_quiet
+                };
+                let l = if lapsed_last.is_empty() {
+                    "?"
+                } else {
+                    &lapsed_last
+                };
                 self.sdo("bump_lapsed", &s(&[&id, l]));
                 let tip = short_tip(self);
                 self.sdo("write_lapse_record", &s(&[&id, q, l, &tip]));
                 self.note(&format!("Lease lapsed: the trace was silent for {q}s (limit {}s). Last: {l}. Branch spira/{id} preserved. Attempt 2 should start from where attempt 1 wedged.", self.rune.lease_seconds()));
-                self.log(&format!("{f}: {id} lease lapsed — attempt charged (quiet {q}s)"));
+                self.log(&format!(
+                    "{f}: {id} lease lapsed — attempt charged (quiet {q}s)"
+                ));
                 self.release();
                 return self.finish(rc, &status);
             }
@@ -572,11 +854,17 @@ impl Run<'_> {
                 self.bump_requeue(&cause);
                 let ask = self.conf.ask_label();
                 self.note(&format!("Released by dwarf: blocked on an open decision bead ({ask} label) — waiting for operator input. No attempt charged; the bead becomes ready when the decision is resolved."));
-                self.log(&format!("{f}: {id} has open decision blocker — released, no attempt charged"));
+                self.log(&format!(
+                    "{f}: {id} has open decision blocker — released, no attempt charged"
+                ));
                 return self.finish(rc, &status);
             }
             NoteKey::Timeout => {
-                let t = self.rune.timeout_seconds.map(|t| t.to_string()).unwrap_or_else(|| "?".into());
+                let t = self
+                    .rune
+                    .timeout_seconds
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|| "?".into());
                 self.note(&format!("Timeout: the session was killed by the lane cap ({t}s) with nothing committed. This is the harness's clock ending the turn, not a verdict about the work. No attempt charged."));
                 self.log(&format!("{f}: {id} timed out — no attempt charged"));
                 self.release();
@@ -587,7 +875,9 @@ impl Run<'_> {
                 self.bump_requeue(&cause);
                 let n = self.sv("requeues_of", &s(&[&id])).text();
                 self.note(&format!("Requeue {n} ({cause}): {} The session did the work and closed the bead; the harness put it back. NO attempt was charged and nothing about the work is implied.", self.s.requeue_why));
-                self.log(&format!("{f}: {id} requeued by the harness ({cause}, count {n}) — no attempt charged"));
+                self.log(&format!(
+                    "{f}: {id} requeued by the harness ({cause}, count {n}) — no attempt charged"
+                ));
                 self.release();
                 return self.finish(rc, &status);
             }
@@ -658,28 +948,64 @@ impl Run<'_> {
                 let rc = self.finish(rc, &status);
                 let threshold = self.conf.i("SPIRA_RAPID_RECUR_THRESHOLD");
                 let lines = self.recent_done_lines(&id, threshold.max(0) as usize);
-                let streak = decide::harness_red_streak(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+                let streak = decide::harness_red_streak(
+                    &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+                );
                 if threshold <= 0 || streak < threshold {
                     self.note(&format!("Harness red (rc={rc}): the dwarf could not start its session — {why}. NO attempt was charged and nothing about the work is implied; this repeats until the harness config is fixed."));
-                    self.log(&format!("{f}: {id} harness red (rc={rc}): {why} — no attempt charged"));
+                    self.log(&format!(
+                        "{f}: {id} harness red (rc={rc}): {why} — no attempt charged"
+                    ));
                     return rc;
                 }
                 if self.lc_bead(&id).is_some_and(|r| r.held("ask")) {
                     self.note(&format!("Harness red (rc={rc}): the dwarf could not start its session — {why}. NO attempt was charged. The row already carries an ask hold, so no further ask was filed."));
                     return rc;
                 }
-                let first: String = why.lines().next().unwrap_or("").trim().chars().take(200).collect();
+                let first: String = why
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(200)
+                    .collect();
                 let subj = format!("harness red: {f} cannot start {id}: {first}");
                 let body = format!("## Note\n{id} failed to start its session {streak} times in a row with a harness red; the last failure was:\n\n{why}\n\nNo attempt was charged for any of them. The bead is held and is not claimable again until the hold is lifted.\n");
                 let _ = self.d.exec.exec(
                     "env",
-                    &s(&["SPIRA_MAIL_ALLOW_BLOCKING=1", "mail", "send", "concierge", "--from", "Dwarf <dwarf@spira>", "--subject", &subj, "--kind", "question", "--default", "fix the harness fault named above, then lift the hold", "--bead", &id]),
+                    &s(&[
+                        "SPIRA_MAIL_ALLOW_BLOCKING=1",
+                        "mail",
+                        "send",
+                        "concierge",
+                        "--from",
+                        "Dwarf <dwarf@spira>",
+                        "--subject",
+                        &subj,
+                        "--kind",
+                        "question",
+                        "--default",
+                        "fix the harness fault named above, then lift the hold",
+                        "--bead",
+                        &id,
+                    ]),
                     Some(body.into_bytes()),
                     None,
                 );
-                let held = self.hold_unless_terminal(&id, "manual", &format!("harness-red streak {streak}: {first}"), "dwarf", &["--purpose", "sequence"]);
+                let held = self.hold_unless_terminal(
+                    &id,
+                    "manual",
+                    &format!("harness-red streak {streak}: {first}"),
+                    "dwarf",
+                    &["--purpose", "sequence"],
+                );
                 if let Some(held) = held.filter(|h| h.code != 0) {
-                    self.log(&format!("{f}: {id} manual hold refused (rc={}): {}", held.code, held.stdout.trim()));
+                    self.log(&format!(
+                        "{f}: {id} manual hold refused (rc={}): {}",
+                        held.code,
+                        held.stdout.trim()
+                    ));
                 }
                 self.note(&format!("Harness red (rc={rc}): the dwarf could not start its session — {why}. After {streak} consecutive harness reds the bead is held and the Concierge asked; it is not claimable again until the hold is lifted. NO attempt was charged."));
                 self.log(&format!("{f}: {id} harness red streak {streak}/{threshold}: {first} — held, Concierge asked, no attempt charged"));
@@ -690,7 +1016,9 @@ impl Run<'_> {
                     rc = 1;
                 }
                 self.note(&format!("Pre-session death (rc={rc}): the dwarf died during setup before its Claude session started. Attempt charged — this failure repeats until the box state changes."));
-                self.log(&format!("{f}: {id} pre-session death (rc={rc}) — attempt charged"));
+                self.log(&format!(
+                    "{f}: {id} pre-session death (rc={rc}) — attempt charged"
+                ));
                 self.release();
                 return self.finish(rc, &status);
             }
@@ -717,10 +1045,22 @@ impl Run<'_> {
                 let reason = {
                     let r = unlanded_reason.trim().lines().next().unwrap_or("").trim();
                     let r: String = r.chars().take(300).collect();
-                    if r.is_empty() { "no reason given".to_string() } else { r }
+                    if r.is_empty() {
+                        "no reason given".to_string()
+                    } else {
+                        r
+                    }
                 };
                 self.report_refused_submit(&id, &reason);
-                let streak: i64 = self.sv("thrash_streak_bump", &s(&[&id, &real_tip, &reason, base.trim()])).text().trim().parse().unwrap_or(0);
+                let streak: i64 = self
+                    .sv(
+                        "thrash_streak_bump",
+                        &s(&[&id, &real_tip, &reason, base.trim()]),
+                    )
+                    .text()
+                    .trim()
+                    .parse()
+                    .unwrap_or(0);
                 let cap = self.conf.i("SPIRA_THRASH_STREAK_CAP");
                 self.bump_requeue(&cause);
                 self.release();
@@ -735,14 +1075,39 @@ impl Run<'_> {
                     // Concierge answers (law-a-retry-must-change-an-input).
                     let _ = self.d.exec.exec(
                         "env",
-                        &s(&["SPIRA_MAIL_ALLOW_BLOCKING=1", "mail", "send", "concierge", "--from", "Dwarf <dwarf@spira>", "--subject", &subj, "--kind", "question", "--default", "split or drop the bead; it cannot progress with unchanged inputs", "--bead", &id]),
+                        &s(&[
+                            "SPIRA_MAIL_ALLOW_BLOCKING=1",
+                            "mail",
+                            "send",
+                            "concierge",
+                            "--from",
+                            "Dwarf <dwarf@spira>",
+                            "--subject",
+                            &subj,
+                            "--kind",
+                            "question",
+                            "--default",
+                            "split or drop the bead; it cannot progress with unchanged inputs",
+                            "--bead",
+                            &id,
+                        ]),
                         Some(body.into_bytes()),
                         None,
                     );
                     let why = format!("no-progress streak {streak}, {}: the Concierge lifts this once the bead's inputs have changed ({reason})", stuck_at(&tip));
-                    let held = self.hold_unless_terminal(&id, "manual", &why, "dwarf", &["--purpose", "sequence"]);
+                    let held = self.hold_unless_terminal(
+                        &id,
+                        "manual",
+                        &why,
+                        "dwarf",
+                        &["--purpose", "sequence"],
+                    );
                     if let Some(held) = held.filter(|h| h.code != 0) {
-                        self.log(&format!("{f}: {id} manual hold refused (rc={}): {}", held.code, held.stdout.trim()));
+                        self.log(&format!(
+                            "{f}: {id} manual hold refused (rc={}): {}",
+                            held.code,
+                            held.stdout.trim()
+                        ));
                     }
                     self.note(&format!("{}{o}): {reason}\n\nAfter {streak} consecutive no-progress exits ({}), routed to the Concierge as a blocking question: the bead is not claimable again until it is answered. No attempt charged.", bead::HARNESS_NO_PROGRESS_NOTE, stuck_at(&tip)));
                     self.log(&format!("{f}: {id} no-progress streak {streak}/{cap}, {} — routed to the Concierge, no attempt charged", stuck_at(&tip)));
@@ -752,9 +1117,22 @@ impl Run<'_> {
                     let until = util::iso_utc(until_epoch);
                     // A timed `wait` hold on the lifecycle row: claim reads the expiry from its
                     // reason, so nothing has to lift it and no bd status or defer is written.
-                    let held = self.hold_unless_terminal(&id, "wait", &format!("{} no-progress: {reason}", spira_store::lc_state::snooze_reason(until_epoch)), "dwarf", &[]);
+                    let held = self.hold_unless_terminal(
+                        &id,
+                        "wait",
+                        &format!(
+                            "{} no-progress: {reason}",
+                            spira_store::lc_state::snooze_reason(until_epoch)
+                        ),
+                        "dwarf",
+                        &[],
+                    );
                     if let Some(held) = held.filter(|h| h.code != 0) {
-                        self.log(&format!("{f}: {id} snooze hold refused (rc={}): {}", held.code, held.stdout.trim()));
+                        self.log(&format!(
+                            "{f}: {id} snooze hold refused (rc={}): {}",
+                            held.code,
+                            held.stdout.trim()
+                        ));
                     }
                     self.note(&format!("{}{o}): {reason}\n\nHeld for {backoff_min}m (no-progress streak {streak}, {}) — not re-claimed until {until}. No attempt charged.", bead::HARNESS_NO_PROGRESS_NOTE, stuck_at(&tip)));
                     self.log(&format!("{f}: {id} no-progress streak {streak}, {} — held {backoff_min}m until {until}, no attempt charged", stuck_at(&tip)));
@@ -763,9 +1141,18 @@ impl Run<'_> {
             NoteKey::NotJudged => {
                 let o = i.outcome.clone().unwrap_or_default();
                 self.bump_requeue(&cause);
-                let red = if o == "refused" { format!("Harness red (session exit rc={}, no transcript). ", self.s.session_rc) } else { String::new() };
+                let red = if o == "refused" {
+                    format!(
+                        "Harness red (session exit rc={}, no transcript). ",
+                        self.s.session_rc
+                    )
+                } else {
+                    String::new()
+                };
                 self.note(&format!("{red}Not judged ({o}): the worker did not survive to judge this bead, so NO attempt was charged and nothing about the work is implied. See {logf}."));
-                self.log(&format!("{f}: {id} never judged ({o}) — no attempt charged"));
+                self.log(&format!(
+                    "{f}: {id} never judged ({o}) — no attempt charged"
+                ));
                 self.release();
             }
         }
@@ -784,7 +1171,12 @@ impl Run<'_> {
         }
         let mail = self.conf.s("SPIRA_MAIL");
         if !self.s.bead.is_empty() {
-            let _ = self.d.exec.exec("bead.sh", &s(&["amend", &self.s.bead, "--settle"]), None, None);
+            let _ = self.d.exec.exec(
+                "bead.sh",
+                &s(&["amend", &self.s.bead, "--settle"]),
+                None,
+                None,
+            );
             crate::mailbox::close(&mail, &self.s.bead);
         }
     }
@@ -802,13 +1194,21 @@ impl Run<'_> {
 
 /// How a streak identity reads in a note or log line.
 fn stuck_at(identity: &str) -> String {
-    if identity.is_empty() { "no commits of its own".into() } else { format!("stuck at {identity}") }
+    if identity.is_empty() {
+        "no commits of its own".into()
+    } else {
+        format!("stuck at {identity}")
+    }
 }
 
 /// The branch's own tip, or empty when it has no commit beyond the base it was cut from.
 fn own_tip(tip: &str, base: &str) -> String {
     let known = |t: &str| !t.is_empty() && t != "?";
-    if known(tip) && known(base) && tip == base { String::new() } else { tip.to_string() }
+    if known(tip) && known(base) && tip == base {
+        String::new()
+    } else {
+        tip.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -822,7 +1222,11 @@ mod tests {
                    2027-01-15T08:00:00Z SUBMIT REFUSED sp-a: work submit refuses for good\n";
         let page = page_over(log, "2027-01-15T07:50:00Z").expect("two beads are a page");
         assert_eq!(page, "P0 SUBMIT BLOCKED: work submit refused for sp-a and sp-b within 10 minutes: work submit refuses for good");
-        assert_eq!(page_over(log, "2027-01-15T07:56:00Z"), None, "a refusal before the window is not a second bead");
+        assert_eq!(
+            page_over(log, "2027-01-15T07:56:00Z"),
+            None,
+            "a refusal before the window is not a second bead"
+        );
     }
 
     #[test_id(t2bdp19)]
@@ -881,12 +1285,18 @@ mod tests {
     fn making_the_session_tmpdir_writes_a_self_ignoring_gitignore_and_keeps_an_existing_one() {
         let dir = testkit::TempDir::new("gi");
         Run::make_session_tmpdir(dir.path()).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.path().join(".runtime/.gitignore")).unwrap(), "*\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".runtime/.gitignore")).unwrap(),
+            "*\n"
+        );
         let kept = testkit::TempDir::new("gi");
         std::fs::create_dir(kept.path().join(".runtime")).unwrap();
         std::fs::write(kept.path().join(".runtime/.gitignore"), "other\n").unwrap();
         Run::make_session_tmpdir(kept.path()).unwrap();
-        assert_eq!(std::fs::read_to_string(kept.path().join(".runtime/.gitignore")).unwrap(), "other\n");
+        assert_eq!(
+            std::fs::read_to_string(kept.path().join(".runtime/.gitignore")).unwrap(),
+            "other\n"
+        );
     }
 
     #[test_id(tabf5za)]

@@ -392,7 +392,10 @@ mod tests {
     const TESTS_RS: &str = "mod tests {\n    #[test]\n    fn base() {\n    }\n}\n";
 
     fn add_test(name: &str) -> String {
-        TESTS_RS.replace("}\n}\n", &format!("}}\n    #[test]\n    fn {name}() {{\n    }}\n}}\n"))
+        TESTS_RS.replace(
+            "}\n}\n",
+            &format!("}}\n    #[test]\n    fn {name}() {{\n    }}\n}}\n"),
+        )
     }
 
     fn diverged(tmp: &testkit::TempDir, branch_text: &str, main_text: &str) -> Git {
@@ -416,7 +419,8 @@ mod tests {
 
     #[test_id(tdk4i1x)]
     #[test]
-    fn a_branch_and_the_landing_ref_each_adding_a_test_at_the_end_of_a_module_rebase_mechanically() {
+    fn a_branch_and_the_landing_ref_each_adding_a_test_at_the_end_of_a_module_rebase_mechanically()
+    {
         let tmp = testkit::TempDir::new("rebase-stale-insert");
         let dir = tmp.path().to_path_buf();
         let g = diverged(&tmp, &add_test("theirs"), &add_test("ours"));
@@ -438,8 +442,14 @@ mod tests {
 
         let end = rebase(&g, "main", &Rules::standard(None));
 
-        let RebaseEnd::Conflict(files) = end else { panic!("expected a real conflict") };
-        assert!(files[0].reason.contains("insertion union refused"), "{}", files[0].reason);
+        let RebaseEnd::Conflict(files) = end else {
+            panic!("expected a real conflict")
+        };
+        assert!(
+            files[0].reason.contains("insertion union refused"),
+            "{}",
+            files[0].reason
+        );
         assert!(files[0].quoted.contains("<<<<<<<"));
     }
 }

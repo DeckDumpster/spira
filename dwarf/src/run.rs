@@ -9,12 +9,12 @@ use std::time::Duration;
 use spira_config::fact_kind::{self, FactKind};
 
 use crate::bd::{self, BeadRow};
-use crate::checkpoint;
 use crate::brief::{self, FixtureInfo, Tokens};
+use crate::checkpoint;
 use crate::claim::{self, Selection, Selector};
 use crate::conf::{self, Conf, Rune, SystemPrompt};
-use crate::direct;
 use crate::decide::{self, WorldStop};
+use crate::direct;
 use crate::ledger::{self, Ledger};
 use crate::pilgrim_site;
 use crate::ports::{s, Bd, Env, Exec, Git, Seam};
@@ -31,7 +31,9 @@ use crate::worktree;
 pub enum Mode {
     Claim,
     DryRun,
-    Sweep { prompt: Option<String> },
+    Sweep {
+        prompt: Option<String>,
+    },
     /// `dwarf direct`: claim this one named bead, past the ready set, the caps and the world's state.
     Directed(crate::direct::Direct),
 }
@@ -183,7 +185,9 @@ impl<'a> Run<'a> {
     }
 
     pub fn die_line(&self, msg: &str) {
-        self.d.sink.err(&util::log_line(self.now(), &format!("FATAL {msg}")));
+        self.d
+            .sink
+            .err(&util::log_line(self.now(), &format!("FATAL {msg}")));
     }
 
     /// A lib.sh function whose stdout is the answer; its stderr is passed through.
@@ -225,9 +229,19 @@ impl<'a> Run<'a> {
     /// Record this run's next phase on the bead's lifecycle row. Best-effort: a refusal (the
     /// row already left WORKING, or the machine is unreachable) never ends the run.
     pub fn phase(&self, name: &str) {
-        let o = self.d.exec.exec("spira-lc", &s(&["phase", &self.s.bead, &self.s.holder, name]), None, None);
+        let o = self.d.exec.exec(
+            "spira-lc",
+            &s(&["phase", &self.s.bead, &self.s.holder, name]),
+            None,
+            None,
+        );
         if o.code != 0 && o.code != crate::run::PHASE_REFUSED {
-            self.log(&format!("{}: lifecycle phase {name} not recorded (rc={}): {}", self.s.bead, o.code, o.first_err_line()));
+            self.log(&format!(
+                "{}: lifecycle phase {name} not recorded (rc={}): {}",
+                self.s.bead,
+                o.code,
+                o.first_err_line()
+            ));
         }
     }
 
@@ -237,21 +251,46 @@ impl<'a> Run<'a> {
 
     /// The digest of the bead's latest `fast-tier-red` fact; empty when it has none.
     pub fn last_fast_tier_red(&self) -> String {
-        let o = self.d.exec.exec("spira-lc", &s(&["fact", "list", "--ids", &self.s.bead, "--kinds", fact_kind::FAST_TIER_RED.as_str()]), None, None);
+        let o = self.d.exec.exec(
+            "spira-lc",
+            &s(&[
+                "fact",
+                "list",
+                "--ids",
+                &self.s.bead,
+                "--kinds",
+                fact_kind::FAST_TIER_RED.as_str(),
+            ]),
+            None,
+            None,
+        );
         if !o.success() {
             return String::new();
         }
-        checkpoint::parse_facts(&o.stdout).into_iter().rev().find(|f| f.kind == fact_kind::FAST_TIER_RED.as_str()).map(|f| f.cause).unwrap_or_default()
+        checkpoint::parse_facts(&o.stdout)
+            .into_iter()
+            .rev()
+            .find(|f| f.kind == fact_kind::FAST_TIER_RED.as_str())
+            .map(|f| f.cause)
+            .unwrap_or_default()
     }
 
     /// Every send-back of the bead, newest first: a gate or round `eject-failure`, or a `send-back`.
     pub fn send_backs(&self) -> Vec<brief::SendBack> {
         let kinds = format!("{},{}", fact_kind::EJECT_FAILURE, fact_kind::SEND_BACK);
-        let o = self.d.exec.exec("spira-lc", &s(&["fact", "list", "--ids", &self.s.bead, "--kinds", &kinds]), None, None);
+        let o = self.d.exec.exec(
+            "spira-lc",
+            &s(&["fact", "list", "--ids", &self.s.bead, "--kinds", &kinds]),
+            None,
+            None,
+        );
         if !o.success() {
             return Vec::new();
         }
-        let mut sends: Vec<brief::SendBack> = checkpoint::parse_facts(&o.stdout).into_iter().filter_map(brief::SendBack::from_fact).collect();
+        let mut sends: Vec<brief::SendBack> = checkpoint::parse_facts(&o.stdout)
+            .into_iter()
+            .filter_map(brief::SendBack::from_fact)
+            .collect();
         sends.sort_by_key(|f| f.at_epoch);
         sends.reverse();
         sends
@@ -262,26 +301,71 @@ impl<'a> Run<'a> {
         let show = |id: &str| -> Result<serde_json::Value, String> {
             let o = self.d.exec.exec("spira-lc", &s(&["show", id]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
             if !o.success() {
-                let said = o.stderr.lines().chain(o.stdout.lines()).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+                let said = o
+                    .stderr
+                    .lines()
+                    .chain(o.stdout.lines())
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("")
+                    .to_string();
                 return Err(format!("rc={}: {said}", o.code));
             }
-            let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).map_err(|e| format!("not JSON: {e}"))?;
-            v.get("bead").filter(|b| b.is_object()).cloned().ok_or_else(|| "no bead in the answer".to_string())
+            let v: serde_json::Value =
+                serde_json::from_str(o.stdout.trim()).map_err(|e| format!("not JSON: {e}"))?;
+            v.get("bead")
+                .filter(|b| b.is_object())
+                .cloned()
+                .ok_or_else(|| "no bead in the answer".to_string())
         };
         let own = match show(&self.s.bead) {
             Ok(own) => own,
-            Err(e) => return vec![brief::Dep { id: self.s.bead.clone(), state: format!("cannot tell (this bead's own blockers could not be read: {e})"), since: None, commit: None }],
+            Err(e) => {
+                return vec![brief::Dep {
+                    id: self.s.bead.clone(),
+                    state: format!("cannot tell (this bead's own blockers could not be read: {e})"),
+                    since: None,
+                    commit: None,
+                }]
+            }
         };
-        let ids: Vec<String> = own["claim"]["blocks"].as_array().map(|a| a.iter().filter_map(|i| i.as_str().map(String::from)).collect()).unwrap_or_default();
+        let ids: Vec<String> = own["claim"]["blocks"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|i| i.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
         ids.into_iter()
             .map(|id| match show(&id) {
-                Err(e) => brief::Dep { id, state: format!("cannot tell ({e})"), since: None, commit: None },
+                Err(e) => brief::Dep {
+                    id,
+                    state: format!("cannot tell ({e})"),
+                    since: None,
+                    commit: None,
+                },
                 Ok(b) => {
                     let state = b["state"].as_str().unwrap_or("").to_string();
                     let commit = matches!(state.as_str(), "LANDED" | "DONE")
-                        .then(|| self.d.git.git(&self.s.repo, &["log", "--format=%h", "--grep", &id, "-n1", &self.s.base_fq]).stdout.trim().to_string())
+                        .then(|| {
+                            self.d
+                                .git
+                                .git(
+                                    &self.s.repo,
+                                    &["log", "--format=%h", "--grep", &id, "-n1", &self.s.base_fq],
+                                )
+                                .stdout
+                                .trim()
+                                .to_string()
+                        })
                         .filter(|c| !c.is_empty());
-                    brief::Dep { since: b["updated_at"].as_i64(), state, commit, id }
+                    brief::Dep {
+                        since: b["updated_at"].as_i64(),
+                        state,
+                        commit,
+                        id,
+                    }
                 }
             })
             .collect()
@@ -290,11 +374,26 @@ impl<'a> Run<'a> {
     /// The stack the lifecycle row records now: `work stack-on` can change it after the claim. The
     /// claim's own when the row cannot be read.
     pub(crate) fn current_stack(&self) -> std::collections::BTreeMap<String, String> {
-        let o = self.d.exec.exec("spira-lc", &s(&["show", &self.s.bead]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
-        let row: Option<serde_json::Value> = o.success().then(|| serde_json::from_str(o.stdout.trim()).ok()).flatten();
-        let recorded = row.as_ref().and_then(|v| v["bead"]["stack"].as_str()).and_then(|t| serde_json::from_str::<std::collections::BTreeMap<String, String>>(t).ok());
+        let o = self
+            .d
+            .exec
+            .exec("spira-lc", &s(&["show", &self.s.bead]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+        let row: Option<serde_json::Value> = o
+            .success()
+            .then(|| serde_json::from_str(o.stdout.trim()).ok())
+            .flatten();
+        let recorded = row
+            .as_ref()
+            .and_then(|v| v["bead"]["stack"].as_str())
+            .and_then(|t| {
+                serde_json::from_str::<std::collections::BTreeMap<String, String>>(t).ok()
+            });
         recorded.unwrap_or_else(|| {
-            self.log(&format!("{}: {} — the row's stack could not be read; reading against the claim's stack", self.f(), self.s.bead));
+            self.log(&format!(
+                "{}: {} — the row's stack could not be read; reading against the claim's stack",
+                self.f(),
+                self.s.bead
+            ));
             self.s.stack.clone()
         })
     }
@@ -306,26 +405,72 @@ impl<'a> Run<'a> {
             return self.s.base_fq.clone();
         }
         let repo = self.s.repo.display().to_string();
-        let landing = Some(spira_config::repos::qualify_base_ref(&self.s.base, &repo)).filter(|b| !b.is_empty()).unwrap_or_else(|| self.s.base.clone());
-        stack::build_stacked_base(self.d.git, &self.s.repo, &landing, stack).unwrap_or_else(|conflict| {
-            self.log(&format!("{}: {} — {}; reading against the claim's base", self.f(), self.s.bead, conflict.note()));
-            self.s.base_fq.clone()
-        })
+        let landing = Some(spira_config::repos::qualify_base_ref(&self.s.base, &repo))
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| self.s.base.clone());
+        stack::build_stacked_base(self.d.git, &self.s.repo, &landing, stack).unwrap_or_else(
+            |conflict| {
+                self.log(&format!(
+                    "{}: {} — {}; reading against the claim's base",
+                    self.f(),
+                    self.s.bead,
+                    conflict.note()
+                ));
+                self.s.base_fq.clone()
+            },
+        )
     }
 
     /// The brief's leading sections: why the bead was sent back, then its last closeout failure.
-    pub(crate) fn lead_briefs(&self, work: &Path, head: &str, amendments: &[spira_config::amendment::Record]) -> String {
+    pub(crate) fn lead_briefs(
+        &self,
+        work: &Path,
+        head: &str,
+        amendments: &[spira_config::amendment::Record],
+    ) -> String {
         let heads = [self.s.claim_head.as_str(), head];
         let red = self.last_fast_tier_red();
         let stack = self.current_stack();
         let base_fq = self.base_fq_for(&stack);
-        format!("{}{}{}{}", brief::stacked_brief(&stack), brief::dependencies_brief(&self.dependencies()), brief::send_back_brief(&self.send_backs(), amendments, &heads), brief::fast_tier_red_brief(&crate::fast_tier::current_digest(self.d.git, &self.s.repo, work, &base_fq, &red)))
+        format!(
+            "{}{}{}{}",
+            brief::stacked_brief(&stack),
+            brief::dependencies_brief(&self.dependencies()),
+            brief::send_back_brief(&self.send_backs(), amendments, &heads),
+            brief::fast_tier_red_brief(&crate::fast_tier::current_digest(
+                self.d.git,
+                &self.s.repo,
+                work,
+                &base_fq,
+                &red
+            ))
+        )
     }
 
     pub fn record_fact(&self, kind: FactKind, cause: &str) {
-        let o = self.d.exec.exec("spira-lc", &s(&["fact", "add", &self.s.bead, "--kind", kind.as_str(), "--actor", &self.s.dwarf, "--cause", cause]), None, None);
+        let o = self.d.exec.exec(
+            "spira-lc",
+            &s(&[
+                "fact",
+                "add",
+                &self.s.bead,
+                "--kind",
+                kind.as_str(),
+                "--actor",
+                &self.s.dwarf,
+                "--cause",
+                cause,
+            ]),
+            None,
+            None,
+        );
         if !o.success() {
-            self.log(&format!("{}: {} could not record {kind} fact (rc={})", self.f(), self.s.bead, o.code));
+            self.log(&format!(
+                "{}: {} could not record {kind} fact (rc={})",
+                self.f(),
+                self.s.bead,
+                o.code
+            ));
         }
     }
 
@@ -347,30 +492,68 @@ impl<'a> Run<'a> {
 
     /// `ledger_done <rc> <status>`: the line, then tsd and the rapid-recur check.
     pub fn ledger_done(&self, rc: i32, status: &str) {
-        let mut fields = ledger::session_result_fields(self.s.logf.as_deref(), &self.conf.trace_mark());
-        fields.fill_wall(self.s.session_wall_s.or_else(|| self.s.claimed_at.map(|t| (self.now() - t).max(0))));
-        self.ledger.done(self.now(), self.f(), &self.s.bead, rc, status, &fields);
+        let mut fields =
+            ledger::session_result_fields(self.s.logf.as_deref(), &self.conf.trace_mark());
+        fields.fill_wall(
+            self.s
+                .session_wall_s
+                .or_else(|| self.s.claimed_at.map(|t| (self.now() - t).max(0))),
+        );
+        self.ledger
+            .done(self.now(), self.f(), &self.s.bead, rc, status, &fields);
         self.meter_after_submit(status);
-        trace::tsd_dwarf_session(self.d.exec, &self.run_dir().display().to_string(), &self.s.bead, self.f(), rc, status, &fields);
+        trace::tsd_dwarf_session(
+            self.d.exec,
+            &self.run_dir().display().to_string(),
+            &self.s.bead,
+            self.f(),
+            rc,
+            status,
+            &fields,
+        );
         self.rapid_recur_check();
     }
 
     /// A submitted run's two holds on its build slot after `work submit`: the session still
     /// running, then the teardown. A run that never submitted pushes neither.
     fn meter_after_submit(&self, status: &str) {
-        let (Some(submitted), Some(exited)) = (self.s.submitted_at, self.s.session_exited_at) else { return };
+        let (Some(submitted), Some(exited)) = (self.s.submitted_at, self.s.session_exited_at)
+        else {
+            return;
+        };
         let labels = |part: &'static str| [("part", part), ("rune", self.f()), ("status", status)];
-        spira_otel::metrics::process::seconds("dwarf_after_submit_seconds", (exited - submitted).max(0) as f64, &labels("session"));
-        spira_otel::metrics::process::seconds("dwarf_after_submit_seconds", (self.now() - exited).max(0) as f64, &labels("teardown"));
+        spira_otel::metrics::process::seconds(
+            "dwarf_after_submit_seconds",
+            (exited - submitted).max(0) as f64,
+            &labels("session"),
+        );
+        spira_otel::metrics::process::seconds(
+            "dwarf_after_submit_seconds",
+            (self.now() - exited).max(0) as f64,
+            &labels("teardown"),
+        );
     }
 
     /// The last `n` `done` lines this bead has in the ledger, a held worktree and a refused
     /// build folder lease excluded: neither says anything about the bead.
     pub(crate) fn recent_done_lines(&self, id: &str, n: usize) -> Vec<String> {
-        let Ok(text) = std::fs::read_to_string(self.conf.ledger()) else { return vec![] };
+        let Ok(text) = std::fs::read_to_string(self.conf.ledger()) else {
+            return vec![];
+        };
         let needle = regex::Regex::new(&format!(r" done \S+ {} ", regex::escape(id))).unwrap();
-        let matches: Vec<&str> = text.lines().filter(|l| needle.is_match(l) && ![" status=worktree-held ", " status=lease-refused "].iter().any(|s| l.contains(s))).collect();
-        matches[matches.len().saturating_sub(n)..].iter().map(|l| l.to_string()).collect()
+        let matches: Vec<&str> = text
+            .lines()
+            .filter(|l| {
+                needle.is_match(l)
+                    && ![" status=worktree-held ", " status=lease-refused "]
+                        .iter()
+                        .any(|s| l.contains(s))
+            })
+            .collect();
+        matches[matches.len().saturating_sub(n)..]
+            .iter()
+            .map(|l| l.to_string())
+            .collect()
     }
 
     /// `rapid_recur_check`: three (SPIRA_RAPID_RECUR_THRESHOLD) consecutive sub-10s `done`
@@ -401,7 +584,13 @@ impl<'a> Run<'a> {
         self.log(&format!("{}: {id} RAPID-RECUR: {count} consecutive sub-10s runs — parking, a setup loop cannot be learned from a retry", self.f()));
         let _ = self.d.bd.bd(&s(&["label", "add", &id, "overseer"]));
         // spira-lc's caller verb, as in verdict.rs's eviction-race escalation.
-        let _ = self.hold_unless_terminal(&id, "ask", &format!("rapid-recur: {count} consecutive sub-10s dwarf calls"), self.f(), &[]);
+        let _ = self.hold_unless_terminal(
+            &id,
+            "ask",
+            &format!("rapid-recur: {count} consecutive sub-10s dwarf calls"),
+            self.f(),
+            &[],
+        );
         bd::note(
             self.d.bd,
             &id,
@@ -418,7 +607,9 @@ impl<'a> Run<'a> {
     /// A persona that requires a build spec stops at once on a bead without one: the bead is
     /// held with an ask for the Concierge, and no session starts to invent a mechanism.
     pub(crate) fn build_spec_gate(&mut self, c: &claim::Claimed) -> Option<i32> {
-        if !self.rune.requires_build_spec || bead::has_build_spec(c.row.description.as_deref().unwrap_or("")) {
+        if !self.rune.requires_build_spec
+            || bead::has_build_spec(c.row.description.as_deref().unwrap_or(""))
+        {
             return None;
         }
         let id = &c.id;
@@ -435,29 +626,58 @@ impl<'a> Run<'a> {
     /// released and held for the Concierge, unless the claim was directed.
     pub(crate) fn escalation_gate(&mut self, id: &str) -> Option<i32> {
         use spira_config::escalation::{self, Tier};
-        let o = self.d.exec.exec("spira-claim", &s(&["rejections", id]), None, None);
-        let st: escalation::Standing = o.success().then(|| serde_json::from_str(o.stdout.trim()).ok()).flatten()?;
+        let o = self
+            .d
+            .exec
+            .exec("spira-claim", &s(&["rejections", id]), None, None);
+        let st: escalation::Standing = o
+            .success()
+            .then(|| serde_json::from_str(o.stdout.trim()).ok())
+            .flatten()?;
         match escalation::tier(&st) {
             Tier::Normal => None,
             Tier::Stronger => {
                 let model = conf::persona_escalation_model(self.f(), &self.conf.s("SPIRA_TOML"))?;
-                self.log(&format!("{}: {id} rejected {} times — claim runs on {model}", self.f(), st.rejections));
-                self.record_fact(fact_kind::ESCALATED, &format!("model={model} rejections={}", st.rejections));
+                self.log(&format!(
+                    "{}: {id} rejected {} times — claim runs on {model}",
+                    self.f(),
+                    st.rejections
+                ));
+                self.record_fact(
+                    fact_kind::ESCALATED,
+                    &format!("model={model} rejections={}", st.rejections),
+                );
                 self.s.rejection_brief = escalation::history_brief(&st.history, &model);
-                spira_otel::metrics::process::event("escalated", &[("rune", self.f()), ("model", &model)]);
+                spira_otel::metrics::process::event(
+                    "escalated",
+                    &[("rune", self.f()), ("model", &model)],
+                );
                 self.s.model_override = Some(model);
                 None
             }
             Tier::Hold if matches!(self.mode, Mode::Directed(_)) => {
-                self.log(&format!("{}: {id} directed claim proceeds past {}", self.f(), escalation::hold_reason(st.stronger_rejections)));
+                self.log(&format!(
+                    "{}: {id} directed claim proceeds past {}",
+                    self.f(),
+                    escalation::hold_reason(st.stronger_rejections)
+                ));
                 None
             }
             Tier::Hold => {
                 spira_otel::metrics::process::event("held", &[("rune", self.f())]);
                 self.release_unjudged("escalation-hold");
                 let reason = escalation::hold_reason(st.stronger_rejections);
-                self.record_fact(fact_kind::ESCALATED, &format!("hold rejections={}", st.stronger_rejections));
-                let _ = self.hold_unless_terminal(id, "manual", &reason, escalation::HOLD_ACTOR, &["--purpose", "sequence"]);
+                self.record_fact(
+                    fact_kind::ESCALATED,
+                    &format!("hold rejections={}", st.stronger_rejections),
+                );
+                let _ = self.hold_unless_terminal(
+                    id,
+                    "manual",
+                    &reason,
+                    escalation::HOLD_ACTOR,
+                    &["--purpose", "sequence"],
+                );
                 self.note(&reason);
                 self.log(&format!("{}: {id} {reason}", self.f()));
                 self.ledger_done(0, "escalation-hold");
@@ -497,7 +717,10 @@ impl<'a> Run<'a> {
     /// `capacity_paused`, in-process now (wave 4.26 — family K's home is this crate; dwarf
     /// is the probe's one owner). Shared by `decline()` and `sweep()`.
     pub(crate) fn capacity_check(&self) -> crate::capacity::Verdict {
-        let acct = crate::capacity::Account { rune: self.f(), dir: self.s.claude_config_dir.as_deref() };
+        let acct = crate::capacity::Account {
+            rune: self.f(),
+            dir: self.s.claude_config_dir.as_deref(),
+        };
         let v = crate::capacity::check_and_probe(&self.conf, self.d.exec, self.now(), &acct);
         for l in &v.log {
             self.log(l);
@@ -526,7 +749,13 @@ impl<'a> Run<'a> {
     // ==== the whole run ================================================================
 
     pub(crate) fn resolve_sign_in(&mut self) -> Result<(), String> {
-        let signed = restrict::sign_in_dir(self.f(), &self.conf.s("SPIRA_TOML"), self.run_dir(), &self.conf.capacity_pause(), self.now())?;
+        let signed = restrict::sign_in_dir(
+            self.f(),
+            &self.conf.s("SPIRA_TOML"),
+            self.run_dir(),
+            &self.conf.capacity_pause(),
+            self.now(),
+        )?;
         if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
             self.log(line);
         }
@@ -535,11 +764,18 @@ impl<'a> Run<'a> {
     }
 
     pub fn main(&mut self) -> i32 {
-        if let Err(lines) = conf::fenced(self.f(), &self.rune.labels, &self.conf.s("SPIRA_SCOPE_LABEL")) {
+        if let Err(lines) = conf::fenced(
+            self.f(),
+            &self.rune.labels,
+            &self.conf.s("SPIRA_SCOPE_LABEL"),
+        ) {
             for l in lines {
                 self.log(&l);
             }
-            self.die_line(&format!("{}: refusing to claim behind an unfenced predicate", self.f()));
+            self.die_line(&format!(
+                "{}: refusing to claim behind an unfenced predicate",
+                self.f()
+            ));
             return 1;
         }
         if let Err(why) = self.resolve_sign_in() {
@@ -551,14 +787,20 @@ impl<'a> Run<'a> {
         if let Mode::Sweep { prompt } = self.mode.clone() {
             return self.sweep(prompt);
         }
-        let declined = if matches!(self.mode, Mode::Directed(_)) { self.capacity_decline() } else { self.decline() };
+        let declined = if matches!(self.mode, Mode::Directed(_)) {
+            self.capacity_decline()
+        } else {
+            self.decline()
+        };
         if let Some(code) = declined {
             return code;
         }
         if self.mode == Mode::DryRun {
             return self.dry_run();
         }
-        if let Err(code) = self.claim() { return code }
+        if let Err(code) = self.claim() {
+            return code;
+        }
         spira_otel::metrics::process::event("call", &[("rune", self.f())]);
         // ---- armed: every exit from here runs the teardown ----
         let rc = std::thread::scope(|sc| {
@@ -599,7 +841,12 @@ impl<'a> Run<'a> {
     /// The capacity / halted / draining / paused declines: Some(exit code) to stop.
     pub(crate) fn decline(&mut self) -> Option<i32> {
         let own = self.own_unit.clone();
-        let have: i64 = self.sv("dwarf_count", &s(&[self.f(), &own])).text().trim().parse().unwrap_or(0);
+        let have: i64 = self
+            .sv("dwarf_count", &s(&[self.f(), &own]))
+            .text()
+            .trim()
+            .parse()
+            .unwrap_or(0);
         let mut limit = 1;
         let mut free = None;
         if self.rune.single_flight {
@@ -613,25 +860,44 @@ impl<'a> Run<'a> {
             let max = self.conf.i("SPIRA_MAX_DWARVES");
             limit = max;
             let pool = (if max > have { max - have } else { 0 }).to_string();
-            free = self.sv("rune_free", &s(&[self.f(), &pool, &own])).text().trim().parse::<i64>().ok();
+            free = self
+                .sv("rune_free", &s(&[self.f(), &pool, &own]))
+                .text()
+                .trim()
+                .parse::<i64>()
+                .ok();
         }
         if free == Some(0) {
-            self.log(&format!("{}: at capacity ({have}/{limit}), not calling", self.f()));
+            self.log(&format!(
+                "{}: at capacity ({have}/{limit}), not calling",
+                self.f()
+            ));
             self.ledger.awake(self.now(), self.f(), "capacity");
             return Some(0);
         }
         if self.run_dir().join("world.halted").is_file() {
-            self.log(&format!("{}: halted — claiming nothing (world.sh start to lift)", self.f()));
+            self.log(&format!(
+                "{}: halted — claiming nothing (world.sh start to lift)",
+                self.f()
+            ));
             self.ledger.awake(self.now(), self.f(), "halted");
             return Some(0);
         }
-        if let Some(why) = spira_config::scoped_stop::skip_if_stopped(self.run_dir(), &self.conf.repos.all(), self.f(), "dwarves") {
+        if let Some(why) = spira_config::scoped_stop::skip_if_stopped(
+            self.run_dir(),
+            &self.conf.repos.all(),
+            self.f(),
+            "dwarves",
+        ) {
             self.log(&why);
             self.ledger.awake(self.now(), self.f(), "stopped");
             return Some(0);
         }
         if self.run_dir().join("world.draining").is_file() {
-            self.log(&format!("{}: draining — claiming nothing (world.sh resume to lift)", self.f()));
+            self.log(&format!(
+                "{}: draining — claiming nothing (world.sh resume to lift)",
+                self.f()
+            ));
             self.ledger.awake(self.now(), self.f(), "draining");
             return Some(0);
         }
@@ -643,7 +909,10 @@ impl<'a> Run<'a> {
         match self.capacity_check().state {
             crate::capacity::Paused::Open => {}
             crate::capacity::Paused::Paused(left) => {
-                self.log(&format!("{}: the account is out of capacity for another {left}s — claiming nothing", self.f()));
+                self.log(&format!(
+                    "{}: the account is out of capacity for another {left}s — claiming nothing",
+                    self.f()
+                ));
                 self.ledger.awake(self.now(), self.f(), "paused");
                 return Some(0);
             }
@@ -659,10 +928,18 @@ impl<'a> Run<'a> {
     /// The ready set, as JSON: spira-claim's `rune-ready --json`, the lifecycle machine's
     /// claimable rows in this rune's partition — the rows CHECK 7 counted when it called
     /// this dwarf; bd supplies only their content.
-    pub(crate) fn ready_set(&self, tries: u32, delay: Duration) -> Result<(String, Vec<String>), String> {
+    pub(crate) fn ready_set(
+        &self,
+        tries: u32,
+        delay: Duration,
+    ) -> Result<(String, Vec<String>), String> {
         let tries = tries.max(1);
         let mut last = Out::default();
-        let express = self.d.env.seam_var("SPIRA_REQUIRE_EXPRESS").is_some_and(|v| !v.is_empty());
+        let express = self
+            .d
+            .env
+            .seam_var("SPIRA_REQUIRE_EXPRESS")
+            .is_some_and(|v| !v.is_empty());
         let argv = crate::seam::ready_set_argv(self.f(), express);
         for i in 1..=tries {
             last = self.d.seam.call("_dwarf_ready_set", &argv);
@@ -673,7 +950,10 @@ impl<'a> Run<'a> {
                 (self.d.sleep)(delay);
             }
         }
-        Err(format!("rune-ready: query failed after {tries} attempt(s): {}", last.first_err_line()))
+        Err(format!(
+            "rune-ready: query failed after {tries} attempt(s): {}",
+            last.first_err_line()
+        ))
     }
 
     /// `spira-claim stack <id>` — the stack this claim would carry, or an empty, unstacked
@@ -686,7 +966,10 @@ impl<'a> Run<'a> {
         match stack::parse_proposal(&o.stdout) {
             Some(p) => p,
             None => {
-                self.log(&format!("{who}: {id} — spira-claim stack did not answer ({}) — proceeding unstacked", o.first_err_line()));
+                self.log(&format!(
+                    "{who}: {id} — spira-claim stack did not answer ({}) — proceeding unstacked",
+                    o.first_err_line()
+                ));
                 stack::Proposal::default()
             }
         }
@@ -694,7 +977,11 @@ impl<'a> Run<'a> {
 
     fn dry_run(&self) -> i32 {
         self.log(&format!("{}: dry run — candidates:", self.f()));
-        let rows: serde_json::Value = self.ready_set(1, Duration::ZERO).ok().and_then(|(j, _)| serde_json::from_str(&j).ok()).unwrap_or_default();
+        let rows: serde_json::Value = self
+            .ready_set(1, Duration::ZERO)
+            .ok()
+            .and_then(|(j, _)| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
         for r in rows.as_array().into_iter().flatten().take(10) {
             self.d.sink.out(r["id"].as_str().unwrap_or("?"));
         }
@@ -704,12 +991,20 @@ impl<'a> Run<'a> {
     /// A WORKING bead this name holds under another session that is still running: claiming
     /// a second would silently double-hold. A dead session's row is the reaper's, not a refusal.
     fn double_hold(&self, mine: &str) -> Result<Option<String>, String> {
-        claim::double_hold(self.d.exec, mine, &|holder| !spira_config::session::session_gone(holder, &spira_config::admission::RealProcs))
+        claim::double_hold(self.d.exec, mine, &|holder| {
+            !spira_config::session::session_gone(holder, &spira_config::admission::RealProcs)
+        })
     }
 
     /// The lifecycle claim: a Claim event per ranked candidate, carrying its stack proposal,
     /// until one applies. bd is read afterwards for the bead's content only. Ok(None): idle.
-    fn lc_claim(&mut self, ids: &[String], resumable: &[String], tier: Option<&str>, who: &str) -> Result<Option<claim::Claimed>, i32> {
+    fn lc_claim(
+        &mut self,
+        ids: &[String],
+        resumable: &[String],
+        tier: Option<&str>,
+        who: &str,
+    ) -> Result<Option<claim::Claimed>, i32> {
         let holder = self.s.holder.clone();
         match self.double_hold(&holder) {
             Ok(None) => {}
@@ -719,7 +1014,8 @@ impl<'a> Run<'a> {
             }
             Err(e) => {
                 self.log(&format!("{who}: claim-error cannot tell whether another live session of {} holds a bead ({e}) — not claiming", self.s.dwarf));
-                self.ledger.awake(self.now(), self.f(), "claim-error double-hold read failed");
+                self.ledger
+                    .awake(self.now(), self.f(), "claim-error double-hold read failed");
                 return Err(1);
             }
         }
@@ -733,34 +1029,86 @@ impl<'a> Run<'a> {
         };
         let mut stacks = std::collections::BTreeMap::new();
         let mut stack_refusals = Vec::new();
-        let (won, logs, unreachable) = claim::lc_claim_loop(ids, resumable, tier, who, |id| {
-            let rc = self.d.exec.exec("spira-lc", &s(&["unclaim", id, &holder]), None, None).code;
-            rc <= 1
-        }, |id| {
-            let p = self.stack_proposal(id, who);
-            if let Some(reason) = p.reason.as_deref().filter(|r| !directed && !p.claimable && r.starts_with("Blocked")) {
-                let line = format!("{who}: {id} refused by spira-claim stack ({reason}), trying the next ranked candidate");
-                self.log(&line);
-                stack_refusals.push(line);
-                return claim::Attempt { rc: claim::LC_REFUSED, reason: reason.to_string() };
-            }
-            let o = self.d.seam.call(
-                "lc_claim_bead",
-                &s(&[id, &holder, &until, &stack::stack_json(&p.stack), &p.stack_depth.to_string(), &p.stack_max_depth.to_string(), &self.rune.name, &directs, &self.s.claude_config_dir.as_deref().map(|d| d.display().to_string()).unwrap_or_default()]),
-            );
-            o.stdout.lines().for_each(|l| self.d.sink.out(l));
-            o.stderr.lines().for_each(|l| self.d.sink.err(l));
-            stacks.insert(id.to_string(), p.stack);
-            let rc = claim::settle_claim(o.code, self.d.exec, id, &holder, tries, delay, self.d.sleep);
-            // A lost reply (rc 2) leaves lc_claim_bead unable to write; on 0 and 3 any fact is its to write.
-            if o.code == 2 && rc == claim::LC_APPLIED {
-                let w = self.d.exec.exec(&self.claim_bin, &s(&["write-event", id, fact_kind::CLAIMED.as_str(), &holder]), None, None);
-                if w.code != 0 {
-                    self.log(&format!("{who}: {id} claimed, but its claimed fact was not written ({})", w.first_err_line()));
+        let (won, logs, unreachable) = claim::lc_claim_loop(
+            ids,
+            resumable,
+            tier,
+            who,
+            |id| {
+                let rc = self
+                    .d
+                    .exec
+                    .exec("spira-lc", &s(&["unclaim", id, &holder]), None, None)
+                    .code;
+                rc <= 1
+            },
+            |id| {
+                let p = self.stack_proposal(id, who);
+                if let Some(reason) = p
+                    .reason
+                    .as_deref()
+                    .filter(|r| !directed && !p.claimable && r.starts_with("Blocked"))
+                {
+                    let line = format!("{who}: {id} refused by spira-claim stack ({reason}), trying the next ranked candidate");
+                    self.log(&line);
+                    stack_refusals.push(line);
+                    return claim::Attempt {
+                        rc: claim::LC_REFUSED,
+                        reason: reason.to_string(),
+                    };
                 }
-            }
-            claim::Attempt { rc, reason: o.stderr }
-        });
+                let o = self.d.seam.call(
+                    "lc_claim_bead",
+                    &s(&[
+                        id,
+                        &holder,
+                        &until,
+                        &stack::stack_json(&p.stack),
+                        &p.stack_depth.to_string(),
+                        &p.stack_max_depth.to_string(),
+                        &self.rune.name,
+                        &directs,
+                        &self
+                            .s
+                            .claude_config_dir
+                            .as_deref()
+                            .map(|d| d.display().to_string())
+                            .unwrap_or_default(),
+                    ]),
+                );
+                o.stdout.lines().for_each(|l| self.d.sink.out(l));
+                o.stderr.lines().for_each(|l| self.d.sink.err(l));
+                stacks.insert(id.to_string(), p.stack);
+                let rc = claim::settle_claim(
+                    o.code,
+                    self.d.exec,
+                    id,
+                    &holder,
+                    tries,
+                    delay,
+                    self.d.sleep,
+                );
+                // A lost reply (rc 2) leaves lc_claim_bead unable to write; on 0 and 3 any fact is its to write.
+                if o.code == 2 && rc == claim::LC_APPLIED {
+                    let w = self.d.exec.exec(
+                        &self.claim_bin,
+                        &s(&["write-event", id, fact_kind::CLAIMED.as_str(), &holder]),
+                        None,
+                        None,
+                    );
+                    if w.code != 0 {
+                        self.log(&format!(
+                            "{who}: {id} claimed, but its claimed fact was not written ({})",
+                            w.first_err_line()
+                        ));
+                    }
+                }
+                claim::Attempt {
+                    rc,
+                    reason: o.stderr,
+                }
+            },
+        );
         self.s.refused.extend(stack_refusals);
         for l in logs {
             self.log(&l);
@@ -769,15 +1117,24 @@ impl<'a> Run<'a> {
         let Some(id) = won else {
             if unreachable {
                 self.log(&format!("{}: claim-error the lifecycle machine answered no claim — not reporting idle for a claim that never completed", self.f()));
-                self.ledger.awake(self.now(), self.f(), "claim-error lifecycle machine unreachable");
+                self.ledger.awake(
+                    self.now(),
+                    self.f(),
+                    "claim-error lifecycle machine unreachable",
+                );
                 return Err(1);
             }
             return Ok(None);
         };
         self.s.stack = stacks.remove(&id).unwrap_or_default();
-        if let Err(why) = claim::verify_held(self.d.exec, &id, &holder, tries, delay, self.d.sleep) {
+        if let Err(why) = claim::verify_held(self.d.exec, &id, &holder, tries, delay, self.d.sleep)
+        {
             self.log(&format!("{who}: claim-error {why} — not starting a session on a row this holder does not hold"));
-            self.ledger.awake(self.now(), self.f(), &format!("claim-error row not held for {id}"));
+            self.ledger.awake(
+                self.now(),
+                self.f(),
+                &format!("claim-error row not held for {id}"),
+            );
             self.s.bead = id.clone();
             self.note(&format!("claim-error {why}"));
             self.release_unjudged("claim-error");
@@ -803,8 +1160,14 @@ impl<'a> Run<'a> {
             _ => {
                 self.s.bead = id.clone();
                 self.release_unjudged("claim-error");
-                self.log(&format!("{who}: claimed {id}, but bd returned no record of it — released"));
-                self.ledger.awake(self.now(), self.f(), &format!("claim-error no bd record for {id}"));
+                self.log(&format!(
+                    "{who}: claimed {id}, but bd returned no record of it — released"
+                ));
+                self.ledger.awake(
+                    self.now(),
+                    self.f(),
+                    &format!("claim-error no bd record for {id}"),
+                );
                 Err(1)
             }
         }
@@ -835,22 +1198,43 @@ impl<'a> Run<'a> {
                 j
             }
             Err(e) => {
-                let e = if e.is_empty() { "bd gave no reason".to_string() } else { e };
+                let e = if e.is_empty() {
+                    "bd gave no reason".to_string()
+                } else {
+                    e
+                };
                 self.log(&format!("{}: claim-error {e} — retries exhausted, not reporting idle for a query that never completed", self.f()));
-                self.ledger.awake(self.now(), self.f(), &format!("claim-error {e}"));
+                self.ledger
+                    .awake(self.now(), self.f(), &format!("claim-error {e}"));
                 return Err(1);
             }
         };
-        let ready = if ready.trim().is_empty() { "[]".to_string() } else { ready };
+        let ready = if ready.trim().is_empty() {
+            "[]".to_string()
+        } else {
+            ready
+        };
         let claim_bin = self.claim_bin.clone();
-        let sel = Selector { exec: self.d.exec, git: self.d.git, claim_bin: &claim_bin, rune: &self.rune.name, scratch: &self.conf.run, pid: self.pid, repos: &self.conf.repos };
+        let sel = Selector {
+            exec: self.d.exec,
+            git: self.d.git,
+            claim_bin: &claim_bin,
+            rune: &self.rune.name,
+            scratch: &self.conf.run,
+            pid: self.pid,
+            repos: &self.conf.repos,
+        };
         match sel.select(&ready) {
             Selection::ClaimError { log, ledger } => {
                 self.log(&log);
                 self.ledger.awake(self.now(), self.f(), &ledger);
                 Err(1)
             }
-            Selection::Ranked { ids, resumable, tier } => Ok((ids, resumable, tier)),
+            Selection::Ranked {
+                ids,
+                resumable,
+                tier,
+            } => Ok((ids, resumable, tier)),
         }
     }
 
@@ -872,8 +1256,12 @@ impl<'a> Run<'a> {
                 let (bead, by) = (sm.bead.clone(), sm.by.clone());
                 self.log(&format!("{who}: {bead} was not claimable — another claim won it or it left READY/REWORK; nothing directed for {by}"));
                 let reason = self.direct_refusal(&bead, &by);
-                self.d.sink.err(&util::log_line(self.now(), &format!("FATAL direct {bead}: {reason}")));
-                self.ledger.awake(self.now(), self.f(), &format!("direct-refused {reason}"));
+                self.d.sink.err(&util::log_line(
+                    self.now(),
+                    &format!("FATAL direct {bead}: {reason}"),
+                ));
+                self.ledger
+                    .awake(self.now(), self.f(), &format!("direct-refused {reason}"));
                 direct::write_refusal(self.run_dir(), &bead, &reason);
                 return Err(1);
             }
@@ -887,18 +1275,37 @@ impl<'a> Run<'a> {
         self.s.claimed_raw = c.raw.clone();
         self.log(&format!("{who}: claimed {}", c.id));
         self.ledger.awake(self.now(), self.f(), &c.id);
-        self.sdo("spira_event", &s(&["dwarf.claimed", &c.id, &format!("{} claimed {}", self.s.dwarf, c.id), &format!("called from the {} rune", self.f())]));
+        self.sdo(
+            "spira_event",
+            &s(&[
+                "dwarf.claimed",
+                &c.id,
+                &format!("{} claimed {}", self.s.dwarf, c.id),
+                &format!("called from the {} rune", self.f()),
+            ]),
+        );
 
         // The baseline verdict compares the description against at close. A metadata write, so
         // not a description edit as bdq's live-claim fence reads it.
         if let Some(h) = bead::claimdesc::desc_hash(&c.raw) {
-            let _ = self.d.bd.bd(&s(&["update", &c.id, "--set-metadata", &format!("{}={h}", bead::claimdesc::HASH_KEY)]));
+            let _ = self.d.bd.bd(&s(&[
+                "update",
+                &c.id,
+                "--set-metadata",
+                &format!("{}={h}", bead::claimdesc::HASH_KEY),
+            ]));
         }
 
         // Read-after-claim: the predicate and the claim are not atomic.
         match self.blocking_holds(&c.id) {
-            claim::Holds::Known(held) if !held.is_empty() && matches!(self.mode, Mode::Directed(_)) => {
-                self.log(&format!("{who}: directed claim of {} keeps its {} hold(s)", c.id, held.join(",")));
+            claim::Holds::Known(held)
+                if !held.is_empty() && matches!(self.mode, Mode::Directed(_)) =>
+            {
+                self.log(&format!(
+                    "{who}: directed claim of {} keeps its {} hold(s)",
+                    c.id,
+                    held.join(",")
+                ));
                 if held.iter().any(|h| h == "ask") {
                     self.s.inherited_ask = self.lc_bead(&c.id).and_then(|r| r.ask_since);
                 }
@@ -945,10 +1352,30 @@ impl<'a> Run<'a> {
                 return Err(0);
             }
             WorldStop::Stop => {
-                let extra = if live.is_empty() { String::new() } else { format!(" (SPIRA_WORLD_STOP_SKIP set, live: {live})") };
-                self.log(&format!("{who}: {} carries {label} — stopping the world before this session{extra}", c.id));
-                if !self.d.exec.exec("world.sh", &s(&["stop", "--why", &format!("{label} bead {}", c.id)]), None, None).success() {
-                    self.log(&format!("{who}: {} world.sh stop returned non-zero — proceeding", c.id));
+                let extra = if live.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (SPIRA_WORLD_STOP_SKIP set, live: {live})")
+                };
+                self.log(&format!(
+                    "{who}: {} carries {label} — stopping the world before this session{extra}",
+                    c.id
+                ));
+                if !self
+                    .d
+                    .exec
+                    .exec(
+                        "world.sh",
+                        &s(&["stop", "--why", &format!("{label} bead {}", c.id)]),
+                        None,
+                        None,
+                    )
+                    .success()
+                {
+                    self.log(&format!(
+                        "{who}: {} world.sh stop returned non-zero — proceeding",
+                        c.id
+                    ));
                 }
                 self.s.world_was_stopped = true;
             }
@@ -959,11 +1386,20 @@ impl<'a> Run<'a> {
         // spira_config::repos (sp-37rmg, "wave 4.11") in-process, instead of a bash seam
         // call per lookup — repo_root/repo_land/spira_home_repo were the most-called family
         // in the whole decomposition.
-        self.s.repo_name = if c.repo.is_empty() { self.conf.repos.home_repo().to_string() } else { c.repo.clone() };
+        self.s.repo_name = if c.repo.is_empty() {
+            self.conf.repos.home_repo().to_string()
+        } else {
+            c.repo.clone()
+        };
         let root = self.conf.repos.root(&self.s.repo_name);
         let repo = root.clone().map(PathBuf::from).unwrap_or_default();
         if root.is_none() || !repo.join(".git").exists() {
-            self.log(&format!("{}: {} names repo:{}, which repo-map does not resolve to a checkout", self.f(), c.id, self.s.repo_name));
+            self.log(&format!(
+                "{}: {} names repo:{}, which repo-map does not resolve to a checkout",
+                self.f(),
+                c.id,
+                self.s.repo_name
+            ));
             self.sdo("park_unmapped", &s(&[&c.id, &self.s.repo_name]));
             self.bump_requeue("unjudged-unmapped-repo");
             self.ledger_done(1, "unmapped-repo");
@@ -974,7 +1410,14 @@ impl<'a> Run<'a> {
         self.s.repo = repo;
         self.s.repo_land = self.conf.repos.land(&self.s.repo_name);
         self.d.env.set("SPIRA_INCIDENT_REPO", &self.s.repo_name);
-        self.log(&format!("{}: {} works repo:{} at {} (land={})", self.f(), c.id, self.s.repo_name, self.s.repo.display(), self.s.repo_land));
+        self.log(&format!(
+            "{}: {} works repo:{} at {} (land={})",
+            self.f(),
+            c.id,
+            self.s.repo_name,
+            self.s.repo.display(),
+            self.s.repo_land
+        ));
 
         // ---- the stacked base: a conflict here is a claim refusal, not a work-session
         // failure, so it is decided now, before work() ever arms the session (an unresolvable
@@ -983,9 +1426,14 @@ impl<'a> Run<'a> {
         if !self.s.stack.is_empty() {
             // spira_config::repos (sp-o88bx, "wave 4.12") in-process, instead of the
             // _dwarf_base/qualify_base_ref bash seam.
-            let base = spira_config::repos::landref(&self.conf.repos, &self.s.repo.display().to_string()).unwrap_or_default();
+            let base =
+                spira_config::repos::landref(&self.conf.repos, &self.s.repo.display().to_string())
+                    .unwrap_or_default();
             if !base.is_empty() {
-                let mut base_fq = spira_config::repos::qualify_base_ref(&base, &self.s.repo.display().to_string());
+                let mut base_fq = spira_config::repos::qualify_base_ref(
+                    &base,
+                    &self.s.repo.display().to_string(),
+                );
                 if base_fq.is_empty() {
                     base_fq = base.clone();
                 }
@@ -1008,7 +1456,10 @@ impl<'a> Run<'a> {
                                 );
                             }
                         }
-                        self.log(&format!("{who}: {} — {note} — claim refused, stack stays held", c.id));
+                        self.log(&format!(
+                            "{who}: {} — {note} — claim refused, stack stays held",
+                            c.id
+                        ));
                         self.note(&format!("Released by dwarf: {note} while building this claim's stacked base. The stack stays held; it becomes claimable again once one of the conflicting prerequisites changes."));
                         self.ledger_done(0, "stack-conflict");
                         return Err(0);
@@ -1029,12 +1480,15 @@ impl<'a> Run<'a> {
         self.s.branch = br;
 
         // ---- identity on disk, and the attempt's segment ----
-        let pidfile = self.run_dir().join(format!("dwarf-{}-{}.pid", self.f(), c.id));
+        let pidfile = self
+            .run_dir()
+            .join(format!("dwarf-{}-{}.pid", self.f(), c.id));
         let logf = self.run_dir().join(format!("{}.log", c.id));
         let _ = std::fs::write(&pidfile, format!("{}\n", self.pid));
         strand::probe::write_lease(&pidfile, self.now() + self.rune.lease_seconds());
         let _ = std::fs::write(pidfile.with_extension("name"), &self.s.dwarf);
-        let mark = ledger::trace_mark_line(&logf, &self.s.dwarf, &self.conf.trace_mark(), self.now());
+        let mark =
+            ledger::trace_mark_line(&logf, &self.s.dwarf, &self.conf.trace_mark(), self.now());
         append(&logf, &format!("{mark}\n"));
         self.s.pidfile = Some(pidfile);
         self.s.logf = Some(logf);
@@ -1044,7 +1498,9 @@ impl<'a> Run<'a> {
     /// Other live dwarves' pidfile names; a pidfile whose lease has run out is removed.
     fn live_peers(&self) -> String {
         let mut names = Vec::new();
-        let Ok(rd) = std::fs::read_dir(self.run_dir()) else { return String::new() };
+        let Ok(rd) = std::fs::read_dir(self.run_dir()) else {
+            return String::new();
+        };
         let mut files: Vec<PathBuf> = rd
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
@@ -1059,7 +1515,12 @@ impl<'a> Run<'a> {
                 let _ = std::fs::remove_file(strand::probe::lease_file(&pf));
                 continue;
             }
-            names.push(pf.file_stem().and_then(|n| n.to_str()).unwrap_or("").to_string());
+            names.push(
+                pf.file_stem()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string(),
+            );
         }
         names.join(", ")
     }
@@ -1067,7 +1528,12 @@ impl<'a> Run<'a> {
     pub fn restore_world(&mut self) {
         if self.s.world_was_stopped {
             self.s.world_was_stopped = false;
-            self.log(&format!("{}: {} {} bead — starting the world", self.f(), self.s.bead, self.conf.s("SPIRA_WORLD_STOP_LABEL")));
+            self.log(&format!(
+                "{}: {} {} bead — starting the world",
+                self.f(),
+                self.s.bead,
+                self.conf.s("SPIRA_WORLD_STOP_LABEL")
+            ));
             let _ = self.d.exec.exec("world.sh", &s(&["start"]), None, None);
         }
     }
@@ -1094,16 +1560,32 @@ impl<'a> Run<'a> {
         // _dwarf_base/qualify_base_ref bash seam.
         let repo_disp = self.s.repo.display().to_string();
         let Some(base) = spira_config::repos::landref(&self.conf.repos, &repo_disp) else {
-            self.log(&format!("{}: {bead} names repo:{}, whose land ref cannot be resolved", self.f(), self.s.repo_name));
+            self.log(&format!(
+                "{}: {bead} names repo:{}, whose land ref cannot be resolved",
+                self.f(),
+                self.s.repo_name
+            ));
             let map = self.conf.s("SPIRA_REPO_MAP");
             self.note(&format!("Released by dwarf: repo:{} has no resolvable default branch — {map} declares no `base` for it, its remote publishes no HEAD, and it is not a local-only repository. Give it a base column. Refusing to guess: a branch cut from a guessed base rebases onto a ref nobody chose, and `main` is a guess that is wrong wherever a repository still uses `master`.", self.s.repo_name));
             return Err(Abort::Exit(1));
         };
         self.s.base_branch = spira_config::repos::ref_branch(&base);
-        self.s.base_remote = spira_config::repos::ref_remote(&base, Some(&repo_disp)).unwrap_or_default();
+        self.s.base_remote =
+            spira_config::repos::ref_remote(&base, Some(&repo_disp)).unwrap_or_default();
         self.s.base = base;
-        if !self.s.base_remote.is_empty() && !self.d.git.git(&self.s.repo, &["fetch", "-q", &self.s.base_remote]).success() {
-            self.log(&format!("{}: fetch of {} failed — basing on a possibly stale {}", self.f(), self.s.base_remote, self.s.base));
+        if !self.s.base_remote.is_empty()
+            && !self
+                .d
+                .git
+                .git(&self.s.repo, &["fetch", "-q", &self.s.base_remote])
+                .success()
+        {
+            self.log(&format!(
+                "{}: fetch of {} failed — basing on a possibly stale {}",
+                self.f(),
+                self.s.base_remote,
+                self.s.base
+            ));
         }
         if self.s.stack.is_empty() {
             self.s.base_fq = spira_config::repos::qualify_base_ref(&self.s.base, &repo_disp);
@@ -1119,9 +1601,19 @@ impl<'a> Run<'a> {
         let work = root.join(&bead);
         self.s.work = Some(work.clone());
         match worktree::evict_foreign(self.d.git, &work, &self.s.repo, self.now()) {
-            worktree::Evict::Refused => return Err(Abort::Die(format!("{} belongs to another repository and could not be moved aside", work.display()))),
+            worktree::Evict::Refused => {
+                return Err(Abort::Die(format!(
+                    "{} belongs to another repository and could not be moved aside",
+                    work.display()
+                )))
+            }
             worktree::Evict::Moved(aside) => {
-                self.log(&format!("{}: {} was a worktree of another repository — moved to {}", self.f(), work.display(), aside.display()));
+                self.log(&format!(
+                    "{}: {} was a worktree of another repository — moved to {}",
+                    self.f(),
+                    work.display(),
+                    aside.display()
+                ));
                 self.note(&format!("Moved aside by dwarf: the worktree at {} belonged to a different repository than this bead's repo:{}. It is preserved at {} — nothing was deleted — and a fresh worktree was cut in the right checkout. A bead whose repo: label is corrected keeps its old worktree path, so without this every later call would go on working it in the old repository.", work.display(), self.s.repo_name, aside.display()));
             }
             worktree::Evict::Kept => {}
@@ -1129,9 +1621,22 @@ impl<'a> Run<'a> {
         let mut branch = self.s.branch.clone();
         let repo = self.s.repo.clone();
         let acts = {
-            let e = worktree::Ensure { git: self.d.git, repo: &repo, work: &work, bead_id: &bead, root: &root, base: &self.s.base, base_fq: &self.s.base_fq, rune: &self.rune.name, now: self.now() };
+            let e = worktree::Ensure {
+                git: self.d.git,
+                repo: &repo,
+                work: &work,
+                bead_id: &bead,
+                root: &root,
+                base: &self.s.base,
+                base_fq: &self.s.base_fq,
+                rune: &self.rune.name,
+                now: self.now(),
+            };
             let prune = || {
-                let _ = self.d.seam.call("spira_prune_worktrees", &s(&[&repo.display().to_string()]));
+                let _ = self
+                    .d
+                    .seam
+                    .call("spira_prune_worktrees", &s(&[&repo.display().to_string()]));
             };
             worktree::ensure(&e, &mut branch, &prune)
         };
@@ -1142,7 +1647,10 @@ impl<'a> Run<'a> {
                 worktree::Act::Log(l) => self.log(&l),
                 worktree::Act::Note(n) => self.note(&n),
                 worktree::Act::SetBranch(b) => {
-                    let _ = self.d.bd.bd(&crate::bd::record_branch(&bead, &recorded, &b));
+                    let _ = self
+                        .d
+                        .bd
+                        .bd(&crate::bd::record_branch(&bead, &recorded, &b));
                     recorded = b;
                 }
             }
@@ -1153,57 +1661,149 @@ impl<'a> Run<'a> {
         // ---- a retry is rebased now, while nothing else can be inside ----
         let mut rebase_text = String::new();
         let branch_ref = format!("refs/heads/{}", self.s.branch);
-        self.s.claim_head = self.d.git.git(&work, &["rev-parse", "--verify", "--quiet", &branch_ref]).stdout.trim().to_string();
-        let rb = self.d.seam.call("_dwarf_rebase", &s(&[&self.s.branch, &self.s.base_fq, &repo.display().to_string(), &self.s.repo_name]));
+        self.s.claim_head = self
+            .d
+            .git
+            .git(&work, &["rev-parse", "--verify", "--quiet", &branch_ref])
+            .stdout
+            .trim()
+            .to_string();
+        let rb = self.d.seam.call(
+            "_dwarf_rebase",
+            &s(&[
+                &self.s.branch,
+                &self.s.base_fq,
+                &repo.display().to_string(),
+                &self.s.repo_name,
+            ]),
+        );
         for l in rb.stderr.lines() {
             self.d.sink.out(l);
         }
         if !rb.success() {
             self.s.rebase_conflicts = rb.stdout.trim_end().to_string();
-            let c = if self.s.rebase_conflicts.is_empty() { "unknown".to_string() } else { self.s.rebase_conflicts.clone() };
-            self.log(&format!("{}: {} does not rebase onto {} — conflicts in {c}", self.f(), self.s.branch, self.s.base));
-            rebase_text = brief::rebase_brief(&self.s.branch, &self.s.base, &work.display().to_string(), &self.s.rebase_conflicts);
+            let c = if self.s.rebase_conflicts.is_empty() {
+                "unknown".to_string()
+            } else {
+                self.s.rebase_conflicts.clone()
+            };
+            self.log(&format!(
+                "{}: {} does not rebase onto {} — conflicts in {c}",
+                self.f(),
+                self.s.branch,
+                self.s.base
+            ));
+            rebase_text = brief::rebase_brief(
+                &self.s.branch,
+                &self.s.base,
+                &work.display().to_string(),
+                &self.s.rebase_conflicts,
+            );
         }
 
         // ---- prior work on the branch ----
         let range = format!("{}..{}", self.s.base_fq, self.s.branch);
         let n = self.d.git.git(&repo, &["rev-list", "--count", &range]);
-        let n_prior = if n.success() { n.text().trim().to_string() } else { String::new() };
+        let n_prior = if n.success() {
+            n.text().trim().to_string()
+        } else {
+            String::new()
+        };
         let prior_log = match n_prior.as_str() {
             "" | "0" | "?" => String::new(),
-            _ => self.d.git.git(&repo, &["log", "--format=  %h %s", "-n", "5", &self.s.branch]).text(),
+            _ => self
+                .d
+                .git
+                .git(
+                    &repo,
+                    &["log", "--format=  %h %s", "-n", "5", &self.s.branch],
+                )
+                .text(),
         };
         let wdisp = work.display().to_string();
         let resume = brief::resume_brief(&self.s.branch, &wdisp, &n_prior, &prior_log);
         let mut slain = String::new();
         if n_prior.parse::<i64>().unwrap_or(0) > 0 {
-            let last = self.d.git.git(&repo, &["log", "--format=%s", "-1", &self.s.branch]).text();
+            let last = self
+                .d
+                .git
+                .git(&repo, &["log", "--format=%s", "-1", &self.s.branch])
+                .text();
             let (mut when, mut ds) = (String::new(), String::new());
             if last.contains(brief::SLAY_MARK) {
-                when = self.d.git.git(&repo, &["log", "--format=%ci", "-1", &self.s.branch]).text();
-                ds = self.d.git.git(&repo, &["diff", "--stat", &self.s.base_fq, &self.s.branch]).stdout.lines().last().unwrap_or("").to_string();
+                when = self
+                    .d
+                    .git
+                    .git(&repo, &["log", "--format=%ci", "-1", &self.s.branch])
+                    .text();
+                ds = self
+                    .d
+                    .git
+                    .git(&repo, &["diff", "--stat", &self.s.base_fq, &self.s.branch])
+                    .stdout
+                    .lines()
+                    .last()
+                    .unwrap_or("")
+                    .to_string();
             }
-            slain = brief::slain_brief(&last, &n_prior, &self.s.base, &when, &ds, &self.s.logf.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
+            slain = brief::slain_brief(
+                &last,
+                &n_prior,
+                &self.s.base,
+                &when,
+                &ds,
+                &self
+                    .s
+                    .logf
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+            );
         }
 
         // ---- exported for the commit guard and the session ----
         self.d.env.set("SPIRA_WORK", &wdisp);
         self.d.env.set("SPIRA_RUNE", self.f());
         if self.f() == "czar" {
-            let class = self.s.claimed.as_ref().and_then(|r| r.label_value("czar-class:")).unwrap_or_default();
+            let class = self
+                .s
+                .claimed
+                .as_ref()
+                .and_then(|r| r.label_value("czar-class:"))
+                .unwrap_or_default();
             self.d.env.set("SPIRA_CZAR_CLASS", &class);
             self.d.env.set("SPIRA_CZAR_TRIGGER_BEAD", &bead);
         }
 
         // ---- pre-session dirty files and the worktree's hooks ----
         let mut dirty = Vec::new();
-        let gd = self.d.git.git(&work, &["rev-parse", "--path-format=absolute", "--git-dir"]);
+        let gd = self
+            .d
+            .git
+            .git(&work, &["rev-parse", "--path-format=absolute", "--git-dir"]);
         if gd.success() && !gd.text().is_empty() {
             let gitdir = PathBuf::from(gd.text());
-            let _ = self.d.git.git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+            let _ = self
+                .d
+                .git
+                .git(&repo, &["config", "extensions.worktreeConfig", "true"]);
             let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-            set.extend(self.d.git.git(&work, &["diff", "--name-only", "HEAD"]).stdout.lines().map(String::from));
-            set.extend(self.d.git.git(&work, &["ls-files", "--others", "--exclude-standard"]).stdout.lines().map(String::from));
+            set.extend(
+                self.d
+                    .git
+                    .git(&work, &["diff", "--name-only", "HEAD"])
+                    .stdout
+                    .lines()
+                    .map(String::from),
+            );
+            set.extend(
+                self.d
+                    .git
+                    .git(&work, &["ls-files", "--others", "--exclude-standard"])
+                    .stdout
+                    .lines()
+                    .map(String::from),
+            );
             set.retain(|l| !l.is_empty());
             dirty = set.into_iter().collect::<Vec<_>>();
             let body: String = dirty.iter().map(|l| format!("{l}\n")).collect();
@@ -1213,7 +1813,9 @@ impl<'a> Run<'a> {
             // with core.hooksPath naming hooks that run `<home>/hooks/pre-commit` by absolute
             // path, and those call spira-lint by name on the launcher's release PATH — so a
             // fresh worktree commits with no build of its own.
-            crate::worktree::arm_hooks(self.d.exec, self.home(), &work, &|m| self.log(&format!("{}: {bead} {m}", self.f())));
+            crate::worktree::arm_hooks(self.d.exec, self.home(), &work, &|m| {
+                self.log(&format!("{}: {bead} {m}", self.f()))
+            });
         }
 
         // ---- one test fixture for the whole session ----
@@ -1230,13 +1832,19 @@ impl<'a> Run<'a> {
         // ---- the groom log, before ----
         self.s.session_epoch = self.now();
         if self.rune.groom_escalation_check {
-            self.s.groom_lines_before = std::fs::read_to_string(self.run_dir().join("groom.log")).map(|t| t.lines().count()).unwrap_or(0);
+            self.s.groom_lines_before = std::fs::read_to_string(self.run_dir().join("groom.log"))
+                .map(|t| t.lines().count())
+                .unwrap_or(0);
         }
         self.check_stop()?;
 
         // ---- this session's own starting tip, read right before the model's turn (sp-1zxru-2) ----
         let start_tip = self.d.git.git(&work, &["rev-parse", "HEAD"]);
-        self.s.session_start_tip = if start_tip.success() { start_tip.text().trim().to_string() } else { "?".into() };
+        self.s.session_start_tip = if start_tip.success() {
+            start_tip.text().trim().to_string()
+        } else {
+            "?".into()
+        };
 
         // ---- work ----
         self.phase("session");
@@ -1248,7 +1856,14 @@ impl<'a> Run<'a> {
     }
 
     fn build_fixture(&mut self, work: &Path) -> u64 {
-        for k in ["TESTDB_SHARED", "TESTDB_NAME", "TESTDB_DIR", "TESTDB_BASELINE", "TESTDB_BIN", "TESTDB_SERVER_INIT_HASH"] {
+        for k in [
+            "TESTDB_SHARED",
+            "TESTDB_NAME",
+            "TESTDB_DIR",
+            "TESTDB_BASELINE",
+            "TESTDB_BIN",
+            "TESTDB_SERVER_INIT_HASH",
+        ] {
             self.d.env.unset(k);
         }
         let rel = self.conf.s("SPIRA_TESTDB_LIB");
@@ -1256,19 +1871,37 @@ impl<'a> Run<'a> {
         if rel.is_empty() || !lib.is_file() {
             return 0;
         }
-        let name = format!("dwarf{}", self.s.bead.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>());
+        let name = format!(
+            "dwarf{}",
+            self.s
+                .bead
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>()
+        );
         let t = std::time::Instant::now();
         let mut data = Vec::new();
         for r in [lib.display().to_string(), name] {
             data.extend_from_slice(r.as_bytes());
             data.push(0);
         }
-        let o = self.d.exec.exec("bash", &s(&["-c", FIXTURE_UP]), Some(data), None);
+        let o = self
+            .d
+            .exec
+            .exec("bash", &s(&["-c", FIXTURE_UP]), Some(data), None);
         let ms = t.elapsed().as_millis() as u64;
         if !o.stdout.is_empty() {
             let mut l = o.stdout.lines().map(String::from);
             let mut nx = || l.next().unwrap_or_default();
-            let f = FixtureInfo { name: nx(), dir: nx(), baseline: nx(), bin: nx(), started_service: nx(), mode: nx(), server_init_hash: nx() };
+            let f = FixtureInfo {
+                name: nx(),
+                dir: nx(),
+                baseline: nx(),
+                bin: nx(),
+                started_service: nx(),
+                mode: nx(),
+                server_init_hash: nx(),
+            };
             let env = self.d.env;
             env.set("TESTDB_SHARED", "1");
             env.set("TESTDB_NAME", &f.name);
@@ -1278,13 +1911,26 @@ impl<'a> Run<'a> {
             env.set("TESTDB_STARTED_SERVICE", &f.started_service);
             env.set("TESTDB_MODE", &f.mode);
             env.set("TESTDB_SERVER_INIT_HASH", &f.server_init_hash);
-            let mode = if f.mode.is_empty() { "embedded" } else { &f.mode };
-            self.log(&format!("{}: {} shares one test fixture {} ({mode}), built in {ms}ms", self.f(), self.s.bead, f.name));
+            let mode = if f.mode.is_empty() {
+                "embedded"
+            } else {
+                &f.mode
+            };
+            self.log(&format!(
+                "{}: {} shares one test fixture {} ({mode}), built in {ms}ms",
+                self.f(),
+                self.s.bead,
+                f.name
+            ));
             self.s.fixture = Some(f);
             self.s.fixture_lib = Some(lib);
         } else {
             let why: String = o.stderr.replace('\n', " ").chars().take(500).collect();
-            self.log(&format!("{}: {} has no shared test fixture — its suites will each build their own: {why}", self.f(), self.s.bead));
+            self.log(&format!(
+                "{}: {} has no shared test fixture — its suites will each build their own: {why}",
+                self.f(),
+                self.s.bead
+            ));
         }
         ms
     }
@@ -1297,63 +1943,137 @@ impl<'a> Run<'a> {
         self.s.claimed_raw.clone()
     }
 
-    pub(crate) fn write_static_prompt(&mut self, work: &Path, n_prior: &str, prior_log: &str, rebase: &str) -> Result<(), Abort> {
+    pub(crate) fn write_static_prompt(
+        &mut self,
+        work: &Path,
+        n_prior: &str,
+        prior_log: &str,
+        rebase: &str,
+    ) -> Result<(), Abort> {
         let bead = self.s.bead.clone();
         let wdisp = work.display().to_string();
         let runes_file = self.home().join("runes").join(format!("{}.md", self.f()));
-        let template = std::fs::read_to_string(&runes_file).map_err(|e| Abort::Die(format!("{}: cannot read {}: {e}", self.f(), runes_file.display())))?;
-        let sys = brief::static_system(&template, &bead, &wdisp, &self.s.repo.display().to_string());
+        let template = std::fs::read_to_string(&runes_file).map_err(|e| {
+            Abort::Die(format!(
+                "{}: cannot read {}: {e}",
+                self.f(),
+                runes_file.display()
+            ))
+        })?;
+        let sys =
+            brief::static_system(&template, &bead, &wdisp, &self.s.repo.display().to_string());
 
         let shown: serde_json::Value = serde_json::from_str(&self.held_raw()).unwrap_or_default();
-        let row = if shown.is_array() { shown[0].clone() } else { shown };
-        let field = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let row = if shown.is_array() {
+            shown[0].clone()
+        } else {
+            shown
+        };
+        let field = |k: &str| {
+            row.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
         let max = self.conf.i("SPIRA_BRIEF_NOTES_MAX_CHARS").max(0) as usize;
         let notes = brief::tail_notes(field("notes").trim(), max);
 
         let mut prior = String::new();
         if !matches!(n_prior, "" | "0" | "?") {
-            prior = format!("`{}` carries {n_prior} commit(s) from a previous session:\n\n```\n{}\n```\n", self.s.branch, prior_log.trim_end());
+            prior = format!(
+                "`{}` carries {n_prior} commit(s) from a previous session:\n\n```\n{}\n```\n",
+                self.s.branch,
+                prior_log.trim_end()
+            );
             prior.push_str(self.s.rejection_brief.trim());
             if !rebase.is_empty() {
-                prior.push_str(&format!("\nIt does not rebase onto `{}`; conflicts in: {}.", self.s.base, if self.s.rebase_conflicts.is_empty() { "unknown" } else { &self.s.rebase_conflicts }));
+                prior.push_str(&format!(
+                    "\nIt does not rebase onto `{}`; conflicts in: {}.",
+                    self.s.base,
+                    if self.s.rebase_conflicts.is_empty() {
+                        "unknown"
+                    } else {
+                        &self.s.rebase_conflicts
+                    }
+                ));
             }
         }
         let deadline_at = brief::call_deadline(self.rune.timeout_seconds, self.now());
         self.s.wall_deadline = deadline_at;
-        let deadline = brief::deadline_brief(deadline_at, self.now(), deadline_at.and_then(util::local_hms_zone));
-        let head = self.d.git.git(work, &["rev-parse", "HEAD"]).stdout.trim().to_string();
+        let deadline = brief::deadline_brief(
+            deadline_at,
+            self.now(),
+            deadline_at.and_then(util::local_hms_zone),
+        );
+        let head = self
+            .d
+            .git
+            .git(work, &["rev-parse", "HEAD"])
+            .stdout
+            .trim()
+            .to_string();
         let amendments = spira_config::amendment::all(&self.conf.s("SPIRA_MAIL"), &bead);
         let leads = self.lead_briefs(work, &head, &amendments);
         let history = brief::amendment_history_brief(&amendments);
-        let task = brief::static_prompt(&leads, &brief::TaskFacts {
-            id: &bead,
-            title: &field("title"),
-            repo: &self.s.repo_name,
-            worktree: &wdisp,
-            branch: &self.s.branch,
-            landing_ref: &self.s.base,
-            deadline: &deadline,
-            description: &field("description"),
-            notes: &notes,
-            history: &history,
-            prior: &prior,
-        });
+        let task = brief::static_prompt(
+            &leads,
+            &brief::TaskFacts {
+                id: &bead,
+                title: &field("title"),
+                repo: &self.s.repo_name,
+                worktree: &wdisp,
+                branch: &self.s.branch,
+                landing_ref: &self.s.base,
+                deadline: &deadline,
+                description: &field("description"),
+                notes: &notes,
+                history: &history,
+                prior: &prior,
+            },
+        );
         let _ = std::fs::write(self.run_dir().join(format!("{bead}.system.md")), sys);
         let _ = std::fs::write(self.run_dir().join(format!("{bead}.task.md")), task);
         Ok(())
     }
 
-    fn write_prompt(&mut self, work: &Path, fixture_ms: u64, resume: &str, slain: &str, rebase: &str, dirty: &[String]) -> Result<(), Abort> {
+    fn write_prompt(
+        &mut self,
+        work: &Path,
+        fixture_ms: u64,
+        resume: &str,
+        slain: &str,
+        rebase: &str,
+        dirty: &[String],
+    ) -> Result<(), Abort> {
         let bead = self.s.bead.clone();
         let wdisp = work.display().to_string();
         let overlay = self.conf.overlay();
         let db = self.conf.db();
-        let landing = brief::landing_brief(&self.s.repo_land, &self.s.branch, &self.s.base_branch, &self.s.repo_name, &self.s.base);
-        let park = brief::park_brief(&self.s.repo_land, &self.s.branch, &self.s.repo_name, &self.s.base_branch);
-        let fixture = brief::fixture_brief(self.s.fixture.as_ref(), &self.conf.s("SPIRA_TESTDB_LIB"), fixture_ms);
+        let landing = brief::landing_brief(
+            &self.s.repo_land,
+            &self.s.branch,
+            &self.s.base_branch,
+            &self.s.repo_name,
+            &self.s.base,
+        );
+        let park = brief::park_brief(
+            &self.s.repo_land,
+            &self.s.branch,
+            &self.s.repo_name,
+            &self.s.base_branch,
+        );
+        let fixture = brief::fixture_brief(
+            self.s.fixture.as_ref(),
+            &self.conf.s("SPIRA_TESTDB_LIB"),
+            fixture_ms,
+        );
         let deadline_at = brief::call_deadline(self.rune.timeout_seconds, self.now());
         self.s.wall_deadline = deadline_at;
-        let deadline = brief::deadline_brief(deadline_at, self.now(), deadline_at.and_then(util::local_hms_zone));
+        let deadline = brief::deadline_brief(
+            deadline_at,
+            self.now(),
+            deadline_at.and_then(util::local_hms_zone),
+        );
 
         let runes_file = self.home().join("runes").join(format!("{}.md", self.f()));
         let (runes, logs) = brief::runes_with_overlays(self.f(), &runes_file, &overlay);
@@ -1371,11 +2091,21 @@ impl<'a> Run<'a> {
 
         // The bead, bounded.
         let shown = self.d.bd.text(&bead);
-        let body = util::strip_bd_hints(&shown.stdout).trim_end_matches('\n').to_string();
+        let body = util::strip_bd_hints(&shown.stdout)
+            .trim_end_matches('\n')
+            .to_string();
         let keep = self.conf.i("SPIRA_BRIEF_KEEP_RECURRENCES").max(0) as usize;
         let max = self.conf.i("SPIRA_BRIEF_NOTES_MAX_CHARS").max(0) as usize;
-        let mut body = brief::bound_bead_notes(&format!("{body}\n"), keep, max).trim_end_matches('\n').to_string();
-        let head = self.d.git.git(work, &["rev-parse", "HEAD"]).stdout.trim().to_string();
+        let mut body = brief::bound_bead_notes(&format!("{body}\n"), keep, max)
+            .trim_end_matches('\n')
+            .to_string();
+        let head = self
+            .d
+            .git
+            .git(work, &["rev-parse", "HEAD"])
+            .stdout
+            .trim()
+            .to_string();
         let amendments = spira_config::amendment::all(&self.conf.s("SPIRA_MAIL"), &bead);
         body = format!("{}{body}", self.lead_briefs(work, &head, &amendments));
 
@@ -1383,10 +2113,18 @@ impl<'a> Run<'a> {
         let mut banner = None;
         let meta = self.sv("_dwarf_thrash_meta", &s(&[&bead])).stdout;
         let mut ml = meta.lines();
-        let (streak, tip, last) = (ml.next().unwrap_or("").to_string(), ml.next().unwrap_or("").to_string(), ml.next().unwrap_or("").to_string());
+        let (streak, tip, last) = (
+            ml.next().unwrap_or("").to_string(),
+            ml.next().unwrap_or("").to_string(),
+            ml.next().unwrap_or("").to_string(),
+        );
         if streak.trim().parse::<i64>().unwrap_or(0) >= 1 {
             let cur = self.d.git.git(work, &["rev-parse", "--short", "HEAD"]);
-            let cur = if cur.success() { cur.text() } else { "?".into() };
+            let cur = if cur.success() {
+                cur.text()
+            } else {
+                "?".into()
+            };
             if !tip.is_empty() && tip == cur {
                 banner = Some(brief::thrash_banner(&streak, &last));
             }
@@ -1415,7 +2153,14 @@ impl<'a> Run<'a> {
             ("RUN", self.run_dir().display().to_string()),
             ("MAX_BEADS", self.conf.s("SPIRA_MIMIR_MAX_BEADS")),
             ("REMEDY_LABEL", self.conf.s("SPIRA_MIMIR_REMEDY_LABEL")),
-            ("SCOPE", if scope.is_empty() { String::new() } else { format!("{scope},") }),
+            (
+                "SCOPE",
+                if scope.is_empty() {
+                    String::new()
+                } else {
+                    format!("{scope},")
+                },
+            ),
         ];
         // The tool placeholders (ASK, GROOM, INCIDENT, SOP, DEP): `work` verbs, since the
         // model has no bd-reaching tool (sp-st0mm).
@@ -1462,7 +2207,10 @@ impl<'a> Run<'a> {
             // Not a registered config key — `Conf::or`, not the strict `Conf::s`.
             let cmd = self.conf.or("SPIRA_MEMORIES_CMD", "");
             json = if !cmd.is_empty() {
-                self.d.exec.exec("bash", &s(&["-c", &cmd]), None, None).stdout
+                self.d
+                    .exec
+                    .exec("bash", &s(&["-c", &cmd]), None, None)
+                    .stdout
             } else {
                 bd::json(self.d.bd, &["memories"])
             };
@@ -1473,14 +2221,26 @@ impl<'a> Run<'a> {
                 let _ = std::fs::write(&cache, format!("{}\n", json.trim_end_matches('\n')));
             }
         }
-        let core = if self.rune.statute_core.is_empty() { self.conf.s("SPIRA_STATUTE_CORE") } else { self.rune.statute_core.clone() };
+        let core = if self.rune.statute_core.is_empty() {
+            self.conf.s("SPIRA_STATUTE_CORE")
+        } else {
+            self.rune.statute_core.clone()
+        };
         let core = brief::with_local_core(&core, &self.conf.s("SPIRA_STATUTE_CORE_LOCAL"));
-        let release = spira_config::release_env::release_root(self.d.env.seam_var(spira_config::RELEASE_ENV).as_deref())?;
+        let release = spira_config::release_env::release_root(
+            self.d.env.seam_var(spira_config::RELEASE_ENV).as_deref(),
+        )?;
         let missing = brief::missing_core(&json, &self.rune.memory_prefixes, &core);
         if !missing.is_empty() {
             return Err(format!("{}: core statute(s) declared but not found: {} — refusing to start with a thinned brief", self.f(), missing.join(", ")));
         }
-        Ok(brief::render_memories(&json, &self.rune.memory_prefixes, 120_000, &core, &release.display().to_string()))
+        Ok(brief::render_memories(
+            &json,
+            &self.rune.memory_prefixes,
+            120_000,
+            &core,
+            &release.display().to_string(),
+        ))
     }
 
     /// `dwarf_claude_argv <flag> <file>`.
@@ -1495,13 +2255,55 @@ impl<'a> Run<'a> {
             Some(m) => m.clone(),
             None => conf::persona_model(self.f(), &self.conf.s("SPIRA_TOML"))?,
         };
-        spira_otel::metrics::process::event("attempt", &[("rune", self.f()), ("model", &model), ("rework", if self.s.model_override.is_some() { "escalated" } else { "first" })]);
-        let mut a = s(&["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--system-prompt-snapshot", "on", flag, &sys_file.display().to_string()]);
-        a.extend(s(&["--model", &model, "--allowedTools", &self.rune.tools, "--dangerously-skip-permissions"]));
+        spira_otel::metrics::process::event(
+            "attempt",
+            &[
+                ("rune", self.f()),
+                ("model", &model),
+                (
+                    "rework",
+                    if self.s.model_override.is_some() {
+                        "escalated"
+                    } else {
+                        "first"
+                    },
+                ),
+            ],
+        );
+        let mut a = s(&[
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--system-prompt-snapshot",
+            "on",
+            flag,
+            &sys_file.display().to_string(),
+        ]);
+        a.extend(s(&[
+            "--model",
+            &model,
+            "--allowedTools",
+            &self.rune.tools,
+            "--dangerously-skip-permissions",
+        ]));
         if self.rune.project_instructions == "none" {
             a.extend(s(&["--setting-sources", "user"]));
         }
-        a.extend(s(&["--settings", &dwarf_settings(self.home(), self.run_dir(), Some(self.conf.s("SPIRA_PROD")).filter(|p| !p.is_empty()).as_deref().map(Path::new), self.rune.habits, self.s.work.as_deref().map(|w| (self.run_dir(), w)))]));
+        a.extend(s(&[
+            "--settings",
+            &dwarf_settings(
+                self.home(),
+                self.run_dir(),
+                Some(self.conf.s("SPIRA_PROD"))
+                    .filter(|p| !p.is_empty())
+                    .as_deref()
+                    .map(Path::new),
+                self.rune.habits,
+                self.s.work.as_deref().map(|w| (self.run_dir(), w)),
+            ),
+        ]));
         Ok(a)
     }
 
@@ -1523,7 +2325,12 @@ impl<'a> Run<'a> {
     pub(crate) fn session(&mut self, work: &Path) -> Result<(), Abort> {
         let bead = self.s.bead.clone();
         let logf = self.s.logf.clone().expect("armed");
-        self.log(&format!("{}: working {bead} on {} (log: {})", self.f(), self.s.branch, logf.display()));
+        self.log(&format!(
+            "{}: working {bead} on {} (log: {})",
+            self.f(),
+            self.s.branch,
+            logf.display()
+        ));
         if !work.is_dir() {
             return Err(Abort::Die(format!("worktree missing: {}", work.display())));
         }
@@ -1567,11 +2374,20 @@ impl<'a> Run<'a> {
                     self.log(&format!("{}: {}", self.f(), w.describe()));
                 }
             }
-            Err(e) => self.log(&format!("{}: {e} — this session's builds are UNCACHED", self.f())),
+            Err(e) => self.log(&format!(
+                "{}: {e} — this session's builds are UNCACHED",
+                self.f()
+            )),
         }
         match spira_config::build::tf_plugin_cache(self.run_dir()) {
-            Ok(d) => env.set(spira_config::build::TF_PLUGIN_CACHE_ENV, &d.display().to_string()),
-            Err(e) => self.log(&format!("{}: no terraform provider cache ({e}) — terraform init downloads per worktree", self.f())),
+            Ok(d) => env.set(
+                spira_config::build::TF_PLUGIN_CACHE_ENV,
+                &d.display().to_string(),
+            ),
+            Err(e) => self.log(&format!(
+                "{}: no terraform provider cache ({e}) — terraform init downloads per worktree",
+                self.f()
+            )),
         }
         // THE OWNED BUILD DIRECTORY (sp-ke0uk8; spira-config build_dir): a rune that compiles
         // leases ONE cargo target on the compile disk for its whole bead, held until teardown —
@@ -1584,12 +2400,18 @@ impl<'a> Run<'a> {
                 env.set(&k, &v);
             }
         } else {
-            self.log(&format!("{}: this rune does not build — no build directory", self.f()));
+            self.log(&format!(
+                "{}: this rune does not build — no build directory",
+                self.f()
+            ));
         }
         // THE CALL JITTER (sp-f4ig1 §3.4): dwarves a pass called together start apart.
         let max = self.conf.i(spira_config::admission::JITTER_ENV).max(0) as u64;
         let seed = ((std::process::id() as u64) << 32)
-            ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0);
+            ^ std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as u64)
+                .unwrap_or(0);
         let j = spira_config::admission::jitter(max, seed);
         if j > 0 {
             self.log(&format!("{}: call jitter {j}s", self.f()));
@@ -1607,7 +2429,12 @@ impl<'a> Run<'a> {
         let agent = self.agent_bin();
         let child = env.child();
         let site = (self.rune.name == pilgrim_site::RUNE)
-            .then(|| pilgrim_site::mcp_server(&self.conf.s(pilgrim_site::MCP_SERVERS_KEY), &self.s.repo_name))
+            .then(|| {
+                pilgrim_site::mcp_server(
+                    &self.conf.s(pilgrim_site::MCP_SERVERS_KEY),
+                    &self.s.repo_name,
+                )
+            })
             .flatten();
         if let Some((name, _)) = &site {
             pilgrim_site::allow_server(&mut argv, name);
@@ -1626,31 +2453,77 @@ impl<'a> Run<'a> {
                 Err(e) => return Err(Abort::Die(format!("work-env: {e}"))),
             };
             let mut model_env = restrict::restricted_env(&bead, &child, &model_bin);
-            let resolved: std::collections::BTreeMap<String, String> = self.rune.env.iter().map(|k| (k.clone(), self.conf.v.get(k).cloned().unwrap_or_default())).collect();
-            model_env.extend(restrict::declared_env(&self.rune.name, &self.rune.env, &resolved).map_err(Abort::Harness)?);
-            model_env.extend(self.s.claude_config_dir.as_deref().map(restrict::sign_in_pair));
+            let resolved: std::collections::BTreeMap<String, String> = self
+                .rune
+                .env
+                .iter()
+                .map(|k| (k.clone(), self.conf.v.get(k).cloned().unwrap_or_default()))
+                .collect();
+            model_env.extend(
+                restrict::declared_env(&self.rune.name, &self.rune.env, &resolved)
+                    .map_err(Abort::Harness)?,
+            );
+            model_env.extend(
+                self.s
+                    .claude_config_dir
+                    .as_deref()
+                    .map(restrict::sign_in_pair),
+            );
             if self.rune.name == pilgrim_site::RUNE {
                 if site.is_some() {
-                    login = spira_config::release_env::tool("pilgrim-login").map_err(|e| Abort::Harness(format!("pilgrim sign-in: {e}")))?;
+                    login = spira_config::release_env::tool("pilgrim-login")
+                        .map_err(|e| Abort::Harness(format!("pilgrim sign-in: {e}")))?;
                 } else {
-                    self.log(&format!("{}: {} names no pilgrim MCP server — this walk has no site sign-in", self.f(), self.s.repo_name));
+                    self.log(&format!(
+                        "{}: {} names no pilgrim MCP server — this walk has no site sign-in",
+                        self.f(),
+                        self.s.repo_name
+                    ));
                 }
-                let signin = site_sign_in(&site, &agent, &login, &bead, work, self.s.claude_config_dir.as_deref());
-                let said = pilgrim_site::open(self.d.exec, signin.as_ref(), &|k| self.conf.s(k)).map_err(Abort::Harness)?;
+                let signin = site_sign_in(
+                    &site,
+                    &agent,
+                    &login,
+                    &bead,
+                    work,
+                    self.s.claude_config_dir.as_deref(),
+                );
+                let said = pilgrim_site::open(self.d.exec, signin.as_ref(), &|k| self.conf.s(k))
+                    .map_err(Abort::Harness)?;
                 for l in said.lines().filter(|l| !l.trim().is_empty()) {
                     self.log(&format!("{}: {l}", self.f()));
                 }
             }
             (agent.clone(), argv, model_env)
         };
-        let signin = site_sign_in(&site, &agent, &login, &bead, work, self.s.claude_config_dir.as_deref());
-        let spec = SessionSpec { prog, args, stdin_file: task_file, log: logf, cwd: work.to_path_buf(), env: spec_env, timeout: self.rune.timeout_seconds, halted: Some(self.run_dir().join("world.halted")) };
+        let signin = site_sign_in(
+            &site,
+            &agent,
+            &login,
+            &bead,
+            work,
+            self.s.claude_config_dir.as_deref(),
+        );
+        let spec = SessionSpec {
+            prog,
+            args,
+            stdin_file: task_file,
+            log: logf,
+            cwd: work.to_path_buf(),
+            env: spec_env,
+            timeout: self.rune.timeout_seconds,
+            halted: Some(self.run_dir().join("world.halted")),
+        };
         if let Some(why) = brief::spent_wall(self.s.wall_deadline, self.now()) {
             pilgrim_site::close(self.d.exec, signin.as_ref());
             return Err(Abort::Die(format!("{}: {bead}: {why}", self.f())));
         }
         // The row's builder claim count numbers this session among the bead's.
-        let sessions = self.s.feed.as_ref().and_then(|_| self.lc_bead(&bead)?.builder_claims);
+        let sessions = self
+            .s
+            .feed
+            .as_ref()
+            .and_then(|_| self.lc_bead(&bead)?.builder_claims);
         let launched = self.now();
         if let Some(feed) = &self.s.feed {
             feed.started(launched, sessions);
@@ -1684,9 +2557,20 @@ impl<'a> Run<'a> {
             if bases.is_empty() {
                 return Err(Abort::Harness(format!("{} is not set — a building dwarf has no build directory; set dwarf_build_base in the config document", bd::BASE_ENV)));
             }
-            let ceiling = spira_config::process::cfg_parse(bd::CEILING_ENV).map_err(Abort::Harness)?;
-            let mut lease = bd::lease_for(&bases, &self.s.bead, &self.s.repo_name, ceiling, bd::HolderKind::Dwarf).map_err(|e| {
-                let why = format!("cannot lease a build directory under {}: {e}", self.conf.s(bd::BASE_ENV));
+            let ceiling =
+                spira_config::process::cfg_parse(bd::CEILING_ENV).map_err(Abort::Harness)?;
+            let mut lease = bd::lease_for(
+                &bases,
+                &self.s.bead,
+                &self.s.repo_name,
+                ceiling,
+                bd::HolderKind::Dwarf,
+            )
+            .map_err(|e| {
+                let why = format!(
+                    "cannot lease a build directory under {}: {e}",
+                    self.conf.s(bd::BASE_ENV)
+                );
                 match e {
                     bd::LeaseError::Ceiling { .. } => Abort::LeaseRefused(why),
                     bd::LeaseError::BadRepository(_) | bd::LeaseError::Io(_) => Abort::Harness(why),
@@ -1697,12 +2581,24 @@ impl<'a> Run<'a> {
                 self.log(&format!("{f}: {note}"));
             }
             let dir = lease.dir().to_path_buf();
-            self.log(&format!("{f}: build directory {} — {}", dir.display(), lease.start()));
+            self.log(&format!(
+                "{f}: build directory {} — {}",
+                dir.display(),
+                lease.start()
+            ));
             // The shared selective clean: only the workspace crates whose bytes differ from the
             // tree this directory last built. A clean that cannot run leaves the directory
             // untrusted, so it is emptied — cold, never wrong.
             let path = self.d.env.child().get("PATH").cloned().unwrap_or_default();
-            match bd::clean(&self.home().join(bd::CLEAN_SCRIPT), work, &dir, &path, false, &self.s.bead, Some(&self.s.repo_name)) {
+            match bd::clean(
+                &self.home().join(bd::CLEAN_SCRIPT),
+                work,
+                &dir,
+                &path,
+                false,
+                &self.s.bead,
+                Some(&self.s.repo_name),
+            ) {
                 Ok(out) => {
                     if let Some(report) = bd::clean_report(&dir) {
                         lease.note_cleaned(work, &report);
@@ -1713,11 +2609,16 @@ impl<'a> Run<'a> {
                 }
                 Err(e) => {
                     lease.after_failed_clean(&e);
-                    self.log(&format!("{f}: selective clean of {} failed — {}", dir.display(), lease.report(&self.s.bead)));
+                    self.log(&format!(
+                        "{f}: selective clean of {} failed — {}",
+                        dir.display(),
+                        lease.report(&self.s.bead)
+                    ));
                 }
             }
             let budget = (self.conf.i(bd::BUDGET_ENV).max(0) as u64).saturating_mul(1 << 30);
-            let registry = spira_config::repos::Registry::from_env(self.conf.v.clone(), self.home());
+            let registry =
+                spira_config::repos::Registry::from_env(self.conf.v.clone(), self.home());
             let (deleted, refused) = bd::evict_at_lease(&bases, budget, &registry);
             if let Some(why) = refused {
                 self.log(&format!("{f}: {why}"));
@@ -1728,7 +2629,9 @@ impl<'a> Run<'a> {
             self.s.build_dir = Some(lease);
         }
         if let Some(l) = &self.s.build_dir {
-            self.d.env.set("CARGO_TARGET_DIR", &l.dir().display().to_string());
+            self.d
+                .env
+                .set("CARGO_TARGET_DIR", &l.dir().display().to_string());
         }
         Ok(())
     }
@@ -1736,28 +2639,51 @@ impl<'a> Run<'a> {
     /// Release the build directory to idle at the end of the run, recording the worktree's tree
     /// as the one it holds, so the next lease cleans exactly what differs from it.
     pub fn release_build_dir(&mut self) {
-        let Some(mut lease) = self.s.build_dir.take() else { return };
+        let Some(mut lease) = self.s.build_dir.take() else {
+            return;
+        };
         if let Some(work) = self.s.work.clone().filter(|w| w.is_dir()) {
             lease.note_root(&work);
             let path = self.d.env.child().get("PATH").cloned().unwrap_or_default();
-            if let Err(e) = spira_config::build_dir::clean(&self.home().join(spira_config::build_dir::CLEAN_SCRIPT), &work, lease.dir(), &path, true, &self.s.bead, Some(&self.s.repo_name)) {
+            if let Err(e) = spira_config::build_dir::clean(
+                &self.home().join(spira_config::build_dir::CLEAN_SCRIPT),
+                &work,
+                lease.dir(),
+                &path,
+                true,
+                &self.s.bead,
+                Some(&self.s.repo_name),
+            ) {
                 self.log(&format!("{}: could not record the tree {} holds ({e}) — the next lease cleans its workspace crates", self.f(), lease.dir().display()));
             }
         }
         let dir = lease.dir().to_path_buf();
         let report = lease.report(&self.s.bead);
-        let (released, reserved) = if self.s.submitted_at.is_some() { lease.release_reserved(&self.s.bead) } else { (lease.release(), Ok(())) };
+        let (released, reserved) = if self.s.submitted_at.is_some() {
+            lease.release_reserved(&self.s.bead)
+        } else {
+            (lease.release(), Ok(()))
+        };
         if let Err(e) = reserved {
             self.log(&format!("{}: could not reserve build directory {d} for {}'s gate: cannot write {d}.gate: {e} — any session may lease it", self.f(), self.s.bead, d = dir.display()));
         }
-        self.log(&format!("{}: released build directory {}: {}", self.f(), dir.display(), released.trimmed));
+        self.log(&format!(
+            "{}: released build directory {}: {}",
+            self.f(),
+            dir.display(),
+            released.trimmed
+        ));
         self.log(&format!("{}: {report}", self.f()));
         self.log_deleted(&released.deleted);
         use spira_config::build_dir as pool;
         pool::meter_report(&report);
         let bases = pool::parse_bases(&self.conf.s(pool::BASE_ENV));
         pool::reap_in_background(&bases);
-        pool::meter(&bases, &dir, (self.conf.i(pool::BUDGET_ENV).max(0) as u64).saturating_mul(1 << 30));
+        pool::meter(
+            &bases,
+            &dir,
+            (self.conf.i(pool::BUDGET_ENV).max(0) as u64).saturating_mul(1 << 30),
+        );
     }
 
     fn log_deleted(&self, deleted: &[spira_config::build_dir::Deleted]) {
@@ -1773,22 +2699,53 @@ impl<'a> Run<'a> {
     pub(crate) fn checkpoint_args(&mut self, work: &Path, task_file: &Path) -> Vec<String> {
         let bead = self.s.bead.clone();
         let who = self.s.dwarf.clone();
-        let facts = self.d.exec.exec("spira-lc", &s(&["fact", "list", "--ids", &bead, "--kinds", &format!("{},{}", fact_kind::SESSION, fact_kind::CHECKPOINTED)]), None, None);
-        let facts = if facts.success() { checkpoint::parse_facts(&facts.stdout) } else { Vec::new() };
-        let persona = checkpoint::persona_hash(&std::fs::read(self.home().join("runes").join(format!("{}.md", self.f()))).unwrap_or_default());
+        let facts = self.d.exec.exec(
+            "spira-lc",
+            &s(&[
+                "fact",
+                "list",
+                "--ids",
+                &bead,
+                "--kinds",
+                &format!("{},{}", fact_kind::SESSION, fact_kind::CHECKPOINTED),
+            ]),
+            None,
+            None,
+        );
+        let facts = if facts.success() {
+            checkpoint::parse_facts(&facts.stdout)
+        } else {
+            Vec::new()
+        };
+        let persona = checkpoint::persona_hash(
+            &std::fs::read(self.home().join("runes").join(format!("{}.md", self.f())))
+                .unwrap_or_default(),
+        );
         let cfg = checkpoint::config_dir(self.s.claude_config_dir.as_deref(), &self.d.env.child());
-        let plan = checkpoint::plan(&facts, self.f(), &persona, work.is_dir(), |id| checkpoint::transcript_exists(&cfg, id));
+        let plan = checkpoint::plan(&facts, self.f(), &persona, work.is_dir(), |id| {
+            checkpoint::transcript_exists(&cfg, id)
+        });
         let (id, args) = match plan {
-            checkpoint::Plan::Resume { session, stopped_at } => {
+            checkpoint::Plan::Resume {
+                session,
+                stopped_at,
+            } => {
                 let msg = checkpoint::resume_message(stopped_at, self.now(), &self.s.branch);
                 let _ = std::fs::write(task_file, msg);
-                self.log(&format!("{}: {bead} resumes session {} after a world stop", self.f(), session.id));
+                self.log(&format!(
+                    "{}: {bead} resumes session {} after a world stop",
+                    self.f(),
+                    session.id
+                ));
                 let args = s(&["--resume", &session.id]);
                 (session.id, args)
             }
             plan => {
                 if let checkpoint::Plan::Cold { reason } = plan {
-                    self.log(&format!("{}: {bead} checkpoint not resumable — claiming cold: {reason}", self.f()));
+                    self.log(&format!(
+                        "{}: {bead} checkpoint not resumable — claiming cold: {reason}",
+                        self.f()
+                    ));
                     self.note(&format!("Checkpoint not resumed: {reason}. This dwarf claimed the kept branch cold, from the bead and its notes, with no attempt charged for the stop."));
                 }
                 let id = checkpoint::new_session_id();
@@ -1796,10 +2753,34 @@ impl<'a> Run<'a> {
                 (id, args)
             }
         };
-        let fact = checkpoint::SessionFact { id: id.clone(), rune: self.f().to_string(), persona, worktree: work.display().to_string() };
-        let wrote = self.d.exec.exec("spira-lc", &s(&["fact", "add", &bead, "--kind", fact_kind::SESSION.as_str(), "--actor", &who, "--cause", &fact.cause()]), None, None);
+        let fact = checkpoint::SessionFact {
+            id: id.clone(),
+            rune: self.f().to_string(),
+            persona,
+            worktree: work.display().to_string(),
+        };
+        let wrote = self.d.exec.exec(
+            "spira-lc",
+            &s(&[
+                "fact",
+                "add",
+                &bead,
+                "--kind",
+                fact_kind::SESSION.as_str(),
+                "--actor",
+                &who,
+                "--cause",
+                &fact.cause(),
+            ]),
+            None,
+            None,
+        );
         if !wrote.success() {
-            self.log(&format!("{}: {bead} could not record session {id} (rc={}): a stop will not be checkpointed", self.f(), wrote.code));
+            self.log(&format!(
+                "{}: {bead} could not record session {id} (rc={}): a stop will not be checkpointed",
+                self.f(),
+                wrote.code
+            ));
             self.s.session_id.clear();
         } else {
             self.s.session_id = id;
@@ -1823,13 +2804,40 @@ impl<'a> Run<'a> {
             return false;
         };
         if !held.success() {
-            self.log(&format!("{}: {id} checkpoint hold refused (rc={}): {}", self.f(), held.code, held.stdout.trim()));
+            self.log(&format!(
+                "{}: {id} checkpoint hold refused (rc={}): {}",
+                self.f(),
+                held.code,
+                held.stdout.trim()
+            ));
             return false;
         }
-        let wrote = self.d.exec.exec("spira-lc", &s(&["fact", "add", id, "--kind", fact_kind::CHECKPOINTED.as_str(), "--actor", &self.s.dwarf, "--cause", &now.to_string()]), None, None);
+        let wrote = self.d.exec.exec(
+            "spira-lc",
+            &s(&[
+                "fact",
+                "add",
+                id,
+                "--kind",
+                fact_kind::CHECKPOINTED.as_str(),
+                "--actor",
+                &self.s.dwarf,
+                "--cause",
+                &now.to_string(),
+            ]),
+            None,
+            None,
+        );
         if !wrote.success() {
-            let _ = self.d.exec.exec("spira-lc", &s(&["unhold", id, "wait", "dwarf"]), None, None);
-            self.log(&format!("{}: {id} checkpoint fact refused (rc={}): hold withdrawn", self.f(), wrote.code));
+            let _ = self
+                .d
+                .exec
+                .exec("spira-lc", &s(&["unhold", id, "wait", "dwarf"]), None, None);
+            self.log(&format!(
+                "{}: {id} checkpoint fact refused (rc={}): hold withdrawn",
+                self.f(),
+                wrote.code
+            ));
             return false;
         }
         self.note(&format!("Checkpointed across a world stop: session {} is kept with branch {} and its worktree; `world start` lifts the hold and the next claim resumes it. No attempt charged.", self.s.session_id, self.s.branch));
@@ -1837,12 +2845,21 @@ impl<'a> Run<'a> {
     }
 
     fn open_session_feed(&self) -> Option<Arc<SessionFeed>> {
-        let cfg = |k: &str| self.conf.v.get(k).cloned().ok_or_else(|| format!("{k} is not declared"));
+        let cfg = |k: &str| {
+            self.conf
+                .v
+                .get(k)
+                .cloned()
+                .ok_or_else(|| format!("{k} is not declared"))
+        };
         let linger_s = self.conf.i("SPIRA_SESSION_LINGER_SECS");
         match SessionFeed::over_broker(&self.s.bead, self.f(), linger_s, &cfg) {
             Ok(feed) => Some(Arc::new(feed)),
             Err(e) => {
-                self.log(&format!("{}: this session is not published: {e}", self.s.bead));
+                self.log(&format!(
+                    "{}: this session is not published: {e}",
+                    self.s.bead
+                ));
                 None
             }
         }
@@ -1877,9 +2894,18 @@ impl<'a> Run<'a> {
             clock: self.d.clock,
             repos: self.conf.repos.clone(),
             feed: self.s.feed.clone(),
-            usage: std::sync::Mutex::new(usage_tail_for(self.s.claude_config_dir.as_deref(), self.s.logf.clone().unwrap_or_default(), self.conf.run.clone())),
+            usage: std::sync::Mutex::new(usage_tail_for(
+                self.s.claude_config_dir.as_deref(),
+                self.s.logf.clone().unwrap_or_default(),
+                self.conf.run.clone(),
+            )),
             repo: self.s.repo.clone(),
-            overlap: (self.rune.builds && !self.conf.s("SPIRA_MAIL").is_empty()).then(|| std::sync::Mutex::new(crate::overlap::Notifier::new(&self.conf.s("SPIRA_MAIL"), &self.s.bead))),
+            overlap: (self.rune.builds && !self.conf.s("SPIRA_MAIL").is_empty()).then(|| {
+                std::sync::Mutex::new(crate::overlap::Notifier::new(
+                    &self.conf.s("SPIRA_MAIL"),
+                    &self.s.bead,
+                ))
+            }),
         };
         let stop = Arc::clone(&self.stop);
         let shutdown = Arc::clone(&self.hb_shutdown);
@@ -1923,10 +2949,20 @@ pub struct RealBeat<'a> {
 }
 
 /// The reader of a session's trace for its account's usage; `None` on the default sign-in.
-pub fn usage_tail_for(dir: Option<&Path>, trace: PathBuf, run: PathBuf) -> Option<crate::usage_tail::UsageTail> {
+pub fn usage_tail_for(
+    dir: Option<&Path>,
+    trace: PathBuf,
+    run: PathBuf,
+) -> Option<crate::usage_tail::UsageTail> {
     dir.map(|d| {
         let offset = std::fs::metadata(&trace).map_or(0, |m| m.len());
-        crate::usage_tail::UsageTail { trace, run, dir: d.to_path_buf(), offset, recorded: false }
+        crate::usage_tail::UsageTail {
+            trace,
+            run,
+            dir: d.to_path_buf(),
+            offset,
+            recorded: false,
+        }
     })
 }
 
@@ -1935,7 +2971,12 @@ impl Beat for RealBeat<'_> {
         (self.clock)()
     }
     fn usage(&self, now: i64, last: bool) {
-        if let Some(t) = self.usage.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if let Some(t) = self
+            .usage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
             t.step(now, last);
         }
     }
@@ -1948,11 +2989,20 @@ impl Beat for RealBeat<'_> {
     fn fuse(&self) -> String {
         // `base` (family W, base refs): spira_config::repos in-process (sp-o88bx, "wave
         // 4.12"), not the spira_landref seam.
-        let base: Option<String> =
-            if self.repo_name.is_empty() { None } else { spira_config::repos::landref(&self.repos, &self.repo_name) };
+        let base: Option<String> = if self.repo_name.is_empty() {
+            None
+        } else {
+            spira_config::repos::landref(&self.repos, &self.repo_name)
+        };
         let commit_ahead_ts = base.as_deref().and_then(|b| {
-            let o = self.git.git(&self.work, &["log", "--format=%ct", "-1", &format!("{b}..HEAD")]);
-            o.success().then(|| o.text()).filter(|t| !t.is_empty()).and_then(|t| t.parse::<i64>().ok())
+            let o = self.git.git(
+                &self.work,
+                &["log", "--format=%ct", "-1", &format!("{b}..HEAD")],
+            );
+            o.success()
+                .then(|| o.text())
+                .filter(|t| !t.is_empty())
+                .and_then(|t| t.parse::<i64>().ok())
         });
         trace::dwarf_fuse_minutes(&self.work, commit_ahead_ts, (self.clock)())
     }
@@ -1966,11 +3016,21 @@ impl Beat for RealBeat<'_> {
         // lapse and thrash guards must keep watching the session whatever the machine says.
         // A refusal (reaped and handed on, already submitted, the machine unreachable) is
         // logged once per change; a holder that stops renewing simply expires.
-        let o = self.exec.exec("spira-lc", &s(&["renew", &self.bead, &self.holder, &lease_until.to_string()]), None, None);
+        let o = self.exec.exec(
+            "spira-lc",
+            &s(&["renew", &self.bead, &self.holder, &lease_until.to_string()]),
+            None,
+            None,
+        );
         let mut last = self.renew_rc.lock().unwrap_or_else(|e| e.into_inner());
         if o.code != *last {
             if o.code != 0 {
-                self.log(&format!("{}: lifecycle lease renewal refused (rc={}): {}", self.bead, o.code, o.first_err_line()));
+                self.log(&format!(
+                    "{}: lifecycle lease renewal refused (rc={}): {}",
+                    self.bead,
+                    o.code,
+                    o.first_err_line()
+                ));
             }
             *last = o.code;
         }
@@ -1981,7 +3041,9 @@ impl Beat for RealBeat<'_> {
         if !refused {
             return None;
         }
-        let row = claim::ask_row(self.exec, &self.bead, 1, Duration::ZERO, &|_| {}).ok().flatten();
+        let row = claim::ask_row(self.exec, &self.bead, 1, Duration::ZERO, &|_| {})
+            .ok()
+            .flatten();
         decide::sent_back(row.as_ref(), refused)
     }
     fn renewal_outcome(&self) -> Renewal {
@@ -1994,17 +3056,35 @@ impl Beat for RealBeat<'_> {
     }
     fn overlaps(&self) {
         let Some(n) = &self.overlap else { return };
-        let Some(base) = spira_config::repos::landref(&self.repos, &self.repo_name) else { return };
-        let reader = crate::overlap::GitSiblings { git: self.git, exec: self.exec, repo: &self.repo, bead: &self.bead, base: &base };
+        let Some(base) = spira_config::repos::landref(&self.repos, &self.repo_name) else {
+            return;
+        };
+        let reader = crate::overlap::GitSiblings {
+            git: self.git,
+            exec: self.exec,
+            repo: &self.repo,
+            bead: &self.bead,
+            base: &base,
+        };
         n.lock().unwrap_or_else(|e| e.into_inner()).step(&reader);
     }
     fn feed(&self) -> Option<&SessionFeed> {
         self.feed.as_deref()
     }
     fn disposition(&self, status: &str, note: &str) {
-        let o = self.exec.exec("spira-lc", &s(&["disposition", &self.bead, status, note, &self.holder]), None, None);
+        let o = self.exec.exec(
+            "spira-lc",
+            &s(&["disposition", &self.bead, status, note, &self.holder]),
+            None,
+            None,
+        );
         if o.code != 0 {
-            self.log(&format!("{}: lifecycle disposition {status} refused (rc={}): {}", self.bead, o.code, o.first_err_line()));
+            self.log(&format!(
+                "{}: lifecycle disposition {status} refused (rc={}): {}",
+                self.bead,
+                o.code,
+                o.first_err_line()
+            ));
         }
     }
     fn log(&self, msg: &str) {
@@ -2029,18 +3109,39 @@ TESTDB_SHARED=0
 . "$__lib" && testdb_drop
 "#;
 
-fn site_sign_in<'a>(site: &'a Option<(String, String)>, agent: &'a str, login: &'a str, bead: &'a str, work: &'a Path, config_dir: Option<&'a Path>) -> Option<pilgrim_site::SignIn<'a>> {
-    site.as_ref().map(|(name, url)| pilgrim_site::SignIn { name, url, agent, login, bead, work, config_dir })
+fn site_sign_in<'a>(
+    site: &'a Option<(String, String)>,
+    agent: &'a str,
+    login: &'a str,
+    bead: &'a str,
+    work: &'a Path,
+    config_dir: Option<&'a Path>,
+) -> Option<pilgrim_site::SignIn<'a>> {
+    site.as_ref().map(|(name, url)| pilgrim_site::SignIn {
+        name,
+        url,
+        agent,
+        login,
+        bead,
+        work,
+        config_dir,
+    })
 }
 
 pub fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    std::fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 pub fn append(p: &Path, text: &str) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = f.write_all(text.as_bytes());
     }
 }
@@ -2071,14 +3172,28 @@ fn fence_command(fence: &Path, run: &Path, prod: Option<&Path>) -> String {
 }
 
 /// `dwarf_settings`: the --settings JSON, spelled as python's json.dumps spells it.
-pub fn dwarf_settings(home: &Path, run: &Path, prod: Option<&Path>, habits: bool, search: Option<(&Path, &Path)>) -> String {
+pub fn dwarf_settings(
+    home: &Path,
+    run: &Path,
+    prod: Option<&Path>,
+    habits: bool,
+    search: Option<(&Path, &Path)>,
+) -> String {
     let q = |p: &Path| serde_json::to_string(&p.display().to_string()).unwrap();
-    let hook = |p: &Path| format!("{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}", q(p));
+    let hook = |p: &Path| {
+        format!(
+            "{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}",
+            q(p)
+        )
+    };
     let fence = home.join("hooks").join("dwarf-fence.sh");
     let fence_cmd = fence_command(&fence, run, prod);
     let hook = |p: &Path| {
         if *p == fence {
-            format!("{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}", serde_json::to_string(&fence_cmd).unwrap())
+            format!(
+                "{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}",
+                serde_json::to_string(&fence_cmd).unwrap()
+            )
         } else {
             hook(p)
         }
@@ -2089,11 +3204,17 @@ pub fn dwarf_settings(home: &Path, run: &Path, prod: Option<&Path>, habits: bool
     let mut groups = vec![format!("{{\"hooks\": [{}]}}", post.join(", "))];
     let habits = habits && is_executable(&habits_bin);
     if habits {
-        groups.push(format!("{{\"matcher\": \"Edit|Write|MultiEdit\", \"hooks\": [{}]}}", habit_hook(&habits_bin, 10)));
+        groups.push(format!(
+            "{{\"matcher\": \"Edit|Write|MultiEdit\", \"hooks\": [{}]}}",
+            habit_hook(&habits_bin, 10)
+        ));
     }
     let mut hooks = format!("\"PostToolUse\": [{}]", groups.join(", "));
     if habits {
-        hooks.push_str(&format!(", \"Stop\": [{{\"hooks\": [{}]}}]", habit_hook(&habits_bin, HABITS_STOP_TIMEOUT_S)));
+        hooks.push_str(&format!(
+            ", \"Stop\": [{{\"hooks\": [{}]}}]",
+            habit_hook(&habits_bin, HABITS_STOP_TIMEOUT_S)
+        ));
     }
     let mut pre = Vec::new();
     for p in [
@@ -2109,9 +3230,14 @@ pub fn dwarf_settings(home: &Path, run: &Path, prod: Option<&Path>, habits: bool
     let dwarf_bin = home.parent().unwrap_or(home).join("bin").join("dwarf");
     let mut bash_group = None;
     if is_executable(&dwarf_bin) {
-        let scope = search.map(|(run, work)| format!(" --run {} --worktree {}", sh_quote(run), sh_quote(work))).unwrap_or_default();
+        let scope = search
+            .map(|(run, work)| format!(" --run {} --worktree {}", sh_quote(run), sh_quote(work)))
+            .unwrap_or_default();
         let cmd = format!("{} search-fence{scope}", sh_quote(&dwarf_bin));
-        pre.push(format!("{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}", serde_json::to_string(&cmd).unwrap()));
+        pre.push(format!(
+            "{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}",
+            serde_json::to_string(&cmd).unwrap()
+        ));
         let cmd = format!("{} bash-stdin", sh_quote(&dwarf_bin));
         bash_group = Some(format!("{{\"matcher\": \"Bash\", \"hooks\": [{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}]}}", serde_json::to_string(&cmd).unwrap()));
     }
@@ -2152,20 +3278,41 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(hb.parent().unwrap()).unwrap();
         testkit::write_exe(&hb, "#!/bin/sh\n");
-        let off: serde_json::Value = serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, false, None)).unwrap();
+        let off: serde_json::Value = serde_json::from_str(&dwarf_settings(
+            &home,
+            Path::new("r/run"),
+            None,
+            false,
+            None,
+        ))
+        .unwrap();
         assert_eq!(off["hooks"]["PostToolUse"].as_array().unwrap().len(), 1);
         assert!(off["hooks"]["Stop"].is_null());
-        let on: serde_json::Value = serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, true, None)).unwrap();
+        let on: serde_json::Value =
+            serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, true, None))
+                .unwrap();
         let post = on["hooks"]["PostToolUse"].as_array().unwrap();
         assert_eq!(post.len(), 2);
         assert_eq!(post[1]["matcher"], "Edit|Write|MultiEdit");
         let abs = hb.display().to_string();
-        assert_eq!(post[1]["hooks"][0]["command"], abs.as_str(), "the model's PATH holds no habits; a bare name never runs");
+        assert_eq!(
+            post[1]["hooks"][0]["command"],
+            abs.as_str(),
+            "the model's PATH holds no habits; a bare name never runs"
+        );
         assert_eq!(on["hooks"]["Stop"][0]["hooks"][0]["command"], abs.as_str());
-        assert_eq!(post[0], off["hooks"]["PostToolUse"][0], "the existing group is untouched");
+        assert_eq!(
+            post[0], off["hooks"]["PostToolUse"][0],
+            "the existing group is untouched"
+        );
         std::fs::remove_file(&hb).unwrap();
-        let gone: serde_json::Value = serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, true, None)).unwrap();
-        assert!(gone["hooks"]["Stop"].is_null(), "no habits binary, no habits hooks");
+        let gone: serde_json::Value =
+            serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, true, None))
+                .unwrap();
+        assert!(
+            gone["hooks"]["Stop"].is_null(),
+            "no habits binary, no habits hooks"
+        );
     }
 
     #[test_id(tlcqeap)]
@@ -2173,8 +3320,17 @@ mod tests {
     fn the_statute_hook_is_a_pre_tool_use_hook_once_the_release_ships_it() {
         let d = testkit::TempDir::new("dwarf-settings-statute");
         let pre = |d: &Path| -> Vec<String> {
-            let v: serde_json::Value = serde_json::from_str(&dwarf_settings(d, Path::new("r/run"), None, false, None)).unwrap();
-            v["hooks"]["PreToolUse"].as_array().map_or(vec![], |g| g[0]["hooks"].as_array().unwrap().iter().map(|h| h["command"].as_str().unwrap().to_string()).collect())
+            let v: serde_json::Value =
+                serde_json::from_str(&dwarf_settings(d, Path::new("r/run"), None, false, None))
+                    .unwrap();
+            v["hooks"]["PreToolUse"].as_array().map_or(vec![], |g| {
+                g[0]["hooks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|h| h["command"].as_str().unwrap().to_string())
+                    .collect()
+            })
         };
         assert!(pre(&d).is_empty());
         std::fs::create_dir_all(d.join("hooks")).unwrap();
@@ -2191,12 +3347,29 @@ mod tests {
         let fence = d.join("hooks").join("dwarf-fence.sh");
         testkit::write_exe(&fence, "#!/bin/sh\n");
         let cmd = |prod: Option<&Path>| -> String {
-            let v: serde_json::Value = serde_json::from_str(&dwarf_settings(&d, Path::new("r/run"), prod, false, None)).unwrap();
-            v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_string()
+            let v: serde_json::Value =
+                serde_json::from_str(&dwarf_settings(&d, Path::new("r/run"), prod, false, None))
+                    .unwrap();
+            v["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .to_string()
         };
-        assert_eq!(cmd(Some(Path::new("r/prod"))), format!("SPIRA_RUN='r/run' SPIRA_PROD='r/prod' '{}'", fence.display()));
-        assert_eq!(cmd(None), format!("SPIRA_RUN='r/run' '{}'", fence.display()));
-        assert_eq!(fence_command(&fence, Path::new("a b/it's"), None), format!("SPIRA_RUN='a b/it'\\''s' '{}'", fence.display()));
+        assert_eq!(
+            cmd(Some(Path::new("r/prod"))),
+            format!(
+                "SPIRA_RUN='r/run' SPIRA_PROD='r/prod' '{}'",
+                fence.display()
+            )
+        );
+        assert_eq!(
+            cmd(None),
+            format!("SPIRA_RUN='r/run' '{}'", fence.display())
+        );
+        assert_eq!(
+            fence_command(&fence, Path::new("a b/it's"), None),
+            format!("SPIRA_RUN='a b/it'\\''s' '{}'", fence.display())
+        );
     }
 
     #[test_id(touslkd)]
@@ -2208,8 +3381,17 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let (run, wt) = (Path::new("r/run"), Path::new("r/run/worktree/sp-a"));
         let cmds = |s: Option<(&Path, &Path)>| -> Vec<String> {
-            let v: serde_json::Value = serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, false, s)).unwrap();
-            v["hooks"]["PreToolUse"].as_array().map_or(vec![], |g| g[0]["hooks"].as_array().unwrap().iter().map(|h| h["command"].as_str().unwrap().to_string()).collect())
+            let v: serde_json::Value =
+                serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, false, s))
+                    .unwrap();
+            v["hooks"]["PreToolUse"].as_array().map_or(vec![], |g| {
+                g[0]["hooks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|h| h["command"].as_str().unwrap().to_string())
+                    .collect()
+            })
         };
         assert!(cmds(Some((run, wt))).is_empty(), "no bin/dwarf, no entry");
         let bin = d.path().join("bin").join("dwarf");
@@ -2217,10 +3399,18 @@ mod tests {
         testkit::write_exe(&bin, "#!/bin/sh\n");
         let store_only = cmds(None);
         assert_eq!(store_only.len(), 1);
-        assert!(store_only[0].contains("search-fence") && !store_only[0].contains("--run"), "{store_only:?}");
+        assert!(
+            store_only[0].contains("search-fence") && !store_only[0].contains("--run"),
+            "{store_only:?}"
+        );
         let on = cmds(Some((run, wt)));
         assert_eq!(on.len(), 1);
-        assert!(on[0].contains("search-fence") && on[0].contains("--run 'r/run'") && on[0].contains("--worktree 'r/run/worktree/sp-a'"), "{on:?}");
+        assert!(
+            on[0].contains("search-fence")
+                && on[0].contains("--run 'r/run'")
+                && on[0].contains("--worktree 'r/run/worktree/sp-a'"),
+            "{on:?}"
+        );
         assert!(on[0].starts_with(&format!("'{}'", bin.display())));
     }
 
@@ -2233,9 +3423,22 @@ mod tests {
         let bin = d.path().join("bin").join("dwarf");
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         testkit::write_exe(&bin, "#!/bin/sh\n");
-        let v: serde_json::Value = serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, false, None)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&dwarf_settings(
+            &home,
+            Path::new("r/run"),
+            None,
+            false,
+            None,
+        ))
+        .unwrap();
         let groups = v["hooks"]["PreToolUse"].as_array().unwrap();
-        let bash = groups.iter().find(|g| g["matcher"] == "Bash").unwrap_or_else(|| panic!("no Bash group: {groups:?}"));
-        assert_eq!(bash["hooks"][0]["command"], format!("'{}' bash-stdin", bin.display()).as_str());
+        let bash = groups
+            .iter()
+            .find(|g| g["matcher"] == "Bash")
+            .unwrap_or_else(|| panic!("no Bash group: {groups:?}"));
+        assert_eq!(
+            bash["hooks"][0]["command"],
+            format!("'{}' bash-stdin", bin.display()).as_str()
+        );
     }
 }

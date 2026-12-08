@@ -82,7 +82,16 @@ pub fn fingerprint(s: &str) -> String {
 /// independently-named arguments at its two call sites (`escalate`, `notify_health`) rather
 /// than bundled into a struct only this function would ever construct.
 #[allow(clippy::too_many_arguments)]
-fn ask(ops: &dyn Ops, run: &str, stamp_name: &str, key: &str, subject: &str, default: &str, why: &str, evidence: &str) -> Result<bool, String> {
+fn ask(
+    ops: &dyn Ops,
+    run: &str,
+    stamp_name: &str,
+    key: &str,
+    subject: &str,
+    default: &str,
+    why: &str,
+    evidence: &str,
+) -> Result<bool, String> {
     let stamp = paths::watchd_dir(run).join(stamp_name);
     let fp = fingerprint(key);
     if std::fs::read_to_string(&stamp).ok().as_deref() == Some(fp.as_str()) {
@@ -132,7 +141,9 @@ pub fn cmd_notify(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOu
         if r.kind == Kind::Off {
             continue;
         }
-        let Some(lf) = paths::logfile(&ctx.run, &r.name, r.kind, &r.target) else { continue };
+        let Some(lf) = paths::logfile(&ctx.run, &r.name, r.kind, &r.target) else {
+            continue;
+        };
         let total = fs_ops::total_lines(&lf);
         let cf = paths::cursorfile(&ctx.run, &r.name);
         let pos = fs_ops::read_pos(&cf, total);
@@ -153,12 +164,18 @@ pub fn cmd_notify(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOu
 
         let stamp_age = shown
             .iter()
-            .filter_map(|l| l.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(ts, _)| ts))
+            .filter_map(|l| {
+                l.strip_prefix('[')
+                    .and_then(|r| r.split_once(']'))
+                    .map(|(ts, _)| ts)
+            })
             .filter_map(iso8601::parse_utc)
             .min()
             .map(|oldest| now - oldest);
 
-        let (prev_pos, prev_at) = fs_ops::read_pending(&pend).map(|(p, a)| (Some(p), Some(a))).unwrap_or((None, None));
+        let (prev_pos, prev_at) = fs_ops::read_pending(&pend)
+            .map(|(p, a)| (Some(p), Some(a)))
+            .unwrap_or((None, None));
         let first_sighting = prev_at.is_none() || prev_pos != Some(apos);
         if first_sighting {
             let _ = fs_ops::write_pending(&pend, apos, now);
@@ -167,14 +184,25 @@ pub fn cmd_notify(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOu
             }
         }
 
-        let age = stamp_age.unwrap_or_else(|| now - prev_at.unwrap_or(now)).max(0);
+        let age = stamp_age
+            .unwrap_or_else(|| now - prev_at.unwrap_or(now))
+            .max(0);
         if age < notify_age {
             continue;
         }
 
         let k = shown.len();
-        let row_key = format!("{}|{}|{}\n", r.name, apos, chunk.get(first_idx).cloned().unwrap_or_default());
-        let payload = shown.iter().map(|l| l.as_str()).collect::<Vec<_>>().join("\n");
+        let row_key = format!(
+            "{}|{}|{}\n",
+            r.name,
+            apos,
+            chunk.get(first_idx).cloned().unwrap_or_default()
+        );
+        let payload = shown
+            .iter()
+            .map(|l| l.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         let tried = match sop_run::attempt(ops, ctx, &r.name, &row_key, &payload) {
             Verdict::Handled => continue,
             Verdict::Escalate(note) => note,
@@ -182,7 +210,11 @@ pub fn cmd_notify(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOu
         stale += 1;
         key.push_str(&row_key);
         report.push('\n');
-        report.push_str(&format!("{} — {k} actionable event(s) with no reader, the oldest for {}\n", r.name, crate::cursor::format_age(age)));
+        report.push_str(&format!(
+            "{} — {k} actionable event(s) with no reader, the oldest for {}\n",
+            r.name,
+            crate::cursor::format_age(age)
+        ));
         report.push_str(&format!("  {}\n", lf.display()));
         for l in shown.iter().take(NOTIFY_MAX) {
             report.push_str("    ");
@@ -190,7 +222,11 @@ pub fn cmd_notify(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOu
             report.push('\n');
         }
         if k > NOTIFY_MAX {
-            report.push_str(&format!("    ... and {} more — all of them: watchd drain {}\n", k - NOTIFY_MAX, r.name));
+            report.push_str(&format!(
+                "    ... and {} more — all of them: watchd drain {}\n",
+                k - NOTIFY_MAX,
+                r.name
+            ));
         }
         if let Some(t) = tried {
             report.push_str(&format!("  {t}\n"));
@@ -219,7 +255,10 @@ pub fn cmd_notify(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOu
         found = true;
     }
 
-    Ok(NotifyOutcome { report, code: if found { 1 } else { 0 } })
+    Ok(NotifyOutcome {
+        report,
+        code: if found { 1 } else { 0 },
+    })
 }
 
 fn notify_health(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOutcome, String> {
@@ -234,7 +273,10 @@ fn notify_health(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOut
         }
     }
     if units.is_empty() {
-        return Ok(NotifyOutcome { report: String::new(), code: 0 });
+        return Ok(NotifyOutcome {
+            report: String::new(),
+            code: 0,
+        });
     }
     let show = ops.show(&units);
 
@@ -244,7 +286,9 @@ fn notify_health(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOut
     for (pos, &i) in idxs.iter().enumerate() {
         let r = &rows[i];
         let unit = &units[pos];
-        let Some((state, nrestarts)) = show.get(unit) else { continue };
+        let Some((state, nrestarts)) = show.get(unit) else {
+            continue;
+        };
         let uf = paths::unhealthyfile(&ctx.run, &r.name);
 
         let (hstate_degraded, hwhy) = if state != "active" {
@@ -278,19 +322,41 @@ fn notify_health(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOut
         }
 
         let lf = paths::logfile(&ctx.run, &r.name, r.kind, &r.target);
-        let last = lf.as_deref().and_then(fs_ops::last_line).unwrap_or_else(|| "(nothing)".to_string());
-        let payload = format!("{} — DEGRADED: {hwhy}\nunit {unit} is {state}\nlast line written: {last}", r.name);
-        let tried = match sop_run::attempt(ops, ctx, &r.name, &format!("{}|{}\n", r.name, hwhy), &payload) {
+        let last = lf
+            .as_deref()
+            .and_then(fs_ops::last_line)
+            .unwrap_or_else(|| "(nothing)".to_string());
+        let payload = format!(
+            "{} — DEGRADED: {hwhy}\nunit {unit} is {state}\nlast line written: {last}",
+            r.name
+        );
+        let tried = match sop_run::attempt(
+            ops,
+            ctx,
+            &r.name,
+            &format!("{}|{}\n", r.name, hwhy),
+            &payload,
+        ) {
             Verdict::Handled => continue,
             Verdict::Escalate(note) => note,
         };
         stale += 1;
-        let lock_line = if state != "active" { ops.orphan_lock(&r.target) } else { None };
+        let lock_line = if state != "active" {
+            ops.orphan_lock(&r.target)
+        } else {
+            None
+        };
 
         key.push_str(&format!("{}|{}\n", r.name, hwhy));
         report.push('\n');
-        report.push_str(&format!("{} — DEGRADED for {}: {hwhy}\n", r.name, crate::cursor::format_age(age)));
-        report.push_str(&format!("  {unit}, restarted {nrestarts} time(s) by systemd\n"));
+        report.push_str(&format!(
+            "{} — DEGRADED for {}: {hwhy}\n",
+            r.name,
+            crate::cursor::format_age(age)
+        ));
+        report.push_str(&format!(
+            "  {unit}, restarted {nrestarts} time(s) by systemd\n"
+        ));
         if let Some(ll) = &lock_line {
             report.push_str(&format!("  {ll}\n"));
         }
@@ -305,7 +371,10 @@ fn notify_health(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOut
 
     if stale == 0 {
         fs_ops::remove(&paths::watchd_dir(&ctx.run).join(HEALTH_STAMP));
-        return Ok(NotifyOutcome { report: String::new(), code: 0 });
+        return Ok(NotifyOutcome {
+            report: String::new(),
+            code: 0,
+        });
     }
 
     ask(
@@ -346,7 +415,12 @@ mod tests {
     }
 
     fn row(name: &str, kind: Kind, target: &str, health: &str) -> Row {
-        Row { name: name.into(), kind, target: target.into(), health: health.into() }
+        Row {
+            name: name.into(),
+            kind,
+            target: target.into(),
+            health: health.into(),
+        }
     }
 
     #[test_id(triukfa)]
@@ -354,13 +428,23 @@ mod tests {
     fn an_operator_alarms_condition_stands_while_its_escalation_stamp_does() {
         let run = testkit::TempDir::new("watchd-condition");
         let run_s = run.path().to_str().unwrap();
-        assert_eq!(condition_of(BACKLOG_SUBJECT).as_deref(), Some("watchd:notify"));
-        assert_eq!(condition_of(HEALTH_SUBJECT).as_deref(), Some("watchd:notify-health"));
+        assert_eq!(
+            condition_of(BACKLOG_SUBJECT).as_deref(),
+            Some("watchd:notify")
+        );
+        assert_eq!(
+            condition_of(HEALTH_SUBJECT).as_deref(),
+            Some("watchd:notify-health")
+        );
         assert_eq!(condition_of("something else"), None);
         assert_eq!(condition_exit(run_s, "notify"), CONDITION_ENDED);
         std::fs::create_dir_all(paths::watchd_dir(run_s)).unwrap();
         std::fs::write(paths::watchd_dir(run_s).join(BACKLOG_STAMP), "fp").unwrap();
-        assert_eq!(condition_exit(run_s, "notify"), 0, "positive control: the stamp stands");
+        assert_eq!(
+            condition_exit(run_s, "notify"),
+            0,
+            "positive control: the stamp stands"
+        );
         assert_eq!(condition_exit(run_s, "notify-health"), CONDITION_ENDED);
         assert_eq!(condition_exit(run_s, "../x"), 2);
     }
@@ -420,7 +504,11 @@ mod tests {
         cmd_notify(&rows, &ops, &c).unwrap();
         let out2 = cmd_notify(&rows, &ops, &c).unwrap();
         assert_eq!(out2.code, 1, "notify still reports the standing condition");
-        assert_eq!(ops.asks.borrow().len(), 1, "but does not mail a second time");
+        assert_eq!(
+            ops.asks.borrow().len(),
+            1,
+            "but does not mail a second time"
+        );
     }
 
     #[test_id(t54lq6m)]
@@ -434,7 +522,15 @@ mod tests {
         let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "[2026-09-30T00:00:00Z] pool: FAIL suite x\n").unwrap();
-        let out = cmd_notify(&rows, &Fake { refuse_asks: true, ..Fake::default() }, &c).unwrap();
+        let out = cmd_notify(
+            &rows,
+            &Fake {
+                refuse_asks: true,
+                ..Fake::default()
+            },
+            &c,
+        )
+        .unwrap();
         assert_eq!(out.code, 1, "{}", out.report);
         assert!(!paths::watchd_dir(&c.run).join("notify.escalated").exists());
     }
@@ -448,7 +544,11 @@ mod tests {
         let mut ops = Fake::default();
         shown(&mut ops, "pool", "failed", "3");
         let out = cmd_notify(&rows, &ops, &c).unwrap();
-        assert_eq!(out.code, 0, "first sighting starts the clock, does not fire yet: {}", out.report);
+        assert_eq!(
+            out.code, 0,
+            "first sighting starts the clock, does not fire yet: {}",
+            out.report
+        );
         // second pass, past the notify_age threshold.
         c.now += 3600;
         let out2 = cmd_notify(&rows, &ops, &c).unwrap();
@@ -475,7 +575,10 @@ mod tests {
     fn an_unread_backlog_and_a_dead_watcher_escalate_as_two_asks_from_two_stamps() {
         let d = TempDir::new("watchd-notify");
         let mut c = ctx(d.path().to_str().unwrap());
-        let rows = vec![row("pool", Kind::Extern, "pool", ""), row("gamma", Kind::Extern, "gamma", "")];
+        let rows = vec![
+            row("pool", Kind::Extern, "pool", ""),
+            row("gamma", Kind::Extern, "gamma", ""),
+        ];
         let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "pool: FAIL suite x\n").unwrap();
@@ -487,14 +590,21 @@ mod tests {
         assert_eq!(out.code, 1, "{}", out.report);
         assert_eq!(ops.asks.borrow().len(), 2);
         let wd = paths::watchd_dir(&c.run);
-        assert!(wd.join("notify.escalated").exists() && wd.join("notify-health.escalated").exists());
+        assert!(
+            wd.join("notify.escalated").exists() && wd.join("notify-health.escalated").exists()
+        );
         cmd_notify(&rows, &ops, &c).unwrap();
-        assert_eq!(ops.asks.borrow().len(), 2, "a pass at the same instant asks nothing new");
+        assert_eq!(
+            ops.asks.borrow().len(),
+            2,
+            "a pass at the same instant asks nothing new"
+        );
     }
 
     fn shown(ops: &mut Fake, target: &str, state: &str, restarts: &str) {
         let unit = format!("spira-{target}-prod.service");
-        ops.units.insert((target.into(), "service".into()), unit.clone());
+        ops.units
+            .insert((target.into(), "service".into()), unit.clone());
         ops.shown.insert(unit, (state.into(), restarts.into()));
     }
 
@@ -505,7 +615,11 @@ mod tests {
         let rows = vec![row("pool", Kind::Extern, "pool", "")];
         let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
-        std::fs::write(&lf, "[2026-09-30T00:00:00Z] pool: FAIL round batch=b42 ended with no verdict\n").unwrap();
+        std::fs::write(
+            &lf,
+            "[2026-09-30T00:00:00Z] pool: FAIL round batch=b42 ended with no verdict\n",
+        )
+        .unwrap();
         (c, rows)
     }
 
@@ -515,10 +629,18 @@ mod tests {
 
     #[test_id(tk62fsw)]
     #[test]
-    fn a_stale_row_matching_a_runnable_sop_runs_the_tool_and_tells_the_concierge_instead_of_asking() {
+    fn a_stale_row_matching_a_runnable_sop_runs_the_tool_and_tells_the_concierge_instead_of_asking()
+    {
         let d = TempDir::new("watchd-notify");
         let (c, rows) = stale_pool(&d);
-        let ops = Fake { sops: recert_sop(), tool_result: Some(crate::ops::fake::ToolRunFake::Exit(0, "recertified b42\n".into())), ..Fake::default() };
+        let ops = Fake {
+            sops: recert_sop(),
+            tool_result: Some(crate::ops::fake::ToolRunFake::Exit(
+                0,
+                "recertified b42\n".into(),
+            )),
+            ..Fake::default()
+        };
         let out = cmd_notify(&rows, &ops, &c).unwrap();
         assert_eq!(out.code, 0, "{}", out.report);
         assert_eq!(ops.asks.borrow().len(), 0);
@@ -532,29 +654,66 @@ mod tests {
     fn a_failing_tool_still_escalates_and_the_ask_names_the_sop_and_its_exit_code() {
         let d = TempDir::new("watchd-notify");
         let (c, rows) = stale_pool(&d);
-        let ops = Fake { sops: recert_sop(), tool_result: Some(crate::ops::fake::ToolRunFake::Exit(7, String::new())), ..Fake::default() };
+        let ops = Fake {
+            sops: recert_sop(),
+            tool_result: Some(crate::ops::fake::ToolRunFake::Exit(7, String::new())),
+            ..Fake::default()
+        };
         let out = cmd_notify(&rows, &ops, &c).unwrap();
         assert_eq!(out.code, 1, "{}", out.report);
         let asks = ops.asks.borrow();
         assert_eq!(asks.len(), 1);
-        assert!(asks[0].3.contains("sop-recert") && asks[0].3.contains("exit code 7"), "{}", asks[0].3);
+        assert!(
+            asks[0].3.contains("sop-recert") && asks[0].3.contains("exit code 7"),
+            "{}",
+            asks[0].3
+        );
     }
 
     #[test_id(tqjgml7)]
     #[test]
-    fn a_failing_tool_on_a_stale_row_is_reported_with_one_tried_prefix_and_a_lone_runbook_with_none() {
+    fn a_failing_tool_on_a_stale_row_is_reported_with_one_tried_prefix_and_a_lone_runbook_with_none(
+    ) {
         let d = TempDir::new("watchd-notify");
         let (c, rows) = stale_pool(&d);
-        let ops = Fake { sops: recert_sop(), tool_result: Some(crate::ops::fake::ToolRunFake::Exit(7, String::new())), ..Fake::default() };
+        let ops = Fake {
+            sops: recert_sop(),
+            tool_result: Some(crate::ops::fake::ToolRunFake::Exit(7, String::new())),
+            ..Fake::default()
+        };
         let out = cmd_notify(&rows, &ops, &c).unwrap();
-        assert!(out.report.contains("  tried before escalating: ") && !out.report.contains("tried before escalating: tried"), "{}", out.report);
+        assert!(
+            out.report.contains("  tried before escalating: ")
+                && !out.report.contains("tried before escalating: tried"),
+            "{}",
+            out.report
+        );
 
         let d = TempDir::new("watchd-notify");
         let (c, rows) = stale_pool(&d);
-        let plain = recert_sop().into_iter().map(|(k, t)| (k, t.lines().filter(|l| !l.starts_with("RUN") && !l.starts_with("DEADLINE")).collect::<Vec<_>>().join("\n"))).collect();
-        let ops = Fake { sops: plain, ..Fake::default() };
+        let plain = recert_sop()
+            .into_iter()
+            .map(|(k, t)| {
+                (
+                    k,
+                    t.lines()
+                        .filter(|l| !l.starts_with("RUN") && !l.starts_with("DEADLINE"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )
+            })
+            .collect();
+        let ops = Fake {
+            sops: plain,
+            ..Fake::default()
+        };
         let out = cmd_notify(&rows, &ops, &c).unwrap();
-        assert!(out.report.contains("  runbooks that matched: sop-recert") && !out.report.contains("tried"), "{}", out.report);
+        assert!(
+            out.report.contains("  runbooks that matched: sop-recert")
+                && !out.report.contains("tried"),
+            "{}",
+            out.report
+        );
     }
 
     #[test_id(twc08ub)]
@@ -562,7 +721,10 @@ mod tests {
     fn the_third_pass_over_one_standing_incident_escalates_instead_of_running_a_third_time() {
         let d = TempDir::new("watchd-notify");
         let (c, rows) = stale_pool(&d);
-        let ops = Fake { sops: recert_sop(), ..Fake::default() };
+        let ops = Fake {
+            sops: recert_sop(),
+            ..Fake::default()
+        };
         for _ in 0..2 {
             assert_eq!(cmd_notify(&rows, &ops, &c).unwrap().code, 0);
         }
@@ -577,7 +739,13 @@ mod tests {
         let d = TempDir::new("watchd-notify");
         let mut c = ctx(d.path().to_str().unwrap());
         let rows = vec![row("pool", Kind::Extern, "pool", "")];
-        let mut ops = Fake { sops: vec![("sop-dead".into(), "MATCH: no writer\nSYMPTOM: s\nCHECK: c\nFIX: f\nRUN: revive\nDEADLINE: 30".into())], ..Fake::default() };
+        let mut ops = Fake {
+            sops: vec![(
+                "sop-dead".into(),
+                "MATCH: no writer\nSYMPTOM: s\nCHECK: c\nFIX: f\nRUN: revive\nDEADLINE: 30".into(),
+            )],
+            ..Fake::default()
+        };
         shown(&mut ops, "pool", "failed", "3");
         cmd_notify(&rows, &ops, &c).unwrap();
         c.now += 3600;

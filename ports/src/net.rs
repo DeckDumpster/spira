@@ -101,8 +101,18 @@ pub struct SimNet {
 
 impl SimNet {
     pub fn new(clock: VirtualClock, rng: SeededRng) -> Arc<SimNet> {
-        let world = World { rng, queues: BTreeMap::new(), pipes: HashMap::new(), listeners: HashMap::new(), next: 0, trace: Vec::new() };
-        Arc::new(SimNet { clock, world: Arc::new(Mutex::new(world)) })
+        let world = World {
+            rng,
+            queues: BTreeMap::new(),
+            pipes: HashMap::new(),
+            listeners: HashMap::new(),
+            next: 0,
+            trace: Vec::new(),
+        };
+        Arc::new(SimNet {
+            clock,
+            world: Arc::new(Mutex::new(world)),
+        })
     }
 
     /// The client end of a new connection to `path`, whose server end reports `peer`. The
@@ -112,10 +122,21 @@ impl SimNet {
         let id = w.next;
         w.next += 1;
         let capacity = 1 + (w.rng.next_u64() % 24) as usize;
-        let pipe = Arc::new(Mutex::new(Pipe { capacity, ..Pipe::default() }));
+        let pipe = Arc::new(Mutex::new(Pipe {
+            capacity,
+            ..Pipe::default()
+        }));
         w.pipes.insert(id, pipe.clone());
-        w.queues.entry(id).or_default().push_back(Event::Connect { path: path.to_string(), peer });
-        SimClient { net: self.clone(), id, pipe, chunk: None }
+        w.queues.entry(id).or_default().push_back(Event::Connect {
+            path: path.to_string(),
+            peer,
+        });
+        SimClient {
+            net: self.clone(),
+            id,
+            pipe,
+            chunk: None,
+        }
     }
 
     /// [`connect`](Self::connect) for a client whose every write and whose pipe's capacity are
@@ -132,12 +153,21 @@ impl SimNet {
     /// stream, and wakes whoever waits on it. False when nothing was queued.
     pub fn step(&self) -> bool {
         let mut w = lock(&self.world);
-        let ids: Vec<usize> = w.queues.iter().filter(|(_, q)| !q.is_empty()).map(|(id, _)| *id).collect();
+        let ids: Vec<usize> = w
+            .queues
+            .iter()
+            .filter(|(_, q)| !q.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
         if ids.is_empty() {
             return false;
         }
         let id = ids[(w.rng.next_u64() % ids.len() as u64) as usize];
-        let event = w.queues.get_mut(&id).and_then(VecDeque::pop_front).expect("a stream with an event");
+        let event = w
+            .queues
+            .get_mut(&id)
+            .and_then(VecDeque::pop_front)
+            .expect("a stream with an event");
         w.trace.push(format!("s{id} {}", event.label()));
         let pipe = w.pipes[&id].clone();
         self.clock.advance(1);
@@ -180,7 +210,11 @@ impl SimNet {
     }
 
     fn queue(&self, id: usize, event: Event) {
-        lock(&self.world).queues.entry(id).or_default().push_back(event);
+        lock(&self.world)
+            .queues
+            .entry(id)
+            .or_default()
+            .push_back(event);
     }
 
     fn split(&self, bytes: &[u8]) -> Vec<Vec<u8>> {
@@ -204,7 +238,11 @@ impl Net for SimNet {
         }
         let acc = Arc::new(Mutex::new(Accepting::default()));
         w.listeners.insert(path.to_string(), acc.clone());
-        Ok(Box::new(SimListener { path: path.to_string(), acc, world: self.world.clone() }))
+        Ok(Box::new(SimListener {
+            path: path.to_string(),
+            acc,
+            world: self.world.clone(),
+        }))
     }
 }
 
@@ -330,7 +368,10 @@ impl Stream for SimClient {
     }
 
     fn peer(&self) -> Peer {
-        Peer { pid: None, uid: None }
+        Peer {
+            pid: None,
+            uid: None,
+        }
     }
 }
 
@@ -416,7 +457,10 @@ mod tests {
     use super::*;
     use std::task::Waker;
 
-    const ME: Peer = Peer { pid: Some(7), uid: Some(1000) };
+    const ME: Peer = Peer {
+        pid: Some(7),
+        uid: Some(1000),
+    };
 
     fn net(seed: u64) -> Arc<SimNet> {
         SimNet::new(VirtualClock::new(0), SeededRng::new(seed))
@@ -516,7 +560,9 @@ mod tests {
         assert!(first < big.len());
         assert!(s.poll_write(&mut cx(), &big).is_pending());
         let mut buf = [0u8; 64];
-        let Poll::Ready(Ok(read)) = client.poll_read(&mut cx(), &mut buf) else { panic!("bytes were written") };
+        let Poll::Ready(Ok(read)) = client.poll_read(&mut cx(), &mut buf) else {
+            panic!("bytes were written")
+        };
         assert_eq!(read, first);
         assert!(matches!(s.poll_write(&mut cx(), &big), Poll::Ready(Ok(n)) if n > 0));
     }
@@ -526,9 +572,21 @@ mod tests {
     fn the_accepted_stream_reports_the_identity_the_test_gave() {
         let n = net(1);
         let mut l = n.listen("p").unwrap();
-        let _c = n.connect("p", Peer { pid: Some(42), uid: Some(1234) });
+        let _c = n.connect(
+            "p",
+            Peer {
+                pid: Some(42),
+                uid: Some(1234),
+            },
+        );
         while n.step() {}
-        assert_eq!(accept(&mut l).peer(), Peer { pid: Some(42), uid: Some(1234) });
+        assert_eq!(
+            accept(&mut l).peer(),
+            Peer {
+                pid: Some(42),
+                uid: Some(1234)
+            }
+        );
     }
 
     #[test_id(t1vsm7m)]
@@ -542,7 +600,10 @@ mod tests {
         while n.step() {}
         let mut s = accept(&mut l);
         let mut buf = [0u8; 4];
-        assert!(matches!(s.poll_read(&mut cx(), &mut buf), Poll::Ready(Err(_))));
+        assert!(matches!(
+            s.poll_read(&mut cx(), &mut buf),
+            Poll::Ready(Err(_))
+        ));
         drop(nobody);
         assert!(n.listen("p").is_err());
     }
@@ -553,9 +614,24 @@ mod tests {
         for chunk in [Some(2), None] {
             let n = net(4);
             let mut l = n.listen("p").unwrap();
-            let mut dialled = SimDial { net: n.clone(), path: "p".into(), peer: ME, chunk }.dial().unwrap();
-            assert_eq!(dialled.peer(), Peer { pid: None, uid: None });
-            assert!(matches!(dialled.poll_write(&mut cx(), b"hello"), Poll::Ready(Ok(k)) if k == chunk.unwrap_or(5)));
+            let mut dialled = SimDial {
+                net: n.clone(),
+                path: "p".into(),
+                peer: ME,
+                chunk,
+            }
+            .dial()
+            .unwrap();
+            assert_eq!(
+                dialled.peer(),
+                Peer {
+                    pid: None,
+                    uid: None
+                }
+            );
+            assert!(
+                matches!(dialled.poll_write(&mut cx(), b"hello"), Poll::Ready(Ok(k)) if k == chunk.unwrap_or(5))
+            );
             let _ = dialled.poll_shutdown(&mut cx());
             while n.step() {}
             let mut s = accept(&mut l);

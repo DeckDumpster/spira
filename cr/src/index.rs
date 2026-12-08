@@ -37,7 +37,10 @@ pub fn ext(path: &str) -> &str {
 }
 
 pub fn join_norm(dir: &str, rel: &str) -> String {
-    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let mut parts: Vec<&str> = dir
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
     for seg in rel.split('/') {
         match seg {
             "" | "." => {}
@@ -60,7 +63,10 @@ impl Index {
             if let Some(b) = tree.blob(f) {
                 blobs.insert(f.clone(), b);
             }
-            let wanted = TEXT_EXTENSIONS.contains(&ext(f)) || f.rsplit('/').next() == Some("Cargo.toml") || f.contains("/hooks/") || f.starts_with("hooks/");
+            let wanted = TEXT_EXTENSIONS.contains(&ext(f))
+                || f.rsplit('/').next() == Some("Cargo.toml")
+                || f.contains("/hooks/")
+                || f.starts_with("hooks/");
             if wanted {
                 if let Some(bytes) = tree.read(f) {
                     text.insert(f.clone(), String::from_utf8_lossy(&bytes).into_owned());
@@ -80,7 +86,15 @@ impl Index {
                 pair_files.entry(p).or_default().push(path.clone());
             }
         }
-        Ok(Index { commit, files, crates, text, blobs, ident_files, pair_files })
+        Ok(Index {
+            commit,
+            files,
+            crates,
+            text,
+            blobs,
+            ident_files,
+            pair_files,
+        })
     }
 
     pub fn has_file(&self, path: &str) -> bool {
@@ -96,18 +110,28 @@ impl Index {
     }
 
     pub fn files_naming_pair(&self, a: &str, b: &str) -> &[String] {
-        self.pair_files.get(&(a.to_string(), b.to_string())).map_or(&[], Vec::as_slice)
+        self.pair_files
+            .get(&(a.to_string(), b.to_string()))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The `b` of every `a::b` pair some file names, for one `a`.
     pub fn pair_keys_for(&self, a: &str) -> Vec<(String, String)> {
-        let mut v: Vec<(String, String)> = self.pair_files.keys().filter(|(x, _)| x == a).cloned().collect();
+        let mut v: Vec<(String, String)> = self
+            .pair_files
+            .keys()
+            .filter(|(x, _)| x == a)
+            .cloned()
+            .collect();
         v.sort();
         v
     }
 
     pub fn crate_of(&self, path: &str) -> Option<&Crate> {
-        self.crates.iter().filter(|c| path.starts_with(&format!("{}/", c.dir)) || c.dir.is_empty()).max_by_key(|c| c.dir.len())
+        self.crates
+            .iter()
+            .filter(|c| path.starts_with(&format!("{}/", c.dir)) || c.dir.is_empty())
+            .max_by_key(|c| c.dir.len())
     }
 
     pub fn crate_named(&self, name: &str) -> Option<&Crate> {
@@ -116,12 +140,21 @@ impl Index {
 }
 
 fn read_crates(files: &[String], text: &BTreeMap<String, String>) -> Vec<Crate> {
-    let Some(root) = text.get("Cargo.toml").and_then(|t| t.parse::<toml::Table>().ok()) else { return Vec::new() };
+    let Some(root) = text
+        .get("Cargo.toml")
+        .and_then(|t| t.parse::<toml::Table>().ok())
+    else {
+        return Vec::new();
+    };
     let members: Vec<String> = root
         .get("workspace")
         .and_then(|w| w.get("members"))
         .and_then(|m| m.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.trim_end_matches('/').to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim_end_matches('/').to_string()))
+                .collect()
+        })
         .unwrap_or_default();
     let mut dirs: Vec<String> = Vec::new();
     for m in members {
@@ -131,20 +164,44 @@ fn read_crates(files: &[String], text: &BTreeMap<String, String>) -> Vec<Crate> 
     }
     let mut raw: Vec<(Crate, Vec<String>)> = Vec::new();
     for dir in dirs {
-        let Some(doc) = text.get(&format!("{dir}/Cargo.toml")).and_then(|t| t.parse::<toml::Table>().ok()) else { continue };
-        let Some(name) = doc.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) else { continue };
-        let lib = doc.get("lib").and_then(|l| l.get("name")).and_then(|n| n.as_str()).map_or_else(|| name.replace('-', "_"), str::to_string);
+        let Some(doc) = text
+            .get(&format!("{dir}/Cargo.toml"))
+            .and_then(|t| t.parse::<toml::Table>().ok())
+        else {
+            continue;
+        };
+        let Some(name) = doc
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(|n| n.as_str())
+        else {
+            continue;
+        };
+        let lib = doc
+            .get("lib")
+            .and_then(|l| l.get("name"))
+            .and_then(|n| n.as_str())
+            .map_or_else(|| name.replace('-', "_"), str::to_string);
         let mut bins = Vec::new();
         if let Some(arr) = doc.get("bin").and_then(|b| b.as_array()) {
             for b in arr {
                 let bname = b.get("name").and_then(|n| n.as_str()).unwrap_or(name);
-                let path = b.get("path").and_then(|n| n.as_str()).unwrap_or("src/main.rs");
-                bins.push(Bin { name: bname.to_string(), path: join_norm(&dir, path) });
+                let path = b
+                    .get("path")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("src/main.rs");
+                bins.push(Bin {
+                    name: bname.to_string(),
+                    path: join_norm(&dir, path),
+                });
             }
         }
         let default_main = join_norm(&dir, "src/main.rs");
         if bins.is_empty() && files.contains(&default_main) {
-            bins.push(Bin { name: name.to_string(), path: default_main });
+            bins.push(Bin {
+                name: name.to_string(),
+                path: default_main,
+            });
         }
         let mut dep_dirs = Vec::new();
         for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
@@ -156,12 +213,27 @@ fn read_crates(files: &[String], text: &BTreeMap<String, String>) -> Vec<Crate> 
                 }
             }
         }
-        raw.push((Crate { name: name.to_string(), lib, dir, deps: Vec::new(), bins }, dep_dirs));
+        raw.push((
+            Crate {
+                name: name.to_string(),
+                lib,
+                dir,
+                deps: Vec::new(),
+                bins,
+            },
+            dep_dirs,
+        ));
     }
-    let by_dir: HashMap<String, String> = raw.iter().map(|(c, _)| (c.dir.clone(), c.name.clone())).collect();
+    let by_dir: HashMap<String, String> = raw
+        .iter()
+        .map(|(c, _)| (c.dir.clone(), c.name.clone()))
+        .collect();
     raw.into_iter()
         .map(|(mut c, dep_dirs)| {
-            c.deps = dep_dirs.iter().filter_map(|d| by_dir.get(d).cloned()).collect();
+            c.deps = dep_dirs
+                .iter()
+                .filter_map(|d| by_dir.get(d).cloned())
+                .collect();
             c
         })
         .collect()

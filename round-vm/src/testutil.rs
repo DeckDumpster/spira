@@ -13,7 +13,10 @@ pub struct TempDir(testkit::TempDir);
 impl TempDir {
     pub fn new() -> TempDir {
         static N: AtomicU32 = AtomicU32::new(0);
-        let p = testkit::TempDir::new(&format!("round-vm-test-{}", N.fetch_add(1, Ordering::SeqCst)));
+        let p = testkit::TempDir::new(&format!(
+            "round-vm-test-{}",
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
         TempDir(p)
     }
     pub fn path(&self) -> &Path {
@@ -62,7 +65,10 @@ pub struct FakeProvider(Arc<Mutex<Inner>>);
 #[allow(clippy::new_without_default)]
 impl FakeProvider {
     pub fn new() -> FakeProvider {
-        FakeProvider(Arc::new(Mutex::new(Inner { next: 100, ..Default::default() })))
+        FakeProvider(Arc::new(Mutex::new(Inner {
+            next: 100,
+            ..Default::default()
+        })))
     }
     pub fn fail(&self, s: Step) {
         self.0.lock().unwrap().fails.insert(s);
@@ -84,19 +90,31 @@ impl FakeProvider {
     }
     pub fn plant_tagged(&self, vmid: &str, name: &str, tag: &str) {
         self.plant(vmid, name);
-        self.0.lock().unwrap().vms.get_mut(vmid).unwrap().tags = Some(tag).filter(|t| !t.is_empty()).map(String::from).into_iter().collect();
+        self.0.lock().unwrap().vms.get_mut(vmid).unwrap().tags = Some(tag)
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .into_iter()
+            .collect();
     }
     pub fn calls(&self) -> Vec<String> {
         self.0.lock().unwrap().calls.clone()
     }
     pub fn count(&self, prefix: &str) -> usize {
-        self.calls().iter().filter(|c| c.starts_with(prefix)).count()
+        self.calls()
+            .iter()
+            .filter(|c| c.starts_with(prefix))
+            .count()
     }
     pub fn name(&self, vmid: &str) -> Option<String> {
         self.0.lock().unwrap().vms.get(vmid).map(|v| v.name.clone())
     }
     pub fn file(&self, vmid: &str, path: &str) -> Option<String> {
-        self.0.lock().unwrap().vms.get(vmid).and_then(|v| v.files.get(path).cloned())
+        self.0
+            .lock()
+            .unwrap()
+            .vms
+            .get(vmid)
+            .and_then(|v| v.files.get(path).cloned())
     }
     /// VMs round-vm created that still exist.
     pub fn live_vms(&self) -> Vec<String> {
@@ -139,7 +157,16 @@ impl Provider for FakeProvider {
         if g.vms.contains_key(vmid) {
             return Err(format!("VM {vmid} already exists"));
         }
-        g.vms.insert(vmid.into(), FakeVm { name: name.into(), running: false, files: BTreeMap::new(), template: false, tags: vec![crate::provider::OWNER_TAG.into()] });
+        g.vms.insert(
+            vmid.into(),
+            FakeVm {
+                name: name.into(),
+                running: false,
+                files: BTreeMap::new(),
+                template: false,
+                tags: vec![crate::provider::OWNER_TAG.into()],
+            },
+        );
         Ok(())
     }
     fn start(&self, vmid: &str) -> Result<(), String> {
@@ -151,7 +178,10 @@ impl Provider for FakeProvider {
     fn guest_addr(&self, vmid: &str, _iface: &str) -> Result<Option<String>, String> {
         self.step(Step::Addr, format!("addr {vmid}"))?;
         let g = self.0.lock().unwrap();
-        Ok(g.vms.get(vmid).filter(|v| v.running).map(|_| format!("10.0.0.{vmid}")))
+        Ok(g.vms
+            .get(vmid)
+            .filter(|v| v.running)
+            .map(|_| format!("10.0.0.{vmid}")))
     }
     fn guest_exec(&self, vmid: &str, argv: &[&str]) -> Result<i32, String> {
         self.step(Step::Exec, format!("exec {vmid} {}", argv.join(" ")))?;
@@ -160,7 +190,11 @@ impl Provider for FakeProvider {
     fn guest_file_write(&self, vmid: &str, path: &str, content: &str) -> Result<(), String> {
         self.step(Step::FileWrite, format!("write {vmid} {path}"))?;
         let mut g = self.0.lock().unwrap();
-        g.vms.get_mut(vmid).ok_or("no such VM")?.files.insert(path.into(), content.into());
+        g.vms
+            .get_mut(vmid)
+            .ok_or("no such VM")?
+            .files
+            .insert(path.into(), content.into());
         Ok(())
     }
     fn alive(&self, vmid: &str) -> Result<bool, String> {
@@ -188,7 +222,14 @@ impl Provider for FakeProvider {
         Ok(())
     }
     fn tags_of(&self, vmid: &str) -> Result<Vec<String>, String> {
-        Ok(self.0.lock().unwrap().vms.get(vmid).map(|v| v.tags.clone()).unwrap_or_default())
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .vms
+            .get(vmid)
+            .map(|v| v.tags.clone())
+            .unwrap_or_default())
     }
     fn name_of(&self, vmid: &str) -> Result<Option<String>, String> {
         Ok(self.0.lock().unwrap().vms.get(vmid).map(|v| v.name.clone()))
@@ -210,14 +251,27 @@ impl Provider for FakeProvider {
         Ok(())
     }
     fn is_template(&self, vmid: &str) -> Result<bool, String> {
-        Ok(self.0.lock().unwrap().vms.get(vmid).map(|v| v.template).unwrap_or(false))
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .vms
+            .get(vmid)
+            .map(|v| v.template)
+            .unwrap_or(false))
     }
 }
 
 impl FakeProvider {
     /// Every VM that exists, by id, with its name.
     pub fn all_vms(&self) -> Vec<(String, String)> {
-        self.0.lock().unwrap().vms.iter().map(|(id, v)| (id.clone(), v.name.clone())).collect()
+        self.0
+            .lock()
+            .unwrap()
+            .vms
+            .iter()
+            .map(|(id, v)| (id.clone(), v.name.clone()))
+            .collect()
     }
 }
 

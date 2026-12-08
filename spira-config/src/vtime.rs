@@ -13,7 +13,10 @@ pub fn override_epoch() -> Option<u64> {
 }
 
 pub fn wall_epoch() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 pub const GIT_DATE_VARS: [&str; 2] = ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"];

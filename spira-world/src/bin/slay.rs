@@ -14,10 +14,13 @@ use std::path::{Path, PathBuf};
 
 use hel::ports::World;
 use spira_config::admission::RealProcs;
+use spira_config::session_containers::{self, Reaped};
 use spira_store::lc_call::LcClient;
 use spira_world::slay::gitops;
-use spira_config::session_containers::{self, Reaped};
-use spira_world::slay::{self, BeadView, Beads, Containers, Ctx, Dwarf, Git, Lifecycle, Parsed, Ports, SalvageFailed, Stopped};
+use spira_world::slay::{
+    self, BeadView, Beads, Containers, Ctx, Dwarf, Git, Lifecycle, Parsed, Ports, SalvageFailed,
+    Stopped,
+};
 use spira_world::{proc, sysctl};
 
 fn fatal(msg: &str) -> ! {
@@ -26,7 +29,10 @@ fn fatal(msg: &str) -> ! {
 }
 
 fn epoch() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn proc_dir(pid: &str) -> bool {
@@ -34,7 +40,10 @@ fn proc_dir(pid: &str) -> bool {
 }
 
 fn read_trim(p: &Path) -> String {
-    std::fs::read_to_string(p).unwrap_or_default().trim().to_string()
+    std::fs::read_to_string(p)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 /// `$SPIRA_RUN/dwarf-*-<id>.pid`, first match: two pidfiles for one bead is itself a defect,
@@ -45,7 +54,11 @@ fn find_dwarf_pidfile(run: &Path, id: &str) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(&suffix)))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(&suffix))
+        })
         .collect();
     found.sort();
     found.into_iter().next()
@@ -88,7 +101,9 @@ struct RealBeads {
 impl RealBeads {
     fn content(&self, args: &[&str], body: Option<&str>) -> Option<String> {
         let lc = self.lc.as_ref().ok()?;
-        let argv: Vec<&str> = std::iter::once("content").chain(args.iter().copied()).collect();
+        let argv: Vec<&str> = std::iter::once("content")
+            .chain(args.iter().copied())
+            .collect();
         let r = match body {
             Some(b) => lc.call_stdin(&argv, b),
             None => lc.call(&argv),
@@ -100,15 +115,35 @@ impl RealBeads {
 
 impl Beads for RealBeads {
     fn view(&self, id: &str) -> Option<BeadView> {
-        let shown = self.lc.as_ref().ok()?.call(&["content", "show", id, "--json"]).ok()?;
+        let shown = self
+            .lc
+            .as_ref()
+            .ok()?
+            .call(&["content", "show", id, "--json"])
+            .ok()?;
         let v = hel::real::json_only(&shown.out)?;
         let b = if v.is_array() { v.get(0)? } else { &v };
-        let id = b.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let labels = b.get("labels").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let id = b
+            .get("id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let labels = b
+            .get("labels")
+            .and_then(|l| l.as_array())
+            .map(|l| {
+                l.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
         Some(BeadView { id, labels })
     }
     fn clear_assignee(&self, id: &str) {
-        if self.content(&["update", id, "--assignee", "", "--force"], None).is_none() {
+        if self
+            .content(&["update", id, "--assignee", "", "--force"], None)
+            .is_none()
+        {
             let _ = self.content(&["update", id, "--assignee", ""], None);
         }
     }
@@ -122,8 +157,18 @@ impl Beads for RealBeads {
         let _ = self.content(&["note", id, "--stdin"], Some(text));
     }
     fn repo_root_of(&self, id: &str) -> Option<PathBuf> {
-        let stated = self.lc.as_ref().ok().and_then(|c| c.call(&["content", "state", id, "repo"]).ok()).map(|r| r.out.trim().to_string()).unwrap_or_default();
-        let named = if stated.is_empty() || stated.starts_with('(') { self.registry.home_repo().to_string() } else { stated };
+        let stated = self
+            .lc
+            .as_ref()
+            .ok()
+            .and_then(|c| c.call(&["content", "state", id, "repo"]).ok())
+            .map(|r| r.out.trim().to_string())
+            .unwrap_or_default();
+        let named = if stated.is_empty() || stated.starts_with('(') {
+            self.registry.home_repo().to_string()
+        } else {
+            stated
+        };
         if named.is_empty() {
             return None;
         }
@@ -186,10 +231,13 @@ impl Git for RealGit {
     }
     fn destroy_branch(&self, id: &str, br: &str, repo: &Path, why: &str) -> Result<(), String> {
         let base = self.world.base(repo).map(|b| b.landref);
-        self.world.destroy_branch(id, br, repo, why, "slain", base.as_deref()).map_err(|e| match e {
-            hel::reap::DestroyBranchErr::CertifiedQueued => "certified-queued".to_string(),
-            hel::reap::DestroyBranchErr::Refused(m) | hel::reap::DestroyBranchErr::Failed(m) => m,
-        })
+        self.world
+            .destroy_branch(id, br, repo, why, "slain", base.as_deref())
+            .map_err(|e| match e {
+                hel::reap::DestroyBranchErr::CertifiedQueued => "certified-queued".to_string(),
+                hel::reap::DestroyBranchErr::Refused(m)
+                | hel::reap::DestroyBranchErr::Failed(m) => m,
+            })
     }
 }
 
@@ -198,8 +246,15 @@ struct RealContainers;
 impl Containers for RealContainers {
     fn reap(&self, bead: &str) -> Result<Vec<Reaped>, String> {
         let testenv = spira_config::release_env::tool("testenv")?;
-        let o = spira_config::bounded::bounded(&testenv).args(["session-reap", "--bead", bead]).output().map_err(|e| format!("{testenv}: {e}"))?;
-        session_containers::read_output(&String::from_utf8_lossy(&o.stdout), o.status.success(), &String::from_utf8_lossy(&o.stderr))
+        let o = spira_config::bounded::bounded(&testenv)
+            .args(["session-reap", "--bead", bead])
+            .output()
+            .map_err(|e| format!("{testenv}: {e}"))?;
+        session_containers::read_output(
+            &String::from_utf8_lossy(&o.stdout),
+            o.status.success(),
+            &String::from_utf8_lossy(&o.stderr),
+        )
     }
 }
 
@@ -224,7 +279,11 @@ impl Dwarf for RealDwarf {
         if hold_pid_file.is_file() {
             let hpid = read_trim(&hold_pid_file);
             let hb_file = run.join(format!("hold-{id}.hb"));
-            let hbpid = if hb_file.is_file() { read_trim(&hb_file) } else { String::new() };
+            let hbpid = if hb_file.is_file() {
+                read_trim(&hb_file)
+            } else {
+                String::new()
+            };
             if !hbpid.is_empty() {
                 let _ = proc::signal(&hbpid, libc::SIGTERM);
             }
@@ -277,12 +336,21 @@ impl Dwarf for RealDwarf {
         }
         let who = if s.name.is_empty() { "?" } else { &s.name };
         if s.unit.is_empty() {
-            say.push(format!("dwarf: {who} pid {} has no unit — sending TERM", s.pid));
+            say.push(format!(
+                "dwarf: {who} pid {} has no unit — sending TERM",
+                s.pid
+            ));
             let _ = proc::signal(&s.pid, libc::SIGTERM);
         } else {
-            say.push(format!("dwarf: {who} pid {} is {} — stopping the unit", s.pid, s.unit));
+            say.push(format!(
+                "dwarf: {who} pid {} is {} — stopping the unit",
+                s.pid, s.unit
+            ));
             if !sysctl::run_ok(&["stop", &s.unit]) {
-                say.push(format!("dwarf: systemctl stop failed — sending TERM to {}", s.pid));
+                say.push(format!(
+                    "dwarf: systemctl stop failed — sending TERM to {}",
+                    s.pid
+                ));
                 let _ = proc::signal(&s.pid, libc::SIGTERM);
             }
         }
@@ -302,7 +370,10 @@ impl Dwarf for RealDwarf {
             }
         }
         if proc_dir(&s.pid) {
-            say.push(format!("dwarf: pid {} SURVIVED a KILL — investigate by hand", s.pid));
+            say.push(format!(
+                "dwarf: pid {} SURVIVED a KILL — investigate by hand",
+                s.pid
+            ));
             s.fail = true;
         } else {
             say.push(format!("dwarf: stopped ({}s)", epoch() - t0));
@@ -325,20 +396,47 @@ fn main() {
             spira_otel::metrics::process::finish_and_exit(2);
         }
     };
-    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-slay", "slay");
-    let run = spira_world::spira_run().unwrap_or_else(|e| fatal(&format!("spira: FATAL slay: {e}")));
-    let submitted_label = spira_config::process::cfg("SPIRA_SUBMITTED_LABEL").unwrap_or_else(|e| fatal(&format!("slay.sh: FATAL: {e}")));
-    let home = spira_world::locate_home().unwrap_or_else(|| fatal("slay.sh: cannot locate lib.sh — the bead's claim, note and work were NOT touched"));
-    let store = spira_config::process::cfg("SPIRA_DB").unwrap_or_else(|e| format!("(unresolved: {e})"));
-    let world = hel::verbs::real_world(None).unwrap_or_else(|e| fatal(&format!("slay.sh: FATAL: {e}")));
+    spira_otel::metrics::process::begin(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "spira-slay",
+        "slay",
+    );
+    let run =
+        spira_world::spira_run().unwrap_or_else(|e| fatal(&format!("spira: FATAL slay: {e}")));
+    let submitted_label = spira_config::process::cfg("SPIRA_SUBMITTED_LABEL")
+        .unwrap_or_else(|e| fatal(&format!("slay.sh: FATAL: {e}")));
+    let home = spira_world::locate_home().unwrap_or_else(|| {
+        fatal("slay.sh: cannot locate lib.sh — the bead's claim, note and work were NOT touched")
+    });
+    let store =
+        spira_config::process::cfg("SPIRA_DB").unwrap_or_else(|e| format!("(unresolved: {e})"));
+    let world =
+        hel::verbs::real_world(None).unwrap_or_else(|e| fatal(&format!("slay.sh: FATAL: {e}")));
     let registry = spira_config::repos::Registry::from_env(env::vars().collect(), &home);
 
     let git = RealGit { world };
-    let beads = RealBeads { lc: LcClient::configured(), registry };
+    let beads = RealBeads {
+        lc: LcClient::configured(),
+        registry,
+    };
     let lc = RealLc(LcClient::configured());
-    let dwarf = RealDwarf { run: run.clone(), lc: RealLc(LcClient::configured()) };
-    let ports = Ports { git: &git, beads: &beads, lc: &lc, dwarf: &dwarf, containers: &RealContainers, procs: &RealProcs };
-    let ctx = Ctx { run: &run, submitted_label: &submitted_label, store: &store };
+    let dwarf = RealDwarf {
+        run: run.clone(),
+        lc: RealLc(LcClient::configured()),
+    };
+    let ports = Ports {
+        git: &git,
+        beads: &beads,
+        lc: &lc,
+        dwarf: &dwarf,
+        containers: &RealContainers,
+        procs: &RealProcs,
+    };
+    let ctx = Ctx {
+        run: &run,
+        submitted_label: &submitted_label,
+        store: &store,
+    };
 
     let report = slay::slay_with(&ctx, &ports, &RealHolds { run: &run }, &args, overload);
     for l in &report.out {
@@ -363,11 +461,21 @@ mod tests {
     #[test]
     fn slays_bead_writes_are_content_requests() {
         let door = Arc::new(Content::new(vec![]));
-        let beads = RealBeads { lc: Ok(LcClient::over(door.clone(), true)), registry: spira_config::repos::Registry::from_env(Default::default(), Path::new("")) };
+        let beads = RealBeads {
+            lc: Ok(LcClient::over(door.clone(), true)),
+            registry: spira_config::repos::Registry::from_env(Default::default(), Path::new("")),
+        };
         beads.clear_assignee("sp-a");
         beads.note("sp-a", "slain");
         beads.label_remove("sp-a", "x");
         let seen: Vec<String> = door.requests().iter().map(|r| r.join(" ")).collect();
-        assert_eq!(seen, ["content update sp-a --assignee  --force", "content note sp-a --stdin", "content label remove sp-a x"]);
+        assert_eq!(
+            seen,
+            [
+                "content update sp-a --assignee  --force",
+                "content note sp-a --stdin",
+                "content label remove sp-a x"
+            ]
+        );
     }
 }

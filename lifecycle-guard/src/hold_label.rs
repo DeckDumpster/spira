@@ -87,9 +87,17 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
 pub fn scan(files: &[PathBuf], root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     for path in files {
-        let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
         let name = rel.rsplit('/').next().unwrap_or(&rel);
-        if is_test_file(&rel) || name.starts_with("test-") || rel.starts_with("lifecycle-guard/") || rel.contains("/disabled/") {
+        if is_test_file(&rel)
+            || name.starts_with("test-")
+            || rel.starts_with("lifecycle-guard/")
+            || rel.contains("/disabled/")
+        {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(path) else {
@@ -111,8 +119,20 @@ mod tests {
     #[test_id(ti7kas4)]
     #[test]
     fn every_hold_label_shape_is_found() {
-        assert_eq!(lines("spira/runes/builder.rune", "RUNE_EXCLUDE_LABELS=\"spira-poison,$SPIRA_ASK_LABEL,$SPIRA_CI_LABEL\"\n"), vec![1]);
-        assert_eq!(lines("spira/runes/ops.rune", "RUNE_EXCLUDE_LABELS=\"$SPIRA_ASK_LABEL\"\n"), vec![1]);
+        assert_eq!(
+            lines(
+                "spira/runes/builder.rune",
+                "RUNE_EXCLUDE_LABELS=\"spira-poison,$SPIRA_ASK_LABEL,$SPIRA_CI_LABEL\"\n"
+            ),
+            vec![1]
+        );
+        assert_eq!(
+            lines(
+                "spira/runes/ops.rune",
+                "RUNE_EXCLUDE_LABELS=\"$SPIRA_ASK_LABEL\"\n"
+            ),
+            vec![1]
+        );
         let rs = "fn a() { let _ = self.d.bd.bd(&s(&[\"label\", \"add\", &id, \"spira-poison\"])); }\nfn b() { let _ = self.d.bd.bd(&s(&[\"label\", \"add\", &id, &ask])); }\nfn c() { self.bd().quiet(self.h, &[\"label\", \"add\", &c.id, &self.cfg.ask], None); }\n";
         assert_eq!(lines("dwarf/src/run.rs", rs), vec![1, 2, 3]);
         let sh = "park() {\n    bdq label add \"$id\" \"$SPIRA_ASK_LABEL\" >/dev/null\n    bdq label add \"$id\" spira-poison\n}\n";
@@ -125,6 +145,10 @@ mod tests {
         assert!(lines("spira/runes/builder.rune", "RUNE_EXCLUDE_LABELS=\"$SPIRA_CI_LABEL,qa-proposed\"\n# RUNE_EXCLUDE_LABELS=\"spira-poison\"\n").is_empty());
         let rs = "fn a() { bd(&[\"label\", \"add\", &id, \"overseer\"]); }\n// bd(&[\"label\", \"add\", &id, \"spira-poison\"])\n#[cfg(test)]\nmod tests {\n    fn t() { bd(&[\"label\", \"add\", \"sp-1\", \"spira-poison\"]); }\n}\n";
         assert!(lines("dwarf/src/run.rs", rs).is_empty());
-        assert!(lines("spira/lib.sh", "bdq label add \"$id\" overseer\n# bdq label add \"$id\" spira-poison\n").is_empty());
+        assert!(lines(
+            "spira/lib.sh",
+            "bdq label add \"$id\" overseer\n# bdq label add \"$id\" spira-poison\n"
+        )
+        .is_empty());
     }
 }

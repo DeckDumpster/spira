@@ -30,7 +30,12 @@ pub fn message_of(title: &str, body: &str) -> String {
 
 /// Raises or re-raises the alert for `key`. The store counts the flaps and forgets an
 /// acknowledgement when the condition returns. Returns the key on success.
-pub fn alert_write(ops: &dyn Conditions, key: &str, title: &str, body: &str) -> Result<String, Failure> {
+pub fn alert_write(
+    ops: &dyn Conditions,
+    key: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, Failure> {
     ops.set(key, ALERT, "Firing", &message_of(title, body), true)?;
     Ok(key.to_string())
 }
@@ -42,6 +47,9 @@ mod tests {
     #[test_id(timh041)]
     #[test]
     fn the_message_leads_with_the_title() {
-        assert_eq!(message_of("Loop stalled\nmore", "evidence"), "Loop stalled\n\nevidence");
+        assert_eq!(
+            message_of("Loop stalled\nmore", "evidence"),
+            "Loop stalled\n\nevidence"
+        );
     }
 }

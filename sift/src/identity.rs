@@ -38,7 +38,8 @@ pub fn parse(text: &str) -> Page {
                 ALLOWED => Some(&mut page.allowed),
                 _ => None,
             };
-        } else if let (Some(v), Some(item)) = (into.as_deref_mut(), line.trim().strip_prefix("- ")) {
+        } else if let (Some(v), Some(item)) = (into.as_deref_mut(), line.trim().strip_prefix("- "))
+        {
             let item = item.trim().trim_matches('`').trim();
             if !item.is_empty() {
                 v.push(item.to_string());
@@ -66,23 +67,39 @@ pub fn load(wiki: &str, rel: &str, repos: &[String]) -> Result<BTreeMap<String, 
         let p = projects.join(r).join(PAGE);
         match std::fs::read_to_string(&p) {
             Ok(t) => out.insert(r.clone(), parse(&t)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => out.insert(r.clone(), Page::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                out.insert(r.clone(), Page::default())
+            }
             Err(e) => return Err(format!("{}: {e}", p.display())),
         };
     }
     Ok(out)
 }
 
-fn owner<'a>(own: &str, pages: &'a BTreeMap<String, Page>, hay: &str) -> Option<(&'a str, &'a str)> {
+fn owner<'a>(
+    own: &str,
+    pages: &'a BTreeMap<String, Page>,
+    hay: &str,
+) -> Option<(&'a str, &'a str)> {
     let hay = hay.to_ascii_lowercase();
     let mine = pages.get(own);
-    pages.iter().filter(|(r, _)| r.as_str() != own).find_map(|(r, p)| {
-        p.terms
-            .iter()
-            .filter(|t| !mine.is_some_and(|m| m.terms.iter().chain(&m.allowed).any(|x| x.eq_ignore_ascii_case(t))))
-            .find(|t| hay.contains(&t.to_ascii_lowercase()))
-            .map(|t| (r.as_str(), t.as_str()))
-    })
+    pages
+        .iter()
+        .filter(|(r, _)| r.as_str() != own)
+        .find_map(|(r, p)| {
+            p.terms
+                .iter()
+                .filter(|t| {
+                    !mine.is_some_and(|m| {
+                        m.terms
+                            .iter()
+                            .chain(&m.allowed)
+                            .any(|x| x.eq_ignore_ascii_case(t))
+                    })
+                })
+                .find(|t| hay.contains(&t.to_ascii_lowercase()))
+                .map(|t| (r.as_str(), t.as_str()))
+        })
 }
 
 /// The added lines and added paths of a `git diff -U0` that carry another repo's term, as
@@ -94,14 +111,20 @@ pub fn gap(own: &str, pages: &BTreeMap<String, Page>, dir: &Path, diff: &str) ->
     for l in diff.lines() {
         if let Some(p) = l.strip_prefix("+++ ") {
             path = p.strip_prefix("b/").unwrap_or(p).to_string();
-            skip = p == system_paths::DEV_NULL || exempt.iter().any(|v| path.starts_with(v.as_str()));
+            skip =
+                p == system_paths::DEV_NULL || exempt.iter().any(|v| path.starts_with(v.as_str()));
             if !skip {
                 if let Some((repo, term)) = owner(own, pages, &path) {
                     hits.push(format!("{path}: path: '{term}' belongs to {repo}"));
                 }
             }
         } else if let Some(h) = l.strip_prefix("@@ ") {
-            line = h.split_whitespace().find_map(|w| w.strip_prefix('+')).and_then(|w| w.split(',').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+            line = h
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix('+'))
+                .and_then(|w| w.split(',').next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
         } else if let Some(added) = l.strip_prefix('+') {
             if !skip {
                 if let Some((repo, term)) = owner(own, pages, added) {
@@ -116,7 +139,11 @@ pub fn gap(own: &str, pages: &BTreeMap<String, Page>, dir: &Path, diff: &str) ->
     }
     let more = hits.len().saturating_sub(SHOWN);
     hits.truncate(SHOWN);
-    let tail = if more > 0 { format!("\n… and {more} more") } else { String::new() };
+    let tail = if more > 0 {
+        format!("\n… and {more} more")
+    } else {
+        String::new()
+    };
     Some(format!(
         "adds another repo's identity terms:\n{}{tail}\noverride: list the term under \"## Allowed foreign terms\" in {}",
         hits.join("\n"),
@@ -130,7 +157,10 @@ mod tests {
 
     fn pages() -> BTreeMap<String, Page> {
         let mut m = BTreeMap::new();
-        m.insert("alpha".into(), parse("## Identity terms\n- Zorblax\n- `quuxify`\n## Vendored paths\n- kit/\n"));
+        m.insert(
+            "alpha".into(),
+            parse("## Identity terms\n- Zorblax\n- `quuxify`\n## Vendored paths\n- kit/\n"),
+        );
         m.insert("beta".into(), parse("## Identity terms\n- Wibblet\n## Vendored paths\n- kit/\n## Allowed foreign terms\n- Zorblax\n"));
         m
     }
@@ -148,19 +178,33 @@ mod tests {
     #[test_id(tevswy1)]
     #[test]
     fn the_owning_repo_and_one_that_allows_the_term_pass() {
-        assert_eq!(gap("beta", &pages(), Path::new("brain/projects"), ADD), None);
+        assert_eq!(
+            gap("beta", &pages(), Path::new("brain/projects"), ADD),
+            None
+        );
         let zorb = ADD.replace("wibblet", "ZORBLAX");
-        assert_eq!(gap("beta", &pages(), Path::new("brain/projects"), &zorb), None);
-        assert!(gap("alpha", &pages(), Path::new("brain/projects"), &zorb).is_none(), "alpha owns Zorblax");
+        assert_eq!(
+            gap("beta", &pages(), Path::new("brain/projects"), &zorb),
+            None
+        );
+        assert!(
+            gap("alpha", &pages(), Path::new("brain/projects"), &zorb).is_none(),
+            "alpha owns Zorblax"
+        );
     }
 
     #[test_id(tckztm0)]
     #[test]
     fn a_vendored_path_is_exempt_and_an_added_path_is_scanned() {
         let kit = ADD.replace("web/app.ts", "kit/app.ts");
-        assert_eq!(gap("alpha", &pages(), Path::new("brain/projects"), &kit), None);
+        assert_eq!(
+            gap("alpha", &pages(), Path::new("brain/projects"), &kit),
+            None
+        );
         let named = "--- /dev/null\n+++ b/web/wibblet.ts\n@@ -0,0 +1 @@\n+ok\n";
-        assert!(gap("alpha", &pages(), Path::new("brain/projects"), named).unwrap().contains("web/wibblet.ts: path: 'Wibblet' belongs to beta"));
+        assert!(gap("alpha", &pages(), Path::new("brain/projects"), named)
+            .unwrap()
+            .contains("web/wibblet.ts: path: 'Wibblet' belongs to beta"));
     }
 
     #[test_id(t08pxf4)]
@@ -173,12 +217,20 @@ mod tests {
     #[test_id(tnqhlfq)]
     #[test]
     fn an_unset_wiki_is_a_refusal_naming_the_key() {
-        assert!(load("", "wiki/projects", &["alpha".into()]).unwrap_err().contains("SPIRA_WIKI"));
+        assert!(load("", "wiki/projects", &["alpha".into()])
+            .unwrap_err()
+            .contains("SPIRA_WIKI"));
         let d = testkit::TempDir::new("sift-identity");
         let w = d.path().to_str().unwrap();
-        assert!(load(w, "", &["alpha".into()]).unwrap_err().contains("SPIRA_IDENTITY_PROJECTS"));
-        assert!(load(w, "../x", &["alpha".into()]).unwrap_err().contains("SPIRA_IDENTITY_PROJECTS"));
-        assert!(load(w, "wiki/projects", &["alpha".into()]).unwrap_err().contains("SPIRA_IDENTITY_PROJECTS"));
+        assert!(load(w, "", &["alpha".into()])
+            .unwrap_err()
+            .contains("SPIRA_IDENTITY_PROJECTS"));
+        assert!(load(w, "../x", &["alpha".into()])
+            .unwrap_err()
+            .contains("SPIRA_IDENTITY_PROJECTS"));
+        assert!(load(w, "wiki/projects", &["alpha".into()])
+            .unwrap_err()
+            .contains("SPIRA_IDENTITY_PROJECTS"));
     }
 
     #[test_id(tv5r6z3)]
@@ -188,7 +240,12 @@ mod tests {
         let dir = d.path().join("wiki/projects/alpha");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(PAGE), "## Identity terms\n- Zorblax\n").unwrap();
-        let p = load(d.path().to_str().unwrap(), "wiki/projects", &["alpha".into(), "beta".into()]).unwrap();
+        let p = load(
+            d.path().to_str().unwrap(),
+            "wiki/projects",
+            &["alpha".into(), "beta".into()],
+        )
+        .unwrap();
         assert_eq!(p["alpha"].terms, ["Zorblax"]);
         assert_eq!(p["beta"], Page::default());
     }

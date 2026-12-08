@@ -27,9 +27,17 @@ fn main() -> ExitCode {
     let cmd = it.next().map(String::as_str).unwrap_or("");
     let rest: Vec<String> = it.cloned().collect();
 
-    const OPS: [&str; 8] = ["send", "list", "read", "count", "done", "archive", "sendmail", "ensure"];
+    const OPS: [&str; 8] = [
+        "send", "list", "read", "count", "done", "archive", "sendmail", "ensure",
+    ];
     let op = if OPS.contains(&cmd) { cmd } else { "unknown" };
-    let run = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "mail", op);
+    let run = spira_otel::metrics::Run::begin(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "mail",
+        op,
+    );
     let code = dispatch(cmd, &rest);
     run.end(spira_otel::metrics::outcome_of_exit(code));
     code
@@ -149,7 +157,19 @@ fn run_send(args: &[String]) -> ExitCode {
         Ok(b) => b,
         Err(e) => return fail(e),
     };
-    let send_args = SendArgs { mailbox: &mailbox, from: from.as_deref(), subject: &subject, kind: &kind, default: &default, class: &class, bead: &bead, urgent, digest, dry_run, requested_by: &requested_by };
+    let send_args = SendArgs {
+        mailbox: &mailbox,
+        from: from.as_deref(),
+        subject: &subject,
+        kind: &kind,
+        default: &default,
+        class: &class,
+        bead: &bead,
+        urgent,
+        digest,
+        dry_run,
+        requested_by: &requested_by,
+    };
     let result = cmds::send_recorded(&bd, &env, &send_args, body);
     match result {
         Ok(out) => match cmds::stdout_lines(&out, dry_run) {
@@ -218,7 +238,11 @@ fn run_count(args: &[String]) -> ExitCode {
 fn run_done(args: &[String]) -> ExitCode {
     let mailbox = args.first().cloned().unwrap_or_default();
     let msgid = args.get(1).cloned().unwrap_or_default();
-    let note = if args.len() > 2 { Some(args[2..].join(" ")) } else { None };
+    let note = if args.len() > 2 {
+        Some(args[2..].join(" "))
+    } else {
+        None
+    };
     let env = match Env::load() {
         Ok(e) => e,
         Err(e) => return fail(e),
@@ -264,7 +288,11 @@ fn run_sendmail(args: &[String]) -> ExitCode {
             Err(e) => fail(format!("sendmail --check: {e}")),
         };
     }
-    let to = args.iter().position(|a| a == "--to").and_then(|i| args.get(i + 1)).cloned();
+    let to = args
+        .iter()
+        .position(|a| a == "--to")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
     if args.iter().any(|a| a == "--to") && to.is_none() {
         return fail("sendmail: --to needs a mailbox");
     }
@@ -279,7 +307,14 @@ fn run_sendmail(args: &[String]) -> ExitCode {
     if raw.trim().is_empty() {
         return fail("sendmail: empty message — nothing to deliver");
     }
-    match sendmail::deliver(&env.run_dir, &env.home, &env.mail_root, env.mute, &raw, to.as_deref()) {
+    match sendmail::deliver(
+        &env.run_dir,
+        &env.home,
+        &env.mail_root,
+        env.mute,
+        &raw,
+        to.as_deref(),
+    ) {
         Ok(out) => {
             // A closed stdout must not turn a delivered message into a failure the caller retries.
             let _ = writeln!(io::stdout(), "{}", out.summary());

@@ -9,7 +9,9 @@ use crate::values::HostValues;
 use std::path::Path;
 
 pub fn check_collisions(instance: &str, host: &HostValues) -> Result<(), Vec<String>> {
-    let Some(conf_file) = nonempty_env("SPIRA_CONF_FILE") else { return Ok(()) };
+    let Some(conf_file) = nonempty_env("SPIRA_CONF_FILE") else {
+        return Ok(());
+    };
     let dir = match Path::new(&conf_file).parent() {
         Some(d) => d,
         None => return Ok(()),
@@ -19,7 +21,8 @@ pub fn check_collisions(instance: &str, host: &HostValues) -> Result<(), Vec<Str
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("conf") || p == Path::new(&conf_file) {
+            if p.extension().and_then(|s| s.to_str()) != Some("conf") || p == Path::new(&conf_file)
+            {
                 continue;
             }
             if let Ok(text) = std::fs::read_to_string(&p) {
@@ -27,10 +30,15 @@ pub fn check_collisions(instance: &str, host: &HostValues) -> Result<(), Vec<Str
             }
         }
     }
-    let this: std::collections::BTreeMap<&str, &str> = [("SPIRA_RUN", host.run.as_str()), ("SPIRA_DB", host.db.as_str()), ("SPIRA_PROD", host.prod.as_str()), ("SPIRA_DOLT_DATA", host.dolt_data.as_str())]
-        .into_iter()
-        .filter(|(_, v)| !v.is_empty())
-        .collect();
+    let this: std::collections::BTreeMap<&str, &str> = [
+        ("SPIRA_RUN", host.run.as_str()),
+        ("SPIRA_DB", host.db.as_str()),
+        ("SPIRA_PROD", host.prod.as_str()),
+        ("SPIRA_DOLT_DATA", host.dolt_data.as_str()),
+    ]
+    .into_iter()
+    .filter(|(_, v)| !v.is_empty())
+    .collect();
     guards::check_path_collisions(instance, &this, &others)
 }
 
@@ -39,29 +47,50 @@ pub fn check_collisions(instance: &str, host: &HostValues) -> Result<(), Vec<Str
 /// detached-HEAD tag checkout.
 pub fn check_landref(host: &HostValues) -> Result<(), String> {
     let exe = crate::bootstrap::argv0_path();
-    landref_currency(&host.repo, exe.as_deref(), no_spira_units_installed(&crate::bootstrap::unit_dir()), || landref_of(host))
+    landref_currency(
+        &host.repo,
+        exe.as_deref(),
+        no_spira_units_installed(&crate::bootstrap::unit_dir()),
+        || landref_of(host),
+    )
 }
 
 fn no_spira_units_installed(unit_dir: &Path) -> bool {
     match std::fs::read_dir(unit_dir) {
-        Ok(rd) => !rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with("spira-")),
+        Ok(rd) => !rd
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("spira-")),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
-fn landref_currency(repo: &str, exe: Option<&Path>, fresh_install: bool, landref: impl Fn() -> Option<String>) -> Result<(), String> {
+fn landref_currency(
+    repo: &str,
+    exe: Option<&Path>,
+    fresh_install: bool,
+    landref: impl Fn() -> Option<String>,
+) -> Result<(), String> {
     if !Path::new(repo).join(".git").exists() {
         return Ok(());
     }
     let git = |args: &[&str]| -> (bool, String) {
-        let out = spira_config::bounded::bounded("git").arg("-C").arg(repo).args(args).output();
+        let out = spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output();
         match out {
-            Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string()),
+            Ok(o) => (
+                o.status.success(),
+                String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            ),
             Err(_) => (false, String::new()),
         }
     };
     if let Some(commit) = exe.and_then(|e| release_commit(e.parent()?.parent()?)) {
-        let Some(base) = landref() else { return Err(format!("cannot resolve landref for {repo}")) };
+        let Some(base) = landref() else {
+            return Err(format!("cannot resolve landref for {repo}"));
+        };
         return release_currency(&git, &commit, &base, fresh_install);
     }
     let (_, cur) = git(&["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -88,25 +117,46 @@ fn landref_currency(repo: &str, exe: Option<&Path>, fresh_install: bool, landref
 }
 
 fn landref_of(host: &HostValues) -> Option<String> {
-    let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), Path::new(&host.home));
+    let reg = spira_config::repos::Registry::from_env_checkout(
+        std::env::vars().collect(),
+        Path::new(&host.home),
+    );
     spira_config::repos::landref(&reg, &host.repo)
 }
 
 /// The commit a release directory records in its `MANIFEST`; `None` for anything that is not one.
 fn release_commit(release: &Path) -> Option<String> {
     let text = std::fs::read_to_string(release.join("MANIFEST")).ok()?;
-    text.lines().find_map(|l| l.strip_prefix("commit ")).map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
+    text.lines()
+        .find_map(|l| l.strip_prefix("commit "))
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
 }
 
 /// A release is as current as its own commit, never the lagging checkout's HEAD.
-fn release_currency(git: &dyn Fn(&[&str]) -> (bool, String), commit: &str, base: &str, fresh_install: bool) -> Result<(), String> {
+fn release_currency(
+    git: &dyn Fn(&[&str]) -> (bool, String),
+    commit: &str,
+    base: &str,
+    fresh_install: bool,
+) -> Result<(), String> {
     let (ok, behind) = git(&["rev-list", "--count", &format!("{commit}..{base}")]);
-    release_verdict(behind.parse::<u64>().ok().filter(|_| ok), commit, base, fresh_install)
+    release_verdict(
+        behind.parse::<u64>().ok().filter(|_| ok),
+        commit,
+        base,
+        fresh_install,
+    )
 }
 
 /// An unmeasurable release is admitted only on a fresh install: with no installed units there is
 /// nothing it could regress, and a release built from a checkout the repository never held cannot be measured.
-fn release_verdict(behind: Option<u64>, commit: &str, base: &str, fresh_install: bool) -> Result<(), String> {
+fn release_verdict(
+    behind: Option<u64>,
+    commit: &str,
+    base: &str,
+    fresh_install: bool,
+) -> Result<(), String> {
     let Some(behind) = behind else {
         if fresh_install {
             return Ok(());
@@ -130,14 +180,24 @@ fn release_verdict(behind: Option<u64>, commit: &str, base: &str, fresh_install:
 pub fn live_dwarves(systemctl: &dyn Systemctl, instance: &str) -> Vec<String> {
     use runtime::units::{is_dwarf_unit, task_glob, DWARF_TASK};
     let mut live = systemctl.list_active_matching(&format!("spira-dwarf-*-{instance}.service"));
-    live.extend(systemctl.list_active_matching(&task_glob(DWARF_TASK)).into_iter().filter(|u| is_dwarf_unit(u)));
+    live.extend(
+        systemctl
+            .list_active_matching(&task_glob(DWARF_TASK))
+            .into_iter()
+            .filter(|u| is_dwarf_unit(u)),
+    );
     live.sort();
     live.dedup();
     live
 }
 
 /// [`preflight`] unless the operator set `SPIRA_INSTALL_FORCE`.
-pub fn preflight_unless_forced(force: bool, instance: &str, host: &HostValues, systemctl: &dyn Systemctl) -> Result<(), Vec<String>> {
+pub fn preflight_unless_forced(
+    force: bool,
+    instance: &str,
+    host: &HostValues,
+    systemctl: &dyn Systemctl,
+) -> Result<(), Vec<String>> {
     if force {
         return Ok(());
     }
@@ -145,7 +205,11 @@ pub fn preflight_unless_forced(force: bool, instance: &str, host: &HostValues, s
 }
 
 /// Run all three, in the same order `units-install` does, `Err` naming every refusal line.
-pub fn preflight(instance: &str, host: &HostValues, systemctl: &dyn Systemctl) -> Result<(), Vec<String>> {
+pub fn preflight(
+    instance: &str,
+    host: &HostValues,
+    systemctl: &dyn Systemctl,
+) -> Result<(), Vec<String>> {
     let mut lines = Vec::new();
     if let Err(l) = check_collisions(instance, host) {
         lines.extend(l.into_iter().map(|m| format!("refusing — {m}")));
@@ -155,7 +219,10 @@ pub fn preflight(instance: &str, host: &HostValues, systemctl: &dyn Systemctl) -
     }
     let live = live_dwarves(systemctl, instance);
     if !live.is_empty() {
-        lines.push(format!("refusing — live dwarves for instance {instance} would be disrupted: {}", live.join(", ")));
+        lines.push(format!(
+            "refusing — live dwarves for instance {instance} would be disrupted: {}",
+            live.join(", ")
+        ));
     }
     if lines.is_empty() {
         Ok(())
@@ -174,7 +241,10 @@ mod tests {
         testkit::git(d.path(), &["init", "-q", "-b", "main"]);
         let shas = (0..n)
             .map(|i| {
-                testkit::git(d.path(), &["commit", "-q", "--allow-empty", "-m", &format!("c{i}")]);
+                testkit::git(
+                    d.path(),
+                    &["commit", "-q", "--allow-empty", "-m", &format!("c{i}")],
+                );
                 testkit::git(d.path(), &["rev-parse", "HEAD"])
             })
             .collect();
@@ -183,8 +253,16 @@ mod tests {
 
     fn git_in(repo: &Path) -> impl Fn(&[&str]) -> (bool, String) + '_ {
         move |args| {
-            let o = std::process::Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
-            (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string())
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .output()
+                .unwrap();
+            (
+                o.status.success(),
+                String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            )
         }
     }
 
@@ -203,8 +281,14 @@ mod tests {
         let rel = release_dir_at(&shas[3]);
         let exe = rel.path().join("bin/units-install");
         let repo = d.path().to_str().unwrap();
-        assert_eq!(landref_currency(repo, Some(&exe), false, || Some("main".into())), Ok(()));
-        assert!(landref_currency(repo, None, false, || Some("main".into())).is_err(), "the same checkout, run as a checkout, is behind");
+        assert_eq!(
+            landref_currency(repo, Some(&exe), false, || Some("main".into())),
+            Ok(())
+        );
+        assert!(
+            landref_currency(repo, None, false, || Some("main".into())).is_err(),
+            "the same checkout, run as a checkout, is behind"
+        );
     }
 
     #[test_id(tfp0gls)]
@@ -213,7 +297,10 @@ mod tests {
         let (d, shas) = repo_with_commits(4);
         let rel = release_dir_at(&shas[1]);
         let exe = rel.path().join("bin/units-install");
-        let err = landref_currency(d.path().to_str().unwrap(), Some(&exe), false, || Some("main".into())).unwrap_err();
+        let err = landref_currency(d.path().to_str().unwrap(), Some(&exe), false, || {
+            Some("main".into())
+        })
+        .unwrap_err();
         assert!(err.contains("2 commit(s) behind main"), "{err}");
     }
 
@@ -232,9 +319,16 @@ mod tests {
         let (d, shas) = repo_with_commits(4);
         testkit::git(d.path(), &["checkout", "-q", "--detach", &shas[0]]);
         let rel = testkit::TempDir::new("rel");
-        std::fs::write(rel.path().join("MANIFEST"), format!("commit {}\nbuilt x\n", shas[3])).unwrap();
+        std::fs::write(
+            rel.path().join("MANIFEST"),
+            format!("commit {}\nbuilt x\n", shas[3]),
+        )
+        .unwrap();
         let commit = release_commit(rel.path()).expect("manifest records a commit");
-        assert_eq!(release_currency(&git_in(d.path()), &commit, "main", false), Ok(()));
+        assert_eq!(
+            release_currency(&git_in(d.path()), &commit, "main", false),
+            Ok(())
+        );
     }
 
     #[test_id(tg839rv)]
@@ -273,7 +367,10 @@ mod tests {
         let rel = release_dir_at(&"0".repeat(40));
         let exe = rel.path().join("bin/units-install");
         let repo = d.path().to_str().unwrap();
-        assert_eq!(landref_currency(repo, Some(&exe), true, || Some("main".into())), Ok(()));
+        assert_eq!(
+            landref_currency(repo, Some(&exe), true, || Some("main".into())),
+            Ok(())
+        );
         assert!(landref_currency(repo, Some(&exe), false, || Some("main".into())).is_err());
     }
 
@@ -301,9 +398,25 @@ mod tests {
     fn sp_li4zys_a_live_dwarf_the_scheduler_started_refuses_the_install() {
         let s = FakeSystemctl::default();
         let own = "spira-run-sentinel_2dcall-builder_2d1794009721297_2d1.service";
-        s.set(own, FakeUnit { active: true, ..Default::default() });
-        s.set("spira-run-sentinel_2dpass-landing.service", FakeUnit { active: true, ..Default::default() });
-        assert_eq!(live_dwarves(&s, "prod"), vec![own.to_string()], "the scheduler-named dwarf is live; the landing pass is not a dwarf");
+        s.set(
+            own,
+            FakeUnit {
+                active: true,
+                ..Default::default()
+            },
+        );
+        s.set(
+            "spira-run-sentinel_2dpass-landing.service",
+            FakeUnit {
+                active: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            live_dwarves(&s, "prod"),
+            vec![own.to_string()],
+            "the scheduler-named dwarf is live; the landing pass is not a dwarf"
+        );
     }
 
     fn landref_repo() -> (testkit::TempDir, Vec<String>) {
@@ -315,11 +428,17 @@ mod tests {
     // covers: UC-instance-lifecycle-19
     #[test_id(ttxizt5)]
     #[test]
-    fn a_checkout_on_the_wrong_branch_or_behind_the_landref_is_refused_and_a_release_or_tag_install_is_not_judged() {
+    fn a_checkout_on_the_wrong_branch_or_behind_the_landref_is_refused_and_a_release_or_tag_install_is_not_judged(
+    ) {
         let (d, shas) = landref_repo();
         let repo = d.path().to_str().unwrap();
         let err = landref_currency(repo, None, false, || Some("land".into())).unwrap_err();
-        assert!(err.contains("branch main") && err.contains("land") && err.contains("SPIRA_INSTALL_FORCE"), "{err}");
+        assert!(
+            err.contains("branch main")
+                && err.contains("land")
+                && err.contains("SPIRA_INSTALL_FORCE"),
+            "{err}"
+        );
 
         testkit::git(d.path(), &["checkout", "-q", "land"]);
         testkit::git(d.path(), &["commit", "-q", "--allow-empty", "-m", "ahead"]);
@@ -327,16 +446,33 @@ mod tests {
         testkit::git(d.path(), &["branch", "-f", "land", "main"]);
         testkit::git(d.path(), &["update-ref", "refs/remotes/up/main", &shas[2]]);
         let behind = landref_currency(repo, None, false, || Some("up/main".into())).unwrap_err();
-        assert!(behind.contains("2 commit(s) behind") && behind.contains("SPIRA_INSTALL_FORCE"), "{behind}");
+        assert!(
+            behind.contains("2 commit(s) behind") && behind.contains("SPIRA_INSTALL_FORCE"),
+            "{behind}"
+        );
 
         testkit::git(d.path(), &["branch", "-f", "tipref", "main"]);
-        assert_eq!(landref_currency(repo, None, false, || Some("main".into())), Ok(()), "on the landref and current: not refused");
+        assert_eq!(
+            landref_currency(repo, None, false, || Some("main".into())),
+            Ok(()),
+            "on the landref and current: not refused"
+        );
 
         testkit::git(d.path(), &["tag", "v1", "main"]);
         testkit::git(d.path(), &["checkout", "-q", "--detach", "v1"]);
-        assert_eq!(landref_currency(repo, None, false, || Some("tipref-that-is-not-resolvable".into())), Ok(()), "an exact-tag detached HEAD is a release install");
+        assert_eq!(
+            landref_currency(repo, None, false, || Some(
+                "tipref-that-is-not-resolvable".into()
+            )),
+            Ok(()),
+            "an exact-tag detached HEAD is a release install"
+        );
 
         let artifact = testkit::TempDir::new("artifact");
-        assert_eq!(landref_currency(artifact.path().to_str().unwrap(), None, false, || None), Ok(()), "an artifact deploy has no .git to judge");
+        assert_eq!(
+            landref_currency(artifact.path().to_str().unwrap(), None, false, || None),
+            Ok(()),
+            "an artifact deploy has no .git to judge"
+        );
     }
 }

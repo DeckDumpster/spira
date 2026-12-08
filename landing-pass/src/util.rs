@@ -54,10 +54,22 @@ pub fn parse_iso(ts: &str) -> Option<i64> {
     }
     let b = ts.as_bytes();
     let num = |a: usize, z: usize| -> Option<i64> { ts.get(a..z)?.parse().ok() };
-    if b[4] != b'-' || b[7] != b'-' || !(b[10] == b'T' || b[10] == b' ') || b[13] != b':' || b[16] != b':' {
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || !(b[10] == b'T' || b[10] == b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
-    let (y, mo, d, h, mi, s) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let (y, mo, d, h, mi, s) = (
+        num(0, 4)?,
+        num(5, 7)?,
+        num(8, 10)?,
+        num(11, 13)?,
+        num(14, 16)?,
+        num(17, 19)?,
+    );
     let mut rest = &ts[19..];
     if let Some(r) = rest.strip_prefix('.') {
         let n = r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len());
@@ -65,7 +77,10 @@ pub fn parse_iso(ts: &str) -> Option<i64> {
     }
     let off = if rest == "Z" {
         0
-    } else if rest.len() == 6 && (rest.starts_with('+') || rest.starts_with('-')) && &rest[3..4] == ":" {
+    } else if rest.len() == 6
+        && (rest.starts_with('+') || rest.starts_with('-'))
+        && &rest[3..4] == ":"
+    {
         let sign = if rest.starts_with('-') { -1 } else { 1 };
         let oh: i64 = rest[1..3].parse().ok()?;
         let om: i64 = rest[4..6].parse().ok()?;
@@ -84,7 +99,9 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     }
     let tmp = path.with_file_name(format!(
         "{}.{}",
-        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         std::process::id()
     ));
     {
@@ -156,7 +173,10 @@ impl ChildSet {
         }
     }
     pub fn pids(&self) -> Vec<i32> {
-        self.0.lock().map(|s| s.iter().copied().collect()).unwrap_or_default()
+        self.0
+            .lock()
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default()
     }
     /// TERM every registered process group; returns the pids signalled.
     pub fn term_all(&self) -> Vec<i32> {
@@ -189,7 +209,11 @@ pub static GATE_CHILDREN: ChildSet = ChildSet::new();
 /// executable file in one of `PATH`'s directories — the launcher's PATH (sp-gypjk).
 pub fn runnable(program: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    let exec = |p: &Path| std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false);
+    let exec = |p: &Path| {
+        std::fs::metadata(p)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    };
     if program.as_os_str().is_empty() {
         return false;
     }
@@ -218,7 +242,12 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
             // must not inherit it (sp-ohwg7). close_range is the fast path; a kernel too
             // old for it (< 5.9) falls back to fcntl(F_SETFD) per fd.
             const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-            let r = libc::syscall(libc::SYS_close_range, 3u32, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC);
+            let r = libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                libc::c_uint::MAX,
+                CLOSE_RANGE_CLOEXEC,
+            );
             if r != 0 {
                 for fd in 3..4096 {
                     libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -233,7 +262,8 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 /// Run a prepared command to completion, recording its pid for signal forwarding; returns
 /// (exit code, stdout, stderr). A command that cannot start is (-1, "", error text).
 pub fn run_capture(mut c: Command) -> (i32, Vec<u8>, Vec<u8>) {
-    c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    c.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     if c.get_program().is_empty() {
         return (-1, Vec::new(), b"empty program".to_vec());
     }
@@ -297,7 +327,10 @@ mod runnable_tests {
         assert!(runnable(Path::new("sh")), "sh is on every PATH");
         assert!(!runnable(Path::new("no-such-spira-tool-sp-gypjk")));
         assert!(runnable(Path::new(system_paths::BIN_SH)));
-        assert!(!runnable(Path::new(&format!("{}/incident.sh", system_paths::NONEXISTENT))));
+        assert!(!runnable(Path::new(&format!(
+            "{}/incident.sh",
+            system_paths::NONEXISTENT
+        ))));
         assert!(!runnable(Path::new("")));
     }
 }

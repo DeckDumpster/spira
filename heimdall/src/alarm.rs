@@ -38,12 +38,27 @@ pub fn step(before: &Alarms, firing: &[Firing], unread: impl Fn(&str) -> bool, n
     let standing = |key: &str| before.get(key).filter(|r| !r.clearing).cloned();
     let mut next: Alarms = firing
         .iter()
-        .map(|f| (f.key.clone(), standing(&f.key).unwrap_or_else(|| Raised { since: now, text: f.title.clone(), clearing: false })))
+        .map(|f| {
+            (
+                f.key.clone(),
+                standing(&f.key).unwrap_or_else(|| Raised {
+                    since: now,
+                    text: f.title.clone(),
+                    clearing: false,
+                }),
+            )
+        })
         .collect();
     for (key, held) in before {
         if !next.contains_key(key) {
             let stands = !held.clearing && unread(key);
-            next.insert(key.clone(), Raised { clearing: !stands, ..held.clone() });
+            next.insert(
+                key.clone(),
+                Raised {
+                    clearing: !stands,
+                    ..held.clone()
+                },
+            );
         }
     }
     next
@@ -82,7 +97,11 @@ impl Announcer {
         // Released before the publish: the connect hook takes this lock while a publish waits.
         *lock(&self.held) = alarms.clone();
         match send(&self.publisher, alarms) {
-            Ok(()) => alarms.iter().filter(|(_, r)| r.clearing).map(|(k, _)| k.clone()).collect(),
+            Ok(()) => alarms
+                .iter()
+                .filter(|(_, r)| r.clearing)
+                .map(|(k, _)| k.clone())
+                .collect(),
             Err(e) => {
                 eprintln!("heimdall alarm topics: {e}");
                 Vec::new()
@@ -99,9 +118,24 @@ pub fn delivered(alarms: &mut Alarms, cleared: &[String]) {
 /// Each topic's value, or `None` to clear it. A topic two keys share is cleared only when
 /// neither stands.
 fn messages(alarms: &Alarms) -> Vec<(String, Option<Value>)> {
-    let live: Vec<(String, Option<Value>)> = alarms.iter().filter(|(_, r)| !r.clearing).map(|(k, r)| (topic(k), Some(json!({ "text": r.text, "since": r.since, "at": r.since })))).collect();
+    let live: Vec<(String, Option<Value>)> = alarms
+        .iter()
+        .filter(|(_, r)| !r.clearing)
+        .map(|(k, r)| {
+            (
+                topic(k),
+                Some(json!({ "text": r.text, "since": r.since, "at": r.since })),
+            )
+        })
+        .collect();
     let taken: BTreeSet<&String> = live.iter().map(|(t, _)| t).collect();
-    let clears: Vec<(String, Option<Value>)> = alarms.iter().filter(|(_, r)| r.clearing).map(|(k, _)| topic(k)).filter(|t| !taken.contains(t)).map(|t| (t, None)).collect();
+    let clears: Vec<(String, Option<Value>)> = alarms
+        .iter()
+        .filter(|(_, r)| r.clearing)
+        .map(|(k, _)| topic(k))
+        .filter(|t| !taken.contains(t))
+        .map(|t| (t, None))
+        .collect();
     live.into_iter().chain(clears).collect()
 }
 
@@ -123,8 +157,10 @@ mod tests {
     #[test_id(t2k19mt)]
     #[test]
     fn a_key_is_one_topic_segment() {
-        assert_eq!(topic("gate-red-streak/a+b#c"), "alarm/gate-red-streak-a-b-c");
+        assert_eq!(
+            topic("gate-red-streak/a+b#c"),
+            "alarm/gate-red-streak-a-b-c"
+        );
         assert_eq!(topic("builder-still:x"), "alarm/builder-still:x");
     }
-
 }

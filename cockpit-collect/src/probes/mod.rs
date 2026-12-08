@@ -20,8 +20,8 @@ mod windowed;
 pub use windowed::COMPUTED_AT_KEYS;
 
 use crate::io;
-use ports::state::{replace_if_changed, Unchanged};
 use crate::quoting::sanitize_title;
+use ports::state::{replace_if_changed, Unchanged};
 use serde_json::Value;
 use spira_config::nonwork::{self, Kind};
 use spira_config::scheduler_link::Limit;
@@ -36,7 +36,11 @@ use runtime::units::Units;
 /// is a lib.sh literal, never a spira-config registry key, so an operator override is read
 /// straight from the environment — the same ad hoc path every other reader of this key uses.
 fn capacity_pause_file(run: &Path) -> PathBuf {
-    std::env::var("SPIRA_CAPACITY_PAUSE").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| run.join("capacity-pause"))
+    std::env::var("SPIRA_CAPACITY_PAUSE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| run.join("capacity-pause"))
 }
 
 pub type Kv = Vec<(String, String)>;
@@ -113,7 +117,8 @@ fn cert_window_mins(raw: &str) -> Result<i64, String> {
     if v.is_empty() {
         return Ok(CERT_WINDOW_MINS_DEFAULT);
     }
-    v.parse::<i64>().map_err(|e| format!("SPIRA_CERT_WINDOW_MINS = {raw:?} does not parse: {e}"))
+    v.parse::<i64>()
+        .map_err(|e| format!("SPIRA_CERT_WINDOW_MINS = {raw:?} does not parse: {e}"))
 }
 
 #[cfg(test)]
@@ -181,7 +186,11 @@ fn list_run_files(run: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix)))
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix))
+        })
         .map(|e| e.path())
         .collect();
     found.sort();
@@ -212,14 +221,27 @@ type Leases = std::collections::BTreeMap<(String, u32), PathBuf>;
 const LIVE_DWARVES: &str = "cockpit-live-dwarves.json";
 
 fn read_leases(run: &Path) -> Leases {
-    let saved: Vec<(String, u32, String)> = std::fs::read_to_string(run.join(LIVE_DWARVES)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    saved.into_iter().map(|(unit, pid, file)| ((unit, pid), run.join(file))).collect()
+    let saved: Vec<(String, u32, String)> = std::fs::read_to_string(run.join(LIVE_DWARVES))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    saved
+        .into_iter()
+        .map(|(unit, pid, file)| ((unit, pid), run.join(file)))
+        .collect()
 }
 
 fn write_leases(run: &Path, leases: &Leases) {
-    let saved: Vec<_> = leases.iter().filter_map(|((unit, pid), lease)| Some((unit, pid, lease.file_name()?.to_str()?))).collect();
+    let saved: Vec<_> = leases
+        .iter()
+        .filter_map(|((unit, pid), lease)| Some((unit, pid, lease.file_name()?.to_str()?)))
+        .collect();
     // A lost write costs only the rows of dwarves that submitted before a restart.
-    let _ = replace_if_changed(&run.join(LIVE_DWARVES), &serde_json::json!(saved).to_string(), Unchanged::Touch);
+    let _ = replace_if_changed(
+        &run.join(LIVE_DWARVES),
+        &serde_json::json!(saved).to_string(),
+        Unchanged::Touch,
+    );
 }
 
 /// What a `now` pass keeps for the next one: each answer beside what it was read from.
@@ -252,7 +274,10 @@ struct DwarfProc {
 
 impl DwarfProc {
     fn of_pidfile(record: PathBuf) -> DwarfProc {
-        DwarfProc { pid: io::read_trim(&record).and_then(|s| s.trim().parse().ok()), record }
+        DwarfProc {
+            pid: io::read_trim(&record).and_then(|s| s.trim().parse().ok()),
+            record,
+        }
     }
 }
 
@@ -278,7 +303,10 @@ fn unit_dwarves(
     let mut live = std::collections::BTreeSet::new();
     for glob in runtime::units::dwarf_globs() {
         for d in units.list(&glob).map_err(|e| e.to_string())? {
-            if let Some(pid) = d.main_pid.filter(|p| *p > 0 && runtime::units::is_live_dwarf(&d.name, d.state)) {
+            if let Some(pid) = d
+                .main_pid
+                .filter(|p| *p > 0 && runtime::units::is_live_dwarf(&d.name, d.state))
+            {
                 live.insert((d.name, pid));
             }
         }
@@ -294,19 +322,28 @@ fn unit_dwarves(
             continue;
         }
         // The saving probe may have matched it while its row still named it.
-        if let Some(lease) = saved.get_or_insert_with(|| read_leases(run)).get(key).filter(|l| l.is_file()) {
+        if let Some(lease) = saved
+            .get_or_insert_with(|| read_leases(run))
+            .get(key)
+            .filter(|l| l.is_file())
+        {
             held.insert(key.clone(), lease.clone());
             continue;
         }
         let (unit, pid) = (&key.0, key.1);
         let runes = runtime::units::dwarf_rune(unit).map_or_else(roster, |r| vec![r]);
         let lease_of = |rune: &str, bead: &str| run.join(format!("dwarf-{rune}-{bead}.lease"));
-        let mut found = runes.iter().map(|r| lease_of(r, &format!("sweep-{pid}"))).find(|p| p.is_file());
+        let mut found = runes
+            .iter()
+            .map(|r| lease_of(r, &format!("sweep-{pid}")))
+            .find(|p| p.is_file());
         if found.is_none() {
             match working.get_or_insert_with(working_rows) {
                 Some(rows) => {
                     let mine = rows.iter().filter(|(holder, _)| *holder == pid);
-                    found = mine.flat_map(|(_, bead)| runes.iter().map(move |r| lease_of(r, bead))).find(|p| p.is_file());
+                    found = mine
+                        .flat_map(|(_, bead)| runes.iter().map(move |r| lease_of(r, bead)))
+                        .find(|p| p.is_file());
                 }
                 None => complete = false,
             }
@@ -316,15 +353,34 @@ fn unit_dwarves(
         }
     }
     let changed = *held != before;
-    let mut dwarves: Vec<DwarfProc> = held.iter().map(|((_, pid), lease)| DwarfProc { record: lease.clone(), pid: Some(i64::from(*pid)) }).collect();
+    let mut dwarves: Vec<DwarfProc> = held
+        .iter()
+        .map(|((_, pid), lease)| DwarfProc {
+            record: lease.clone(),
+            pid: Some(i64::from(*pid)),
+        })
+        .collect();
     dwarves.sort_by(|a, b| a.record.cmp(&b.record));
-    Ok(Live { dwarves, complete, changed })
+    Ok(Live {
+        dwarves,
+        complete,
+        changed,
+    })
 }
 
 /// `(holder pid, bead)` of each held row in a `list` reply; `None` for a reply that is not one.
 fn holders_of(reply: &str) -> Option<Vec<(u32, String)>> {
     let rows = spira_store::lc_state::parse_rows(reply).ok()?;
-    Some(rows.into_iter().filter_map(|r| Some((spira_config::session::parse(r.holder.as_deref()?)?.pid, r.bead_id))).collect())
+    Some(
+        rows.into_iter()
+            .filter_map(|r| {
+                Some((
+                    spira_config::session::parse(r.holder.as_deref()?)?.pid,
+                    r.bead_id,
+                ))
+            })
+            .collect(),
+    )
 }
 
 fn working_holders() -> Option<Vec<(u32, String)>> {
@@ -333,7 +389,9 @@ fn working_holders() -> Option<Vec<(u32, String)>> {
 
 fn roster() -> Vec<String> {
     let home = io::home_dir();
-    io::lib_call(&home, "spira_runes", &[]).map(|r| r.split_whitespace().map(str::to_string).collect()).unwrap_or_default()
+    io::lib_call(&home, "spira_runes", &[])
+        .map(|r| r.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 pub fn now_keys(cfg: &Cfg) -> Kv {
@@ -347,7 +405,12 @@ pub fn now_keys(cfg: &Cfg) -> Kv {
         roster: &roster,
     };
     let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
-    now_keys_with(cfg, &io::run_dir(), &sources, held.get_or_insert_with(Held::default))
+    now_keys_with(
+        cfg,
+        &io::run_dir(),
+        &sources,
+        held.get_or_insert_with(Held::default),
+    )
 }
 
 fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held) -> Kv {
@@ -357,7 +420,14 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held) -> Kv {
     let run = run.to_path_buf();
     let found = match src.units {
         Some(units) => unit_dwarves(&run, units, &mut held.leases, src.working, src.roster),
-        None => Ok(Live { dwarves: (src.list)(&run).into_iter().map(DwarfProc::of_pidfile).collect(), complete: true, changed: false }),
+        None => Ok(Live {
+            dwarves: (src.list)(&run)
+                .into_iter()
+                .map(DwarfProc::of_pidfile)
+                .collect(),
+            complete: true,
+            changed: false,
+        }),
     };
     // `now` alone saves its matches: a second writer would drop one it never made.
     if let (Ok(Live { changed: true, .. }), Some(leases)) = (&found, &held.leases) {
@@ -402,45 +472,86 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], logs: &mut dwarflog:
         if !dwarf_alive(pf) {
             continue;
         }
-        let base = pf.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let base = pf
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
         // base = dwarf-<rune>-<bead>
         let rest = base.strip_prefix("dwarf-").unwrap_or("");
         let (fay, bead) = rest.split_once('-').unwrap_or(("", rest));
         let st = dwarf_static(run, &home, bead, fay, pf);
-        let started = pid.and_then(io::proc_started).map_or("0".to_string(), |t| t.to_string());
+        let started = pid
+            .and_then(io::proc_started)
+            .map_or("0".to_string(), |t| t.to_string());
 
         push(&mut out, &format!("SP_DWARF{i}_PRI"), st.pri.clone());
-        push(&mut out, &format!("SP_DWARF{i}_PARTITION"), st.partition.clone());
+        push(
+            &mut out,
+            &format!("SP_DWARF{i}_PARTITION"),
+            st.partition.clone(),
+        );
         push(&mut out, &format!("SP_DWARF{i}_TITLE"), st.title.clone());
         push(&mut out, &format!("SP_DWARF{i}_NAME"), st.name.clone());
-        push(&mut out, &format!("SP_DWARF{i}_RUNE"), if fay.is_empty() { "?".into() } else { fay.to_string() });
+        push(
+            &mut out,
+            &format!("SP_DWARF{i}_RUNE"),
+            if fay.is_empty() {
+                "?".into()
+            } else {
+                fay.to_string()
+            },
+        );
 
         let seed = std::fs::read_to_string(home.join("runes").join(format!("{fay}.rune")))
             .ok()
-            .and_then(|c| c.lines().find_map(|l| l.strip_prefix("RUNE_MODEL=").map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())));
+            .and_then(|c| {
+                c.lines().find_map(|l| {
+                    l.strip_prefix("RUNE_MODEL=")
+                        .map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())
+                })
+            });
         let rune_model = st.rune_model.clone();
-        let overridden = seed.as_deref().is_some_and(|s| !s.is_empty() && s != rune_model) && rune_model != "?";
-        push(&mut out, &format!("SP_DWARF{i}_MODEL_OVERRIDE"), if overridden { "1" } else { "0" }.to_string());
+        let overridden = seed
+            .as_deref()
+            .is_some_and(|s| !s.is_empty() && s != rune_model)
+            && rune_model != "?";
+        push(
+            &mut out,
+            &format!("SP_DWARF{i}_MODEL_OVERRIDE"),
+            if overridden { "1" } else { "0" }.to_string(),
+        );
         push(&mut out, &format!("SP_DWARF{i}_RUNE_MODEL"), rune_model);
         push(&mut out, &format!("SP_DWARF{i}_BEAD"), bead);
         push(&mut out, &format!("SP_DWARF{i}_MIN"), started);
 
-        let lease = dwarf::trace::dwarf_lease_deadline(bead, run).map_or("?".to_string(), |t| t.to_string());
+        let lease = dwarf::trace::dwarf_lease_deadline(bead, run)
+            .map_or("?".to_string(), |t| t.to_string());
         push(&mut out, &format!("SP_DWARF{i}_LEASE"), lease);
 
-        let mark = spira_config::process::cfg("SPIRA_TRACE_MARK").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "=== spira attempt".to_string());
+        let mark = spira_config::process::cfg("SPIRA_TRACE_MARK")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "=== spira attempt".to_string());
         let log_path = run.join(format!("{bead}.log"));
         let read_at = io::now();
         let tl = usize::try_from(cfg.trace_lines).unwrap_or(0);
         let (stats, tail) = match logs.read(&log_path, &mark, tl) {
             Some((fold, mtime)) => (fold.render_stats(mtime, read_at), fold.render_tail()),
-            None => (dwarf::trace::unreadable_stats(), dwarf::trace::NO_SESSION_LOG.to_string()),
+            None => (
+                dwarf::trace::unreadable_stats(),
+                dwarf::trace::NO_SESSION_LOG.to_string(),
+            ),
         };
         followed.push(log_path);
         for line in stats.lines() {
             if let Some((k, v)) = line.split_once('=') {
                 // QUIET is `read_at - mtime`; the snapshot stores the mtime.
-                let v = v.parse::<i64>().ok().filter(|_| k == "QUIET").map_or_else(|| v.to_string(), |quiet| (read_at - quiet).to_string());
+                let v = v
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|_| k == "QUIET")
+                    .map_or_else(|| v.to_string(), |quiet| (read_at - quiet).to_string());
                 push(&mut out, &format!("SP_DWARF{i}_{k}"), v);
             }
         }
@@ -475,13 +586,29 @@ const LOOP_TIMERS: [(&str, &str); 1] = [("SP_SENTINEL_TIMER", "sentinel-pass")];
 /// already past the scheduler's last turn, `0` not, `?` when the reply failed, did not parse or
 /// lacks the task.
 fn loop_pulse(reply: Result<String, String>) -> Vec<(&'static str, String)> {
-    let doc = reply.ok().and_then(|r| serde_json::from_str::<Value>(&r).ok());
+    let doc = reply
+        .ok()
+        .and_then(|r| serde_json::from_str::<Value>(&r).ok());
     let at_ms = doc.as_ref().and_then(|d| d["at"].as_u64()).unwrap_or(0);
     LOOP_TIMERS
         .iter()
         .map(|(key, task)| {
-            let row = doc.as_ref().and_then(|d| d["tasks"].as_array()?.iter().find(|t| t["name"] == *task));
-            (*key, row.map_or("?", |t| if t["mode"] == "act" && t["next_due_at"].as_u64().is_none_or(|due| due >= at_ms) { "1" } else { "0" }).to_string())
+            let row = doc
+                .as_ref()
+                .and_then(|d| d["tasks"].as_array()?.iter().find(|t| t["name"] == *task));
+            (
+                *key,
+                row.map_or("?", |t| {
+                    if t["mode"] == "act"
+                        && t["next_due_at"].as_u64().is_none_or(|due| due >= at_ms)
+                    {
+                        "1"
+                    } else {
+                        "0"
+                    }
+                })
+                .to_string(),
+            )
         })
         .collect()
 }
@@ -521,13 +648,16 @@ fn dwarf_static_path(run: &std::path::Path, bead: &str) -> std::path::PathBuf {
 type Stamp = (u64, u64, i64, i64);
 
 /// A cache file's parse and when it was written, held while the file's stamp is unchanged.
-static DWARF_STATIC_HELD: Mutex<BTreeMap<std::path::PathBuf, (Stamp, i64, DwarfStatic)>> = Mutex::new(BTreeMap::new());
+static DWARF_STATIC_HELD: Mutex<BTreeMap<std::path::PathBuf, (Stamp, i64, DwarfStatic)>> =
+    Mutex::new(BTreeMap::new());
 
 fn dwarf_static_load(path: &std::path::Path, now: i64) -> Option<DwarfStatic> {
     use std::os::unix::fs::MetadataExt;
     let mut held = DWARF_STATIC_HELD.lock().unwrap_or_else(|p| p.into_inner());
     held.retain(|p, _| p.exists());
-    let stamp = std::fs::metadata(path).ok().map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))?;
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))?;
     if let Some((was, at, st)) = held.get(path) {
         if *was == stamp {
             return (now - at <= DWARF_STATIC_TTL_S).then(|| st.clone());
@@ -551,13 +681,20 @@ fn dwarf_static_load(path: &std::path::Path, now: i64) -> Option<DwarfStatic> {
 /// What a running dwarf's row shows that does not change while it runs: read once per
 /// `DWARF_STATIC_TTL_S` instead of costing ~4 subprocesses per live dwarf per 5 s tick. A
 /// cannot-tell field (`?`) is never cached, so a transient failure heals on the next tick.
-fn dwarf_static(run: &std::path::Path, home: &std::path::Path, bead: &str, fay: &str, pf: &std::path::Path) -> DwarfStatic {
+fn dwarf_static(
+    run: &std::path::Path,
+    home: &std::path::Path,
+    bead: &str,
+    fay: &str,
+    pf: &std::path::Path,
+) -> DwarfStatic {
     let path = dwarf_static_path(run, bead);
     let now = io::now();
     if let Some(hit) = dwarf_static_load(&path, now) {
         return hit;
     }
-    let name = io::lib_call(home, "dwarf_named", &[pf.to_str().unwrap_or("")]).unwrap_or_else(|| "?".to_string());
+    let name = io::lib_call(home, "dwarf_named", &[pf.to_str().unwrap_or("")])
+        .unwrap_or_else(|| "?".to_string());
     let (pri, title, repo) = parse_show_meta(io::contentjson(&["show", bead]), bead);
     let partition = io::content(&["state", bead, "rune"])
         .map(|s| s.trim().to_string())
@@ -567,8 +704,17 @@ fn dwarf_static(run: &std::path::Path, home: &std::path::Path, bead: &str, fay: 
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "?".to_string());
-    let st = DwarfStatic { name, pri, title, repo, partition, rune_model };
-    let whole = [&st.name, &st.pri, &st.title, &st.partition, &st.rune_model].iter().all(|s| s.as_str() != "?");
+    let st = DwarfStatic {
+        name,
+        pri,
+        title,
+        repo,
+        partition,
+        rune_model,
+    };
+    let whole = [&st.name, &st.pri, &st.title, &st.partition, &st.rune_model]
+        .iter()
+        .all(|s| s.as_str() != "?");
     if whole {
         let body = serde_json::json!({
             "at": now, "name": st.name, "pri": st.pri, "title": st.title,
@@ -586,7 +732,9 @@ fn dwarf_static(run: &std::path::Path, home: &std::path::Path, bead: &str, fay: 
 /// it runs on the 600 s tier (with the `hel` probe), never on the `now` pass.
 fn sweep_dwarf_static(run: &Path, now: i64) {
     for path in list_run_files(run, "cockpit-dwarf-", ".cache") {
-        let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
+        let age = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| now - d.as_secs() as i64);
         if age.is_some_and(|a| a > 2 * DWARF_STATIC_TTL_S) {
@@ -602,7 +750,10 @@ fn parse_show_meta(raw: Option<String>, _bead: &str) -> (String, String, String)
     let Some(row) = rows.first() else {
         return ("?".to_string(), "?".to_string(), "?".to_string());
     };
-    let pri = row.get("priority").map(value_to_plain).unwrap_or_else(|| "?".to_string());
+    let pri = row
+        .get("priority")
+        .map(value_to_plain)
+        .unwrap_or_else(|| "?".to_string());
     let title = sanitize_title(row.get("title").and_then(Value::as_str).unwrap_or(""), 80);
     let repo = row
         .get("labels")
@@ -662,7 +813,8 @@ mod now_pass_tests {
             let run = dir.path().join("run");
             std::fs::create_dir_all(&run).unwrap();
             let world = spira_config::process::fixture_world_env(dir.path(), &run, &["spira"]);
-            let mut edits: Vec<(&str, Option<&str>)> = world.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+            let mut edits: Vec<(&str, Option<&str>)> =
+                world.iter().map(|(k, v)| (*k, v.as_deref())).collect();
             edits.push(("SPIRA_CAPACITY_PAUSE", None));
             let _env = testkit::env(&edits);
             let units = ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
@@ -683,15 +835,27 @@ mod now_pass_tests {
         }
 
         fn unit(&self, pid: u32, state: UnitState) {
-            self.units.install_detail(UnitDetail { name: unit_of(pid), state, main_pid: Some(pid), ..Default::default() });
+            self.units.install_detail(UnitDetail {
+                name: unit_of(pid),
+                state,
+                main_pid: Some(pid),
+                ..Default::default()
+            });
         }
 
         /// A live dwarf: its lease, its unit, the row it holds, and its static row already cached.
         fn dwarf(&self, pid: u32, bead: &str) {
-            std::fs::write(self.run.join(format!("dwarf-builder-{bead}.lease")), (io::now() + 3600).to_string()).unwrap();
+            std::fs::write(
+                self.run.join(format!("dwarf-builder-{bead}.lease")),
+                (io::now() + 3600).to_string(),
+            )
+            .unwrap();
             let row = serde_json::json!({"at": io::now(), "name": "n", "pri": "2", "title": "t", "repo": "spira", "partition": "p", "rune_model": "m"});
             std::fs::write(dwarf_static_path(&self.run, bead), row.to_string()).unwrap();
-            self.working.borrow_mut().get_or_insert_with(Vec::new).push((pid, bead.to_string()));
+            self.working
+                .borrow_mut()
+                .get_or_insert_with(Vec::new)
+                .push((pid, bead.to_string()));
             self.unit(pid, UnitState::Active);
         }
 
@@ -722,12 +886,21 @@ mod now_pass_tests {
                     vec!["builder".into()]
                 },
             };
-            let cfg = Cfg { trace_lines: self.trace_lines.get(), ..Cfg::default() };
-            now_keys_with(&cfg, &self.run, &sources, &mut self.held.borrow_mut()).into_iter().collect()
+            let cfg = Cfg {
+                trace_lines: self.trace_lines.get(),
+                ..Cfg::default()
+            };
+            now_keys_with(&cfg, &self.run, &sources, &mut self.held.borrow_mut())
+                .into_iter()
+                .collect()
         }
 
         fn expensive_reads(&self) -> [u32; 3] {
-            [self.lists.get(), self.holder_reads.get(), self.roster_reads.get()]
+            [
+                self.lists.get(),
+                self.holder_reads.get(),
+                self.roster_reads.get(),
+            ]
         }
     }
 
@@ -739,24 +912,52 @@ mod now_pass_tests {
         w.dwarf(12, "sp-two");
 
         let passes: Vec<_> = (0..5).map(|_| w.pass()).collect();
-        assert_eq!(w.expensive_reads(), [0, 1, 0], "[run dir listings, holders, roster]");
+        assert_eq!(
+            w.expensive_reads(),
+            [0, 1, 0],
+            "[run dir listings, holders, roster]"
+        );
         let (first, last) = (&passes[0], &passes[4]);
-        for k in ["SP_DWARF_N", "SP_DWARF0_BEAD", "SP_DWARF1_BEAD", "SP_CAPACITY_PAUSED"] {
+        for k in [
+            "SP_DWARF_N",
+            "SP_DWARF0_BEAD",
+            "SP_DWARF1_BEAD",
+            "SP_CAPACITY_PAUSED",
+        ] {
             assert_eq!(first.get(k), last.get(k), "{k}");
         }
-        assert_eq!((last["SP_DWARF_N"].as_str(), last["SP_DWARF0_BEAD"].as_str(), last["SP_DWARF0_RUNE"].as_str()), ("2", "sp-one", "builder"));
+        assert_eq!(
+            (
+                last["SP_DWARF_N"].as_str(),
+                last["SP_DWARF0_BEAD"].as_str(),
+                last["SP_DWARF0_RUNE"].as_str()
+            ),
+            ("2", "sp-one", "builder")
+        );
         assert_eq!(last["SP_CAPACITY_PAUSED"], "0");
         let num = |kv: &HashMap<String, String>, k: &str| kv[k].parse::<i64>().unwrap();
-        assert_eq!(num(last, "SP_AT") - num(first, "SP_AT"), 20, "the pass's own time moves");
+        assert_eq!(
+            num(last, "SP_AT") - num(first, "SP_AT"),
+            20,
+            "the pass's own time moves"
+        );
 
         // A submit clears the holder while the dwarf runs on: the two keep their rows.
         w.clear_holders();
         w.dwarf(13, "sp-three");
         assert_eq!(w.pass()["SP_DWARF_N"], "3");
         w.unit(13, UnitState::Inactive);
-        assert_eq!(w.pass()["SP_DWARF_N"], "2", "an ended dwarf leaves the pane");
+        assert_eq!(
+            w.pass()["SP_DWARF_N"],
+            "2",
+            "an ended dwarf leaves the pane"
+        );
 
-        std::fs::write(w.run.join("capacity-pause"), format!("{} stamp out of capacity\n", w.clock.get() + 600)).unwrap();
+        std::fs::write(
+            w.run.join("capacity-pause"),
+            format!("{} stamp out of capacity\n", w.clock.get() + 600),
+        )
+        .unwrap();
         assert_eq!(w.pass()["SP_CAPACITY_PAUSED"], "1");
         assert_eq!(w.lists.get(), 0, "no pass lists the run directory");
     }
@@ -767,11 +968,36 @@ mod now_pass_tests {
         let w = World::new("cockpit-now-keys");
         w.dwarf(11, "sp-one");
         let kv = w.pass();
-        let keys: std::collections::BTreeSet<&str> = kv.keys().map(|k| k.trim_start_matches("SP_DWARF0_")).collect();
-        for gone in ["SP_DWARVES", "SP_WINDOW_HOURS", "SP_HOTFIX_LINE", "SP_HOTFIX_ALERT", "SP_OVERRIDES_N", "SP_LC_STALE_S", "SP_HEIMDALL_FIRING", "SP_CAPACITY_LEFT", "SP_CAPACITY_AT", "SP_CAPACITY_WHY", "SP_OPS_TIMER", "SP_HEIMDALL_TIMER", "FUSE", "WALL"] {
+        let keys: std::collections::BTreeSet<&str> = kv
+            .keys()
+            .map(|k| k.trim_start_matches("SP_DWARF0_"))
+            .collect();
+        for gone in [
+            "SP_DWARVES",
+            "SP_WINDOW_HOURS",
+            "SP_HOTFIX_LINE",
+            "SP_HOTFIX_ALERT",
+            "SP_OVERRIDES_N",
+            "SP_LC_STALE_S",
+            "SP_HEIMDALL_FIRING",
+            "SP_CAPACITY_LEFT",
+            "SP_CAPACITY_AT",
+            "SP_CAPACITY_WHY",
+            "SP_OPS_TIMER",
+            "SP_HEIMDALL_TIMER",
+            "FUSE",
+            "WALL",
+        ] {
             assert!(!keys.contains(gone), "{gone} has no reader");
         }
-        for kept in ["SP_AT", "SP_DWARF_N", "SP_CAPACITY_PAUSED", "SP_SENTINEL_TIMER", "BEAD", "MIN"] {
+        for kept in [
+            "SP_AT",
+            "SP_DWARF_N",
+            "SP_CAPACITY_PAUSED",
+            "SP_SENTINEL_TIMER",
+            "BEAD",
+            "MIN",
+        ] {
             assert!(keys.contains(kept), "{kept} is read: {keys:?}");
         }
     }
@@ -784,10 +1010,26 @@ mod now_pass_tests {
         w.clear_holders();
         w.dwarf(22, "sp-directed");
         w.unit(22, UnitState::Inactive);
-        w.units.install_detail(UnitDetail { name: "spira-dwarf-builder-directed-1.service".into(), state: UnitState::Active, main_pid: Some(22), ..Default::default() });
+        w.units.install_detail(UnitDetail {
+            name: "spira-dwarf-builder-directed-1.service".into(),
+            state: UnitState::Active,
+            main_pid: Some(22),
+            ..Default::default()
+        });
         let kv = w.pass();
-        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARF0_BEAD"].as_str(), kv["SP_DWARF1_BEAD"].as_str()), ("2", "sp-directed", "sweep-21"));
-        assert_eq!(w.roster_reads.get(), 1, "only a unit that names no rune asks the roster");
+        assert_eq!(
+            (
+                kv["SP_DWARF_N"].as_str(),
+                kv["SP_DWARF0_BEAD"].as_str(),
+                kv["SP_DWARF1_BEAD"].as_str()
+            ),
+            ("2", "sp-directed", "sweep-21")
+        );
+        assert_eq!(
+            w.roster_reads.get(),
+            1,
+            "only a unit that names no rune asks the roster"
+        );
     }
 
     #[test_id(te2ir9e)]
@@ -799,7 +1041,10 @@ mod now_pass_tests {
         w.clear_holders();
         *w.held.borrow_mut() = Held::default();
         let kv = w.pass();
-        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARF0_BEAD"].as_str()), ("1", "sp-submitted"));
+        assert_eq!(
+            (kv["SP_DWARF_N"].as_str(), kv["SP_DWARF0_BEAD"].as_str()),
+            ("1", "sp-submitted")
+        );
         assert_eq!(w.holder_reads.get(), 1, "the saved match needs no holder");
     }
 
@@ -847,8 +1092,14 @@ mod now_pass_tests {
         let fresh = dwarf_static_path(&w.run, "sp-new");
         std::fs::write(&expired, "{}").unwrap();
         std::fs::write(&fresh, "{}").unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * DWARF_STATIC_TTL_S as u64);
-        std::fs::File::options().write(true).open(&expired).unwrap().set_modified(old).unwrap();
+        let old = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(3 * DWARF_STATIC_TTL_S as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(&expired)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
 
         let kv = w.pass();
         assert_eq!(kv["SP_DWARF_N"], "2", "only live dwarves are rows");
@@ -863,15 +1114,28 @@ mod now_pass_tests {
     fn the_hel_probe_removes_an_expired_dwarf_cache_and_keeps_a_fresh_one() {
         let dir = testkit::TempDir::new("hel-sweep");
         let run = dir.path();
-        let (expired, fresh) = (dwarf_static_path(run, "sp-old"), dwarf_static_path(run, "sp-new"));
+        let (expired, fresh) = (
+            dwarf_static_path(run, "sp-old"),
+            dwarf_static_path(run, "sp-new"),
+        );
         std::fs::write(&expired, "{}").unwrap();
         std::fs::write(&fresh, "{}").unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * DWARF_STATIC_TTL_S as u64);
-        std::fs::File::options().write(true).open(&expired).unwrap().set_modified(old).unwrap();
+        let old = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(3 * DWARF_STATIC_TTL_S as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(&expired)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let kv = hel_in(&Mutex::new(windowed::Windowed::new()), run, io::now());
         assert!(!expired.exists(), "the expired cache is removed");
         assert!(fresh.exists(), "a fresh cache stays");
-        assert_eq!(kv.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["SP_SENT_FAILED"], "the probe answers its one key");
+        assert_eq!(
+            kv.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["SP_SENT_FAILED"],
+            "the probe answers its one key"
+        );
     }
 
     fn tool_line(id: &str, command: &str) -> String {
@@ -888,7 +1152,9 @@ mod now_pass_tests {
         let other = tool_line("m1", "cccc") + &tool_line("m2", "dddd");
         assert_eq!(first.len(), other.len());
         std::fs::write(&log, &first).unwrap();
-        let read = |kv: &HashMap<String, String>| (kv["SP_DWARF0_TURNS"].clone(), kv["SP_DWARF0_ACT"].clone());
+        let read = |kv: &HashMap<String, String>| {
+            (kv["SP_DWARF0_TURNS"].clone(), kv["SP_DWARF0_ACT"].clone())
+        };
         let held = ("1".to_string(), "Bash bbbb".to_string());
         assert_eq!(read(&w.pass()), held);
 
@@ -896,10 +1162,18 @@ mod now_pass_tests {
         let mut f = std::fs::File::options().write(true).open(&log).unwrap();
         std::io::Write::write_all(&mut f, other.as_bytes()).unwrap();
         f.set_modified(written).unwrap();
-        assert_eq!(read(&w.pass()), held, "nothing was appended, so nothing is read");
+        assert_eq!(
+            read(&w.pass()),
+            held,
+            "nothing was appended, so nothing is read"
+        );
 
         *w.held.borrow_mut() = Held::default();
-        assert_eq!(read(&w.pass()), ("2".to_string(), "Bash dddd".to_string()), "a whole read would have shown the new content");
+        assert_eq!(
+            read(&w.pass()),
+            ("2".to_string(), "Bash dddd".to_string()),
+            "a whole read would have shown the new content"
+        );
     }
 
     #[test_id(tgb8jzo)]
@@ -910,16 +1184,29 @@ mod now_pass_tests {
         w.dwarf(42, "sp-one");
         let log = w.run.join("sp-one.log");
         let unlogged = w.pass();
-        assert_eq!((unlogged["SP_DWARF0_TURNS"].as_str(), unlogged["SP_DWARF0_QUIET"].as_str()), ("?", "?"));
+        assert_eq!(
+            (
+                unlogged["SP_DWARF0_TURNS"].as_str(),
+                unlogged["SP_DWARF0_QUIET"].as_str()
+            ),
+            ("?", "?")
+        );
         assert_eq!(unlogged["SP_DWARF0_ACT0"], "(no session log)");
 
         std::fs::write(&log, tool_line("m1", "first")).unwrap();
         assert_eq!(w.pass()["SP_DWARF0_ACT0"], "  $ Bash first");
 
         let appended = tool_line("m2", "second") + &tool_line("m3", "third");
-        std::io::Write::write_all(&mut std::fs::File::options().append(true).open(&log).unwrap(), appended.as_bytes()).unwrap();
+        std::io::Write::write_all(
+            &mut std::fs::File::options().append(true).open(&log).unwrap(),
+            appended.as_bytes(),
+        )
+        .unwrap();
         let kv = w.pass();
-        assert_eq!((kv["SP_DWARF0_ACT0"].as_str(), kv["SP_DWARF0_ACT1"].as_str()), ("  $ Bash second", "  $ Bash third"));
+        assert_eq!(
+            (kv["SP_DWARF0_ACT0"].as_str(), kv["SP_DWARF0_ACT1"].as_str()),
+            ("  $ Bash second", "  $ Bash third")
+        );
         assert!(!kv.contains_key("SP_DWARF0_ACT2"));
         assert_eq!(kv["SP_DWARF0_TURNS"], "3");
         assert!(w.held.borrow().logs.holds(&log));
@@ -938,7 +1225,10 @@ mod stamp_tests {
     #[test_id(t9yme5k)]
     #[test]
     fn a_pass_opens_with_its_stamp() {
-        assert_eq!(stamp_keys(1234), vec![("SP_AT".to_string(), "1234".to_string())]);
+        assert_eq!(
+            stamp_keys(1234),
+            vec![("SP_AT".to_string(), "1234".to_string())]
+        );
     }
 }
 
@@ -951,10 +1241,11 @@ mod bound_tests {
     use super::{bound_records, free_slots, held_and_free};
 
     fn value<'a>(kv: &'a [(String, String)], key: &str) -> &'a str {
-        kv.iter().find(|(k, _)| k == key).map_or("<absent>", |(_, v)| v.as_str())
+        kv.iter()
+            .find(|(k, _)| k == key)
+            .map_or("<absent>", |(_, v)| v.as_str())
     }
 
-    
     #[test_id(tsno5vj)]
     #[test]
     fn a_scheduler_answer_with_one_hold_yields_the_held_keys_and_one_slot_less_free() {
@@ -965,15 +1256,21 @@ mod bound_tests {
         assert_eq!(value(&kv, "SP_SLOTS_HELD_SINCE"), "1764847080");
         assert_eq!(value(&kv, "SP_SLOTS_HELD_BEADS"), "sp-slain");
         let none = held_and_free("3", "5", Ok("[]".into()));
-        assert_eq!((value(&none, "SP_SLOTS_FREE"), value(&none, "SP_SLOTS_HELD")), ("2", "0"));
+        assert_eq!(
+            (value(&none, "SP_SLOTS_FREE"), value(&none, "SP_SLOTS_HELD")),
+            ("2", "0")
+        );
         assert_eq!(free_slots("3", "5", "?"), "?");
     }
 
-    
     #[test_id(tr4jxk4)]
     #[test]
     fn an_unreadable_hold_answer_yields_question_marks_and_an_unknown_free() {
-        for reply in [Err("the scheduler is not answering".to_string()), Ok("not json".to_string()), Ok(r#"[{"id":"x"}]"#.to_string())] {
+        for reply in [
+            Err("the scheduler is not answering".to_string()),
+            Ok("not json".to_string()),
+            Ok(r#"[{"id":"x"}]"#.to_string()),
+        ] {
             let kv = held_and_free("3", "5", reply);
             assert_eq!(value(&kv, "SP_SLOTS_HELD"), "?");
             assert_eq!(value(&kv, "SP_SLOTS_FREE"), "?");
@@ -984,9 +1281,15 @@ mod bound_tests {
     #[test]
     fn bound_records_joins_each_class_and_says_question_when_the_scheduler_is_silent() {
         let two = r#"[{"class":"build-disk","limit":7,"held":9,"waiting":3,"over":true},{"class":"memory","limit":4,"held":2,"waiting":1,"over":false}]"#;
-        assert_eq!(bound_records(Ok(two.into())), "build-disk 9 7 3 1;memory 2 4 1 0");
+        assert_eq!(
+            bound_records(Ok(two.into())),
+            "build-disk 9 7 3 1;memory 2 4 1 0"
+        );
         assert_eq!(bound_records(Ok("[]".into())), "");
-        assert_eq!(bound_records(Err("the scheduler is not answering".into())), "?");
+        assert_eq!(
+            bound_records(Err("the scheduler is not answering".into())),
+            "?"
+        );
         assert_eq!(bound_records(Ok("not json".into())), "?");
         assert_eq!(bound_records(Ok(r#"[{"class":"x"}]"#.into())), "?");
     }
@@ -1000,14 +1303,22 @@ fn scheduler_ask(what: &str) -> Result<String, String> {
 /// The standing overload holds as `(count, oldest placed-at in epoch seconds, slain beads)`; `None` when the scheduler did not say.
 fn hold_summary(reply: Result<String, String>) -> Option<(usize, Option<u64>, Vec<String>)> {
     let holds: Vec<spira_config::holds::Hold> = serde_json::from_str(&reply.ok()?).ok()?;
-    Some((holds.len(), holds.iter().map(|h| h.placed_at_ms / 1000).min(), holds.into_iter().map(|h| h.bead).collect()))
+    Some((
+        holds.len(),
+        holds.iter().map(|h| h.placed_at_ms / 1000).min(),
+        holds.into_iter().map(|h| h.bead).collect(),
+    ))
 }
 
 /// `SP_SLOTS_HELD*` for the holds the scheduler reported; `?` when it did not.
 fn hold_keys(reply: Result<String, String>) -> Kv {
     let mut out = Kv::new();
     let (held, since, beads) = match hold_summary(reply) {
-        Some((n, since, beads)) => (n.to_string(), since.map(|t| t.to_string()).unwrap_or_default(), beads.join(" ")),
+        Some((n, since, beads)) => (
+            n.to_string(),
+            since.map(|t| t.to_string()).unwrap_or_default(),
+            beads.join(" "),
+        ),
         None => ("?".to_string(), String::new(), String::new()),
     };
     push(&mut out, "SP_SLOTS_HELD", held);
@@ -1020,7 +1331,11 @@ fn hold_keys(reply: Result<String, String>) -> Kv {
 fn held_and_free(live: &str, ceiling: &str, holds_reply: Result<String, String>) -> Kv {
     let mut out = Kv::new();
     let holds = hold_keys(holds_reply);
-    let held = holds.iter().find(|(k, _)| k == "SP_SLOTS_HELD").map(|(_, v)| v.as_str()).unwrap_or("?");
+    let held = holds
+        .iter()
+        .find(|(k, _)| k == "SP_SLOTS_HELD")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("?");
     push(&mut out, "SP_SLOTS_FREE", free_slots(live, ceiling, held));
     out.extend(holds);
     out
@@ -1028,7 +1343,11 @@ fn held_and_free(live: &str, ceiling: &str, holds_reply: Result<String, String>)
 
 /// Ceiling less live less held; `?` when any of the three is unread, never a reassuring count.
 fn free_slots(live: &str, ceiling: &str, held: &str) -> String {
-    match (live.trim().parse::<i64>(), ceiling.trim().parse::<i64>(), held.trim().parse::<i64>()) {
+    match (
+        live.trim().parse::<i64>(),
+        ceiling.trim().parse::<i64>(),
+        held.trim().parse::<i64>(),
+    ) {
         (Ok(l), Ok(c), Ok(h)) => (c - l - h).max(0).to_string(),
         _ => "?".to_string(),
     }
@@ -1036,10 +1355,26 @@ fn free_slots(live: &str, ceiling: &str, held: &str) -> String {
 
 /// `class held limit waiting over` records joined by `;`; `?` when the scheduler did not answer.
 fn bound_records(reply: Result<String, String>) -> String {
-    let Ok(doc) = reply.and_then(|r| serde_json::from_str::<Vec<serde_json::Value>>(&r).map_err(|e| e.to_string())) else { return "?".to_string() };
+    let Ok(doc) = reply.and_then(|r| {
+        serde_json::from_str::<Vec<serde_json::Value>>(&r).map_err(|e| e.to_string())
+    }) else {
+        return "?".to_string();
+    };
     let num = |b: &serde_json::Value, k: &str| b[k].as_i64().map(|n| n.to_string());
-    let record = |b: &serde_json::Value| Some(format!("{} {} {} {} {}", b["class"].as_str()?, num(b, "held")?, num(b, "limit")?, num(b, "waiting")?, u8::from(b["over"].as_bool()?)));
-    doc.iter().map(record).collect::<Option<Vec<_>>>().map_or_else(|| "?".to_string(), |r| r.join(";"))
+    let record = |b: &serde_json::Value| {
+        Some(format!(
+            "{} {} {} {} {}",
+            b["class"].as_str()?,
+            num(b, "held")?,
+            num(b, "limit")?,
+            num(b, "waiting")?,
+            u8::from(b["over"].as_bool()?)
+        ))
+    };
+    doc.iter()
+        .map(record)
+        .collect::<Option<Vec<_>>>()
+        .map_or_else(|| "?".to_string(), |r| r.join(";"))
 }
 
 pub fn slots_keys(cfg: &Cfg) -> Kv {
@@ -1049,15 +1384,55 @@ pub fn slots_keys(cfg: &Cfg) -> Kv {
     push(&mut out, "SP_SLOTS_LIVE", live.clone());
 
     let file_pool = io::max_dwarves();
-    let pool_limit = Limit::read("SPIRA_MAX_DWARVES", Some(file_pool.trim()).filter(|p| !p.is_empty()));
-    let ceiling_limit = Limit::read("SPIRA_MAX_LIVE_DWARVES", Some(&cfg.max_live_dwarves.to_string()));
+    let pool_limit = Limit::read(
+        "SPIRA_MAX_DWARVES",
+        Some(file_pool.trim()).filter(|p| !p.is_empty()),
+    );
+    let ceiling_limit = Limit::read(
+        "SPIRA_MAX_LIVE_DWARVES",
+        Some(&cfg.max_live_dwarves.to_string()),
+    );
     let ceiling = ceiling_limit.shown().unwrap_or("?").to_string();
     push(&mut out, "SP_SLOTS_CEILING", ceiling.clone());
-    push(&mut out, "SP_SLOTS_UNCONFIRMED", if ceiling_limit.held().is_some() && pool_limit.held().is_some() { "" } else { "1" }.to_string());
-    let pending: Vec<(&str, &spira_config::scheduler_link::Pending)> = [("ceiling", &ceiling_limit), ("pool", &pool_limit)].into_iter().filter_map(|(n, l)| l.pending().map(|p| (n, p))).collect();
-    push(&mut out, "SP_SLOTS_PENDING", pending.iter().map(|(n, p)| format!("{n} {}", p.config)).collect::<Vec<_>>().join(", "));
-    push(&mut out, "SP_SLOTS_WAITS", pending.first().map(|(_, p)| p.waits.clone()).unwrap_or_default());
-    push(&mut out, "SP_SLOTS_DIRECTED", strand::probe::dwarves_live_directed(&strand_cfg()).map(|n| n.to_string()).unwrap_or_else(|_| "?".to_string()));
+    push(
+        &mut out,
+        "SP_SLOTS_UNCONFIRMED",
+        if ceiling_limit.held().is_some() && pool_limit.held().is_some() {
+            ""
+        } else {
+            "1"
+        }
+        .to_string(),
+    );
+    let pending: Vec<(&str, &spira_config::scheduler_link::Pending)> =
+        [("ceiling", &ceiling_limit), ("pool", &pool_limit)]
+            .into_iter()
+            .filter_map(|(n, l)| l.pending().map(|p| (n, p)))
+            .collect();
+    push(
+        &mut out,
+        "SP_SLOTS_PENDING",
+        pending
+            .iter()
+            .map(|(n, p)| format!("{n} {}", p.config))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    push(
+        &mut out,
+        "SP_SLOTS_WAITS",
+        pending
+            .first()
+            .map(|(_, p)| p.waits.clone())
+            .unwrap_or_default(),
+    );
+    push(
+        &mut out,
+        "SP_SLOTS_DIRECTED",
+        strand::probe::dwarves_live_directed(&strand_cfg())
+            .map(|n| n.to_string())
+            .unwrap_or_else(|_| "?".to_string()),
+    );
 
     out.extend(held_and_free(&live, &ceiling, scheduler_ask("holds")));
     push(&mut out, "SP_BOUND", bound_records(scheduler_ask("bound")));
@@ -1081,10 +1456,18 @@ pub fn slots_keys(cfg: &Cfg) -> Kv {
 pub fn well_keys(cfg: &Cfg) -> Kv {
     let mut out = Kv::new();
     // A work bead's state is the lifecycle row's (design §3.4); `None` renders `?`.
-    push(&mut out, "SP_POISON", lc::held_rows("poison").map_or("?".to_string(), |poison| poison_count(&poison).to_string()));
+    push(
+        &mut out,
+        "SP_POISON",
+        lc::held_rows("poison").map_or("?".to_string(), |poison| poison_count(&poison).to_string()),
+    );
 
     let scope = &cfg.scope_label;
-    let label = if scope.is_empty() { "plan".to_string() } else { format!("{scope},plan") };
+    let label = if scope.is_empty() {
+        "plan".to_string()
+    } else {
+        format!("{scope},plan")
+    };
     let rows = io::json_rows(io::live_beads(&label));
     let lc_rows = rows.as_deref().and_then(|r| lc::state_index_of(&ids_of(r)));
     match rows.zip(lc_rows) {
@@ -1127,8 +1510,15 @@ pub fn well_keys(cfg: &Cfg) -> Kv {
 fn repo_label_counts(rows: &[Value], valid: &std::collections::HashSet<String>) -> (usize, usize) {
     let (mut unmapped, mut absent) = (0, 0);
     for i in rows {
-        let labels: Vec<&str> = i.get("labels").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        let repo_labels: Vec<&str> = labels.iter().filter_map(|l| l.strip_prefix("repo:")).collect();
+        let labels: Vec<&str> = i
+            .get("labels")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let repo_labels: Vec<&str> = labels
+            .iter()
+            .filter_map(|l| l.strip_prefix("repo:"))
+            .collect();
         if repo_labels.is_empty() {
             absent += 1;
         } else if !repo_labels.iter().any(|r| valid.contains(*r)) {
@@ -1139,12 +1529,17 @@ fn repo_label_counts(rows: &[Value], valid: &std::collections::HashSet<String>) 
 }
 
 fn repo_labels_argv(sorted_names: &[&str]) -> Vec<String> {
-    ["plan", "repo-labels", "--valid", &sorted_names.join(",")].map(String::from).to_vec()
+    ["plan", "repo-labels", "--valid", &sorted_names.join(",")]
+        .map(String::from)
+        .to_vec()
 }
 
 fn repo_labels_from_server(raw: &str) -> Option<(usize, usize)> {
     let v: Value = serde_json::from_str(raw).ok()?;
-    Some((v.get("unmapped")?.as_u64()? as usize, v.get("absent")?.as_u64()? as usize))
+    Some((
+        v.get("unmapped")?.as_u64()? as usize,
+        v.get("absent")?.as_u64()? as usize,
+    ))
 }
 
 pub fn repo_label_keys(cfg: &Cfg) -> Kv {
@@ -1168,7 +1563,8 @@ pub fn repo_label_keys(cfg: &Cfg) -> Kv {
         let mut names: Vec<&str> = valid.iter().map(String::as_str).collect();
         names.sort_unstable();
         let argv = repo_labels_argv(&names);
-        lc::verb(&argv.iter().map(String::as_str).collect::<Vec<_>>()).and_then(|raw| repo_labels_from_server(&raw))
+        lc::verb(&argv.iter().map(String::as_str).collect::<Vec<_>>())
+            .and_then(|raw| repo_labels_from_server(&raw))
     };
     match counts {
         None => {
@@ -1198,13 +1594,27 @@ pub fn dup_refs_keys() -> Kv {
         return out;
     };
     let by_ref = incidents_by_ref(&rows, &lc);
-    let mut dup: Vec<(String, Vec<String>)> = by_ref.into_iter().filter(|(_, ids)| ids.len() > 1).collect();
+    let mut dup: Vec<(String, Vec<String>)> = by_ref
+        .into_iter()
+        .filter(|(_, ids)| ids.len() > 1)
+        .collect();
     push(&mut out, "SP_DUP_REFS", dup.len().to_string());
-    push(&mut out, "SP_DUP_BEADS", dup.iter().map(|(_, ids)| ids.len() - 1).sum::<usize>().to_string());
+    push(
+        &mut out,
+        "SP_DUP_BEADS",
+        dup.iter()
+            .map(|(_, ids)| ids.len() - 1)
+            .sum::<usize>()
+            .to_string(),
+    );
     dup.sort_by_key(|e| std::cmp::Reverse(e.1.len()));
     let rows: Vec<_> = dup.into_iter().take(5).collect();
     for (n, (ref_, ids)) in rows.iter().enumerate() {
-        let line = format!("{ref_} +{} {}", ids.len() - 1, ids.iter().take(5).cloned().collect::<Vec<_>>().join(" "));
+        let line = format!(
+            "{ref_} +{} {}",
+            ids.len() - 1,
+            ids.iter().take(5).cloned().collect::<Vec<_>>().join(" ")
+        );
         let mut line = line;
         line.truncate(120);
         push(&mut out, &format!("SP_DUP_ROW{n}"), line);
@@ -1227,7 +1637,11 @@ fn strand_cfg() -> strand::config::Config {
 // ---------------------------------------------------------------------------------------
 
 pub fn strand_keys() -> Kv {
-    strand_keys_of(std::fs::read_to_string(io::run_dir().join("strands.json")).ok().as_deref())
+    strand_keys_of(
+        std::fs::read_to_string(io::run_dir().join("strands.json"))
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// The strand keys for a ledger's text: `?` throughout when it is unreadable, otherwise the
@@ -1254,13 +1668,29 @@ fn strand_keys_of(ledger: Option<&str>) -> Kv {
     if bad > 0 {
         push(&mut out, "SP_STRAND_GHOST", "?");
     } else {
-        push(&mut out, "SP_STRAND_GHOST", counts.get("ghost").copied().unwrap_or(0).to_string());
+        push(
+            &mut out,
+            "SP_STRAND_GHOST",
+            counts.get("ghost").copied().unwrap_or(0).to_string(),
+        );
     }
-    let mut rest: Vec<String> = counts.iter().filter(|(k, _)| k.as_str() != "ghost").map(|(k, v)| format!("{k}={v}")).collect();
+    let mut rest: Vec<String> = counts
+        .iter()
+        .filter(|(k, _)| k.as_str() != "ghost")
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
     if bad > 0 {
         rest.push(format!("unclassified={bad}"));
     }
-    push(&mut out, "SP_STRAND_OTHER", if rest.is_empty() { "none".to_string() } else { rest.join(",") });
+    push(
+        &mut out,
+        "SP_STRAND_OTHER",
+        if rest.is_empty() {
+            "none".to_string()
+        } else {
+            rest.join(",")
+        },
+    );
     out
 }
 
@@ -1277,18 +1707,39 @@ const CZAR_CLASSES: &[(&str, &str)] = &[
 
 pub fn czar_triggers_keys(cfg: &Cfg) -> Kv {
     let raw = io::history_beads(cfg.czar_label.as_str(), io::ONLINE_WINDOW_SECS);
-    static HELD: Mutex<windowed::Windowed<Option<CzarInput>>> = Mutex::new(windowed::Windowed::new());
-    czar_held(&mut windowed::lock(&HELD), raw, lc::state_index_of, io::now())
+    static HELD: Mutex<windowed::Windowed<Option<CzarInput>>> =
+        Mutex::new(windowed::Windowed::new());
+    czar_held(
+        &mut windowed::lock(&HELD),
+        raw,
+        lc::state_index_of,
+        io::now(),
+    )
 }
 
 /// The czar keys over one history read, held until [`czar_moved`]; `states` reads the lifecycle
 /// rows of each class's newest bead.
-fn czar_held(held: &mut windowed::Windowed<Option<CzarInput>>, raw: Option<String>, states: impl FnOnce(&[String]) -> Option<HashMap<String, lc::Row>>, now: i64) -> Kv {
-    let rows = io::json_rows(raw).filter(|r| !r.first().and_then(|b| b.get("_refused")).and_then(Value::as_bool).unwrap_or(false));
+fn czar_held(
+    held: &mut windowed::Windowed<Option<CzarInput>>,
+    raw: Option<String>,
+    states: impl FnOnce(&[String]) -> Option<HashMap<String, lc::Row>>,
+    now: i64,
+) -> Kv {
+    let rows = io::json_rows(raw).filter(|r| {
+        !r.first()
+            .and_then(|b| b.get("_refused"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
     let newest_ids = rows.as_deref().map(czar_newest_ids).unwrap_or_default();
     let lc_rows = rows.as_ref().and_then(|_| states(&newest_ids));
-    let input = rows.as_deref().zip(lc_rows.as_ref()).map(|(r, lc)| czar_input(r, lc));
-    held.answer(input, czar_moved, Some("SP_CZAR_AT"), now, || czar_report(rows.as_deref(), lc_rows.as_ref()))
+    let input = rows
+        .as_deref()
+        .zip(lc_rows.as_ref())
+        .map(|(r, lc)| czar_input(r, lc));
+    held.answer(input, czar_moved, Some("SP_CZAR_AT"), now, || {
+        czar_report(rows.as_deref(), lc_rows.as_ref())
+    })
 }
 
 struct CzarInput {
@@ -1301,32 +1752,69 @@ struct CzarInput {
 fn czar_input(rows: &[Value], lc: &HashMap<String, lc::Row>) -> CzarInput {
     let text = |b: &Value, k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
     CzarInput {
-        rows: rows.iter().filter_map(|b| Some((text(b, "id")?, ["updated_at", "closed_at", "status"].map(|k| text(b, k))))).collect(),
-        states: czar_newest_ids(rows).into_iter().map(|id| (id.clone(), lc.get(&id).map(|r| r.state.clone()))).collect(),
+        rows: rows
+            .iter()
+            .filter_map(|b| {
+                Some((
+                    text(b, "id")?,
+                    ["updated_at", "closed_at", "status"].map(|k| text(b, k)),
+                ))
+            })
+            .collect(),
+        states: czar_newest_ids(rows)
+            .into_iter()
+            .map(|id| (id.clone(), lc.get(&id).map(|r| r.state.clone())))
+            .collect(),
     }
 }
 
 /// A row that only left is no move, and so neither is the older bead that becomes a class's
 /// newest by it. A pass that could not read its rows or states is never held.
 fn czar_moved(was: &Option<CzarInput>, is: &Option<CzarInput>) -> bool {
-    let (Some(was), Some(is)) = (was, is) else { return true };
-    is.rows.iter().any(|(id, fields)| was.rows.get(id) != Some(fields)) || is.states.iter().any(|(id, state)| was.states.get(id).is_some_and(|held| held != state))
+    let (Some(was), Some(is)) = (was, is) else {
+        return true;
+    };
+    is.rows
+        .iter()
+        .any(|(id, fields)| was.rows.get(id) != Some(fields))
+        || is
+            .states
+            .iter()
+            .any(|(id, state)| was.states.get(id).is_some_and(|held| held != state))
 }
 
 fn czar_by_class(rows: &[Value]) -> BTreeMap<&str, Vec<&Value>> {
     let mut by_ref: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for b in rows {
-        by_ref.entry(b.get("external_ref").and_then(Value::as_str).unwrap_or("")).or_default().push(b);
+        by_ref
+            .entry(b.get("external_ref").and_then(Value::as_str).unwrap_or(""))
+            .or_default()
+            .push(b);
     }
     for beads in by_ref.values_mut() {
-        beads.sort_by_key(|b| b.get("created_at").and_then(Value::as_str).and_then(crate::quoting::parse_iso8601).unwrap_or(0));
+        beads.sort_by_key(|b| {
+            b.get("created_at")
+                .and_then(Value::as_str)
+                .and_then(crate::quoting::parse_iso8601)
+                .unwrap_or(0)
+        });
     }
     by_ref
 }
 
 fn czar_newest_ids(rows: &[Value]) -> Vec<String> {
     let by_ref = czar_by_class(rows);
-    CZAR_CLASSES.iter().filter_map(|(r, _)| by_ref.get(r)?.last()?.get("id")?.as_str().map(str::to_string)).collect()
+    CZAR_CLASSES
+        .iter()
+        .filter_map(|(r, _)| {
+            by_ref
+                .get(r)?
+                .last()?
+                .get("id")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect()
 }
 
 fn czar_report(rows: Option<&[Value]>, lc_rows: Option<&HashMap<String, lc::Row>>) -> Kv {
@@ -1349,31 +1837,51 @@ fn czar_report(rows: Option<&[Value]>, lc_rows: Option<&HashMap<String, lc::Row>
             continue;
         }
         let newest = beads[beads.len() - 1];
-        let created = newest.get("created_at").and_then(Value::as_str).unwrap_or("");
+        let created = newest
+            .get("created_at")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let fired = if created.is_empty() {
             "-".to_string()
         } else {
-            format!("{}Z", created.get(..16).unwrap_or(created).trim_end_matches('T'))
+            format!(
+                "{}Z",
+                created.get(..16).unwrap_or(created).trim_end_matches('T')
+            )
         };
-        let by = newest.get("assignee").and_then(Value::as_str).unwrap_or("-").split_whitespace().next().unwrap_or("-").to_string();
+        let by = newest
+            .get("assignee")
+            .and_then(Value::as_str)
+            .unwrap_or("-")
+            .split_whitespace()
+            .next()
+            .unwrap_or("-")
+            .to_string();
         let outcome = match czar_progress(newest, lc_rows) {
             CzarProgress::Pending => "pending".to_string(),
             CzarProgress::Unknown => "-".to_string(),
             CzarProgress::Finished => {
-            let mut outcome = "yes".to_string();
-            for (idx, bead) in beads.iter().enumerate().take(beads.len().saturating_sub(1)) {
-                let cla = bead.get("closed_at").and_then(Value::as_str).and_then(crate::quoting::parse_iso8601);
-                if let Some(cla) = cla {
-                    let recurred = beads[idx + 1..].iter().any(|b2| {
-                        b2.get("created_at").and_then(Value::as_str).and_then(crate::quoting::parse_iso8601).map(|ct| ct > cla).unwrap_or(false)
-                    });
-                    if recurred {
-                        outcome = "no".to_string();
-                        break;
+                let mut outcome = "yes".to_string();
+                for (idx, bead) in beads.iter().enumerate().take(beads.len().saturating_sub(1)) {
+                    let cla = bead
+                        .get("closed_at")
+                        .and_then(Value::as_str)
+                        .and_then(crate::quoting::parse_iso8601);
+                    if let Some(cla) = cla {
+                        let recurred = beads[idx + 1..].iter().any(|b2| {
+                            b2.get("created_at")
+                                .and_then(Value::as_str)
+                                .and_then(crate::quoting::parse_iso8601)
+                                .map(|ct| ct > cla)
+                                .unwrap_or(false)
+                        });
+                        if recurred {
+                            outcome = "no".to_string();
+                            break;
+                        }
                     }
                 }
-            }
-            outcome
+                outcome
             }
         };
         push(&mut out, &format!("SP_CZAR_{tag}_FIRED"), fired);
@@ -1385,15 +1893,30 @@ fn czar_report(rows: Option<&[Value]>, lc_rows: Option<&HashMap<String, lc::Row>
 
 /// The failed sends of `reap.log`, and the sweep of the dwarf caches no dwarf refreshes.
 pub fn hel_keys() -> Kv {
-    static HELD: Mutex<windowed::Windowed<(PathBuf, windowed::FileStamp)>> = Mutex::new(windowed::Windowed::new());
+    static HELD: Mutex<windowed::Windowed<(PathBuf, windowed::FileStamp)>> =
+        Mutex::new(windowed::Windowed::new());
     hel_in(&HELD, &io::run_dir(), io::now())
 }
 
-fn hel_in(held: &Mutex<windowed::Windowed<(PathBuf, windowed::FileStamp)>>, run: &Path, now: i64) -> Kv {
+fn hel_in(
+    held: &Mutex<windowed::Windowed<(PathBuf, windowed::FileStamp)>>,
+    run: &Path,
+    now: i64,
+) -> Kv {
     let reap = run.join("reap.log");
     sweep_dwarf_static(run, now);
     let input = (reap.clone(), windowed::file_stamp(&reap));
-    windowed::lock(held).answer(input, |was, is| was != is, None, now, || crate::metrics::collect(reap.to_str().unwrap_or(""), 24.0, now).into_iter().collect())
+    windowed::lock(held).answer(
+        input,
+        |was, is| was != is,
+        None,
+        now,
+        || {
+            crate::metrics::collect(reap.to_str().unwrap_or(""), 24.0, now)
+                .into_iter()
+                .collect()
+        },
+    )
 }
 
 /// SP_DUP_*: incident bead ids grouped by `external_ref`, over the incidents still live —
@@ -1401,21 +1924,36 @@ fn hel_in(held: &Mutex<windowed::Windowed<(PathBuf, windowed::FileStamp)>>, run:
 /// of a recurrence, never surplus; a bead with no lifecycle row is not live work; a
 /// `duplicate-of:` bead is already accounted for.
 pub fn ids_of(rows: &[Value]) -> Vec<String> {
-    rows.iter().filter_map(|r| r.get("id").and_then(Value::as_str)).map(str::to_string).collect()
+    rows.iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
 }
 
-pub fn incidents_by_ref(rows: &[Value], lc: &HashMap<String, lc::Row>) -> std::collections::BTreeMap<String, Vec<String>> {
-    let mut grouped: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+pub fn incidents_by_ref(
+    rows: &[Value],
+    lc: &HashMap<String, lc::Row>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut grouped: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     for i in rows {
         let ref_ = i.get("external_ref").and_then(Value::as_str).unwrap_or("");
         if ref_.is_empty() {
             continue;
         }
-        let duplicate = i.get("labels").and_then(Value::as_array).is_some_and(|a| a.iter().filter_map(Value::as_str).any(|l| l.starts_with("duplicate-of:")));
+        let duplicate = i.get("labels").and_then(Value::as_array).is_some_and(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .any(|l| l.starts_with("duplicate-of:"))
+        });
         if duplicate {
             continue;
         }
-        let id = i.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let id = i
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         if lc.get(&id).is_some_and(|r| !r.terminal()) {
             grouped.entry(ref_.to_string()).or_default().push(id);
         }
@@ -1426,7 +1964,9 @@ pub fn incidents_by_ref(rows: &[Value], lc: &HashMap<String, lc::Row>) -> std::c
 /// SP_POISON: work beads the machine holds for poison, not yet over (the `spira-poison`
 /// label is retired; holds replace it, design §3.4).
 pub fn poison_count(lc: &HashMap<String, lc::Row>) -> usize {
-    lc.values().filter(|r| r.held("poison") && !r.terminal()).count()
+    lc.values()
+        .filter(|r| r.held("poison") && !r.terminal())
+        .count()
 }
 
 /// SP_OPEN / SP_INPROG / SP_NEEDSOP over the plan's work items: a work bead's state is its
@@ -1448,7 +1988,10 @@ pub fn well_counts(work: &[&Value], lc: &HashMap<String, lc::Row>) -> (usize, us
             Some(r) => (!r.terminal(), r.working()),
             None if i.get("issue_type").and_then(Value::as_str) == Some("epic") => {
                 let st = nonwork::status_of(Kind::Epic, i);
-                (!nonwork::is_closed(Kind::Epic, st), nonwork::is_in_progress(Kind::Epic, st))
+                (
+                    !nonwork::is_closed(Kind::Epic, st),
+                    nonwork::is_in_progress(Kind::Epic, st),
+                )
             }
             None => (false, false),
         };
@@ -1489,14 +2032,30 @@ mod tests {
         let doc = r#"{"at":100000,"tasks":[
             {"name":"sentinel-pass","mode":"act","next_due_at":160000,"last_fired_at":95000},
             {"name":"persona.ops","mode":"act","next_due_at":null,"last_fired_at":40000}]}"#;
-        let armed: Vec<String> = loop_pulse(Ok(doc.to_string())).into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let armed: Vec<String> = loop_pulse(Ok(doc.to_string()))
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
         assert_eq!(armed, ["SP_SENTINEL_TIMER=1"]);
         let late = r#"{"at":1000000,"tasks":[{"name":"sentinel-pass","mode":"act","next_due_at":870000}]}"#;
-        assert_eq!(loop_pulse(Ok(late.to_string())), [("SP_SENTINEL_TIMER", "0".to_string())], "an owed wake already past due is off");
-        let observing = r#"{"at":1,"tasks":[{"name":"sentinel-pass","mode":"observe","next_due_at":null}]}"#;
-        assert_eq!(loop_pulse(Ok(observing.to_string())), [("SP_SENTINEL_TIMER", "0".to_string())], "a task not acting is off");
+        assert_eq!(
+            loop_pulse(Ok(late.to_string())),
+            [("SP_SENTINEL_TIMER", "0".to_string())],
+            "an owed wake already past due is off"
+        );
+        let observing =
+            r#"{"at":1,"tasks":[{"name":"sentinel-pass","mode":"observe","next_due_at":null}]}"#;
+        assert_eq!(
+            loop_pulse(Ok(observing.to_string())),
+            [("SP_SENTINEL_TIMER", "0".to_string())],
+            "a task not acting is off"
+        );
         let lacking = || Ok(r#"{"at":1,"tasks":[]}"#.to_string());
-        for reply in [lacking as fn() -> Result<String, String>, || Err("down".into()), || Ok("not json".into())] {
+        for reply in [
+            lacking as fn() -> Result<String, String>,
+            || Err("down".into()),
+            || Ok("not json".into()),
+        ] {
             assert!(loop_pulse(reply()).iter().all(|(_, v)| v == "?"));
         }
     }
@@ -1505,8 +2064,11 @@ mod tests {
     #[test]
     fn the_loop_timer_is_the_same_from_a_tasks_reply_of_its_task_as_from_a_full_status() {
         let rows = r#"{"name":"sentinel-pass","mode":"act","next_due_at":870000}"#;
-        let full = format!(r#"{{"at":1000000,"tasks":[{{"name":"other","mode":"act","next_due_at":1}},{rows}],"classes":[]}}"#);
-        let named = format!(r#"{{"at":1000000,"tasks":[{rows}],"repin":{{"pending":{{}},"waits":""}}}}"#);
+        let full = format!(
+            r#"{{"at":1000000,"tasks":[{{"name":"other","mode":"act","next_due_at":1}},{rows}],"classes":[]}}"#
+        );
+        let named =
+            format!(r#"{{"at":1000000,"tasks":[{rows}],"repin":{{"pending":{{}},"waits":""}}}}"#);
         let values = |r: &str| loop_pulse(Ok(r.to_string()));
         assert_eq!(values(&named), values(&full));
         assert_eq!(values(&named), [("SP_SENTINEL_TIMER", "0".to_string())]);
@@ -1522,9 +2084,15 @@ mod tests {
         std::fs::write(&p, row(1000).to_string()).unwrap();
         let hit = dwarf_static_load(&p, 1000 + DWARF_STATIC_TTL_S).expect("fresh row is served");
         assert_eq!((hit.name.as_str(), hit.partition.as_str()), ("n", "p"));
-        assert!(dwarf_static_load(&p, 1001 + DWARF_STATIC_TTL_S).is_none(), "an expired row is re-read");
+        assert!(
+            dwarf_static_load(&p, 1001 + DWARF_STATIC_TTL_S).is_none(),
+            "an expired row is re-read"
+        );
         std::fs::write(&p, r#"{"at":1000,"name":"n"}"#).unwrap();
-        assert!(dwarf_static_load(&p, 1000).is_none(), "a row missing fields is not served");
+        assert!(
+            dwarf_static_load(&p, 1000).is_none(),
+            "a row missing fields is not served"
+        );
     }
 
     #[test_id(toa8q8m)]
@@ -1532,22 +2100,49 @@ mod tests {
     fn a_dwarf_static_row_is_parsed_once_per_file_stamp_and_dropped_with_its_file() {
         let t = testkit::TempDir::new("dwarf-static-held");
         let p = dwarf_static_path(t.path(), "sp-held");
-        let row = |name: &str| serde_json::json!({"at": 1000, "name": name, "pri": "2", "title": "t", "repo": "r", "partition": "p", "rune_model": "m"}).to_string();
+        let row = |name: &str| {
+            serde_json::json!({"at": 1000, "name": name, "pri": "2", "title": "t", "repo": "r", "partition": "p", "rune_model": "m"}).to_string()
+        };
         std::fs::write(&p, row("one")).unwrap();
         assert_eq!(dwarf_static_load(&p, 1000).unwrap().name, "one");
-        DWARF_STATIC_HELD.lock().unwrap().get_mut(&p).unwrap().2.name = "held".into();
-        assert_eq!(dwarf_static_load(&p, 1000).unwrap().name, "held", "an unmoved stamp answers from memory");
+        DWARF_STATIC_HELD
+            .lock()
+            .unwrap()
+            .get_mut(&p)
+            .unwrap()
+            .2
+            .name = "held".into();
+        assert_eq!(
+            dwarf_static_load(&p, 1000).unwrap().name,
+            "held",
+            "an unmoved stamp answers from memory"
+        );
         std::fs::write(&p, row("two")).unwrap();
-        assert_eq!(dwarf_static_load(&p, 1000).unwrap().name, "two", "a moved stamp parses the file again");
+        assert_eq!(
+            dwarf_static_load(&p, 1000).unwrap().name,
+            "two",
+            "a moved stamp parses the file again"
+        );
         std::fs::remove_file(&p).unwrap();
         assert!(dwarf_static_load(&p, 1000).is_none());
-        assert!(!DWARF_STATIC_HELD.lock().unwrap().contains_key(&p), "a row whose file is gone is not kept");
+        assert!(
+            !DWARF_STATIC_HELD.lock().unwrap().contains_key(&p),
+            "a row whose file is gone is not kept"
+        );
     }
 
     fn lcmap(rows: &[(&str, &str, &[&str])]) -> HashMap<String, lc::Row> {
         rows.iter()
             .map(|(id, st, holds)| {
-                (id.to_string(), lc::Row { bead_id: id.to_string(), state: st.to_string(), holds: holds.iter().map(|h| h.to_string()).collect(), ..Default::default() })
+                (
+                    id.to_string(),
+                    lc::Row {
+                        bead_id: id.to_string(),
+                        state: st.to_string(),
+                        holds: holds.iter().map(|h| h.to_string()).collect(),
+                        ..Default::default()
+                    },
+                )
             })
             .collect()
     }
@@ -1567,7 +2162,13 @@ mod tests {
                 {"id":"f","status":"open","external_ref":"r1","labels":["duplicate-of:a"]}]"#,
         )
         .unwrap();
-        let lc = lcmap(&[("a", "WORKING", &[]), ("b", "SUBMITTED", &[]), ("c", "LANDED", &[]), ("d", "DONE", &[]), ("f", "READY", &[])]);
+        let lc = lcmap(&[
+            ("a", "WORKING", &[]),
+            ("b", "SUBMITTED", &[]),
+            ("c", "LANDED", &[]),
+            ("d", "DONE", &[]),
+            ("f", "READY", &[]),
+        ]);
         let mut got = incidents_by_ref(&rows, &lc).remove("r1").unwrap();
         got.sort();
         assert_eq!(got, vec!["a", "b"]);
@@ -1602,7 +2203,11 @@ mod tests {
         )
         .unwrap();
         let work: Vec<&Value> = rows.iter().collect();
-        let lc = lcmap(&[("a", "REWORK", &[]), ("b", "LANDED", &[]), ("c", "SUBMITTED", &["ask"])]);
+        let lc = lcmap(&[
+            ("a", "REWORK", &[]),
+            ("b", "LANDED", &[]),
+            ("c", "SUBMITTED", &["ask"]),
+        ]);
         // a: open (REWORK), and its ask LABEL is not a hold (sp-psztcc); b: over; c: open, not
         // WORKING, needs-op by its ask hold; d: rowless, not counted; e: an epic, open by bd.
         assert_eq!(well_counts(&work, &lc), (3, 0, 1));
@@ -1614,7 +2219,11 @@ mod tests {
     #[test_id(ttdqp1u)]
     #[test]
     fn poison_counts_live_poison_holds() {
-        let lc = lcmap(&[("a", "REWORK", &["poison"]), ("b", "LANDED", &["poison"]), ("c", "READY", &["wait"])]);
+        let lc = lcmap(&[
+            ("a", "REWORK", &["poison"]),
+            ("b", "LANDED", &["poison"]),
+            ("c", "READY", &["wait"]),
+        ]);
         assert_eq!(poison_count(&lc), 1);
     }
 
@@ -1622,9 +2231,18 @@ mod tests {
     #[test]
     fn czar_outcome_follows_the_lifecycle_row() {
         let bead: Value = serde_json::from_str(r#"{"id":"z","status":"closed"}"#).unwrap();
-        assert_eq!(czar_progress(&bead, Some(&lcmap(&[("z", "WORKING", &[])]))), CzarProgress::Pending);
-        assert_eq!(czar_progress(&bead, Some(&lcmap(&[("z", "DONE", &[])]))), CzarProgress::Finished);
-        assert_eq!(czar_progress(&bead, Some(&lcmap(&[]))), CzarProgress::Unknown);
+        assert_eq!(
+            czar_progress(&bead, Some(&lcmap(&[("z", "WORKING", &[])]))),
+            CzarProgress::Pending
+        );
+        assert_eq!(
+            czar_progress(&bead, Some(&lcmap(&[("z", "DONE", &[])]))),
+            CzarProgress::Finished
+        );
+        assert_eq!(
+            czar_progress(&bead, Some(&lcmap(&[]))),
+            CzarProgress::Unknown
+        );
         assert_eq!(czar_progress(&bead, None), CzarProgress::Unknown);
     }
 
@@ -1638,16 +2256,31 @@ mod tests {
         .unwrap();
         let valid: std::collections::HashSet<String> = ["known".to_string()].into();
         assert_eq!(repo_label_counts(&rows, &valid), (1, 2));
-        let cfg = Cfg { repo_map: "nonexistent/registry".into(), ..Cfg::default() };
+        let cfg = Cfg {
+            repo_map: "nonexistent/registry".into(),
+            ..Cfg::default()
+        };
         let out = repo_label_keys(&cfg);
-        assert_eq!(out, vec![("SP_REPO_UNMAPPED".to_string(), "?".to_string()), ("SP_REPO_ABSENT".to_string(), "?".to_string())]);
+        assert_eq!(
+            out,
+            vec![
+                ("SP_REPO_UNMAPPED".to_string(), "?".to_string()),
+                ("SP_REPO_ABSENT".to_string(), "?".to_string())
+            ]
+        );
     }
 
     #[test_id(tif88pe)]
     #[test]
     fn the_repo_label_probe_asks_plan_with_the_sorted_names_and_reads_the_reply() {
-        assert_eq!(repo_labels_argv(&["a", "b"]), ["plan", "repo-labels", "--valid", "a,b"]);
-        assert_eq!(repo_labels_from_server(r#"{"unmapped":1,"absent":2}"#), Some((1, 2)));
+        assert_eq!(
+            repo_labels_argv(&["a", "b"]),
+            ["plan", "repo-labels", "--valid", "a,b"]
+        );
+        assert_eq!(
+            repo_labels_from_server(r#"{"unmapped":1,"absent":2}"#),
+            Some((1, 2))
+        );
         assert_eq!(repo_labels_from_server(r#"{"unmapped":1}"#), None);
     }
 
@@ -1668,9 +2301,11 @@ mod tests {
         let dir = testkit::TempDir::new("cockpit-collect-dwarf-alive");
         let pf = dir.join("x.pid");
         std::fs::write(&pf, "999999999").unwrap();
-        assert!(!dwarf_alive(&pf), "a pid that does not exist is never alive");
+        assert!(
+            !dwarf_alive(&pf),
+            "a pid that does not exist is never alive"
+        );
     }
-
 }
 
 #[cfg(test)]
@@ -1692,22 +2327,56 @@ mod czar_held_tests {
 
     /// `sp-a` closed before `sp-b` was filed, so the class's newest reads `no`.
     fn three() -> Vec<Value> {
-        vec![bead("sp-a", DEADLOCK, 1, Some("2026-11-01T02:00:00Z")), bead("sp-b", DEADLOCK, 2, None), bead("sp-s", SORT, 3, None)]
+        vec![
+            bead("sp-a", DEADLOCK, 1, Some("2026-11-01T02:00:00Z")),
+            bead("sp-b", DEADLOCK, 2, None),
+            bead("sp-s", SORT, 3, None),
+        ]
     }
 
-    fn pass(held: &mut windowed::Windowed<Option<CzarInput>>, rows: &[Value], states: &[(&str, &str)], now: i64) -> Kv {
+    fn pass(
+        held: &mut windowed::Windowed<Option<CzarInput>>,
+        rows: &[Value],
+        states: &[(&str, &str)],
+        now: i64,
+    ) -> Kv {
         let lc: HashMap<String, lc::Row> = states
             .iter()
-            .map(|(id, state)| (id.to_string(), lc::Row { bead_id: id.to_string(), state: state.to_string(), ..Default::default() }))
+            .map(|(id, state)| {
+                (
+                    id.to_string(),
+                    lc::Row {
+                        bead_id: id.to_string(),
+                        state: state.to_string(),
+                        ..Default::default()
+                    },
+                )
+            })
             .collect();
-        czar_held(held, Some(Value::from(rows.to_vec()).to_string()), |ids| Some(lc.iter().filter(|(id, _)| ids.contains(*id)).map(|(k, v)| (k.clone(), v.clone())).collect()), now)
+        czar_held(
+            held,
+            Some(Value::from(rows.to_vec()).to_string()),
+            |ids| {
+                Some(
+                    lc.iter()
+                        .filter(|(id, _)| ids.contains(*id))
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                )
+            },
+            now,
+        )
     }
 
     fn val<'a>(kv: &'a Kv, k: &str) -> &'a str {
         &kv.iter().find(|(n, _)| n == k).unwrap().1
     }
 
-    const STATES: &[(&str, &str)] = &[("sp-a", "SUBMITTED"), ("sp-b", "SUBMITTED"), ("sp-s", "WORKING")];
+    const STATES: &[(&str, &str)] = &[
+        ("sp-a", "SUBMITTED"),
+        ("sp-b", "SUBMITTED"),
+        ("sp-s", "WORKING"),
+    ];
 
     #[test_id(tnzgjgq)]
     #[test]
@@ -1715,12 +2384,25 @@ mod czar_held_tests {
         let mut held = windowed::Windowed::new();
         let all = three();
         let first = pass(&mut held, &all, STATES, 10);
-        assert_eq!((val(&first, "SP_CZAR_DEADLOCK_BY"), val(&first, "SP_CZAR_DEADLOCK_OUTCOME")), ("czar-sp-b", "no"));
+        assert_eq!(
+            (
+                val(&first, "SP_CZAR_DEADLOCK_BY"),
+                val(&first, "SP_CZAR_DEADLOCK_OUTCOME")
+            ),
+            ("czar-sp-b", "no")
+        );
         assert_eq!(val(&first, "SP_CZAR_AT"), "10");
-        assert!(COMPUTED_AT_KEYS.contains(&"SP_CZAR_AT"), "else the stamp alone republishes the tier");
+        assert!(
+            COMPUTED_AT_KEYS.contains(&"SP_CZAR_AT"),
+            "else the stamp alone republishes the tier"
+        );
         let newest_left = [all[0].clone(), all[2].clone()];
         assert_eq!(pass(&mut held, &newest_left, STATES, 20), first);
-        assert_eq!(pass(&mut held, &all[2..], STATES, 30), first, "the whole class left");
+        assert_eq!(
+            pass(&mut held, &all[2..], STATES, 30),
+            first,
+            "the whole class left"
+        );
     }
 
     #[test_id(tfdakol)]
@@ -1732,17 +2414,48 @@ mod czar_held_tests {
 
         rows.push(bead("sp-n", SORT, 4, None));
         let new = pass(&mut held, &rows, STATES, 20);
-        assert_eq!((val(&new, "SP_CZAR_SORT_BY"), val(&new, "SP_CZAR_AT")), ("czar-sp-n", "20"));
+        assert_eq!(
+            (val(&new, "SP_CZAR_SORT_BY"), val(&new, "SP_CZAR_AT")),
+            ("czar-sp-n", "20")
+        );
 
         rows[0]["closed_at"] = json!("2026-11-02T03:00:00Z");
         let closed = pass(&mut held, &rows, STATES, 30);
-        assert_eq!((val(&closed, "SP_CZAR_DEADLOCK_OUTCOME"), val(&closed, "SP_CZAR_AT")), ("yes", "30"));
+        assert_eq!(
+            (
+                val(&closed, "SP_CZAR_DEADLOCK_OUTCOME"),
+                val(&closed, "SP_CZAR_AT")
+            ),
+            ("yes", "30")
+        );
 
-        let reworked = pass(&mut held, &rows, &[("sp-b", "REWORK"), ("sp-n", "READY")], 40);
-        assert_eq!((val(&reworked, "SP_CZAR_DEADLOCK_OUTCOME"), val(&reworked, "SP_CZAR_AT")), ("pending", "40"));
+        let reworked = pass(
+            &mut held,
+            &rows,
+            &[("sp-b", "REWORK"), ("sp-n", "READY")],
+            40,
+        );
+        assert_eq!(
+            (
+                val(&reworked, "SP_CZAR_DEADLOCK_OUTCOME"),
+                val(&reworked, "SP_CZAR_AT")
+            ),
+            ("pending", "40")
+        );
 
         rows[1]["updated_at"] = json!("2026-11-05T00:00:00Z");
-        assert_eq!(val(&pass(&mut held, &rows, &[("sp-b", "REWORK"), ("sp-n", "READY")], 50), "SP_CZAR_AT"), "50");
+        assert_eq!(
+            val(
+                &pass(
+                    &mut held,
+                    &rows,
+                    &[("sp-b", "REWORK"), ("sp-n", "READY")],
+                    50
+                ),
+                "SP_CZAR_AT"
+            ),
+            "50"
+        );
     }
 
     #[test_id(t5shsg3)]
@@ -1758,6 +2471,12 @@ mod czar_held_tests {
         let no_states = czar_held(&mut held, Some(raw), |_| None, 40);
         assert_eq!(val(&no_states, "SP_CZAR_SORT_OUTCOME"), "-");
         let answered = pass(&mut held, &three(), STATES, 50);
-        assert_eq!((val(&answered, "SP_CZAR_SORT_OUTCOME"), val(&answered, "SP_CZAR_AT")), ("pending", "50"));
+        assert_eq!(
+            (
+                val(&answered, "SP_CZAR_SORT_OUTCOME"),
+                val(&answered, "SP_CZAR_AT")
+            ),
+            ("pending", "50")
+        );
     }
 }

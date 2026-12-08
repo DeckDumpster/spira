@@ -6,7 +6,13 @@ pub fn g(x: f64) -> String {
         return "0".into();
     }
     if !x.is_finite() {
-        return if x.is_nan() { "nan".into() } else if x > 0.0 { "inf".into() } else { "-inf".into() };
+        return if x.is_nan() {
+            "nan".into()
+        } else if x > 0.0 {
+            "inf".into()
+        } else {
+            "-inf".into()
+        };
     }
     let sci = format!("{:.5e}", x);
     let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
@@ -34,7 +40,11 @@ pub fn dur(minutes: f64) -> String {
     }
     let (h, mm) = (m / 60, m % 60);
     if h < 24 {
-        return if mm > 0 { format!("{h}h{mm}m") } else { format!("{h}h") };
+        return if mm > 0 {
+            format!("{h}h{mm}m")
+        } else {
+            format!("{h}h")
+        };
     }
     let (d, hh) = (h / 24, h % 24);
     if hh > 0 {

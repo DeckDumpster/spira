@@ -12,7 +12,9 @@ pub fn reap_metrics(lines: &[&str], since: i64) -> Keys {
     let mut failed = BTreeSet::new();
     for line in lines {
         let mut f = line.split_whitespace();
-        let (Some(ts), Some("FAILED"), Some(id)) = (f.next(), f.next(), f.next()) else { continue };
+        let (Some(ts), Some("FAILED"), Some(id)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
         if parse_strict(ts).is_some_and(|t| t >= since) {
             failed.insert(id);
         }
@@ -22,7 +24,10 @@ pub fn reap_metrics(lines: &[&str], since: i64) -> Keys {
 
 pub fn collect(reap_log: &str, hours: f64, now: i64) -> Keys {
     let since = now - (hours * 3600.0) as i64;
-    match std::fs::read(reap_log).ok().map(|b| String::from_utf8_lossy(&b).into_owned()) {
+    match std::fs::read(reap_log)
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+    {
         Some(t) => reap_metrics(&t.lines().collect::<Vec<_>>(), since),
         None => [("SP_SENT_FAILED".to_string(), "?".to_string())].into(),
     }
@@ -39,7 +44,12 @@ mod tests {
         let days = t.div_euclid(86400);
         let s = t.rem_euclid(86400);
         let (y, m, d) = civil_from_days(days);
-        format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s % 3600 / 60, s % 60)
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+            s / 3600,
+            s % 3600 / 60,
+            s % 60
+        )
     }
 
     fn civil_from_days(z: i64) -> (i64, i64, i64) {
@@ -57,8 +67,19 @@ mod tests {
     #[test_id(tbq1iq2)]
     #[test]
     fn failed_deletes_count_distinct_beads_inside_the_window_() {
-        let l = |off: i64, verb: &str, id: &str| format!("{} {verb:<9} {id:<22} branch b survived deletion: x [by hel]", ts(off));
-        let lines = [l(-7200, "FAILED", "sp-a"), l(-3000, "FAILED", "sp-a"), l(-600, "FAILED", "sp-b"), l(-90000, "FAILED", "sp-old"), l(-60, "REMOVED", "sp-c")];
+        let l = |off: i64, verb: &str, id: &str| {
+            format!(
+                "{} {verb:<9} {id:<22} branch b survived deletion: x [by hel]",
+                ts(off)
+            )
+        };
+        let lines = [
+            l(-7200, "FAILED", "sp-a"),
+            l(-3000, "FAILED", "sp-a"),
+            l(-600, "FAILED", "sp-b"),
+            l(-90000, "FAILED", "sp-old"),
+            l(-60, "REMOVED", "sp-c"),
+        ];
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let k = reap_metrics(&refs, NOW - 86400);
         assert_eq!(k["SP_SENT_FAILED"], "2");

@@ -38,7 +38,13 @@ pub trait Dolt {
     /// Length of `main`'s commit log.
     fn history_len(&self, conn: &Conn, data: &Path, db: &str) -> Result<u64, String>;
     /// Builds a side branch holding the history bounded to `keep`; returns the tip of `main` it was cut from.
-    fn squash_history(&self, conn: &Conn, data: &Path, db: &str, keep: u64) -> Result<String, String>;
+    fn squash_history(
+        &self,
+        conn: &Conn,
+        data: &Path,
+        db: &str,
+        keep: u64,
+    ) -> Result<String, String>;
     /// Replays what `main` gained since `tip` onto the side branch and moves `main` onto it.
     fn graft_history(&self, conn: &Conn, data: &Path, db: &str, tip: &str) -> Result<(), String>;
     /// Removes a side branch an interrupted rewrite left.

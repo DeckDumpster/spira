@@ -10,12 +10,15 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::changes::Changes;
 use crate::event::*;
 use crate::firings::{CauseKind, RunCause};
-use crate::journal::{is_outcome, EffectRow, Journal, Poison, ScheduleRow, StateRow, Turn, CARRY_KEY, HALTED_KEY, HELD_KEY, SCHEDULER_TASK};
+use crate::journal::{
+    is_outcome, EffectRow, Journal, Poison, ScheduleRow, StateRow, Turn, CARRY_KEY, HALTED_KEY,
+    HELD_KEY, SCHEDULER_TASK,
+};
 use crate::marker::{Mark, Marker, NullMarker};
 use crate::offload::{Busy, Steps};
-use crate::changes::Changes;
 use crate::ports::Clock;
 use crate::scheduler::Scheduler;
 use crate::wide::{Fields, NullSink, TurnRss, Value, Wide, WideSink};
@@ -359,7 +362,12 @@ impl WakeRow {
 
     /// Whether `other` arms the same things; a changed body, a timer that fired, or one re-armed no more than `slack_ms` later is the same, and so is a due time moved no more than `slack_ms` later: a fire rides the next commit, and a restart before it re-fires the timer or the due time once.
     fn same_arming(&self, other: &WakeRow, slack_ms: u64) -> bool {
-        let later = |r: &WakeRow| r.timers.iter().map(|t| (t.id.clone(), t.at)).collect::<BTreeMap<_, _>>();
+        let later = |r: &WakeRow| {
+            r.timers
+                .iter()
+                .map(|t| (t.id.clone(), t.at))
+                .collect::<BTreeMap<_, _>>()
+        };
         let (mine, theirs) = (later(self), later(other));
         let due = match (self.due_at, other.due_at) {
             (Some(saved), Some(new)) => (saved..=saved.saturating_add(slack_ms)).contains(&new),
@@ -367,7 +375,11 @@ impl WakeRow {
         };
         (&self.stream, &self.tag) == (&other.stream, &other.tag)
             && due
-            && theirs.iter().all(|(id, new)| mine.get(id).is_some_and(|at| (at.saturating_sub(slack_ms)..=at.saturating_add(slack_ms)).contains(new)))
+            && theirs.iter().all(|(id, new)| {
+                mine.get(id).is_some_and(|at| {
+                    (at.saturating_sub(slack_ms)..=at.saturating_add(slack_ms)).contains(new)
+                })
+            })
     }
 }
 
@@ -385,7 +397,9 @@ struct Held {
 /// A name a writer stages a file under before the rename that lands it: a write to it is not the change.
 fn is_staged_name(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    name.rsplit_once(".tmp").is_some_and(|(_, tail)| tail.is_empty() || tail.len() >= 3 && tail.bytes().all(|b| b.is_ascii_alphanumeric()))
+    name.rsplit_once(".tmp").is_some_and(|(_, tail)| {
+        tail.is_empty() || tail.len() >= 3 && tail.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
 }
 
 /// What a run's `Ctx::delivered` carries for each key a `Wake::keys` task declared that moved: this, then the key.
@@ -414,7 +428,6 @@ pub trait Executor {
     /// `false` when the effect already has an outcome: the first outcome wins.
     fn complete(&mut self, key: &str, outcome: Outcome) -> Result<bool>;
 }
-
 
 pub struct Engine {
     journal: Arc<dyn Journal>,
@@ -536,7 +549,10 @@ impl Ticking {
             return;
         }
         self.signal_cause = Some(cause);
-        self.signal_at = Some(now.saturating_add(delay_ms).max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)));
+        self.signal_at = Some(
+            now.saturating_add(delay_ms)
+                .max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)),
+        );
     }
 
     /// A forge delivery waits only its delay, never the min-gap, and brings forward a run armed for later.
@@ -559,29 +575,50 @@ impl Ticking {
             return false;
         }
         let under = |h: &str, p: &str| h.starts_with(p) || p.starts_with(h);
-        let mut related = self.heard.iter().filter(|h| self.wake.reads.iter().any(|p| under(h, p))).peekable();
-        related.peek().is_none() || !related.all(|h| self.wake.reads.iter().filter(|p| under(h, p)).all(|p| on_demand(p)))
+        let mut related = self
+            .heard
+            .iter()
+            .filter(|h| self.wake.reads.iter().any(|p| under(h, p)))
+            .peekable();
+        related.peek().is_none()
+            || !related.all(|h| {
+                self.wake
+                    .reads
+                    .iter()
+                    .filter(|p| under(h, p))
+                    .all(|p| on_demand(p))
+            })
     }
 
     /// Whether the end of `unit` is a cause for this task. A clean end of a routine unit is a cause only for a task that names it, never for one declaring `*`.
     fn declares_unit(&self, unit: &str, clean: bool, routine: &[String]) -> bool {
         let quiet = clean && routine.iter().any(|r| crate::units::glob_match(r, unit));
-        self.wake.units.iter().any(|u| crate::units::glob_match(u, unit) && !(quiet && u == "*"))
+        self.wake
+            .units
+            .iter()
+            .any(|u| crate::units::glob_match(u, unit) && !(quiet && u == "*"))
     }
 
     fn pending_at(&self) -> Option<u64> {
-        self.signal_at.into_iter().chain(self.due_at).chain(self.backstop_at()).min()
+        self.signal_at
+            .into_iter()
+            .chain(self.due_at)
+            .chain(self.backstop_at())
+            .min()
     }
 
     /// When the backstop pass falls due: one backstop period after the last tick of any cause.
     fn backstop_at(&self) -> Option<u64> {
         self.stream.as_ref()?;
-        self.wake.backstop_ms.map(|b| self.last_tick_at.saturating_add(b))
+        self.wake
+            .backstop_ms
+            .map(|b| self.last_tick_at.saturating_add(b))
     }
 
     /// The last run a restart must keep: only a min-gap or a backstop counts from it, and one no longer than the slack the saved time may lag by has passed anyway.
     fn ran_at(&self) -> Option<u64> {
-        (self.wake.min_gap_ms.max(self.wake.backstop_ms.unwrap_or(0)) > REARM_SLACK_MS).then_some(self.last_tick_at)
+        (self.wake.min_gap_ms.max(self.wake.backstop_ms.unwrap_or(0)) > REARM_SLACK_MS)
+            .then_some(self.last_tick_at)
     }
 }
 
@@ -591,7 +628,15 @@ const LEGACY_SPENT: &str = "[]";
 /// What a carry says without the ids, causes and times of the events that carry it: the same
 /// state emitted again is no change, and writes nothing.
 fn carry_signature<'a>(events: impl Iterator<Item = &'a Event>) -> String {
-    let parts: Vec<(&str, &str, &str)> = events.map(|e| (e.stream.0.as_str(), e.kind.tag.as_str(), e.kind.body.as_str())).collect();
+    let parts: Vec<(&str, &str, &str)> = events
+        .map(|e| {
+            (
+                e.stream.0.as_str(),
+                e.kind.tag.as_str(),
+                e.kind.body.as_str(),
+            )
+        })
+        .collect();
     serde_json::to_string(&parts).unwrap_or_default()
 }
 
@@ -627,7 +672,13 @@ pub struct BootRetry {
 impl BootRetry {
     /// Ask once: the policy of a caller that has no store to wait for.
     pub fn once() -> Self {
-        BootRetry { first_ms: 0, ceiling_ms: 0, bound_ms: 0, store: String::new(), sleep: Arc::new(|_| {}) }
+        BootRetry {
+            first_ms: 0,
+            ceiling_ms: 0,
+            bound_ms: 0,
+            store: String::new(),
+            sleep: Arc::new(|_| {}),
+        }
     }
 
     fn read<T>(&self, clock: &dyn Clock, mut ask: impl FnMut() -> Result<T>) -> Result<T> {
@@ -640,7 +691,10 @@ impl BootRetry {
             match answer {
                 Err(e) if e.is_cannot_tell() => {
                     if wait == 0 || spent >= self.bound_ms {
-                        return Err(RuntimeError::new(format!("{}: still cannot tell after {attempts} attempt(s) over {spent} ms: {}", self.store, e.0)));
+                        return Err(RuntimeError::new(format!(
+                            "{}: still cannot tell after {attempts} attempt(s) over {spent} ms: {}",
+                            self.store, e.0
+                        )));
                     }
                     let wait_now = wait.min(self.bound_ms - spent);
                     (self.sleep)(wait_now);
@@ -654,19 +708,86 @@ impl BootRetry {
 }
 
 impl Engine {
-    pub fn open(journal: Arc<dyn Journal>, clock: Arc<dyn Clock>, regs: Vec<Registration>, seed: u64) -> Result<Self> {
+    pub fn open(
+        journal: Arc<dyn Journal>,
+        clock: Arc<dyn Clock>,
+        regs: Vec<Registration>,
+        seed: u64,
+    ) -> Result<Self> {
         Self::open_with(journal, clock, regs, seed, BootRetry::once())
     }
 
     /// Rebuild from what the store kept: each task's carry, the halt, the effects still waiting
     /// for an outcome and the schedule rows not yet fired. No event is replayed.
-    pub fn open_with(journal: Arc<dyn Journal>, clock: Arc<dyn Clock>, regs: Vec<Registration>, seed: u64, retry: BootRetry) -> Result<Self> {
-        if let Some((r, c)) = regs.iter().find_map(|r| r.wake.as_ref().and_then(|w| w.undeclared_cause()).map(|c| (r, c))) {
+    pub fn open_with(
+        journal: Arc<dyn Journal>,
+        clock: Arc<dyn Clock>,
+        regs: Vec<Registration>,
+        seed: u64,
+        retry: BootRetry,
+    ) -> Result<Self> {
+        if let Some((r, c)) = regs.iter().find_map(|r| {
+            r.wake
+                .as_ref()
+                .and_then(|w| w.undeclared_cause())
+                .map(|c| (r, c))
+        }) {
             return Err(RuntimeError::refused(format!("task {} sets a delivery for {c:?}, which it does not declare in its reads or files", r.name)));
         }
-        let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
-        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, forge_deferred: None, pending_topics: BTreeMap::new(), topic_deferred: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), pending_keys: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new(), armed: BTreeSet::new(), stalled: None }))).collect();
-        let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms(), t.wake.arrivals.contains(f))))));
+        let codecs = regs
+            .iter()
+            .filter_map(|r| r.rows.map(|c| (r.name.clone(), c)))
+            .collect();
+        let ticking: BTreeMap<String, Ticking> = regs
+            .iter()
+            .filter_map(|r| {
+                r.wake.clone().map(|wake| {
+                    (
+                        r.name.clone(),
+                        Ticking {
+                            wake,
+                            stream: None,
+                            tag: String::new(),
+                            body: String::new(),
+                            last_tick_at: 0,
+                            last_rev: None,
+                            signal_at: None,
+                            signal_cause: None,
+                            forge_deferred: None,
+                            pending_topics: BTreeMap::new(),
+                            topic_deferred: None,
+                            due_at: None,
+                            sweep_run: None,
+                            sweep_from: None,
+                            sweep_at_rev: None,
+                            held: None,
+                            heard: BTreeSet::new(),
+                            sweep_heard: BTreeSet::new(),
+                            pending_files: BTreeSet::new(),
+                            pending_keys: BTreeSet::new(),
+                            forge_heard: BTreeMap::new(),
+                            forge_run: BTreeMap::new(),
+                            armed: BTreeSet::new(),
+                            stalled: None,
+                        },
+                    )
+                })
+            })
+            .collect();
+        let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(
+            |(name, t): (&String, &Ticking)| {
+                t.wake.files.iter().map(move |f| {
+                    (
+                        f.clone(),
+                        (
+                            name.clone(),
+                            t.wake.delivery_of_file(f).delay_ms(),
+                            t.wake.arrivals.contains(f),
+                        ),
+                    )
+                })
+            },
+        ));
         let mut e = Engine {
             journal,
             clock,
@@ -749,20 +870,30 @@ impl Engine {
         let mut legacy: BTreeMap<String, StateRow> = BTreeMap::new();
         let mut keyed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         for row in boot.state {
-            if let Some(name) = row.task.eq(SCHEDULER_TASK).then(|| row.skey.strip_prefix(WAKE_KEY_PREFIX)).flatten() {
-                e.kept.insert((row.task.clone(), row.skey.clone()), row.value.clone());
+            if let Some(name) = row
+                .task
+                .eq(SCHEDULER_TASK)
+                .then(|| row.skey.strip_prefix(WAKE_KEY_PREFIX))
+                .flatten()
+            {
+                e.kept
+                    .insert((row.task.clone(), row.skey.clone()), row.value.clone());
                 e.saved_wake.insert(name.to_string(), row.value);
                 continue;
             }
             if e.codecs.contains_key(&row.task) {
-                e.kept.insert((row.task.clone(), row.skey.clone()), row.value.clone());
+                e.kept
+                    .insert((row.task.clone(), row.skey.clone()), row.value.clone());
                 if row.skey == CARRY_KEY {
                     legacy.insert(row.task.clone(), row);
                 } else {
                     if row.value.is_empty() {
                         e.turn.cleared.push((row.task.clone(), row.skey));
                     } else {
-                        keyed.entry(row.task.clone()).or_default().insert(row.skey, row.value);
+                        keyed
+                            .entry(row.task.clone())
+                            .or_default()
+                            .insert(row.skey, row.value);
                     }
                 }
                 continue;
@@ -784,7 +915,12 @@ impl Engine {
     }
 
     fn restore(&mut self, row: &StateRow) -> Result<()> {
-        let bad = |what: &str, err: serde_json::Error| RuntimeError::new(format!("kept {what} of {} is not readable: {err}", row.task));
+        let bad = |what: &str, err: serde_json::Error| {
+            RuntimeError::new(format!(
+                "kept {what} of {} is not readable: {err}",
+                row.task
+            ))
+        };
         match (row.task.as_str(), row.skey.as_str()) {
             (SCHEDULER_TASK, HALTED_KEY) => self.halted = row.value == "1",
             (SCHEDULER_TASK, HELD_KEY) => {
@@ -794,16 +930,30 @@ impl Engine {
                 }
             }
             (_, CARRY_KEY) => {
-                let events: Vec<Event> = serde_json::from_str(&row.value).map_err(|e| bad(CARRY_KEY, e))?;
+                let events: Vec<Event> =
+                    serde_json::from_str(&row.value).map_err(|e| bad(CARRY_KEY, e))?;
                 for ev in events {
                     self.projection.push(&ev);
                     self.carry(&row.task, &ev.stream, &ev.kind);
-                    self.carries.entry(row.task.clone()).or_default().insert((ev.stream.0.clone(), ev.kind.tag.clone()), ev);
+                    self.carries
+                        .entry(row.task.clone())
+                        .or_default()
+                        .insert((ev.stream.0.clone(), ev.kind.tag.clone()), ev);
                 }
             }
             _ => {}
         }
-        let sig = if row.skey == CARRY_KEY { carry_signature(self.carries.get(&row.task).map(|c| c.values()).into_iter().flatten()) } else { row.value.clone() };
+        let sig = if row.skey == CARRY_KEY {
+            carry_signature(
+                self.carries
+                    .get(&row.task)
+                    .map(|c| c.values())
+                    .into_iter()
+                    .flatten(),
+            )
+        } else {
+            row.value.clone()
+        };
         self.kept.insert((row.task.clone(), row.skey.clone()), sig);
         Ok(())
     }
@@ -811,27 +961,52 @@ impl Engine {
     /// A task kept as rows is rebuilt from its rows alone; the whole-carry row of an older
     /// store is read only while no row of the task exists. A task whose codec keeps none of its
     /// rows has them deleted by the first turn, whichever task it is.
-    fn restore_keyed(&mut self, mut legacy: BTreeMap<String, StateRow>, mut keyed: BTreeMap<String, BTreeMap<String, String>>) -> Result<()> {
+    fn restore_keyed(
+        &mut self,
+        mut legacy: BTreeMap<String, StateRow>,
+        mut keyed: BTreeMap<String, BTreeMap<String, String>>,
+    ) -> Result<()> {
         for task in self.codecs.keys().cloned().collect::<Vec<_>>() {
             let codec = self.codecs[&task];
-            let Some(rows) = keyed.remove(&task).map(|r| r.into_iter().filter(|(_, v)| !v.is_empty()).collect::<BTreeMap<_, _>>()).filter(|r| !r.is_empty()) else {
+            let Some(rows) = keyed
+                .remove(&task)
+                .map(|r| {
+                    r.into_iter()
+                        .filter(|(_, v)| !v.is_empty())
+                        .collect::<BTreeMap<_, _>>()
+                })
+                .filter(|r| !r.is_empty())
+            else {
                 if let Some(row) = legacy.remove(&task) {
                     self.restore(&row)?;
-                    self.kept.insert((task.clone(), CARRY_KEY.into()), row.value);
+                    self.kept
+                        .insert((task.clone(), CARRY_KEY.into()), row.value);
                     self.dirty_carry.insert(task);
                 }
                 continue;
             };
             if (codec.split)(&(codec.join)(&rows)).is_empty() {
-                self.turn.cleared.extend(rows.into_keys().map(|skey| (task.clone(), skey)));
+                self.turn
+                    .cleared
+                    .extend(rows.into_keys().map(|skey| (task.clone(), skey)));
                 continue;
             }
             let id = derive_id(format!("boot/{task}/{}/{}", codec.stream, codec.tag));
             let kind = EventKind::new(codec.tag, &(codec.join)(&rows));
-            let ev = Event { id: EventId(id.clone()), stream: StreamKey(codec.stream.into()), kind, at: self.clock.now_ms(), cause: None, correlation: CorrelationId(id) };
+            let ev = Event {
+                id: EventId(id.clone()),
+                stream: StreamKey(codec.stream.into()),
+                kind,
+                at: self.clock.now_ms(),
+                cause: None,
+                correlation: CorrelationId(id),
+            };
             self.projection.push(&ev);
             self.carry(&task, &ev.stream, &ev.kind);
-            self.carries.entry(task).or_default().insert((ev.stream.0.clone(), ev.kind.tag.clone()), ev);
+            self.carries
+                .entry(task)
+                .or_default()
+                .insert((ev.stream.0.clone(), ev.kind.tag.clone()), ev);
         }
         Ok(())
     }
@@ -840,15 +1015,43 @@ impl Engine {
         let class = self.class_of(&row.spec);
         self.refusals.entry(class).or_insert(0);
         self.owners.insert(row.request_id.clone(), row.task.clone());
-        self.requesters.insert(row.request_id.clone(), row.task.clone());
+        self.requesters
+            .insert(row.request_id.clone(), row.task.clone());
         self.committed.insert(row.request_id.clone());
         let correlation = CorrelationId(row.request_id.clone());
         // A handler learns which effect an outcome answers by reading its request from the view.
-        let body = RequestBody { spec: row.spec.clone(), deadline_at: row.deadline_at, task: Some(row.task.clone()) };
-        let body = serde_json::to_string(&body).map_err(|e| RuntimeError::new(format!("kept effect {} of {} does not encode: {e}", row.request_id, row.task)))?;
+        let body = RequestBody {
+            spec: row.spec.clone(),
+            deadline_at: row.deadline_at,
+            task: Some(row.task.clone()),
+        };
+        let body = serde_json::to_string(&body).map_err(|e| {
+            RuntimeError::new(format!(
+                "kept effect {} of {} does not encode: {e}",
+                row.request_id, row.task
+            ))
+        })?;
         let kind = EventKind::new(EFFECT_REQUESTED, &body);
-        self.projection.push(&Event { id: EventId(row.request_id.clone()), stream: row.stream.clone(), kind, at: row.requested_at, cause: None, correlation: correlation.clone() });
-        self.pending.insert(row.request_id.clone(), PendingEffect { key: row.request_id, task: row.task, stream: row.stream, spec: row.spec, deadline_at: row.deadline_at, requested_at: row.requested_at, correlation });
+        self.projection.push(&Event {
+            id: EventId(row.request_id.clone()),
+            stream: row.stream.clone(),
+            kind,
+            at: row.requested_at,
+            cause: None,
+            correlation: correlation.clone(),
+        });
+        self.pending.insert(
+            row.request_id.clone(),
+            PendingEffect {
+                key: row.request_id,
+                task: row.task,
+                stream: row.stream,
+                spec: row.spec,
+                deadline_at: row.deadline_at,
+                requested_at: row.requested_at,
+                correlation,
+            },
+        );
         Ok(())
     }
 
@@ -864,7 +1067,11 @@ impl Engine {
     pub fn with_sweep(mut self, every_ms: u64, changes: Arc<dyn Changes>) -> Self {
         let at = self.clock.now_ms().saturating_add(every_ms);
         let store_rev = changes.rev();
-        self.sweep = Some(Sweep { every_ms, changes, at });
+        self.sweep = Some(Sweep {
+            every_ms,
+            changes,
+            at,
+        });
         self.restore_wakes(store_rev);
         self
     }
@@ -883,12 +1090,28 @@ impl Engine {
                 Some(raw) => match serde_json::from_str::<WakeRow>(&raw) {
                     Err(e) => Err(format!("saved revision unreadable: {e}")),
                     Ok(WakeRow { rev: None, .. }) => Err("saved revision missing".to_string()),
-                    Ok(_) if store_rev.is_none() => Err("the store's revision is unreadable, so the saved one cannot be checked".to_string()),
-                    Ok(row) if row.rev.zip(store_rev).is_some_and(|(saved, store)| saved > store) => Err(format!("saved revision {} is ahead of the store's {}", row.rev.unwrap_or(0), store_rev.unwrap_or(0))),
+                    Ok(_) if store_rev.is_none() => Err(
+                        "the store's revision is unreadable, so the saved one cannot be checked"
+                            .to_string(),
+                    ),
+                    Ok(row)
+                        if row
+                            .rev
+                            .zip(store_rev)
+                            .is_some_and(|(saved, store)| saved > store) =>
+                    {
+                        Err(format!(
+                            "saved revision {} is ahead of the store's {}",
+                            row.rev.unwrap_or(0),
+                            store_rev.unwrap_or(0)
+                        ))
+                    }
                     Ok(row) => Ok(row),
                 },
             };
-            let Some(t) = self.ticking.get_mut(&name) else { continue };
+            let Some(t) = self.ticking.get_mut(&name) else {
+                continue;
+            };
             match verdict {
                 Err(why) => {
                     stalled.push(format!("{name}: {why}"));
@@ -897,7 +1120,8 @@ impl Engine {
                 Ok(row) => {
                     let stream = StreamKey(row.stream);
                     self.boot_tags.insert(stream.0.clone(), row.tag.clone());
-                    (t.stream, t.tag, t.body, t.last_rev, t.due_at) = (Some(stream), row.tag, row.body, row.rev, row.due_at);
+                    (t.stream, t.tag, t.body, t.last_rev, t.due_at) =
+                        (Some(stream), row.tag, row.body, row.rev, row.due_at);
                     t.last_tick_at = row.ran_at.map_or(0, |at| at.min(now));
                     for mut timer in row.timers {
                         timer.at = timer.at.max(now);
@@ -914,8 +1138,20 @@ impl Engine {
 
     fn wake_row_of(&self, name: &str) -> Option<WakeRow> {
         let t = self.ticking.get(name)?;
-        let timers = t.armed.iter().filter_map(|id| self.timers.get(id).cloned()).collect();
-        Some(WakeRow { rev: t.last_rev, stream: t.stream.as_ref()?.0.clone(), tag: t.tag.clone(), body: t.body.clone(), due_at: t.due_at, timers, ran_at: t.ran_at() })
+        let timers = t
+            .armed
+            .iter()
+            .filter_map(|id| self.timers.get(id).cloned())
+            .collect();
+        Some(WakeRow {
+            rev: t.last_rev,
+            stream: t.stream.as_ref()?.0.clone(),
+            tag: t.tag.clone(),
+            body: t.body.clone(),
+            due_at: t.due_at,
+            timers,
+            ran_at: t.ran_at(),
+        })
     }
 
     /// Units that end on a timer whatever the world is doing: a clean end of one wakes only a task that names it.
@@ -932,7 +1168,9 @@ impl Engine {
     }
 
     fn class_of(&self, spec: &EffectSpec) -> String {
-        self.classifier.as_ref().map_or_else(|| DEFAULT_CLASS.to_string(), |c| c(spec))
+        self.classifier
+            .as_ref()
+            .map_or_else(|| DEFAULT_CLASS.to_string(), |c| c(spec))
     }
 
     /// The host's effector class `class` was full when it offered effect `key`.
@@ -949,18 +1187,34 @@ impl Engine {
         for (task, events) in &self.carries {
             for ((stream, tag), ev) in events {
                 match self.codecs.get(task) {
-                    Some(codec) => out.carries.extend((codec.split)(&ev.kind.body).into_iter().map(|(k, v)| ((task.clone(), k), v))),
+                    Some(codec) => out.carries.extend(
+                        (codec.split)(&ev.kind.body)
+                            .into_iter()
+                            .map(|(k, v)| ((task.clone(), k), v)),
+                    ),
                     None => {
-                        out.carries.insert((task.clone(), format!("{stream}/{tag}")), ev.kind.body.clone());
+                        out.carries.insert(
+                            (task.clone(), format!("{stream}/{tag}")),
+                            ev.kind.body.clone(),
+                        );
                     }
                 }
             }
         }
         for (name, t) in &self.ticking {
-            let timers = t.armed.iter().filter_map(|id| self.timers.get(id)).map(|r| ((name.clone(), r.id.clone()), r.at));
-            out.deadlines.extend(timers.chain(t.due_at.map(|at| ((name.clone(), "due".to_string()), at))));
+            let timers = t
+                .armed
+                .iter()
+                .filter_map(|id| self.timers.get(id))
+                .map(|r| ((name.clone(), r.id.clone()), r.at));
+            out.deadlines
+                .extend(timers.chain(t.due_at.map(|at| ((name.clone(), "due".to_string()), at))));
         }
-        out.deadlines.extend(self.scheduler.rows().map(|r| ((SCHEDULER_TASK.to_string(), r.id.clone()), r.at)));
+        out.deadlines.extend(
+            self.scheduler
+                .rows()
+                .map(|r| ((SCHEDULER_TASK.to_string(), r.id.clone()), r.at)),
+        );
         out
     }
 
@@ -976,17 +1230,42 @@ impl Engine {
                     name: r.name.clone(),
                     mode: r.mode,
                     plane: r.plane,
-                    effects: r.effects.iter().map(|e| (e.to_string(), r.plane_of(e))).collect(),
+                    effects: r
+                        .effects
+                        .iter()
+                        .map(|e| (e.to_string(), r.plane_of(e)))
+                        .collect(),
                     state: t.and_then(|t| t.state.clone()),
                     last_fired_at: t.and_then(|t| t.fired_at),
                     last_due_at: t.and_then(|t| t.due_at),
                     lag_ms: t.and_then(|t| Some(t.fired_at?.saturating_sub(t.due_at?))),
-                    next_due_at: rows.iter().filter(|row| interests.contains(&row.kind.tag.as_str())).map(|row| row.at).chain(self.ticking.get(&r.name).filter(|t| t.stream.is_some()).and_then(|t| t.pending_at())).chain(self.ticking.get(&r.name).filter(|t| t.wake.period_ms.is_none()).and_then(|_| self.sweep.as_ref().map(|w| w.at))).min(),
+                    next_due_at: rows
+                        .iter()
+                        .filter(|row| interests.contains(&row.kind.tag.as_str()))
+                        .map(|row| row.at)
+                        .chain(
+                            self.ticking
+                                .get(&r.name)
+                                .filter(|t| t.stream.is_some())
+                                .and_then(|t| t.pending_at()),
+                        )
+                        .chain(
+                            self.ticking
+                                .get(&r.name)
+                                .filter(|t| t.wake.period_ms.is_none())
+                                .and_then(|_| self.sweep.as_ref().map(|w| w.at)),
+                        )
+                        .min(),
                     observed_at: t.and_then(|t| t.observed_at),
                     last_outcome: t.and_then(|t| t.outcome),
                     last_failure: t.and_then(|t| t.failure.clone()),
                     last_commands: t.and_then(|t| t.commands),
-                    in_flight: self.pending.keys().filter(|k| self.owners.get(*k) == Some(&r.name)).cloned().collect(),
+                    in_flight: self
+                        .pending
+                        .keys()
+                        .filter(|k| self.owners.get(*k) == Some(&r.name))
+                        .cloned()
+                        .collect(),
                     runs_by_wake: t.map(|t| t.runs_by_wake.clone()).unwrap_or_default(),
                     sweep_found: t.map_or(0, |t| t.sweep_found),
                     refused: r.refused.clone(),
@@ -994,16 +1273,47 @@ impl Engine {
                 }
             })
             .collect();
-        let mut classes: BTreeMap<String, ClassStatus> = self.refusals.iter().map(|(c, n)| (c.clone(), ClassStatus { class: c.clone(), depth: 0, refusals: *n })).collect();
+        let mut classes: BTreeMap<String, ClassStatus> = self
+            .refusals
+            .iter()
+            .map(|(c, n)| {
+                (
+                    c.clone(),
+                    ClassStatus {
+                        class: c.clone(),
+                        depth: 0,
+                        refusals: *n,
+                    },
+                )
+            })
+            .collect();
         for p in self.pending.values() {
             let c = self.class_of(&p.spec);
-            classes.entry(c.clone()).or_insert_with(|| ClassStatus { class: c, depth: 0, refusals: 0 }).depth += 1;
+            classes
+                .entry(c.clone())
+                .or_insert_with(|| ClassStatus {
+                    class: c,
+                    depth: 0,
+                    refusals: 0,
+                })
+                .depth += 1;
         }
-        SchedulerStatus { at: self.clock.now_ms(), passed_at: self.passed_at, ship: self.ship_status(), halted: self.halted, held: self.held.len(), tasks, classes: classes.into_values().collect() }
+        SchedulerStatus {
+            at: self.clock.now_ms(),
+            passed_at: self.passed_at,
+            ship: self.ship_status(),
+            halted: self.halted,
+            held: self.held.len(),
+            tasks,
+            classes: classes.into_values().collect(),
+        }
     }
 
     fn ship_status(&self) -> Option<ShipStatus> {
-        self.journal.shipped().map(|c| ShipStatus { dropped: c.dropped(), failed: c.failed() })
+        self.journal.shipped().map(|c| ShipStatus {
+            dropped: c.dropped(),
+            failed: c.failed(),
+        })
     }
 
     fn publish(&self) {
@@ -1050,7 +1360,8 @@ impl Engine {
         self.marker = marker;
         if let Some(m) = self.marker.take()? {
             let stalls = m.stalls + 1;
-            self.suspects.insert((m.event.clone(), m.handler.clone()), stalls);
+            self.suspects
+                .insert((m.event.clone(), m.handler.clone()), stalls);
             let w = self.unit("watchdog.restart", None);
             w.set("event.id", m.event.0.as_str());
             w.set("event.stream", m.stream.0.as_str());
@@ -1109,7 +1420,10 @@ impl Engine {
 
     /// The deadline of every effect whose deadline is running.
     fn running_deadlines(&self) -> impl Iterator<Item = (u64, &String)> {
-        self.pending.values().filter(|p| !self.queued.contains(&p.key)).map(|p| (p.deadline_at, &p.key))
+        self.pending
+            .values()
+            .filter(|p| !self.queued.contains(&p.key))
+            .map(|p| (p.deadline_at, &p.key))
     }
 
     fn unit(&self, unit: &str, ev: Option<&Event>) -> Wide {
@@ -1119,7 +1433,10 @@ impl Engine {
             w.set(k, v.clone());
         }
         w.set("process.rss_kb", self.rss.get());
-        w.set("process.uptime_ms", self.started.elapsed().as_millis() as u64);
+        w.set(
+            "process.uptime_ms",
+            self.started.elapsed().as_millis() as u64,
+        );
         if let Some(e) = ev {
             w.set("event.id", e.id.0.as_str());
             w.set("event.stream", e.stream.0.as_str());
@@ -1146,13 +1463,22 @@ impl Engine {
 
     fn track_effect(&mut self, ev: &Event) -> Result<()> {
         if ev.kind.tag == EFFECT_REQUESTED {
-            let b: RequestBody = serde_json::from_str(&ev.kind.body).map_err(|e| RuntimeError::new(format!("bad effect request {}: {e}", ev.id.0)))?;
+            let b: RequestBody = serde_json::from_str(&ev.kind.body)
+                .map_err(|e| RuntimeError::new(format!("bad effect request {}: {e}", ev.id.0)))?;
             let class = self.class_of(&b.spec);
             self.refusals.entry(class).or_insert(0);
             let task = b.task.unwrap_or_default();
             self.pending.insert(
                 ev.id.0.clone(),
-                PendingEffect { key: ev.id.0.clone(), task, stream: ev.stream.clone(), spec: b.spec, deadline_at: b.deadline_at, requested_at: ev.at, correlation: ev.correlation.clone() },
+                PendingEffect {
+                    key: ev.id.0.clone(),
+                    task,
+                    stream: ev.stream.clone(),
+                    spec: b.spec,
+                    deadline_at: b.deadline_at,
+                    requested_at: ev.at,
+                    correlation: ev.correlation.clone(),
+                },
             );
         } else if is_outcome(&ev.kind.tag) {
             if let Some(c) = &ev.cause {
@@ -1165,7 +1491,14 @@ impl Engine {
 
     /// Refuses an input over [`EFFECT_INPUT_MAX`]: `task` hears a failed outcome, and neither
     /// it nor the request it answers is journaled.
-    fn refuse_input(&mut self, task: &str, stream: &StreamKey, spec: EffectSpec, cause: &Event, at: u64) -> Result<()> {
+    fn refuse_input(
+        &mut self,
+        task: &str,
+        stream: &StreamKey,
+        spec: EffectSpec,
+        cause: &Event,
+        at: u64,
+    ) -> Result<()> {
         let bytes = spec.input.len();
         let w = self.unit("effect.refused", Some(cause));
         w.set("handler", task);
@@ -1176,30 +1509,72 @@ impl Engine {
         w.set("effect.input_max", EFFECT_INPUT_MAX as u64);
         w.set("outcome", "refused");
         self.finish(&w);
-        let detail = format!("{task}: effect {} input is {bytes} bytes, over the {EFFECT_INPUT_MAX}-byte bound", spec.name);
+        let detail = format!(
+            "{task}: effect {} input is {bytes} bytes, over the {EFFECT_INPUT_MAX}-byte bound",
+            spec.name
+        );
         let deadline_at = at.saturating_add(spec.deadline_ms);
         let spec_name = spec.name.clone();
-        let spec = EffectSpec { input: String::new(), ..spec };
-        let body = serde_json::to_string(&RequestBody { spec, deadline_at, task: Some(task.into()) }).map_err(|e| RuntimeError::new(e.to_string()))?;
-        let req = self.local_event(stream, EventKind::new(EFFECT_REQUESTED, &body), at, Some(cause));
+        let spec = EffectSpec {
+            input: String::new(),
+            ..spec
+        };
+        let body = serde_json::to_string(&RequestBody {
+            spec,
+            deadline_at,
+            task: Some(task.into()),
+        })
+        .map_err(|e| RuntimeError::new(e.to_string()))?;
+        let req = self.local_event(
+            stream,
+            EventKind::new(EFFECT_REQUESTED, &body),
+            at,
+            Some(cause),
+        );
         self.push_local(&req);
         self.requesters.insert(req.id.0.clone(), task.into());
-        let failed = self.local_event(stream, EventKind::new(EFFECT_FAILED, &detail), at, Some(&req));
+        let failed = self.local_event(
+            stream,
+            EventKind::new(EFFECT_FAILED, &detail),
+            at,
+            Some(&req),
+        );
         self.enqueue_local(failed);
         let track = self.tracks.entry(task.into()).or_default();
         track.outcome = Some(LastOutcome::Failed);
-        track.failure = Some(EffectFailure { effect: spec_name, detail, at });
+        track.failure = Some(EffectFailure {
+            effect: spec_name,
+            detail,
+            at,
+        });
         Ok(())
     }
 
     /// Request `spec` for `task`, once per `(task, key)` at a time: a second request while one is
     /// in flight is refused and reported, not requested, and so is an oversize input. `None` when refused.
-    fn request(&mut self, task: &str, stream: &StreamKey, id: String, spec: EffectSpec, cause: &Event, at: u64) -> Result<Option<Event>> {
+    fn request(
+        &mut self,
+        task: &str,
+        stream: &StreamKey,
+        id: String,
+        spec: EffectSpec,
+        cause: &Event,
+        at: u64,
+    ) -> Result<Option<Event>> {
         if spec.input.len() > EFFECT_INPUT_MAX {
             self.refuse_input(task, stream, spec, cause, at)?;
             return Ok(None);
         }
-        let flying = self.pending.values().find(|p| p.task == task && p.spec.key == spec.key && p.key != id && !self.memory_only.contains(&p.key)).map(|p| p.key.clone());
+        let flying = self
+            .pending
+            .values()
+            .find(|p| {
+                p.task == task
+                    && p.spec.key == spec.key
+                    && p.key != id
+                    && !self.memory_only.contains(&p.key)
+            })
+            .map(|p| p.key.clone());
         if let Some(first) = flying {
             let w = self.unit("effect.refused", Some(cause));
             w.set("handler", task);
@@ -1211,9 +1586,28 @@ impl Engine {
             return Ok(None);
         }
         let deadline_at = at.saturating_add(spec.deadline_ms);
-        let row = EffectRow { task: task.into(), ekey: crate::rows::bounded_key(&spec.key), request_id: id.clone(), stream: stream.clone(), spec: spec.clone(), requested_at: at, deadline_at };
-        let body = serde_json::to_string(&RequestBody { spec, deadline_at, task: Some(task.into()) }).map_err(|e| RuntimeError::new(e.to_string()))?;
-        let req = self.append_derived(id, stream, EventKind::new(EFFECT_REQUESTED, &body), cause, at)?;
+        let row = EffectRow {
+            task: task.into(),
+            ekey: crate::rows::bounded_key(&spec.key),
+            request_id: id.clone(),
+            stream: stream.clone(),
+            spec: spec.clone(),
+            requested_at: at,
+            deadline_at,
+        };
+        let body = serde_json::to_string(&RequestBody {
+            spec,
+            deadline_at,
+            task: Some(task.into()),
+        })
+        .map_err(|e| RuntimeError::new(e.to_string()))?;
+        let req = self.append_derived(
+            id,
+            stream,
+            EventKind::new(EFFECT_REQUESTED, &body),
+            cause,
+            at,
+        )?;
         self.owners.insert(req.id.0.clone(), task.into());
         self.requesters.insert(req.id.0.clone(), task.into());
         self.track_effect(&req)?;
@@ -1225,8 +1619,16 @@ impl Engine {
     /// Requests a held write: it leaves the held list as it is requested. The request is placed
     /// with the resume, so no event queued ahead of it sees the write neither held nor requested.
     fn release(&mut self, held: &Event, at: u64) -> Result<()> {
-        let b: HeldBody = serde_json::from_str(&held.kind.body).map_err(|e| RuntimeError::new(format!("bad held effect {}: {e}", held.id.0)))?;
-        if let Some(req) = self.request(&b.task, &b.stream, derive_id(format!("{}/released", held.id.0)), b.spec, held, at)? {
+        let b: HeldBody = serde_json::from_str(&held.kind.body)
+            .map_err(|e| RuntimeError::new(format!("bad held effect {}: {e}", held.id.0)))?;
+        if let Some(req) = self.request(
+            &b.task,
+            &b.stream,
+            derive_id(format!("{}/released", held.id.0)),
+            b.spec,
+            held,
+            at,
+        )? {
             self.wrote(true, req, false);
         }
         Ok(())
@@ -1254,13 +1656,20 @@ impl Engine {
 
     /// Hands the boot tick again to the named task, or to every task, as a run begun by a look.
     fn look(&mut self, ev: &Event) {
-        let Some(look) = Look::parse(&ev.kind.body) else { return };
+        let Some(look) = Look::parse(&ev.kind.body) else {
+            return;
+        };
         let cause = RunCause::new(CauseKind::Look, look.detail());
         let ticks: Vec<(String, EventKind)> = self
             .regs
             .iter()
             .filter(|r| look.task.as_deref().is_none_or(|t| t == r.name))
-            .flat_map(|r| self.boot_kinds.iter().filter(|(_, k)| r.handler.interests().contains(&k.tag.as_str())).map(|(s, k)| (s.clone(), k.clone())))
+            .flat_map(|r| {
+                self.boot_kinds
+                    .iter()
+                    .filter(|(_, k)| r.handler.interests().contains(&k.tag.as_str()))
+                    .map(|(s, k)| (s.clone(), k.clone()))
+            })
             .collect();
         for (stream, kind) in ticks {
             self.begin(&stream, kind, cause.clone());
@@ -1278,7 +1687,11 @@ impl Engine {
             return Ok(());
         }
         let at = self.clock.now_ms();
-        self.submit(&format!("boot-halt/{at}"), HALT_STREAM, EventKind::new(SCHEDULER_HALTED, why))?;
+        self.submit(
+            &format!("boot-halt/{at}"),
+            HALT_STREAM,
+            EventKind::new(SCHEDULER_HALTED, why),
+        )?;
         self.halted = true;
         self.dirty_halt = true;
         Ok(())
@@ -1302,7 +1715,11 @@ impl Engine {
             return;
         }
         let now = self.clock.now_ms();
-        if let Some(t) = self.ticking.get_mut(name).filter(|t| t.wake.period_ms.is_none()) {
+        if let Some(t) = self
+            .ticking
+            .get_mut(name)
+            .filter(|t| t.wake.period_ms.is_none())
+        {
             let delay = t.wake.delivery.delay_ms().unwrap_or(0);
             t.arm(now, delay, RunCause::new(CauseKind::Event, ""));
         }
@@ -1310,7 +1727,13 @@ impl Engine {
 
     /// The body of the newest carry of `task` under `tag`, as the engine holds it now.
     pub fn carry_body(&self, task: &str, tag: &str) -> Option<String> {
-        self.carries.get(task)?.iter().filter(|((_, t), _)| t == tag).map(|(_, e)| e).max_by_key(|e| e.at).map(|e| e.kind.body.clone())
+        self.carries
+            .get(task)?
+            .iter()
+            .filter(|((_, t), _)| t == tag)
+            .map(|(_, e)| e)
+            .max_by_key(|e| e.at)
+            .map(|e| e.kind.body.clone())
     }
 
     pub fn into_registrations(mut self) -> Vec<Registration> {
@@ -1323,22 +1746,52 @@ impl Engine {
 
     pub fn next_timer_at(&self) -> Option<u64> {
         let deadline = self.running_deadlines().map(|(d, _)| d).min();
-        let wakes = self.sweep.as_ref().map(|w| w.at).into_iter().chain(self.ticking.values().filter(|t| t.stream.is_some()).flat_map(|t| t.signal_at.into_iter().chain(t.due_at).chain(t.backstop_at())));
+        let wakes = self.sweep.as_ref().map(|w| w.at).into_iter().chain(
+            self.ticking
+                .values()
+                .filter(|t| t.stream.is_some())
+                .flat_map(|t| {
+                    t.signal_at
+                        .into_iter()
+                        .chain(t.due_at)
+                        .chain(t.backstop_at())
+                }),
+        );
         let timer = self.timers.values().map(|r| r.at).chain(wakes).min();
-        match (self.scheduler.next_at().into_iter().chain(timer).min(), deadline) {
+        match (
+            self.scheduler.next_at().into_iter().chain(timer).min(),
+            deadline,
+        ) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
     }
 
-    fn local_event(&mut self, stream: &StreamKey, kind: EventKind, at: u64, cause: Option<&Event>) -> Event {
+    fn local_event(
+        &mut self,
+        stream: &StreamKey,
+        kind: EventKind,
+        at: u64,
+        cause: Option<&Event>,
+    ) -> Event {
         self.local_seq += 1;
-        let id = EventId(derive_id(format!("local/{}/{}/{at}/{}", stream.0, kind.tag, self.local_seq)));
-        let correlation = cause.map_or_else(|| CorrelationId(id.0.clone()), |c| c.correlation.clone());
+        let id = EventId(derive_id(format!(
+            "local/{}/{}/{at}/{}",
+            stream.0, kind.tag, self.local_seq
+        )));
+        let correlation =
+            cause.map_or_else(|| CorrelationId(id.0.clone()), |c| c.correlation.clone());
         if let Some(c) = cause {
             self.inherit_wake(&id, &c.id);
         }
-        Event { id, stream: stream.clone(), kind, at, cause: cause.map(|c| c.id.clone()), correlation }
+        Event {
+            id,
+            stream: stream.clone(),
+            kind,
+            at,
+            cause: cause.map(|c| c.id.clone()),
+            correlation,
+        }
     }
 
     fn set_wake(&mut self, id: &EventId, wake: Wake, root: bool) {
@@ -1370,7 +1823,9 @@ impl Engine {
 
     /// A task's first act in a run that carried forge deliveries says how long each waited since it was journaled.
     fn note_forge_act(&mut self, task: &str) {
-        let Some(t) = self.ticking.get_mut(task) else { return };
+        let Some(t) = self.ticking.get_mut(task) else {
+            return;
+        };
         let now = self.clock.now_ms();
         for (kind, at) in std::mem::take(&mut t.forge_run) {
             let wide = self.unit(FORGE_ACT_UNIT, None);
@@ -1395,7 +1850,10 @@ impl Engine {
 
     /// An event the memory forgot is a signal that began no run of its own.
     fn wake_of(&self, id: &EventId) -> (Wake, bool) {
-        self.wakes.get(id).map(|&(w, root)| (w, root)).unwrap_or((Wake::Signal, false))
+        self.wakes
+            .get(id)
+            .map(|&(w, root)| (w, root))
+            .unwrap_or((Wake::Signal, false))
     }
 
     /// Hand `kind` to the handlers of `stream` now, without shipping it: the way a process
@@ -1411,7 +1869,17 @@ impl Engine {
         self.set_wake(&ev.id, Wake::Sweep, true);
         self.causes.insert(ev.id.clone(), cause);
         let id = format!("{stream}/{}", ev.kind.tag);
-        self.tick_of.insert(ev.id.clone(), ScheduleRow { id, at: ev.at, stream: ev.stream.clone(), kind: ev.kind.clone(), cause: None, correlation: ev.correlation.clone() });
+        self.tick_of.insert(
+            ev.id.clone(),
+            ScheduleRow {
+                id,
+                at: ev.at,
+                stream: ev.stream.clone(),
+                kind: ev.kind.clone(),
+                cause: None,
+                correlation: ev.correlation.clone(),
+            },
+        );
         self.queue.push_back((ev, true));
     }
 
@@ -1431,7 +1899,17 @@ impl Engine {
         self.boot_kinds.insert(stream.into(), kind.clone());
         let id = format!("{stream}/{}", kind.tag);
         let correlation = CorrelationId(derive_id(format!("start/{id}/{at}")));
-        self.timers.insert(id.clone(), ScheduleRow { id, at, stream: StreamKey(stream.into()), kind, cause: None, correlation });
+        self.timers.insert(
+            id.clone(),
+            ScheduleRow {
+                id,
+                at,
+                stream: StreamKey(stream.into()),
+                kind,
+                cause: None,
+                correlation,
+            },
+        );
     }
 
     /// Ship `ev` and queue it for its handlers.
@@ -1448,8 +1926,22 @@ impl Engine {
         self.queue.push_back((ev, true));
     }
 
-    fn append_derived(&mut self, id: String, stream: &StreamKey, kind: EventKind, cause: &Event, at: u64) -> Result<Event> {
-        let ev = Event { id: EventId(id), stream: stream.clone(), kind, at, cause: Some(cause.id.clone()), correlation: cause.correlation.clone() };
+    fn append_derived(
+        &mut self,
+        id: String,
+        stream: &StreamKey,
+        kind: EventKind,
+        cause: &Event,
+        at: u64,
+    ) -> Result<Event> {
+        let ev = Event {
+            id: EventId(id),
+            stream: stream.clone(),
+            kind,
+            at,
+            cause: Some(cause.id.clone()),
+            correlation: cause.correlation.clone(),
+        };
         self.inherit_wake(&ev.id, &cause.id);
         self.enqueue(ev.clone());
         Ok(ev)
@@ -1457,7 +1949,13 @@ impl Engine {
 
     /// Run a handler's commands for `ev`. What lands on `ev`'s own stream is also recorded in
     /// `written`, so the projection holds it before `ev`'s stream is dispatched again.
-    fn apply(&mut self, cmds: Vec<Command>, ev: &Event, reg: &Registration, admitted: &mut usize) -> Result<()> {
+    fn apply(
+        &mut self,
+        cmds: Vec<Command>,
+        ev: &Event,
+        reg: &Registration,
+        admitted: &mut usize,
+    ) -> Result<()> {
         if self.fired_wake.remove(&reg.name) {
             self.dirty_wake.insert(reg.name.clone());
         }
@@ -1484,16 +1982,39 @@ impl Engine {
                         self.found_work(ev, handler);
                         e
                     } else {
-                        let body = serde_json::to_string(&ShadowedEmit { stream, kind }).map_err(|e| RuntimeError::new(e.to_string()))?;
-                        self.append_derived(id, &ev.stream, EventKind::new(EMIT_SHADOWED, &body), ev, ev.at)?
+                        let body = serde_json::to_string(&ShadowedEmit { stream, kind })
+                            .map_err(|e| RuntimeError::new(e.to_string()))?;
+                        self.append_derived(
+                            id,
+                            &ev.stream,
+                            EventKind::new(EMIT_SHADOWED, &body),
+                            ev,
+                            ev.at,
+                        )?
                     };
                     let mine = own && e.stream == ev.stream;
                     self.wrote(mine, e, false);
                 }
                 // An oversize write is not held either: the held list is journaled.
-                Command::Effect(spec) if mode == Mode::Act && self.halted && reg.plane_of(&spec.name) == Plane::Work && spec.input.len() <= EFFECT_INPUT_MAX => {
-                    let body = serde_json::to_string(&HeldBody { stream: ev.stream.clone(), task: handler.into(), spec }).map_err(|e| RuntimeError::new(e.to_string()))?;
-                    let held = self.append_derived(id, &StreamKey(HALT_STREAM.into()), EventKind::new(EFFECT_HELD, &body), ev, ev.at)?;
+                Command::Effect(spec)
+                    if mode == Mode::Act
+                        && self.halted
+                        && reg.plane_of(&spec.name) == Plane::Work
+                        && spec.input.len() <= EFFECT_INPUT_MAX =>
+                {
+                    let body = serde_json::to_string(&HeldBody {
+                        stream: ev.stream.clone(),
+                        task: handler.into(),
+                        spec,
+                    })
+                    .map_err(|e| RuntimeError::new(e.to_string()))?;
+                    let held = self.append_derived(
+                        id,
+                        &StreamKey(HALT_STREAM.into()),
+                        EventKind::new(EFFECT_HELD, &body),
+                        ev,
+                        ev.at,
+                    )?;
                     *admitted -= 1;
                     if !self.held.iter().any(|h| h.id == held.id) {
                         self.held.push(held);
@@ -1512,13 +2033,31 @@ impl Engine {
                 }
                 Command::Effect(spec) => {
                     let deadline_at = ev.at.saturating_add(spec.deadline_ms);
-                    let body = serde_json::to_string(&RequestBody { spec, deadline_at, task: Some(handler.into()) }).map_err(|e| RuntimeError::new(e.to_string()))?;
-                    let req = self.append_derived(id, &ev.stream, EventKind::new(EFFECT_SHADOWED, &body), ev, ev.at)?;
+                    let body = serde_json::to_string(&RequestBody {
+                        spec,
+                        deadline_at,
+                        task: Some(handler.into()),
+                    })
+                    .map_err(|e| RuntimeError::new(e.to_string()))?;
+                    let req = self.append_derived(
+                        id,
+                        &ev.stream,
+                        EventKind::new(EFFECT_SHADOWED, &body),
+                        ev,
+                        ev.at,
+                    )?;
                     self.found_work(ev, handler);
                     self.wrote(own, req, false);
                 }
                 Command::Schedule { at, kind } => {
-                    let row = ScheduleRow { id, at, stream: ev.stream.clone(), kind, cause: Some(ev.id.clone()), correlation: ev.correlation.clone() };
+                    let row = ScheduleRow {
+                        id,
+                        at,
+                        stream: ev.stream.clone(),
+                        kind,
+                        cause: Some(ev.id.clone()),
+                        correlation: ev.correlation.clone(),
+                    };
                     self.turn.schedules.retain(|r| r.id != row.id);
                     self.turn.schedules.push(row.clone());
                     self.turn.tasks.insert(handler.into());
@@ -1531,12 +2070,30 @@ impl Engine {
                     self.enqueue_local(note.clone());
                     self.wrote(own, note, true);
                 }
-                Command::Quiet(spec) if mode != Mode::Act || (self.halted && reg.plane_of(&spec.name) == Plane::Work) => *admitted -= 1,
+                Command::Quiet(spec)
+                    if mode != Mode::Act
+                        || (self.halted && reg.plane_of(&spec.name) == Plane::Work) =>
+                {
+                    *admitted -= 1
+                }
                 Command::Quiet(spec) | Command::Probe(spec) => {
                     let deadline_at = ev.at.saturating_add(spec.deadline_ms);
-                    let body = serde_json::to_string(&RequestBody { spec, deadline_at, task: Some(handler.into()) }).map_err(|e| RuntimeError::new(e.to_string()))?;
-                    let req = self.local_event(&ev.stream, EventKind::new(EFFECT_REQUESTED, &body), ev.at, Some(ev));
-                    self.projection.push_local(&req, LOCAL_KEEP, |id| self.pending.contains_key(&id.0) || self.queue.iter().any(|(q, _)| q.cause.as_ref() == Some(id)));
+                    let body = serde_json::to_string(&RequestBody {
+                        spec,
+                        deadline_at,
+                        task: Some(handler.into()),
+                    })
+                    .map_err(|e| RuntimeError::new(e.to_string()))?;
+                    let req = self.local_event(
+                        &ev.stream,
+                        EventKind::new(EFFECT_REQUESTED, &body),
+                        ev.at,
+                        Some(ev),
+                    );
+                    self.projection.push_local(&req, LOCAL_KEEP, |id| {
+                        self.pending.contains_key(&id.0)
+                            || self.queue.iter().any(|(q, _)| q.cause.as_ref() == Some(id))
+                    });
                     self.memory_only.insert(req.id.0.clone());
                     self.owners.insert(req.id.0.clone(), handler.into());
                     self.requesters.insert(req.id.0.clone(), handler.into());
@@ -1544,7 +2101,11 @@ impl Engine {
                 }
                 Command::Timer { at, kind } => {
                     if self.sweep.is_some() {
-                        if let Some(t) = self.ticking.get_mut(handler).filter(|t| t.stream.as_ref() == Some(&ev.stream) && t.tag == kind.tag) {
+                        if let Some(t) = self
+                            .ticking
+                            .get_mut(handler)
+                            .filter(|t| t.stream.as_ref() == Some(&ev.stream) && t.tag == kind.tag)
+                        {
                             t.body = kind.body.clone();
                             if t.wake.period_ms.is_none() {
                                 continue;
@@ -1556,11 +2117,23 @@ impl Engine {
                         t.armed.insert(id.clone());
                         self.dirty_wake.insert(handler.into());
                     }
-                    self.timers.insert(id.clone(), ScheduleRow { id, at, stream: ev.stream.clone(), kind, cause: Some(ev.id.clone()), correlation: ev.correlation.clone() });
+                    self.timers.insert(
+                        id.clone(),
+                        ScheduleRow {
+                            id,
+                            at,
+                            stream: ev.stream.clone(),
+                            kind,
+                            cause: Some(ev.id.clone()),
+                            correlation: ev.correlation.clone(),
+                        },
+                    );
                 }
                 Command::Due { at } => {
                     if self.sweep.is_some() {
-                        if let Some(t) = self.ticking.get_mut(handler).filter(|t| t.stream.is_some()) {
+                        if let Some(t) =
+                            self.ticking.get_mut(handler).filter(|t| t.stream.is_some())
+                        {
                             let at = at.max(self.clock.now_ms().saturating_add(1));
                             t.due_at = Some(t.due_at.map_or(at, |d| d.min(at)));
                             self.dirty_wake.insert(handler.into());
@@ -1575,10 +2148,24 @@ impl Engine {
     /// Counts the run `ev` belongs to once, when the engine's sweep began it, no change woke its row since, and it has now admitted an act.
     fn found_work(&mut self, ev: &Event, handler: &str) {
         if let Some(run) = self.sweep_run.get(&ev.id).cloned() {
-            if self.ticking.get(handler).is_some_and(|t| t.sweep_run.as_ref() == Some(&run)) && self.sweep_counted.insert(run) {
-                let rev = self.ticking.get(handler).and_then(|t| t.sweep_at_rev).or_else(|| self.sweep.as_ref().and_then(|w| w.changes.rev())).unwrap_or(0);
+            if self
+                .ticking
+                .get(handler)
+                .is_some_and(|t| t.sweep_run.as_ref() == Some(&run))
+                && self.sweep_counted.insert(run)
+            {
+                let rev = self
+                    .ticking
+                    .get(handler)
+                    .and_then(|t| t.sweep_at_rev)
+                    .or_else(|| self.sweep.as_ref().and_then(|w| w.changes.rev()))
+                    .unwrap_or(0);
                 if let Some(t) = self.ticking.get_mut(handler) {
-                    t.held = Some(Held { ev: ev.clone(), rev, from: t.sweep_from });
+                    t.held = Some(Held {
+                        ev: ev.clone(),
+                        rev,
+                        from: t.sweep_from,
+                    });
                 }
             }
         }
@@ -1596,8 +2183,19 @@ impl Engine {
             t.sweep_found += 1;
             t.sweep_found
         };
-        let lost = from.is_some() && (self.heard_rev.is_none_or(|h| h < rev) || from.zip(self.lost_rev).is_some_and(|(f, l)| f < l));
-        let (reads, changed): (Vec<String>, Vec<String>) = self.ticking.get(handler).map(|t| (t.wake.reads.iter().map(|r| r.to_string()).collect(), t.sweep_heard.union(&t.heard).cloned().collect())).unwrap_or_default();
+        let lost = from.is_some()
+            && (self.heard_rev.is_none_or(|h| h < rev)
+                || from.zip(self.lost_rev).is_some_and(|(f, l)| f < l));
+        let (reads, changed): (Vec<String>, Vec<String>) = self
+            .ticking
+            .get(handler)
+            .map(|t| {
+                (
+                    t.wake.reads.iter().map(|r| r.to_string()).collect(),
+                    t.sweep_heard.union(&t.heard).cloned().collect(),
+                )
+            })
+            .unwrap_or_default();
         let wide = self.unit("wake.sweep_found", Some(ev));
         wide.set("task", handler);
         wide.set("wake.sweep_found_total", count);
@@ -1605,7 +2203,15 @@ impl Engine {
         wide.set("wake.lost", lost);
         wide.set("wake.reads", reads.join(","));
         self.finish(&wide);
-        let body = serde_json::to_string(&SweepFound { task: handler.into(), count, rev, reads, lost, changed }).unwrap_or_default();
+        let body = serde_json::to_string(&SweepFound {
+            task: handler.into(),
+            count,
+            rev,
+            reads,
+            lost,
+            changed,
+        })
+        .unwrap_or_default();
         let (stream, at) = (StreamKey(WAKE_AUDIT_STREAM.into()), self.clock.now_ms());
         let audit = self.local_event(&stream, EventKind::new(WAKE_SWEEP_FOUND, &body), at, None);
         self.enqueue_local(audit);
@@ -1616,9 +2222,13 @@ impl Engine {
         if self.sweep.is_none() || self.boot_tags.get(&ev.stream.0) != Some(&ev.kind.tag) {
             return Vec::new();
         }
-        let (now, rev) = (self.clock.now_ms(), self.sweep.as_ref().and_then(|w| w.changes.rev()));
+        let (now, rev) = (
+            self.clock.now_ms(),
+            self.sweep.as_ref().and_then(|w| w.changes.rev()),
+        );
         if let Some(t) = self.ticking.get_mut(name) {
-            let moved = t.stream.as_ref() != Some(&ev.stream) || t.tag != ev.kind.tag || t.due_at.is_some();
+            let moved =
+                t.stream.as_ref() != Some(&ev.stream) || t.tag != ev.kind.tag || t.due_at.is_some();
             if t.stream.is_none() {
                 t.body = ev.kind.body.clone();
             }
@@ -1637,8 +2247,14 @@ impl Engine {
             }
             let keys = std::mem::take(&mut t.pending_keys);
             t.topic_deferred = None;
-            let topics = std::mem::take(&mut t.pending_topics).into_iter().map(|(topic, payload)| TopicChanged { topic, payload }.delivery());
-            return std::mem::take(&mut t.pending_files).into_iter().chain(keys).chain(topics).collect();
+            let topics = std::mem::take(&mut t.pending_topics)
+                .into_iter()
+                .map(|(topic, payload)| TopicChanged { topic, payload }.delivery());
+            return std::mem::take(&mut t.pending_files)
+                .into_iter()
+                .chain(keys)
+                .chain(topics)
+                .collect();
         }
         Vec::new()
     }
@@ -1648,8 +2264,13 @@ impl Engine {
         if self.sweep.is_none() {
             return;
         }
-        let Some(change) = StoreChanged::parse(&ev.kind.body) else { return };
-        if let Some(after) = change.after.filter(|a| self.heard_rev.is_none_or(|h| h < *a)) {
+        let Some(change) = StoreChanged::parse(&ev.kind.body) else {
+            return;
+        };
+        if let Some(after) = change
+            .after
+            .filter(|a| self.heard_rev.is_none_or(|h| h < *a))
+        {
             self.lost_rev = self.lost_rev.max(Some(after));
         }
         self.heard_rev = self.heard_rev.max(Some(change.rev));
@@ -1657,7 +2278,15 @@ impl Engine {
         let mut settled = vec![];
         let moved = change.keys.iter().filter(|k| !change.unmoved.contains(k));
         for (name, t) in self.ticking.iter_mut() {
-            let delay = if change.reload { t.wake.read_delay_ms() } else { moved.clone().flat_map(|k| t.wake.reads.iter().filter(move |p| k.starts_with(**p))).filter_map(|p| t.wake.delivery_of_read(p).delay_ms()).min() };
+            let delay = if change.reload {
+                t.wake.read_delay_ms()
+            } else {
+                moved
+                    .clone()
+                    .flat_map(|k| t.wake.reads.iter().filter(move |p| k.starts_with(**p)))
+                    .filter_map(|p| t.wake.delivery_of_read(p).delay_ms())
+                    .min()
+            };
             let hit = delay.is_some();
             t.heard.extend(moved.clone().map(|k| key_prefix(k)));
             if hit {
@@ -1679,14 +2308,26 @@ impl Engine {
                 if change.reload {
                     overflow(&mut t.pending_keys);
                 } else if !t.pending_keys.contains(STORE_KEYS_OVERFLOW) {
-                    t.pending_keys.extend(moved.clone().filter(|k| t.wake.reads.iter().any(|p| k.starts_with(*p))).map(|k| format!("{STORE_KEY_PREFIX}{k}")));
+                    t.pending_keys.extend(
+                        moved
+                            .clone()
+                            .filter(|k| t.wake.reads.iter().any(|p| k.starts_with(*p)))
+                            .map(|k| format!("{STORE_KEY_PREFIX}{k}")),
+                    );
                     if t.pending_keys.len() > WINDOW {
                         overflow(&mut t.pending_keys);
                     }
                 }
             }
             if let Some(delay) = delay {
-                let key = if change.reload { "reload" } else { moved.clone().find(|k| t.wake.reads.iter().any(|p| k.starts_with(*p))).map_or("", String::as_str) };
+                let key = if change.reload {
+                    "reload"
+                } else {
+                    moved
+                        .clone()
+                        .find(|k| t.wake.reads.iter().any(|p| k.starts_with(*p)))
+                        .map_or("", String::as_str)
+                };
                 t.arm(now, delay, RunCause::new(CauseKind::Store, key));
             }
         }
@@ -1701,24 +2342,51 @@ impl Engine {
         if self.sweep.is_none() {
             return;
         }
-        let Some(change) = FileChanged::parse(&ev.kind.body) else { return };
+        let Some(change) = FileChanged::parse(&ev.kind.body) else {
+            return;
+        };
         let now = self.clock.now_ms();
         let mut heard: BTreeMap<&str, (Vec<String>, Option<u64>)> = BTreeMap::new();
         if change.overflow {
             for (name, t) in &self.ticking {
                 if !t.wake.files.is_empty() {
-                    heard.insert(name, (t.wake.files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), t.wake.files.iter().filter_map(|f| t.wake.delivery_of_file(f).delay_ms()).min()));
+                    heard.insert(
+                        name,
+                        (
+                            t.wake
+                                .files
+                                .iter()
+                                .map(|f| f.to_string_lossy().into_owned())
+                                .collect(),
+                            t.wake
+                                .files
+                                .iter()
+                                .filter_map(|f| t.wake.delivery_of_file(f).delay_ms())
+                                .min(),
+                        ),
+                    );
                 }
             }
         } else {
             for path in &change.paths {
                 let staged = is_staged_name(path);
-                let (unchanged, gone) = (change.unchanged.contains(path), change.gone.contains(path));
+                let (unchanged, gone) =
+                    (change.unchanged.contains(path), change.gone.contains(path));
                 for (declared, (name, delay, arrivals)) in self.file_index.matches(path) {
-                    if staged && declared != std::path::Path::new(path) || unchanged || gone && *arrivals {
+                    if staged && declared != std::path::Path::new(path)
+                        || unchanged
+                        || gone && *arrivals
+                    {
                         continue;
                     }
-                    if declared != std::path::Path::new(path) && self.ticking.get(name.as_str()).is_some_and(|t| t.wake.ignored.iter().any(|i| i == std::path::Path::new(path))) {
+                    if declared != std::path::Path::new(path)
+                        && self.ticking.get(name.as_str()).is_some_and(|t| {
+                            t.wake
+                                .ignored
+                                .iter()
+                                .any(|i| i == std::path::Path::new(path))
+                        })
+                    {
                         continue;
                     }
                     let (hits, soonest) = heard.entry(name).or_default();
@@ -1729,10 +2397,20 @@ impl Engine {
                 }
             }
         }
-        let heard: Vec<(String, Vec<String>, Option<u64>)> = heard.into_iter().map(|(n, (h, d))| (n.to_string(), h, d)).collect();
+        let heard: Vec<(String, Vec<String>, Option<u64>)> = heard
+            .into_iter()
+            .map(|(n, (h, d))| (n.to_string(), h, d))
+            .collect();
         for (name, hits, delay) in heard {
-            let Some(t) = self.ticking.get_mut(&name) else { continue };
-            let path = if change.overflow { "overflow" } else { hits.first().map_or("", String::as_str) }.to_string();
+            let Some(t) = self.ticking.get_mut(&name) else {
+                continue;
+            };
+            let path = if change.overflow {
+                "overflow"
+            } else {
+                hits.first().map_or("", String::as_str)
+            }
+            .to_string();
             t.pending_files.extend(hits);
             if t.pending_files.len() > WINDOW {
                 t.pending_files = t.wake.on_demand_files().into_iter().collect();
@@ -1748,9 +2426,19 @@ impl Engine {
         if ev.kind.tag != crate::units::UNIT_RAN {
             return true;
         }
-        let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else { return true };
-        let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return true };
-        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || ran.key_for(name).is_some() || t.declares_unit(&ran.handle.name, ran.exit == crate::units::Exit::Code(0), &self.routine_units)
+        let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else {
+            return true;
+        };
+        let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else {
+            return true;
+        };
+        t.stream.as_ref().is_none_or(|own| *own == ev.stream)
+            || ran.key_for(name).is_some()
+            || t.declares_unit(
+                &ran.handle.name,
+                ran.exit == crate::units::Exit::Code(0),
+                &self.routine_units,
+            )
     }
 
     /// A `unit.ran` arms the tick of each task that declared a unit pattern its unit matches (`*` is any unit).
@@ -1758,12 +2446,25 @@ impl Engine {
         if self.sweep.is_none() {
             return;
         }
-        let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return };
+        let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else {
+            return;
+        };
         let now = self.clock.now_ms();
-        let (clean, routine) = (ran.exit == crate::units::Exit::Code(0), self.routine_units.clone());
-        for t in self.ticking.values_mut().filter(|t| t.declares_unit(&ran.handle.name, clean, &routine)) {
+        let (clean, routine) = (
+            ran.exit == crate::units::Exit::Code(0),
+            self.routine_units.clone(),
+        );
+        for t in self
+            .ticking
+            .values_mut()
+            .filter(|t| t.declares_unit(&ran.handle.name, clean, &routine))
+        {
             if let Some(delay) = t.wake.delivery.delay_ms() {
-                t.arm(now, delay, RunCause::new(CauseKind::Unit, ran.handle.name.as_str()));
+                t.arm(
+                    now,
+                    delay,
+                    RunCause::new(CauseKind::Unit, ran.handle.name.as_str()),
+                );
             }
         }
     }
@@ -1773,21 +2474,33 @@ impl Engine {
         if self.sweep.is_none() {
             return;
         }
-        let Some(change) = ForgeChanged::parse(&ev.kind.body) else { return };
-        if self.forge_repos.as_ref().is_some_and(|r| !r.contains(&change.repository)) {
+        let Some(change) = ForgeChanged::parse(&ev.kind.body) else {
+            return;
+        };
+        if self
+            .forge_repos
+            .as_ref()
+            .is_some_and(|r| !r.contains(&change.repository))
+        {
             return;
         }
         let now = self.clock.now_ms();
         let flying: BTreeSet<String> = self.pending.values().map(|p| p.task.clone()).collect();
-        for (name, t) in self.ticking.iter_mut().filter(|(_, t)| t.wake.forge.contains(&change.kind)) {
+        for (name, t) in self
+            .ticking
+            .iter_mut()
+            .filter(|(_, t)| t.wake.forge.contains(&change.kind))
+        {
             if let Some(delay) = t.wake.delivery.delay_ms() {
                 t.forge_heard.entry(change.kind).or_insert(ev.at);
                 if t.wake.keys {
-                    t.pending_keys.insert(format!("{FORGE_KIND_PREFIX}{}", change.kind.as_str()));
+                    t.pending_keys
+                        .insert(format!("{FORGE_KIND_PREFIX}{}", change.kind.as_str()));
                 }
                 let cause = RunCause::new(CauseKind::Forge, &change.repository);
                 if flying.contains(name) {
-                    t.forge_deferred.get_or_insert((now.saturating_add(delay), cause));
+                    t.forge_deferred
+                        .get_or_insert((now.saturating_add(delay), cause));
                 } else {
                     t.arm_forge(now, delay, cause);
                 }
@@ -1800,12 +2513,22 @@ impl Engine {
         if self.sweep.is_none() {
             return;
         }
-        let Some(change) = TopicChanged::parse(&ev.kind.body) else { return };
+        let Some(change) = TopicChanged::parse(&ev.kind.body) else {
+            return;
+        };
         let now = self.clock.now_ms();
         let flying: BTreeSet<String> = self.pending.values().map(|p| p.task.clone()).collect();
-        for (name, t) in self.ticking.iter_mut().filter(|(_, t)| t.wake.topics.iter().any(|f| filter_selects(f, &change.topic))) {
-            t.pending_topics.insert(change.topic.clone(), change.payload.clone());
-            let Some(delay) = t.wake.delivery.delay_ms() else { continue };
+        for (name, t) in self.ticking.iter_mut().filter(|(_, t)| {
+            t.wake
+                .topics
+                .iter()
+                .any(|f| filter_selects(f, &change.topic))
+        }) {
+            t.pending_topics
+                .insert(change.topic.clone(), change.payload.clone());
+            let Some(delay) = t.wake.delivery.delay_ms() else {
+                continue;
+            };
             let cause = RunCause::new(CauseKind::Topic, &change.topic);
             if flying.contains(name) {
                 t.topic_deferred.get_or_insert(cause);
@@ -1817,23 +2540,41 @@ impl Engine {
 
     /// Queues the tick of `name` as a run begun by `wake`, at `at`.
     fn wake_tick(&mut self, name: &str, wake: Wake, at: u64, cause: RunCause) {
-        let Some(t) = self.ticking.get_mut(name) else { return };
-        let Some(stream) = t.stream.clone() else { return };
+        let Some(t) = self.ticking.get_mut(name) else {
+            return;
+        };
+        let Some(stream) = t.stream.clone() else {
+            return;
+        };
         let (tag, body) = (t.tag.clone(), t.body.clone());
         if t.due_at.take().is_some() {
             self.fired_wake.insert(name.into());
         }
         t.signal_at = None;
         t.sweep_run = None;
-        t.sweep_heard = if wake == Wake::Sweep { std::mem::take(&mut t.heard) } else { BTreeSet::new() };
+        t.sweep_heard = if wake == Wake::Sweep {
+            std::mem::take(&mut t.heard)
+        } else {
+            BTreeSet::new()
+        };
         t.heard.clear();
         t.sweep_from = t.last_rev;
         t.forge_run = std::mem::take(&mut t.forge_heard);
         t.sweep_at_rev = self.sweep.as_ref().and_then(|w| w.changes.rev());
         let id = format!("{}/{tag}", stream.0);
         let correlation = CorrelationId(derive_id(format!("wake/{id}/{at}")));
-        let row = ScheduleRow { id, at, stream: stream.clone(), kind: EventKind::new(&tag, &body), cause: None, correlation: correlation.clone() };
-        let ev = Event { correlation, ..self.local_event(&stream, row.kind.clone(), at, None) };
+        let row = ScheduleRow {
+            id,
+            at,
+            stream: stream.clone(),
+            kind: EventKind::new(&tag, &body),
+            cause: None,
+            correlation: correlation.clone(),
+        };
+        let ev = Event {
+            correlation,
+            ..self.local_event(&stream, row.kind.clone(), at, None)
+        };
         self.set_wake(&ev.id, wake, true);
         self.causes.insert(ev.id.clone(), cause);
         if wake == Wake::Sweep {
@@ -1853,7 +2594,11 @@ impl Engine {
         let mut woken = BTreeSet::new();
         if self.sweep.is_some() {
             let flying: BTreeSet<&str> = self.pending.values().map(|p| p.task.as_str()).collect();
-            for (_, t) in self.ticking.iter_mut().filter(|(n, _)| !flying.contains(n.as_str())) {
+            for (_, t) in self
+                .ticking
+                .iter_mut()
+                .filter(|(n, _)| !flying.contains(n.as_str()))
+            {
                 if let Some((at, cause)) = t.forge_deferred.take() {
                     t.arm_forge(now, at.saturating_sub(now), cause);
                 }
@@ -1863,11 +2608,25 @@ impl Engine {
             }
             for name in &names {
                 let t = &self.ticking[name];
-                let (signal, due) = (t.signal_at.filter(|a| *a <= now), t.due_at.filter(|a| *a <= now));
+                let (signal, due) = (
+                    t.signal_at.filter(|a| *a <= now),
+                    t.due_at.filter(|a| *a <= now),
+                );
                 if t.stream.is_some() && (signal.is_some() || due.is_some()) {
-                    let (wake, at) = if let Some(a) = signal { (Wake::Signal, a) } else { (Wake::Timer, due.unwrap_or(now)) };
-                    let armed = self.ticking.get_mut(name).and_then(|t| t.signal_cause.take());
-                    let cause = if signal.is_some() { armed.unwrap_or_else(|| RunCause::new(CauseKind::Event, "")) } else { RunCause::new(CauseKind::Timer, self.ticking[name].tag.as_str()) };
+                    let (wake, at) = if let Some(a) = signal {
+                        (Wake::Signal, a)
+                    } else {
+                        (Wake::Timer, due.unwrap_or(now))
+                    };
+                    let armed = self
+                        .ticking
+                        .get_mut(name)
+                        .and_then(|t| t.signal_cause.take());
+                    let cause = if signal.is_some() {
+                        armed.unwrap_or_else(|| RunCause::new(CauseKind::Event, ""))
+                    } else {
+                        RunCause::new(CauseKind::Timer, self.ticking[name].tag.as_str())
+                    };
                     self.wake_tick(name, wake, at, cause);
                     woken.insert(name.clone());
                     fired += 1;
@@ -1876,7 +2635,12 @@ impl Engine {
             for name in &names {
                 let t = &self.ticking[name];
                 if !woken.contains(name) && t.backstop_at().is_some_and(|a| a <= now) {
-                    self.wake_tick(name, Wake::Timer, now, RunCause::new(CauseKind::Backstop, ""));
+                    self.wake_tick(
+                        name,
+                        Wake::Timer,
+                        now,
+                        RunCause::new(CauseKind::Backstop, ""),
+                    );
                     if let Some(t) = self.ticking.get_mut(name) {
                         t.last_tick_at = now;
                     }
@@ -1885,19 +2649,47 @@ impl Engine {
                 }
             }
         }
-        let Some(sweep) = self.sweep.as_mut().filter(|w| w.at <= now) else { return fired };
+        let Some(sweep) = self.sweep.as_mut().filter(|w| w.at <= now) else {
+            return fired;
+        };
         sweep.at = now.saturating_add(sweep.every_ms);
         let rev = sweep.changes.rev();
         let unheard = rev.is_some_and(|r| self.heard_rev.is_none_or(|h| h < r));
         for name in names {
             self.report_sweep_found(&name);
             let t = &self.ticking[&name];
-            let lost = self.lost_rev.is_some_and(|l| t.last_rev.is_none_or(|r| r < l));
+            let lost = self
+                .lost_rev
+                .is_some_and(|l| t.last_rev.is_none_or(|r| r < l));
             let moved = (unheard && rev != t.last_rev) || lost;
             let carried = self.pending.values().any(|p| p.task == name);
-            if !woken.contains(&name) && t.wake.period_ms.is_none() && t.stream.is_some() && t.signal_at.is_none() && t.due_at.is_none() && moved && t.sweepable() && !carried && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms) {
-                let moved_prefix = t.heard.iter().find(|h| t.wake.reads.iter().any(|p| h.starts_with(*p) || p.starts_with(h.as_str()))).cloned().unwrap_or_default();
-                self.wake_tick(&name, Wake::Sweep, now, RunCause::new(CauseKind::Sweep, moved_prefix));
+            if !woken.contains(&name)
+                && t.wake.period_ms.is_none()
+                && t.stream.is_some()
+                && t.signal_at.is_none()
+                && t.due_at.is_none()
+                && moved
+                && t.sweepable()
+                && !carried
+                && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms)
+            {
+                let moved_prefix = t
+                    .heard
+                    .iter()
+                    .find(|h| {
+                        t.wake
+                            .reads
+                            .iter()
+                            .any(|p| h.starts_with(*p) || p.starts_with(h.as_str()))
+                    })
+                    .cloned()
+                    .unwrap_or_default();
+                self.wake_tick(
+                    &name,
+                    Wake::Sweep,
+                    now,
+                    RunCause::new(CauseKind::Sweep, moved_prefix),
+                );
                 fired += 1;
             }
         }
@@ -1911,12 +2703,20 @@ impl Engine {
     }
 
     fn carry(&mut self, handler: &str, stream: &StreamKey, kind: &EventKind) {
-        self.tracks.entry(handler.into()).or_default().state = Some(CarriedState { stream: stream.0.clone(), tag: kind.tag.clone(), body_len: kind.body.len(), body: kind.body.clone() });
+        self.tracks.entry(handler.into()).or_default().state = Some(CarriedState {
+            stream: stream.0.clone(),
+            tag: kind.tag.clone(),
+            body_len: kind.body.len(),
+            body: kind.body.clone(),
+        });
     }
 
     /// The newest own-stream emit of each kind is the task's carry: what a restart hands back.
     fn carried(&mut self, task: &str, e: &Event) {
-        self.carries.entry(task.into()).or_default().insert((e.stream.0.clone(), e.kind.tag.clone()), e.clone());
+        self.carries
+            .entry(task.into())
+            .or_default()
+            .insert((e.stream.0.clone(), e.kind.tag.clone()), e.clone());
         self.dirty_carry.insert(task.into());
     }
 
@@ -1935,14 +2735,24 @@ impl Engine {
         }
         if let Some(row) = self.fire_of.remove(&ev.id) {
             self.turn.fired.push(row);
-            let mut heard = self.regs.iter().filter(|r| r.handler.interests().contains(&ev.kind.tag.as_str())).map(|r| r.name.clone()).peekable();
+            let mut heard = self
+                .regs
+                .iter()
+                .filter(|r| r.handler.interests().contains(&ev.kind.tag.as_str()))
+                .map(|r| r.name.clone())
+                .peekable();
             if heard.peek().is_none() {
                 self.turn.tasks.insert(SCHEDULER_TASK.into());
             }
             self.turn.tasks.extend(heard);
         }
         if let Some(request) = self.resolves.remove(&ev.id) {
-            self.turn.tasks.insert(self.requesters.get(&request).map_or(SCHEDULER_TASK, String::as_str).to_string());
+            self.turn.tasks.insert(
+                self.requesters
+                    .get(&request)
+                    .map_or(SCHEDULER_TASK, String::as_str)
+                    .to_string(),
+            );
             self.turn.resolved.push(request);
         }
         if !local && ev.stream.0 == HALT_STREAM {
@@ -1996,7 +2806,11 @@ impl Engine {
 
     fn push_local(&mut self, ev: &Event) {
         let (pending, queue) = (&self.pending, &self.queue);
-        self.projection.push_local(ev, LOCAL_KEEP, |id| ev.cause.as_ref() == Some(id) || pending.contains_key(&id.0) || queue.iter().any(|(q, _)| q.cause.as_ref() == Some(id)));
+        self.projection.push_local(ev, LOCAL_KEEP, |id| {
+            ev.cause.as_ref() == Some(id)
+                || pending.contains_key(&id.0)
+                || queue.iter().any(|(q, _)| q.cause.as_ref() == Some(id))
+        });
     }
 
     /// What `ev`'s handlers wrote on its stream, into the projection in the order it was written.
@@ -2039,13 +2853,22 @@ impl Engine {
             if !handler.interests().contains(&ev.kind.tag.as_str()) {
                 continue;
             }
-            if requester.as_deref().is_some_and(|r| r != name) && !handler.watches_foreign_outcomes() {
+            if requester.as_deref().is_some_and(|r| r != name)
+                && !handler.watches_foreign_outcomes()
+            {
                 continue;
             }
             if !self.hears_unit_ran(name, ev) {
                 continue;
             }
-            let stalls = if self.suspects.is_empty() { 0 } else { self.suspects.get(&(ev.id.clone(), name.to_string())).copied().unwrap_or(0) };
+            let stalls = if self.suspects.is_empty() {
+                0
+            } else {
+                self.suspects
+                    .get(&(ev.id.clone(), name.to_string()))
+                    .copied()
+                    .unwrap_or(0)
+            };
             if stalls >= self.stall_limit {
                 let message = format!("stalled {stalls} times in {name}");
                 self.quarantine(ev, name, &message)?;
@@ -2055,7 +2878,12 @@ impl Engine {
                 return Ok(());
             }
             let step = self.steps.enter("marker.set", name);
-            self.marker.set(&Mark { event: ev.id.clone(), handler: name.to_string(), stream: ev.stream.clone(), stalls })?;
+            self.marker.set(&Mark {
+                event: ev.id.clone(),
+                handler: name.to_string(),
+                stream: ev.stream.clone(),
+                stalls,
+            })?;
             drop(step);
             let now = self.clock.now_ms();
             let delivered = self.note_tick(name, ev);
@@ -2064,17 +2892,30 @@ impl Engine {
             (t.fired_at, t.due_at) = (Some(now), Some(ev.at));
             if began_run {
                 *t.runs_by_wake.entry(wake.as_str().into()).or_default() += 1;
-                let mut cause = self.causes.get(&ev.id).cloned().unwrap_or_else(|| RunCause::new(CauseKind::Event, ev.stream.0.as_str()));
+                let mut cause = self
+                    .causes
+                    .get(&ev.id)
+                    .cloned()
+                    .unwrap_or_else(|| RunCause::new(CauseKind::Event, ev.stream.0.as_str()));
                 // A first tick that carries a retained value is the run that value caused.
                 if cause.kind == CauseKind::Boot {
-                    if let Some(heard) = delivered.iter().find_map(|d| TopicChanged::from_delivery(d)) {
+                    if let Some(heard) = delivered
+                        .iter()
+                        .find_map(|d| TopicChanged::from_delivery(d))
+                    {
                         cause = RunCause::new(CauseKind::Topic, heard.topic);
                     }
                 }
                 self.note_run(name, &cause, now);
             }
             self.busy.enter();
-            let ctx = Ctx::with(ev.at, mix(self.seed, &[&ev.id.0, name]), self.seq, Wide::default()).with_delivered(delivered);
+            let ctx = Ctx::with(
+                ev.at,
+                mix(self.seed, &[&ev.id.0, name]),
+                self.seq,
+                Wide::default(),
+            )
+            .with_delivered(delivered);
             let began = Instant::now();
             let view = &self.projection;
             let step = self.steps.enter("handler", name);
@@ -2092,7 +2933,10 @@ impl Engine {
                     if !kept {
                         t.outcome = Some(LastOutcome::Quiet);
                     }
-                    t.commands = Some(FireCommands { returned: 0, admitted: 0 });
+                    t.commands = Some(FireCommands {
+                        returned: 0,
+                        admitted: 0,
+                    });
                 }
                 continue;
             }
@@ -2103,9 +2947,18 @@ impl Engine {
                 Ok(cmds) => {
                     let count = |f: fn(&Command) -> bool| cmds.iter().filter(|c| f(c)).count();
                     wide.set("commands.emit", count(|c| matches!(c, Command::Emit(_))));
-                    wide.set("commands.emit_to", count(|c| matches!(c, Command::EmitTo { .. })));
-                    wide.set("commands.effect", count(|c| matches!(c, Command::Effect(_))));
-                    wide.set("commands.schedule", count(|c| matches!(c, Command::Schedule { .. })));
+                    wide.set(
+                        "commands.emit_to",
+                        count(|c| matches!(c, Command::EmitTo { .. })),
+                    );
+                    wide.set(
+                        "commands.effect",
+                        count(|c| matches!(c, Command::Effect(_))),
+                    );
+                    wide.set(
+                        "commands.schedule",
+                        count(|c| matches!(c, Command::Schedule { .. })),
+                    );
                     let returned = cmds.len();
                     let mut admitted = 0;
                     let done = self.apply(cmds, ev, reg, &mut admitted);
@@ -2154,7 +3007,10 @@ impl Engine {
     /// refused. A failed read fails the turn, so nothing is dispatched unchecked.
     fn recheck_poison(&mut self) -> Result<()> {
         let now = self.clock.now_ms();
-        if self.poison_read_at.is_some_and(|at| now.saturating_sub(at) < POISON_RECHECK_MS) {
+        if self
+            .poison_read_at
+            .is_some_and(|at| now.saturating_sub(at) < POISON_RECHECK_MS)
+        {
             return Ok(());
         }
         if self.poison_read_at.is_none() || !self.poison_seen.is_empty() {
@@ -2186,7 +3042,12 @@ impl Engine {
 
     fn quarantine(&mut self, ev: &Event, handler: &str, message: &str) -> Result<()> {
         let step = self.steps.enter("journal.poison", &ev.stream.0);
-        self.journal.poison(&Poison { stream: ev.stream.clone(), event: ev.id.clone(), handler: handler.into(), message: message.into() })?;
+        self.journal.poison(&Poison {
+            stream: ev.stream.clone(),
+            event: ev.id.clone(),
+            handler: handler.into(),
+            message: message.into(),
+        })?;
         drop(step);
         self.poison_seen.insert(ev.stream.clone());
         self.quarantined_here.insert(ev.stream.clone());
@@ -2258,39 +3119,93 @@ impl Engine {
         let mut dropped: Vec<(String, String)> = vec![];
         for task in std::mem::take(&mut self.dirty_carry) {
             if let Some(codec) = self.codecs.get(&task).copied() {
-                let body = std::iter::once(codec.stream).chain(codec.also.iter().copied()).filter_map(|s| self.carries.get(&task)?.get(&(s.to_string(), codec.tag.to_string()))).max_by_key(|e| e.at).map(|e| e.kind.body.clone()).unwrap_or_default();
+                let body = std::iter::once(codec.stream)
+                    .chain(codec.also.iter().copied())
+                    .filter_map(|s| {
+                        self.carries
+                            .get(&task)?
+                            .get(&(s.to_string(), codec.tag.to_string()))
+                    })
+                    .max_by_key(|e| e.at)
+                    .map(|e| e.kind.body.clone())
+                    .unwrap_or_default();
                 let mut rows = (codec.split)(&body);
-                let held = self.kept.iter().filter(|(_, sig)| !sig.is_empty() && *sig != LEGACY_SPENT).map(|(key, _)| key);
-                dropped.extend(held.filter(|(t, k)| t == &task && k != CARRY_KEY && !rows.contains_key(k)).cloned());
-                if self.kept.get(&(task.clone(), CARRY_KEY.into())).is_some_and(|s| s != LEGACY_SPENT) {
+                let held = self
+                    .kept
+                    .iter()
+                    .filter(|(_, sig)| !sig.is_empty() && *sig != LEGACY_SPENT)
+                    .map(|(key, _)| key);
+                dropped.extend(
+                    held.filter(|(t, k)| t == &task && k != CARRY_KEY && !rows.contains_key(k))
+                        .cloned(),
+                );
+                if self
+                    .kept
+                    .get(&(task.clone(), CARRY_KEY.into()))
+                    .is_some_and(|s| s != LEGACY_SPENT)
+                {
                     rows.insert(CARRY_KEY.into(), LEGACY_SPENT.into());
                 }
-                changed.extend(rows.into_iter().map(|(k, v)| (task.clone(), k, v.clone(), v)));
+                changed.extend(
+                    rows.into_iter()
+                        .map(|(k, v)| (task.clone(), k, v.clone(), v)),
+                );
                 continue;
             }
-            let events: Vec<&Event> = self.carries.get(&task).map(|c| c.values().collect()).unwrap_or_default();
+            let events: Vec<&Event> = self
+                .carries
+                .get(&task)
+                .map(|c| c.values().collect())
+                .unwrap_or_default();
             let sig = carry_signature(events.iter().copied());
-            changed.push((task, CARRY_KEY.into(), serde_json::to_string(&events).unwrap_or_default(), sig));
+            changed.push((
+                task,
+                CARRY_KEY.into(),
+                serde_json::to_string(&events).unwrap_or_default(),
+                sig,
+            ));
         }
         if std::mem::take(&mut self.dirty_halt) {
             let halted = if self.halted { "1" } else { "0" }.to_string();
             let held = serde_json::to_string(&self.held).unwrap_or_default();
-            changed.push((SCHEDULER_TASK.into(), HALTED_KEY.into(), halted.clone(), halted));
+            changed.push((
+                SCHEDULER_TASK.into(),
+                HALTED_KEY.into(),
+                halted.clone(),
+                halted,
+            ));
             changed.push((SCHEDULER_TASK.into(), HELD_KEY.into(), held.clone(), held));
         }
         let (mut rows, mut moved_only) = (vec![], vec![]);
         for name in std::mem::take(&mut self.dirty_wake) {
-            let Some(mut row) = self.wake_row_of(&name) else { continue };
-            let key = (SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}"));
-            let saved = self.kept.get(&key).and_then(|raw| serde_json::from_str::<WakeRow>(raw).ok());
+            let Some(mut row) = self.wake_row_of(&name) else {
+                continue;
+            };
+            let key = (
+                SCHEDULER_TASK.to_string(),
+                format!("{WAKE_KEY_PREFIX}{name}"),
+            );
+            let saved = self
+                .kept
+                .get(&key)
+                .and_then(|raw| serde_json::from_str::<WakeRow>(raw).ok());
             // A pass that took the due time has not had its say on re-arming it until it is answered: the
             // saved one stands, and a restart before then fires it once.
-            if let Some(due) = saved.as_ref().and_then(|s| s.due_at).filter(|_| row.due_at.is_none() && self.requesters.values().any(|t| *t == name)) {
+            if let Some(due) = saved
+                .as_ref()
+                .and_then(|s| s.due_at)
+                .filter(|_| row.due_at.is_none() && self.requesters.values().any(|t| *t == name))
+            {
                 row.due_at = Some(due);
                 self.dirty_wake.insert(name.clone());
             }
             match saved {
-                Some(saved) if !saved.stalls_against(row.rev) && saved.same_arming(&row, REARM_SLACK_MS) => moved_only.push((key, row)),
+                Some(saved)
+                    if !saved.stalls_against(row.rev)
+                        && saved.same_arming(&row, REARM_SLACK_MS) =>
+                {
+                    moved_only.push((key, row))
+                }
                 _ => rows.push((key, row)),
             }
         }
@@ -2301,7 +3216,13 @@ impl Engine {
                 if self.dirty_wake.contains(&name) {
                     self.rev_pending.insert(name);
                 } else if let Some(row) = self.wake_row_of(&name) {
-                    moved_only.push(((SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}")), row));
+                    moved_only.push((
+                        (
+                            SCHEDULER_TASK.to_string(),
+                            format!("{WAKE_KEY_PREFIX}{name}"),
+                        ),
+                        row,
+                    ));
                 }
             }
         }
@@ -2316,7 +3237,9 @@ impl Engine {
             }
         }
         for key in dropped {
-            self.turn.state.retain(|r| !(r.task == key.0 && r.skey == key.1));
+            self.turn
+                .state
+                .retain(|r| !(r.task == key.0 && r.skey == key.1));
             self.staged.remove(&key);
             if !self.turn.cleared.contains(&key) {
                 self.turn.cleared.push(key);
@@ -2325,27 +3248,55 @@ impl Engine {
         for (task, skey, value, sig) in changed {
             let key = (task.clone(), skey.clone());
             self.turn.cleared.retain(|c| c != &key);
-            self.turn.state.retain(|r| !(r.task == task && r.skey == skey));
+            self.turn
+                .state
+                .retain(|r| !(r.task == task && r.skey == skey));
             self.staged.remove(&key);
             if self.kept.get(&key) != Some(&sig) {
-                self.turn.state.push(StateRow { task, skey, value, at });
+                self.turn.state.push(StateRow {
+                    task,
+                    skey,
+                    value,
+                    at,
+                });
                 self.staged.insert(key, sig);
             }
         }
     }
 
     /// The saved wake rows, not already among `writing`, whose last run lags the task's by more than the slack, with only that time brought forward. They are added after the turn is judged busy, so no other row rides on them.
-    fn late_run_times(&mut self, writing: &[((String, String), WakeRow)]) -> Vec<((String, String), WakeRow)> {
+    fn late_run_times(
+        &mut self,
+        writing: &[((String, String), WakeRow)],
+    ) -> Vec<((String, String), WakeRow)> {
         let mut late = vec![];
         for name in std::mem::take(&mut self.dirty_ran) {
-            let key = (SCHEDULER_TASK.to_string(), format!("{WAKE_KEY_PREFIX}{name}"));
+            let key = (
+                SCHEDULER_TASK.to_string(),
+                format!("{WAKE_KEY_PREFIX}{name}"),
+            );
             if writing.iter().any(|(k, _)| *k == key) {
                 continue;
             }
-            let Some(ran_at) = self.ticking.get(&name).and_then(Ticking::ran_at) else { continue };
-            let saved = self.staged.get(&key).or_else(|| self.kept.get(&key)).and_then(|raw| serde_json::from_str::<WakeRow>(raw).ok());
-            if let Some(saved) = saved.filter(|s| s.ran_at.is_none_or(|at| at.abs_diff(ran_at) > REARM_SLACK_MS)) {
-                late.push((key, WakeRow { ran_at: Some(ran_at), ..saved }));
+            let Some(ran_at) = self.ticking.get(&name).and_then(Ticking::ran_at) else {
+                continue;
+            };
+            let saved = self
+                .staged
+                .get(&key)
+                .or_else(|| self.kept.get(&key))
+                .and_then(|raw| serde_json::from_str::<WakeRow>(raw).ok());
+            if let Some(saved) = saved.filter(|s| {
+                s.ran_at
+                    .is_none_or(|at| at.abs_diff(ran_at) > REARM_SLACK_MS)
+            }) {
+                late.push((
+                    key,
+                    WakeRow {
+                        ran_at: Some(ran_at),
+                        ..saved
+                    },
+                ));
             }
         }
         late
@@ -2354,7 +3305,8 @@ impl Engine {
     /// Answers `reply` once the turn handling submission `id` has committed, or refused: a
     /// submission already past its turn is answered now.
     pub fn answer_on_commit(&mut self, id: &str, reply: Reply) {
-        if self.queued_ids.contains(&EventId(id.into())) || self.uncommitted.iter().any(|u| u == id) {
+        if self.queued_ids.contains(&EventId(id.into())) || self.uncommitted.iter().any(|u| u == id)
+        {
             self.replies.insert(id.into(), reply);
         } else {
             let _ = reply.send(Ok(()));
@@ -2380,7 +3332,8 @@ impl Engine {
         // Not on the empty-turn return above: the store was not asked.
         self.commit_refused = false;
         let turn = std::mem::take(&mut self.turn);
-        self.committed.extend(turn.effects.iter().map(|e| e.request_id.clone()));
+        self.committed
+            .extend(turn.effects.iter().map(|e| e.request_id.clone()));
         for key in turn.cleared {
             self.kept.remove(&key);
             self.staged.remove(&key);
@@ -2436,7 +3389,12 @@ impl Engine {
             n += 1;
         }
         let now = self.clock.now_ms();
-        let mut due: Vec<_> = self.timers.values().filter(|r| r.at <= now).map(|r| (r.at, r.id.clone())).collect();
+        let mut due: Vec<_> = self
+            .timers
+            .values()
+            .filter(|r| r.at <= now)
+            .map(|r| (r.at, r.id.clone()))
+            .collect();
         due.sort();
         for (_, id) in due {
             if let Some(row) = self.timers.remove(&id) {
@@ -2445,12 +3403,24 @@ impl Engine {
                         self.fired_wake.insert(name.clone());
                     }
                 }
-                if let Some(t) = self.ticking.values_mut().find(|t| t.stream.as_ref() == Some(&row.stream) && t.tag == row.kind.tag) {
+                if let Some(t) = self
+                    .ticking
+                    .values_mut()
+                    .find(|t| t.stream.as_ref() == Some(&row.stream) && t.tag == row.kind.tag)
+                {
                     (t.signal_at, t.due_at) = (None, None);
                     t.sweep_run = None;
                 }
-                let ev = Event { cause: row.cause.clone(), correlation: row.correlation.clone(), ..self.local_event(&row.stream, row.kind.clone(), row.at, None) };
-                let wake = if self.boot_tags.get(&row.stream.0) == Some(&row.kind.tag) { Wake::Sweep } else { Wake::Timer };
+                let ev = Event {
+                    cause: row.cause.clone(),
+                    correlation: row.correlation.clone(),
+                    ..self.local_event(&row.stream, row.kind.clone(), row.at, None)
+                };
+                let wake = if self.boot_tags.get(&row.stream.0) == Some(&row.kind.tag) {
+                    Wake::Sweep
+                } else {
+                    Wake::Timer
+                };
                 self.set_wake(&ev.id, wake, true);
                 if wake == Wake::Sweep && row.cause.is_none() {
                     self.set_cause(&ev.id, CauseKind::Boot, row.stream.0.as_str());
@@ -2463,7 +3433,11 @@ impl Engine {
             }
         }
         n += self.fire_wakes(now);
-        let mut late: Vec<_> = self.running_deadlines().filter(|(d, _)| *d <= now).map(|(d, k)| (d, k.clone())).collect();
+        let mut late: Vec<_> = self
+            .running_deadlines()
+            .filter(|(d, _)| *d <= now)
+            .map(|(d, k)| (d, k.clone()))
+            .collect();
         late.sort();
         for (_, key) in late {
             if self.complete(&key, Outcome::TimedOut)? {
@@ -2513,7 +3487,9 @@ impl Executor for Engine {
         let run = (|| loop {
             let fired = self.tick()?;
             let dispatched = self.pump()?;
-            if (fired == 0 && dispatched == 0) || self.next_timer_at().is_none_or(|t| t > self.clock.now_ms()) {
+            if (fired == 0 && dispatched == 0)
+                || self.next_timer_at().is_none_or(|t| t > self.clock.now_ms())
+            {
                 return Ok(());
             }
         })();
@@ -2522,11 +3498,17 @@ impl Executor for Engine {
     }
 
     fn pending_effects(&self) -> Vec<PendingEffect> {
-        self.pending.values().filter(|p| self.committed.contains(&p.key) || self.memory_only.contains(&p.key)).cloned().collect()
+        self.pending
+            .values()
+            .filter(|p| self.committed.contains(&p.key) || self.memory_only.contains(&p.key))
+            .cloned()
+            .collect()
     }
 
     fn complete(&mut self, key: &str, outcome: Outcome) -> Result<bool> {
-        let Some(p) = self.pending.get(key).cloned() else { return Ok(false) };
+        let Some(p) = self.pending.get(key).cloned() else {
+            return Ok(false);
+        };
         let ev = Event {
             id: EventId(derive_id(format!("{key}/outcome"))),
             stream: p.stream.clone(),
@@ -2547,13 +3529,18 @@ impl Executor for Engine {
         self.committed.remove(key);
         self.queued.remove(key);
         if let Some(owner) = self.owners.remove(key) {
-            let observed = matches!(outcome, Outcome::Succeeded(_)) && spira_config::ticked::task_of_probe(&p.spec.name) == Some(owner.as_str());
+            let observed = matches!(outcome, Outcome::Succeeded(_))
+                && spira_config::ticked::task_of_probe(&p.spec.name) == Some(owner.as_str());
             let track = self.tracks.entry(owner).or_default();
             if observed {
                 track.observed_at = Some(ev.at);
             }
             if !matches!(outcome, Outcome::Succeeded(_)) {
-                track.failure = Some(EffectFailure { effect: p.spec.name.clone(), detail: clip(&outcome.detail(), EFFECT_DETAIL_MAX).into(), at: ev.at });
+                track.failure = Some(EffectFailure {
+                    effect: p.spec.name.clone(),
+                    detail: clip(&outcome.detail(), EFFECT_DETAIL_MAX).into(),
+                    at: ev.at,
+                });
             }
             track.outcome = Some(match outcome {
                 Outcome::Succeeded(_) => LastOutcome::Succeeded,
@@ -2607,7 +3594,9 @@ mod tests {
         fn boot(&self) -> Result<Boot> {
             self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.clock.advance(self.ask_ms);
-            Err(RuntimeError::cannot_tell("journal open-effects: no reply from the store"))
+            Err(RuntimeError::cannot_tell(
+                "journal open-effects: no reply from the store",
+            ))
         }
         fn commit(&self, t: &Turn) -> Result<()> {
             MemJournal::new().commit(t)
@@ -2627,13 +3616,33 @@ mod tests {
     #[test]
     fn the_time_each_ask_takes_counts_toward_the_boot_bound() {
         let clock = VirtualClock::new(0);
-        let j = Arc::new(SlowToAnswer { clock: clock.clone(), ask_ms: 5_000, asked: Default::default() });
+        let j = Arc::new(SlowToAnswer {
+            clock: clock.clone(),
+            ask_ms: 5_000,
+            asked: Default::default(),
+        });
         let sleeper = clock.clone();
-        let retry = BootRetry { first_ms: 250, ceiling_ms: 1_000, bound_ms: 10_000, store: "the store".into(), sleep: Arc::new(move |ms| sleeper.advance(ms)) };
-        let err = Engine::open_with(j.clone(), Arc::new(clock.clone()), vec![], 0, retry).err().expect("must fail");
-        assert!(err.0.contains("journal open-effects: no reply from the store"), "{err}");
+        let retry = BootRetry {
+            first_ms: 250,
+            ceiling_ms: 1_000,
+            bound_ms: 10_000,
+            store: "the store".into(),
+            sleep: Arc::new(move |ms| sleeper.advance(ms)),
+        };
+        let err = Engine::open_with(j.clone(), Arc::new(clock.clone()), vec![], 0, retry)
+            .err()
+            .expect("must fail");
+        assert!(
+            err.0
+                .contains("journal open-effects: no reply from the store"),
+            "{err}"
+        );
         assert!(err.0.contains("2 attempt(s)"), "{err}");
-        assert_eq!(j.asked.load(std::sync::atomic::Ordering::SeqCst), 2, "no ask begins once 10 s are spent");
+        assert_eq!(
+            j.asked.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "no ask begins once 10 s are spent"
+        );
     }
 
     /// The store's poison rows, which the operator can clear, and the reads made of them.
@@ -2647,9 +3656,20 @@ mod tests {
         fn standing(streams: &[&str]) -> Arc<Self> {
             let inner = MemJournal::new();
             for s in streams {
-                inner.poison(&Poison { stream: StreamKey((*s).into()), event: EventId(format!("earlier/{s}")), handler: "pinger".into(), message: "left by the run before".into() }).unwrap();
+                inner
+                    .poison(&Poison {
+                        stream: StreamKey((*s).into()),
+                        event: EventId(format!("earlier/{s}")),
+                        handler: "pinger".into(),
+                        message: "left by the run before".into(),
+                    })
+                    .unwrap();
             }
-            Arc::new(Rows { inner, cleared: Default::default(), reads: Default::default() })
+            Arc::new(Rows {
+                inner,
+                cleared: Default::default(),
+                reads: Default::default(),
+            })
         }
 
         fn reads(&self) -> u32 {
@@ -2672,11 +3692,18 @@ mod tests {
         }
         fn poisoned(&self, stream: &StreamKey) -> Result<Option<Poison>> {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(self.inner.poisoned(stream)?.filter(|_| !self.cleared.load(std::sync::atomic::Ordering::SeqCst)))
+            Ok(self
+                .inner
+                .poisoned(stream)?
+                .filter(|_| !self.cleared.load(std::sync::atomic::Ordering::SeqCst)))
         }
         fn poisoned_all(&self) -> Result<Vec<Poison>> {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(if self.cleared.load(std::sync::atomic::Ordering::SeqCst) { vec![] } else { self.inner.poisoned_all()? })
+            Ok(if self.cleared.load(std::sync::atomic::Ordering::SeqCst) {
+                vec![]
+            } else {
+                self.inner.poisoned_all()?
+            })
         }
     }
 
@@ -2693,10 +3720,17 @@ mod tests {
     }
 
     /// Pings every stream at `at` and returns the streams a handler heard.
-    fn pinged(e: &mut Engine, clock: &VirtualClock, heard: &std::sync::Mutex<Vec<String>>, at: u64, streams: &[&str]) -> Vec<String> {
+    fn pinged(
+        e: &mut Engine,
+        clock: &VirtualClock,
+        heard: &std::sync::Mutex<Vec<String>>,
+        at: u64,
+        streams: &[&str],
+    ) -> Vec<String> {
         clock.advance_to(at);
         for s in streams {
-            e.submit(&format!("{at}/{s}"), s, EventKind::new("ping", "")).unwrap();
+            e.submit(&format!("{at}/{s}"), s, EventKind::new("ping", ""))
+                .unwrap();
         }
         e.run_until_idle().unwrap();
         std::mem::take(&mut heard.lock().unwrap())
@@ -2705,56 +3739,140 @@ mod tests {
     #[test_id(trsd6ki)]
     #[test]
     fn a_registration_built_with_a_refusal_shows_it_in_status_and_one_without_shows_none() {
-        let status = |reg: Registration| Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), vec![reg], 1).unwrap().status().tasks[0].refused.clone();
-        assert_eq!(status(Registration::new("a", Heard(Default::default())).with_refused(Some("x".into()))), Some("x".into()));
-        assert_eq!(status(Registration::new("a", Heard(Default::default()))), None);
+        let status = |reg: Registration| {
+            Engine::open(
+                MemJournal::new(),
+                Arc::new(VirtualClock::new(0)),
+                vec![reg],
+                1,
+            )
+            .unwrap()
+            .status()
+            .tasks[0]
+                .refused
+                .clone()
+        };
+        assert_eq!(
+            status(
+                Registration::new("a", Heard(Default::default())).with_refused(Some("x".into()))
+            ),
+            Some("x".into())
+        );
+        assert_eq!(
+            status(Registration::new("a", Heard(Default::default()))),
+            None
+        );
     }
 
     #[test_id(tkplgbw)]
     #[test]
-    fn a_stream_poisoned_before_boot_is_refused_after_the_boot_and_after_a_recheck_at_one_read_each() {
+    fn a_stream_poisoned_before_boot_is_refused_after_the_boot_and_after_a_recheck_at_one_read_each(
+    ) {
         let streams = ["a", "b", "c", "ok"];
-        let (store, clock, heard) = (Rows::standing(&["a", "b", "c"]), VirtualClock::new(0), Arc::new(std::sync::Mutex::new(vec![])));
-        let mut e = Engine::open(store.clone(), Arc::new(clock.clone()), vec![Registration::new("pinger", Heard(heard.clone()))], 1).unwrap();
+        let (store, clock, heard) = (
+            Rows::standing(&["a", "b", "c"]),
+            VirtualClock::new(0),
+            Arc::new(std::sync::Mutex::new(vec![])),
+        );
+        let mut e = Engine::open(
+            store.clone(),
+            Arc::new(clock.clone()),
+            vec![Registration::new("pinger", Heard(heard.clone()))],
+            1,
+        )
+        .unwrap();
         assert_eq!(pinged(&mut e, &clock, &heard, 0, &streams), ["ok"]);
         assert_eq!(store.reads(), 1, "one read at boot, however many streams");
-        assert_eq!(pinged(&mut e, &clock, &heard, POISON_RECHECK_MS - 1, &streams), ["ok"]);
+        assert_eq!(
+            pinged(&mut e, &clock, &heard, POISON_RECHECK_MS - 1, &streams),
+            ["ok"]
+        );
         assert_eq!(store.reads(), 1, "no read between rechecks");
-        assert_eq!(pinged(&mut e, &clock, &heard, POISON_RECHECK_MS, &streams), ["ok"]);
+        assert_eq!(
+            pinged(&mut e, &clock, &heard, POISON_RECHECK_MS, &streams),
+            ["ok"]
+        );
         assert_eq!(store.reads(), 2, "one read at the recheck");
     }
 
     #[test_id(t4vjo91)]
     #[test]
     fn a_poison_cleared_in_the_store_is_seen_at_the_next_recheck_and_then_the_reads_stop() {
-        let (store, clock, heard) = (Rows::standing(&["a"]), VirtualClock::new(0), Arc::new(std::sync::Mutex::new(vec![])));
-        let mut e = Engine::open(store.clone(), Arc::new(clock.clone()), vec![Registration::new("pinger", Heard(heard.clone()))], 1).unwrap();
-        assert_eq!(pinged(&mut e, &clock, &heard, 0, &["a"]), Vec::<String>::new());
-        store.cleared.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(pinged(&mut e, &clock, &heard, POISON_RECHECK_MS - 1, &["a"]), Vec::<String>::new(), "not before the recheck");
-        assert_eq!(pinged(&mut e, &clock, &heard, POISON_RECHECK_MS, &["a"]), ["a"]);
+        let (store, clock, heard) = (
+            Rows::standing(&["a"]),
+            VirtualClock::new(0),
+            Arc::new(std::sync::Mutex::new(vec![])),
+        );
+        let mut e = Engine::open(
+            store.clone(),
+            Arc::new(clock.clone()),
+            vec![Registration::new("pinger", Heard(heard.clone()))],
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            pinged(&mut e, &clock, &heard, 0, &["a"]),
+            Vec::<String>::new()
+        );
+        store
+            .cleared
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            pinged(&mut e, &clock, &heard, POISON_RECHECK_MS - 1, &["a"]),
+            Vec::<String>::new(),
+            "not before the recheck"
+        );
+        assert_eq!(
+            pinged(&mut e, &clock, &heard, POISON_RECHECK_MS, &["a"]),
+            ["a"]
+        );
         let reads = store.reads();
         for n in 2..14 {
-            assert_eq!(pinged(&mut e, &clock, &heard, n * POISON_RECHECK_MS, &["a"]), ["a"]);
+            assert_eq!(
+                pinged(&mut e, &clock, &heard, n * POISON_RECHECK_MS, &["a"]),
+                ["a"]
+            );
         }
-        assert_eq!(store.reads(), reads, "with nothing quarantined there is nothing to ask again");
+        assert_eq!(
+            store.reads(),
+            reads,
+            "with nothing quarantined there is nothing to ask again"
+        );
     }
 
     #[test_id(tarazm1)]
     #[test]
     fn a_poison_read_that_fails_dispatches_nothing_and_is_asked_again() {
-        let (store, clock, heard) = (Rows::standing(&["a"]), VirtualClock::new(0), Arc::new(std::sync::Mutex::new(vec![])));
+        let (store, clock, heard) = (
+            Rows::standing(&["a"]),
+            VirtualClock::new(0),
+            Arc::new(std::sync::Mutex::new(vec![])),
+        );
         let faulty = crate::journal::FaultyJournal::new(store.clone());
-        let mut e = Engine::open(faulty.clone(), Arc::new(clock.clone()), vec![Registration::new("pinger", Heard(heard.clone()))], 1).unwrap();
+        let mut e = Engine::open(
+            faulty.clone(),
+            Arc::new(clock.clone()),
+            vec![Registration::new("pinger", Heard(heard.clone()))],
+            1,
+        )
+        .unwrap();
         faulty.cannot_tell_next("poisoned_all");
         for s in ["a", "ok"] {
             e.submit(s, s, EventKind::new("ping", "")).unwrap();
         }
         assert!(e.run_until_idle().unwrap_err().is_cannot_tell());
-        assert_eq!(*heard.lock().unwrap(), Vec::<String>::new(), "nothing is dispatched unchecked");
+        assert_eq!(
+            *heard.lock().unwrap(),
+            Vec::<String>::new(),
+            "nothing is dispatched unchecked"
+        );
         e.run_until_idle().unwrap();
         assert_eq!(*heard.lock().unwrap(), ["ok"]);
-        assert_eq!(store.reads(), 1, "the failed ask never reached the store; the next one did");
+        assert_eq!(
+            store.reads(),
+            1,
+            "the failed ask never reached the store; the next one did"
+        );
     }
 
     /// Asks one thing of the journal per event: a schedule row at boot, nothing when it fires, an
@@ -2767,7 +3885,10 @@ mod tests {
         }
         fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
             match ev.kind.tag.as_str() {
-                "boot" => vec![Command::Schedule { at: ev.at + 100, kind: EventKind::new("rang", "") }],
+                "boot" => vec![Command::Schedule {
+                    at: ev.at + 100,
+                    kind: EventKind::new("rang", ""),
+                }],
                 "ask" => vec![Command::Effect(EffectSpec::keyed("write", "w", "", 1_000))],
                 _ => vec![],
             }
@@ -2778,7 +3899,10 @@ mod tests {
     #[test]
     fn a_turn_of_a_schedule_row_or_a_mark_alone_names_the_task_that_owns_it() {
         let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
-        let regs = vec![Registration::new("owner", OneRowATurn), Registration::new("bystander", Heard(Default::default()))];
+        let regs = vec![
+            Registration::new("owner", OneRowATurn),
+            Registration::new("bystander", Heard(Default::default())),
+        ];
         let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1).unwrap();
         let mut seen = 0;
         let mut turn = || {
@@ -2792,11 +3916,20 @@ mod tests {
         e.start("s", EventKind::new("boot", ""));
         e.run_until_idle().unwrap();
         let scheduled = turn();
-        assert_eq!((scheduled.schedules.len(), scheduled.state.len() + scheduled.fired.len()), (1, 0));
+        assert_eq!(
+            (
+                scheduled.schedules.len(),
+                scheduled.state.len() + scheduled.fired.len()
+            ),
+            (1, 0)
+        );
         clock.advance_to(100);
         e.run_until_idle().unwrap();
         let fired = turn();
-        assert_eq!((fired.fired.len(), fired.state.len() + fired.schedules.len()), (1, 0));
+        assert_eq!(
+            (fired.fired.len(), fired.state.len() + fired.schedules.len()),
+            (1, 0)
+        );
         e.submit("a1", "s", EventKind::new("ask", "")).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!(turn().effects.len(), 1);
@@ -2804,7 +3937,13 @@ mod tests {
         e.complete(&key, Outcome::Succeeded(String::new())).unwrap();
         e.run_until_idle().unwrap();
         let resolved = turn();
-        assert_eq!((resolved.resolved.len(), resolved.state.len() + resolved.effects.len()), (1, 0));
+        assert_eq!(
+            (
+                resolved.resolved.len(),
+                resolved.state.len() + resolved.effects.len()
+            ),
+            (1, 0)
+        );
     }
 
     struct Asks;
@@ -2822,10 +3961,17 @@ mod tests {
     #[test]
     fn only_a_tasks_own_observe_that_answers_ok_moves_when_it_last_observed() {
         let clock = VirtualClock::new(0);
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![Registration::new("w", Asks)], 1).unwrap();
+        let mut e = Engine::open(
+            MemJournal::new(),
+            Arc::new(clock.clone()),
+            vec![Registration::new("w", Asks)],
+            1,
+        )
+        .unwrap();
         let mut answered = |at: u64, effect: &str, outcome: Outcome| {
             clock.advance_to(at);
-            e.submit(&format!("{at}"), "s", EventKind::new("ask", effect)).unwrap();
+            e.submit(&format!("{at}"), "s", EventKind::new("ask", effect))
+                .unwrap();
             e.run_until_idle().unwrap();
             let key = e.pending_effects()[0].key.clone();
             assert!(e.complete(&key, outcome).unwrap());
@@ -2833,12 +3979,18 @@ mod tests {
             e.status().tasks[0].observed_at
         };
         let ok = || Outcome::Succeeded(String::new());
-        assert_eq!(answered(100, "w.observe", Outcome::Failed("store down".into())), None);
+        assert_eq!(
+            answered(100, "w.observe", Outcome::Failed("store down".into())),
+            None
+        );
         assert_eq!(answered(200, "w.observe", Outcome::TimedOut), None);
         assert_eq!(answered(300, "w.land", ok()), None);
         assert_eq!(answered(400, "other.observe", ok()), None);
         assert_eq!(answered(500, "w.observe", ok()), Some(500));
-        assert_eq!(answered(600, "w.observe", Outcome::Failed("store down".into())), Some(500));
+        assert_eq!(
+            answered(600, "w.observe", Outcome::Failed("store down".into())),
+            Some(500)
+        );
         assert_eq!(answered(700, "w.land", ok()), Some(500));
         assert_eq!(answered(800, "w.observe", ok()), Some(800));
     }
@@ -2852,13 +4004,27 @@ mod tests {
         fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
             match ev.kind.tag.as_str() {
                 "boot" if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) => vec![
-                    Command::Timer { at: ev.at + 1_000, kind: EventKind::new("boot", "") },
-                    Command::Timer { at: ev.at + 500, kind: EventKind::new("other", "") },
-                    Command::Schedule { at: ev.at + 300, kind: EventKind::new("sched", "") },
+                    Command::Timer {
+                        at: ev.at + 1_000,
+                        kind: EventKind::new("boot", ""),
+                    },
+                    Command::Timer {
+                        at: ev.at + 500,
+                        kind: EventKind::new("other", ""),
+                    },
+                    Command::Schedule {
+                        at: ev.at + 300,
+                        kind: EventKind::new("sched", ""),
+                    },
                     Command::Probe(EffectSpec::probe("look", "", 10_000)),
                 ],
-                "boot" => vec![Command::Timer { at: ev.at + 1_000, kind: EventKind::new("boot", "") }],
-                "ask" | "other" | "sched" | "effect.succeeded" => vec![Command::Emit(EventKind::new("answered", ""))],
+                "boot" => vec![Command::Timer {
+                    at: ev.at + 1_000,
+                    kind: EventKind::new("boot", ""),
+                }],
+                "ask" | "other" | "sched" | "effect.succeeded" => {
+                    vec![Command::Emit(EventKind::new("answered", ""))]
+                }
                 _ => vec![],
             }
         }
@@ -2866,7 +4032,16 @@ mod tests {
 
     fn wake_of_dispatch(sink: &crate::wide::MemSink, kind: &str) -> Vec<String> {
         let want: Value = kind.into();
-        sink.records().iter().filter(|r| r.get("unit") == Some(&"dispatch".into()) && r.get("event.kind") == Some(&want)).filter_map(|r| match r.get("wake") { Some(Value::Str(w)) => Some(w.clone()), _ => None }).collect()
+        sink.records()
+            .iter()
+            .filter(|r| {
+                r.get("unit") == Some(&"dispatch".into()) && r.get("event.kind") == Some(&want)
+            })
+            .filter_map(|r| match r.get("wake") {
+                Some(Value::Str(w)) => Some(w.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test_id(tn7w4cg)]
@@ -2875,16 +4050,37 @@ mod tests {
         let clock = VirtualClock::new(0);
         let sink = crate::wide::MemSink::new();
         let regs = vec![Registration::new("waker", Waker(Default::default()))];
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sink(sink.clone());
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sink(sink.clone());
         e.start("s", EventKind::new("boot", ""));
         e.run_until_idle().unwrap();
-        let probe = e.pending_effects().into_iter().find(|p| p.spec.name == "look").expect("the boot tick asked a probe").key;
-        assert!(e.complete(&probe, Outcome::Succeeded(String::new())).unwrap());
+        let probe = e
+            .pending_effects()
+            .into_iter()
+            .find(|p| p.spec.name == "look")
+            .expect("the boot tick asked a probe")
+            .key;
+        assert!(e
+            .complete(&probe, Outcome::Succeeded(String::new()))
+            .unwrap());
         e.run_until_idle().unwrap();
         e.submit("ask-1", "s", EventKind::new("ask", "")).unwrap();
         e.run_until_idle().unwrap();
-        let runs: Vec<(Value, Value)> = sink.records().iter().filter(|r| r.get("unit") == Some(&RUN_UNIT.into())).map(|r| (r["task"].clone(), r["cause"].clone())).collect();
-        assert_eq!(runs, vec![("waker".into(), "boot".into()), ("waker".into(), "event".into())], "the answer to the probe began no run of its own");
+        let runs: Vec<(Value, Value)> = sink
+            .records()
+            .iter()
+            .filter(|r| r.get("unit") == Some(&RUN_UNIT.into()))
+            .map(|r| (r["task"].clone(), r["cause"].clone()))
+            .collect();
+        assert_eq!(
+            runs,
+            vec![
+                ("waker".into(), "boot".into()),
+                ("waker".into(), "event".into())
+            ],
+            "the answer to the probe began no run of its own"
+        );
     }
 
     #[test_id(tf3lykx)]
@@ -2893,11 +4089,20 @@ mod tests {
         let clock = VirtualClock::new(0);
         let sink = crate::wide::MemSink::new();
         let regs = vec![Registration::new("waker", Waker(Default::default()))];
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sink(sink.clone());
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sink(sink.clone());
         e.start("s", EventKind::new("boot", ""));
         e.run_until_idle().unwrap();
-        let probe = e.pending_effects().into_iter().find(|p| p.spec.name == "look").expect("the boot tick asked a probe").key;
-        assert!(e.complete(&probe, Outcome::Succeeded(String::new())).unwrap());
+        let probe = e
+            .pending_effects()
+            .into_iter()
+            .find(|p| p.spec.name == "look")
+            .expect("the boot tick asked a probe")
+            .key;
+        assert!(e
+            .complete(&probe, Outcome::Succeeded(String::new()))
+            .unwrap());
         e.run_until_idle().unwrap();
         clock.advance(300);
         e.run_until_idle().unwrap();
@@ -2908,16 +4113,31 @@ mod tests {
 
         let sweep = |k| wake_of_dispatch(&sink, k);
         assert_eq!(sweep("boot"), vec!["sweep"]);
-        assert_eq!(sweep(EFFECT_SUCCEEDED), vec!["sweep"], "an answer carries the wake of the run that asked");
+        assert_eq!(
+            sweep(EFFECT_SUCCEEDED),
+            vec!["sweep"],
+            "an answer carries the wake of the run that asked"
+        );
         assert_eq!(sweep("other"), vec!["timer"]);
         assert_eq!(sweep("sched"), vec!["timer"]);
         assert_eq!(sweep("ask"), vec!["signal"]);
         let runs = |e: &Engine| e.status().tasks[0].runs_by_wake.clone();
-        assert_eq!(runs(&e), BTreeMap::from([("sweep".into(), 1), ("timer".into(), 2), ("signal".into(), 1)]));
+        assert_eq!(
+            runs(&e),
+            BTreeMap::from([
+                ("sweep".into(), 1),
+                ("timer".into(), 2),
+                ("signal".into(), 1)
+            ])
+        );
 
         clock.advance(500);
         e.run_until_idle().unwrap();
-        assert_eq!(sweep("boot"), vec!["sweep", "sweep"], "the re-armed boot tick is a sweep");
+        assert_eq!(
+            sweep("boot"),
+            vec!["sweep", "sweep"],
+            "the re-armed boot tick is a sweep"
+        );
         assert_eq!(runs(&e)["sweep"], 2);
     }
 
@@ -2928,7 +4148,10 @@ mod tests {
             &["boot"]
         }
         fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
-            ["a", "b", "c", "d"].iter().map(|n| Command::Probe(EffectSpec::probe(*n, "", 10_000))).collect()
+            ["a", "b", "c", "d"]
+                .iter()
+                .map(|n| Command::Probe(EffectSpec::probe(*n, "", 10_000)))
+                .collect()
         }
     }
 
@@ -2937,15 +4160,29 @@ mod tests {
     fn a_failed_effect_names_why_on_its_wide_event() {
         let sink = crate::wide::MemSink::new();
         let regs = vec![Registration::new("asker", Asker)];
-        let mut e = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), regs, 1).unwrap().with_sink(sink.clone());
+        let mut e = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), regs, 1)
+            .unwrap()
+            .with_sink(sink.clone());
         e.start("s", EventKind::new("boot", ""));
         e.run_until_idle().unwrap();
-        let key = |e: &Engine, n: &str| e.pending_effects().into_iter().find(|p| p.spec.name == n).expect("asked").key;
+        let key = |e: &Engine, n: &str| {
+            e.pending_effects()
+                .into_iter()
+                .find(|p| p.spec.name == n)
+                .expect("asked")
+                .key
+        };
         let why = "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not in the environment";
         let long = format!("a{}", "é".repeat(2_500));
-        assert!(e.complete(&key(&e, "a"), Outcome::Failed(why.into())).unwrap());
-        assert!(e.complete(&key(&e, "b"), Outcome::Failed(long.clone())).unwrap());
-        assert!(e.complete(&key(&e, "c"), Outcome::Succeeded("fine".into())).unwrap());
+        assert!(e
+            .complete(&key(&e, "a"), Outcome::Failed(why.into()))
+            .unwrap());
+        assert!(e
+            .complete(&key(&e, "b"), Outcome::Failed(long.clone()))
+            .unwrap());
+        assert!(e
+            .complete(&key(&e, "c"), Outcome::Succeeded("fine".into()))
+            .unwrap());
         assert!(e.complete(&key(&e, "d"), Outcome::Lost).unwrap());
         let details: Vec<Option<Value>> = sink
             .records()
@@ -2955,8 +4192,14 @@ mod tests {
             .collect();
         assert_eq!(details.len(), 4);
         assert_eq!(details[0], Some(why.into()));
-        let Some(Value::Str(clipped)) = &details[1] else { panic!("a long failure keeps a detail") };
-        assert_eq!(clipped.len(), EFFECT_DETAIL_MAX - 1, "the odd offset forces the boundary back-off");
+        let Some(Value::Str(clipped)) = &details[1] else {
+            panic!("a long failure keeps a detail")
+        };
+        assert_eq!(
+            clipped.len(),
+            EFFECT_DETAIL_MAX - 1,
+            "the odd offset forces the boundary back-off"
+        );
         assert!(long.starts_with(clipped.as_str()));
         assert_eq!(details[2], None);
         assert_eq!(details[3], Some(LOST_AT_RESTART.into()));
@@ -2969,7 +4212,12 @@ mod tests {
             &["boot"]
         }
         fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
-            vec![Command::Effect(EffectSpec::keyed("write", "write:key", "", 10_000))]
+            vec![Command::Effect(EffectSpec::keyed(
+                "write",
+                "write:key",
+                "",
+                10_000,
+            ))]
         }
     }
 
@@ -2977,13 +4225,26 @@ mod tests {
     #[test]
     fn a_journaled_effects_record_names_its_task_key_request_and_times() {
         let (clock, sink) = (VirtualClock::new(5_000), crate::wide::MemSink::new());
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![Registration::new("writer", Writer)], 1).unwrap().with_sink(sink.clone());
+        let mut e = Engine::open(
+            MemJournal::new(),
+            Arc::new(clock.clone()),
+            vec![Registration::new("writer", Writer)],
+            1,
+        )
+        .unwrap()
+        .with_sink(sink.clone());
         e.start("s", EventKind::new("boot", ""));
         e.run_until_idle().unwrap();
         let request = e.pending_effects().pop().expect("the write is pending").key;
         clock.advance(250);
-        assert!(e.complete(&request, Outcome::Succeeded(String::new())).unwrap());
-        let record = sink.records().into_iter().find(|r| r.get("unit") == Some(&"effect".into())).expect("one effect record");
+        assert!(e
+            .complete(&request, Outcome::Succeeded(String::new()))
+            .unwrap());
+        let record = sink
+            .records()
+            .into_iter()
+            .find(|r| r.get("unit") == Some(&"effect".into()))
+            .expect("one effect record");
         let want: [(&str, Value); 8] = [
             ("task", "writer".into()),
             ("effect.key", "write:key".into()),
@@ -3003,13 +4264,30 @@ mod tests {
     #[test]
     fn a_succeeded_probes_record_says_it_was_not_journaled() {
         let sink = crate::wide::MemSink::new();
-        let mut e = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), vec![Registration::new("asker", Asker)], 1).unwrap().with_sink(sink.clone());
+        let mut e = Engine::open(
+            MemJournal::new(),
+            Arc::new(VirtualClock::new(0)),
+            vec![Registration::new("asker", Asker)],
+            1,
+        )
+        .unwrap()
+        .with_sink(sink.clone());
         e.start("s", EventKind::new("boot", ""));
         e.run_until_idle().unwrap();
         let probe = e.pending_effects().pop().expect("a probe is pending").key;
-        assert!(e.complete(&probe, Outcome::Succeeded(String::new())).unwrap());
-        let record = sink.records().into_iter().find(|r| r.get("unit") == Some(&"effect".into())).expect("one effect record");
-        assert_eq!(record.get("effect.journaled"), Some(&false.into()), "{record:?}");
+        assert!(e
+            .complete(&probe, Outcome::Succeeded(String::new()))
+            .unwrap());
+        let record = sink
+            .records()
+            .into_iter()
+            .find(|r| r.get("unit") == Some(&"effect".into()))
+            .expect("one effect record");
+        assert_eq!(
+            record.get("effect.journaled"),
+            Some(&false.into()),
+            "{record:?}"
+        );
     }
 
     /// A tick that re-arms itself every 30 s, and optionally asks a due time and an act.
@@ -3024,8 +4302,16 @@ mod tests {
             std::slice::from_ref(&self.tag)
         }
         fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
-            let mut cmds = vec![Command::Timer { at: ev.at + 30_000, kind: EventKind::new(self.tag, "again") }];
-            cmds.extend(self.dues.iter().filter(|_| ev.at == 0).map(|at| Command::Due { at: *at }));
+            let mut cmds = vec![Command::Timer {
+                at: ev.at + 30_000,
+                kind: EventKind::new(self.tag, "again"),
+            }];
+            cmds.extend(
+                self.dues
+                    .iter()
+                    .filter(|_| ev.at == 0)
+                    .map(|at| Command::Due { at: *at }),
+            );
             if self.act && ev.at > 0 {
                 cmds.push(Command::Effect(EffectSpec::keyed("write", "w", "", 1_000)));
             }
@@ -3033,13 +4319,39 @@ mod tests {
         }
     }
 
-    fn woken(name: &'static str, reads: &[&'static str], polls: bool, min_gap_ms: u64, dues: &[u64], act: bool) -> Registration {
-        Registration::new(name, Poller { tag: name, act, dues: dues.to_vec() }).with_wake(crate::event::Wake { reads: reads.to_vec(), min_gap_ms, period_ms: polls.then_some(30_000), ..Default::default() })
+    fn woken(
+        name: &'static str,
+        reads: &[&'static str],
+        polls: bool,
+        min_gap_ms: u64,
+        dues: &[u64],
+        act: bool,
+    ) -> Registration {
+        Registration::new(
+            name,
+            Poller {
+                tag: name,
+                act,
+                dues: dues.to_vec(),
+            },
+        )
+        .with_wake(crate::event::Wake {
+            reads: reads.to_vec(),
+            min_gap_ms,
+            period_ms: polls.then_some(30_000),
+            ..Default::default()
+        })
     }
 
-    fn started(regs: Vec<Registration>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>) -> Engine {
+    fn started(
+        regs: Vec<Registration>,
+        clock: &VirtualClock,
+        changes: &Arc<crate::changes::ScriptedChanges>,
+    ) -> Engine {
         let streams: Vec<String> = regs.iter().map(|r| r.name.clone()).collect();
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone());
         for s in &streams {
             e.start(s, EventKind::new(s, ""));
         }
@@ -3055,17 +4367,45 @@ mod tests {
         changed_after(e, id, rev, None, keys, reload);
     }
 
-    fn changed_after(e: &mut Engine, id: &str, rev: u64, after: Option<u64>, keys: &[&str], reload: bool) {
-        let c = StoreChanged { rev, keys: keys.iter().map(|k| k.to_string()).collect(), reload, after, ..Default::default() };
+    fn changed_after(
+        e: &mut Engine,
+        id: &str,
+        rev: u64,
+        after: Option<u64>,
+        keys: &[&str],
+        reload: bool,
+    ) {
+        let c = StoreChanged {
+            rev,
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+            reload,
+            after,
+            ..Default::default()
+        };
         e.submit(id, STORE_STREAM, c.kind()).unwrap();
     }
 
     fn runs(e: &Engine, task: &str) -> u64 {
-        e.status().tasks.iter().find(|t| t.name == task).unwrap().runs_by_wake.values().sum()
+        e.status()
+            .tasks
+            .iter()
+            .find(|t| t.name == task)
+            .unwrap()
+            .runs_by_wake
+            .values()
+            .sum()
     }
 
     fn wake_runs(e: &Engine, task: &str, wake: &str) -> u64 {
-        e.status().tasks.iter().find(|t| t.name == task).unwrap().runs_by_wake.get(wake).copied().unwrap_or(0)
+        e.status()
+            .tasks
+            .iter()
+            .find(|t| t.name == task)
+            .unwrap()
+            .runs_by_wake
+            .get(wake)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn quiet() -> (VirtualClock, Arc<crate::changes::ScriptedChanges>) {
@@ -3079,71 +4419,163 @@ mod tests {
     fn a_backstop_runs_a_row_once_per_period_with_no_pass_and_leaves_every_other_row_as_it_was() {
         let hour = |with_backstop: bool| {
             let (clock, changes) = quiet();
-            let backstop = crate::event::Wake { reads: vec!["a/"], backstop_ms: Some(600_000), ..Default::default() };
-            let mut regs = vec![woken("plain", &["p/"], true, 0, &[], false), woken("none", &["n/"], false, 0, &[], false)];
+            let backstop = crate::event::Wake {
+                reads: vec!["a/"],
+                backstop_ms: Some(600_000),
+                ..Default::default()
+            };
+            let mut regs = vec![
+                woken("plain", &["p/"], true, 0, &[], false),
+                woken("none", &["n/"], false, 0, &[], false),
+            ];
             if with_backstop {
-                regs.push(Registration::new("back", Looker { tag: "back", seen: Seen::default() }).with_wake(backstop));
+                regs.push(
+                    Registration::new(
+                        "back",
+                        Looker {
+                            tag: "back",
+                            seen: Seen::default(),
+                        },
+                    )
+                    .with_wake(backstop),
+                );
             }
             let mut e = started(regs, &clock, &changes);
             for _ in 0..60 {
                 clock.advance(60_000);
                 e.run_until_idle().unwrap();
             }
-            (runs(&e, "plain"), runs(&e, "none"), if with_backstop { runs(&e, "back") } else { 0 })
+            (
+                runs(&e, "plain"),
+                runs(&e, "none"),
+                if with_backstop { runs(&e, "back") } else { 0 },
+            )
         };
         let (plain, none, back) = hour(true);
         let (plain_alone, none_alone, _) = hour(false);
-        assert_eq!((plain, none), (plain_alone, none_alone), "a backstop on one row changed another row's wakes");
-        assert_eq!(none, 1, "a row with no period runs no tick because time passed");
-        assert_eq!(back, 1 + 6, "the boot pass and one a backstop apart over the hour");
+        assert_eq!(
+            (plain, none),
+            (plain_alone, none_alone),
+            "a backstop on one row changed another row's wakes"
+        );
+        assert_eq!(
+            none, 1,
+            "a row with no period runs no tick because time passed"
+        );
+        assert_eq!(
+            back,
+            1 + 6,
+            "the boot pass and one a backstop apart over the hour"
+        );
     }
 
     #[test_id(tfusid4)]
     #[test]
     fn a_backstop_with_no_sweep_arms_no_timer() {
-        let wake = crate::event::Wake { reads: vec!["a/"], backstop_ms: Some(600_000), ..Default::default() };
-        let mut e = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), vec![Registration::new("back", Looker { tag: "back", seen: Seen::default() }).with_wake(wake)], 1).unwrap();
+        let wake = crate::event::Wake {
+            reads: vec!["a/"],
+            backstop_ms: Some(600_000),
+            ..Default::default()
+        };
+        let mut e = Engine::open(
+            MemJournal::new(),
+            Arc::new(VirtualClock::new(0)),
+            vec![Registration::new(
+                "back",
+                Looker {
+                    tag: "back",
+                    seen: Seen::default(),
+                },
+            )
+            .with_wake(wake)],
+            1,
+        )
+        .unwrap();
         e.start("back", EventKind::new("back", ""));
         e.run_until_idle().unwrap();
-        assert_ne!(e.next_timer_at(), Some(600_000), "no sweep fires a backstop, so none is armed");
+        assert_ne!(
+            e.next_timer_at(),
+            Some(600_000),
+            "no sweep fires a backstop, so none is armed"
+        );
     }
 
     #[test_id(tsk31ni)]
     #[test]
     fn a_write_wakes_exactly_the_tasks_that_declare_it() {
         let (clock, changes) = quiet();
-        let regs = vec![woken("a", &["a/"], false, 0, &[], false), woken("b", &["b/"], false, 0, &[], false), woken("c", &["a/x"], false, 0, &[], false)];
+        let regs = vec![
+            woken("a", &["a/"], false, 0, &[], false),
+            woken("b", &["b/"], false, 0, &[], false),
+            woken("c", &["a/x"], false, 0, &[], false),
+        ];
         let mut e = started(regs, &clock, &changes);
         changed(&mut e, "c1", &["a/x/1"], false);
         e.run_until_idle().unwrap();
-        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal"), wake_runs(&e, "c", "signal")), (1, 0, 1));
+        assert_eq!(
+            (
+                wake_runs(&e, "a", "signal"),
+                wake_runs(&e, "b", "signal"),
+                wake_runs(&e, "c", "signal")
+            ),
+            (1, 0, 1)
+        );
     }
 
     #[test_id(tu5m2yb)]
     #[test]
     fn a_key_the_source_names_unmoved_wakes_no_task_and_does_not_leave_the_sweep_a_move_to_find() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+        let mut e = started(
+            vec![woken("a", &["a/"], false, 0, &[], false)],
+            &clock,
+            &changes,
+        );
         let boot = wake_runs(&e, "a", "sweep");
         changes.set(2);
-        let c = StoreChanged { rev: 2, keys: vec!["a/x".into()], unmoved: vec!["a/x".into()], ..Default::default() };
+        let c = StoreChanged {
+            rev: 2,
+            keys: vec!["a/x".into()],
+            unmoved: vec!["a/x".into()],
+            ..Default::default()
+        };
         e.submit("c1", STORE_STREAM, c.kind()).unwrap();
         e.run_until_idle().unwrap();
         clock.advance(120_000);
         e.run_until_idle().unwrap();
-        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "a", "sweep") - boot), (0, 0), "neither the write nor the sweep ran it");
+        assert_eq!(
+            (
+                wake_runs(&e, "a", "signal"),
+                wake_runs(&e, "a", "sweep") - boot
+            ),
+            (0, 0),
+            "neither the write nor the sweep ran it"
+        );
         changes.set(3);
         changed_at(&mut e, "c2", 3, &["a/x"], false);
         e.run_until_idle().unwrap();
-        assert_eq!(wake_runs(&e, "a", "signal"), 1, "the matcher is not silent for a key that moved");
+        assert_eq!(
+            wake_runs(&e, "a", "signal"),
+            1,
+            "the matcher is not silent for a key that moved"
+        );
     }
 
     #[test_id(th6rul1)]
     #[test]
     fn a_lifecycle_write_wakes_a_row_that_reads_only_lifecycle_and_an_audit_key_does_not() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("only", &["lifecycle/"], false, 0, &[], false)], &clock, &changes);
-        changed(&mut e, "c1", &["events/00000000000000000042", "runtime/state/t/k"], false);
+        let mut e = started(
+            vec![woken("only", &["lifecycle/"], false, 0, &[], false)],
+            &clock,
+            &changes,
+        );
+        changed(
+            &mut e,
+            "c1",
+            &["events/00000000000000000042", "runtime/state/t/k"],
+            false,
+        );
         e.run_until_idle().unwrap();
         assert_eq!(wake_runs(&e, "only", "signal"), 0);
         changed(&mut e, "c2", &["lifecycle/sp-x"], false);
@@ -3155,7 +4587,11 @@ mod tests {
     #[test]
     fn ten_writes_in_one_turn_wake_a_declaring_task_once() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+        let mut e = started(
+            vec![woken("a", &["a/"], false, 0, &[], false)],
+            &clock,
+            &changes,
+        );
         for i in 0..10 {
             changed(&mut e, &format!("c{i}"), &["a/x"], false);
         }
@@ -3167,23 +4603,41 @@ mod tests {
     #[test]
     fn a_reload_wakes_every_task_that_declared_reads_once() {
         let (clock, changes) = quiet();
-        let regs = vec![woken("a", &["a/"], false, 0, &[], false), woken("b", &["b/"], true, 0, &[], false)];
+        let regs = vec![
+            woken("a", &["a/"], false, 0, &[], false),
+            woken("b", &["b/"], true, 0, &[], false),
+        ];
         let mut e = started(regs, &clock, &changes);
         changed(&mut e, "r1", &[], true);
         e.run_until_idle().unwrap();
-        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (1, 1));
+        assert_eq!(
+            (wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")),
+            (1, 1)
+        );
     }
 
     #[test_id(txd3zav)]
     #[test]
     fn a_swallowed_wake_up_is_found_by_the_next_sweep_and_the_one_after_runs_nothing() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], true)], &clock, &changes);
+        let mut e = started(
+            vec![woken("a", &["a/"], false, 0, &[], true)],
+            &clock,
+            &changes,
+        );
         changes.set(7);
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!(wake_runs(&e, "a", "sweep"), 2, "the boot tick and the sweep's");
-        assert_eq!(e.status().tasks[0].sweep_found, 0, "held until a change or the next sweep");
+        assert_eq!(
+            wake_runs(&e, "a", "sweep"),
+            2,
+            "the boot tick and the sweep's"
+        );
+        assert_eq!(
+            e.status().tasks[0].sweep_found,
+            0,
+            "held until a change or the next sweep"
+        );
         clock.advance(60_000);
         e.run_until_idle().unwrap();
         assert_eq!(wake_runs(&e, "a", "sweep"), 2);
@@ -3194,7 +4648,14 @@ mod tests {
     }
 
     fn sweep_found_records(sink: &crate::wide::MemSink) -> Vec<i64> {
-        sink.records().iter().filter(|r| r.get("unit") == Some(&"wake.sweep_found".into())).filter_map(|r| match r.get("wake.sweep_found_total") { Some(Value::Int(n)) => Some(*n), _ => None }).collect()
+        sink.records()
+            .iter()
+            .filter(|r| r.get("unit") == Some(&"wake.sweep_found".into()))
+            .filter_map(|r| match r.get("wake.sweep_found_total") {
+                Some(Value::Int(n)) => Some(*n),
+                _ => None,
+            })
+            .collect()
     }
 
     struct Audit(std::sync::Mutex<Vec<SweepFound>>);
@@ -3205,7 +4666,10 @@ mod tests {
         }
         fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
             assert_eq!(ev.stream.0, WAKE_AUDIT_STREAM);
-            self.0.lock().unwrap().push(serde_json::from_str(&ev.kind.body).unwrap());
+            self.0
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&ev.kind.body).unwrap());
             vec![]
         }
     }
@@ -3221,10 +4685,18 @@ mod tests {
         }
     }
 
-    fn audited(clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>) -> (Engine, Arc<Audit>) {
+    fn audited(
+        clock: &VirtualClock,
+        changes: &Arc<crate::changes::ScriptedChanges>,
+    ) -> (Engine, Arc<Audit>) {
         let audit = Arc::new(Audit(Default::default()));
-        let regs = vec![woken("a", &["a/"], false, 0, &[], true), Registration::new("audit", Shared(audit.clone()))];
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+        let regs = vec![
+            woken("a", &["a/"], false, 0, &[], true),
+            Registration::new("audit", Shared(audit.clone())),
+        ];
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone());
         e.start("a", EventKind::new("a", ""));
         e.run_until_idle().unwrap();
         (e, audit)
@@ -3241,8 +4713,14 @@ mod tests {
         let (clock, changes) = quiet();
         let sink = crate::wide::MemSink::new();
         let audit = Arc::new(Audit(Default::default()));
-        let regs = vec![woken("a", &["a/"], false, 0, &[], true), Registration::new("audit", Shared(audit.clone()))];
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone()).with_sink(sink.clone());
+        let regs = vec![
+            woken("a", &["a/"], false, 0, &[], true),
+            Registration::new("audit", Shared(audit.clone())),
+        ];
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone())
+            .with_sink(sink.clone());
         e.start("a", EventKind::new("a", ""));
         e.run_until_idle().unwrap();
         assert!(sweep_found_records(&sink).is_empty());
@@ -3254,11 +4732,25 @@ mod tests {
         e.run_until_idle().unwrap();
         assert_eq!(sweep_found_records(&sink), vec![1_i64]);
         let first = audit.0.lock().unwrap().clone();
-        assert_eq!(first, vec![SweepFound { task: "a".into(), count: 1, rev: 7, reads: vec!["a/".into()], lost: true, changed: vec![] }]);
+        assert_eq!(
+            first,
+            vec![SweepFound {
+                task: "a".into(),
+                count: 1,
+                rev: 7,
+                reads: vec!["a/".into()],
+                lost: true,
+                changed: vec![]
+            }]
+        );
         changes.set(9);
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!(sweep_found_records(&sink), vec![1_i64], "the second find is held");
+        assert_eq!(
+            sweep_found_records(&sink),
+            vec![1_i64],
+            "the second find is held"
+        );
         clock.advance(60_000);
         e.run_until_idle().unwrap();
         assert_eq!(sweep_found_records(&sink), vec![1_i64, 2]);
@@ -3266,14 +4758,31 @@ mod tests {
     }
 
     fn lost_flags(sink: &crate::wide::MemSink) -> Vec<bool> {
-        sink.records().iter().filter(|r| r.get("unit") == Some(&"wake.sweep_found".into())).filter_map(|r| match r.get("wake.lost") { Some(Value::Bool(b)) => Some(*b), _ => None }).collect()
+        sink.records()
+            .iter()
+            .filter(|r| r.get("unit") == Some(&"wake.sweep_found".into()))
+            .filter_map(|r| match r.get("wake.lost") {
+                Some(Value::Bool(b)) => Some(*b),
+                _ => None,
+            })
+            .collect()
     }
 
     fn sweep_finding(boot_rev: Option<u64>, heard: Option<u64>) -> Vec<bool> {
-        let (clock, changes) = if boot_rev.is_some() { quiet() } else { (VirtualClock::new(0), Arc::new(crate::changes::ScriptedChanges::default())) };
+        let (clock, changes) = if boot_rev.is_some() {
+            quiet()
+        } else {
+            (
+                VirtualClock::new(0),
+                Arc::new(crate::changes::ScriptedChanges::default()),
+            )
+        };
         let sink = crate::wide::MemSink::new();
         let regs = vec![woken("a", &["a/"], false, 0, &[], true)];
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone()).with_sink(sink.clone());
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone())
+            .with_sink(sink.clone());
         e.start("a", EventKind::new("a", ""));
         e.run_until_idle().unwrap();
         changes.set(if boot_rev.is_none() { 5 } else { 7 });
@@ -3310,7 +4819,11 @@ mod tests {
     #[test]
     fn an_idle_hour_with_the_sweep_on_dispatches_nothing_and_commits_nothing() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], true)], &clock, &changes);
+        let mut e = started(
+            vec![woken("a", &["a/"], false, 0, &[], true)],
+            &clock,
+            &changes,
+        );
         let before = (runs(&e, "a"), e.projection().total());
         for _ in 0..60 {
             clock.advance(60_000);
@@ -3333,21 +4846,52 @@ mod tests {
         }
         fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
             self.seen.lock().unwrap().push(ctx.delivered().to_vec());
-            vec![Command::Timer { at: ev.at + 30_000, kind: EventKind::new(self.tag, "again") }]
+            vec![Command::Timer {
+                at: ev.at + 30_000,
+                kind: EventKind::new(self.tag, "again"),
+            }]
         }
     }
 
     type Seen = Arc<std::sync::Mutex<Vec<Vec<String>>>>;
 
-    fn watching(name: &'static str, files: &[&str], period_ms: Option<u64>, min_gap_ms: u64, delivery: Delivery) -> (Registration, Seen) {
+    fn watching(
+        name: &'static str,
+        files: &[&str],
+        period_ms: Option<u64>,
+        min_gap_ms: u64,
+        delivery: Delivery,
+    ) -> (Registration, Seen) {
         let seen = Seen::default();
-        let wake = crate::event::Wake { files: files.iter().map(Into::into).collect(), min_gap_ms, period_ms, delivery, ..Default::default() };
-        (Registration::new(name, Looker { tag: name, seen: seen.clone() }).with_wake(wake), seen)
+        let wake = crate::event::Wake {
+            files: files.iter().map(Into::into).collect(),
+            min_gap_ms,
+            period_ms,
+            delivery,
+            ..Default::default()
+        };
+        (
+            Registration::new(
+                name,
+                Looker {
+                    tag: name,
+                    seen: seen.clone(),
+                },
+            )
+            .with_wake(wake),
+            seen,
+        )
     }
 
     fn file_changed(e: &mut Engine, seq: u64, paths: &[&str], overflow: bool) {
-        let c = FileChanged { seq, paths: paths.iter().map(|p| p.to_string()).collect(), overflow, ..Default::default() };
-        e.submit(&format!("file/{seq}"), FILE_STREAM, c.kind()).unwrap();
+        let c = FileChanged {
+            seq,
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            overflow,
+            ..Default::default()
+        };
+        e.submit(&format!("file/{seq}"), FILE_STREAM, c.kind())
+            .unwrap();
     }
 
     #[test_id(t6g2ygf)]
@@ -3362,67 +4906,177 @@ mod tests {
                 e.run_until_idle().unwrap();
             }
             let ticks = seen.lock().unwrap().len();
-            assert_eq!(ticks == 1, want_idle, "period {period:?} ran {ticks} ticks in an hour");
+            assert_eq!(
+                ticks == 1,
+                want_idle,
+                "period {period:?} ran {ticks} ticks in an hour"
+            );
         }
     }
 
     #[test_id(t4y1wtm)]
     #[test]
-    fn a_task_that_asks_for_keys_is_delivered_the_moved_keys_it_declares_and_one_that_does_not_is_delivered_none() {
+    fn a_task_that_asks_for_keys_is_delivered_the_moved_keys_it_declares_and_one_that_does_not_is_delivered_none(
+    ) {
         let (clock, changes) = quiet();
         let reading = |name: &'static str, keys: bool| {
             let seen = Seen::default();
-            let wake = crate::event::Wake { reads: vec!["lifecycle/", "duties/"], keys, ..Default::default() };
-            (Registration::new(name, Looker { tag: name, seen: seen.clone() }).with_wake(wake), seen)
+            let wake = crate::event::Wake {
+                reads: vec!["lifecycle/", "duties/"],
+                keys,
+                ..Default::default()
+            };
+            (
+                Registration::new(
+                    name,
+                    Looker {
+                        tag: name,
+                        seen: seen.clone(),
+                    },
+                )
+                .with_wake(wake),
+                seen,
+            )
         };
-        let ((asking, asked), (plain, plained)) = (reading("asking", true), reading("plain", false));
+        let ((asking, asked), (plain, plained)) =
+            (reading("asking", true), reading("plain", false));
         let mut e = started(vec![asking, plain], &clock, &changes);
         e.run_until_idle().unwrap();
-        let change = StoreChanged { rev: 2, keys: vec!["lifecycle/sp-a".into(), "other/x".into(), "duties/du-1".into(), "lifecycle/sp-quiet".into()], unmoved: vec!["lifecycle/sp-quiet".into()], ..Default::default() };
+        let change = StoreChanged {
+            rev: 2,
+            keys: vec![
+                "lifecycle/sp-a".into(),
+                "other/x".into(),
+                "duties/du-1".into(),
+                "lifecycle/sp-quiet".into(),
+            ],
+            unmoved: vec!["lifecycle/sp-quiet".into()],
+            ..Default::default()
+        };
         e.submit("c2", STORE_STREAM, change.kind()).unwrap();
         e.run_until_idle().unwrap();
-        assert_eq!(asked.lock().unwrap().last().unwrap(), &["store:duties/du-1", "store:lifecycle/sp-a"], "the declared keys that moved, once each");
-        assert_eq!(plained.lock().unwrap().last().unwrap(), &Vec::<String>::new());
-        let reload = StoreChanged { rev: 3, reload: true, ..Default::default() };
+        assert_eq!(
+            asked.lock().unwrap().last().unwrap(),
+            &["store:duties/du-1", "store:lifecycle/sp-a"],
+            "the declared keys that moved, once each"
+        );
+        assert_eq!(
+            plained.lock().unwrap().last().unwrap(),
+            &Vec::<String>::new()
+        );
+        let reload = StoreChanged {
+            rev: 3,
+            reload: true,
+            ..Default::default()
+        };
         e.submit("c3", STORE_STREAM, reload.kind()).unwrap();
         e.run_until_idle().unwrap();
-        assert_eq!(asked.lock().unwrap().last().unwrap(), &[STORE_KEYS_OVERFLOW], "a reload says any key may have moved");
+        assert_eq!(
+            asked.lock().unwrap().last().unwrap(),
+            &[STORE_KEYS_OVERFLOW],
+            "a reload says any key may have moved"
+        );
     }
 
     #[test_id(t9o2n9x)]
     #[test]
     fn a_file_change_wakes_exactly_the_tasks_declaring_the_path_or_its_directory_once_per_turn() {
         let (clock, changes) = quiet();
-        let ((a, _), (b, _), (c, _)) = (watching("a", &["d"], None, 0, Delivery::AtOnce), watching("b", &["d/x"], None, 0, Delivery::AtOnce), watching("c", &["e"], None, 0, Delivery::AtOnce));
+        let ((a, _), (b, _), (c, _)) = (
+            watching("a", &["d"], None, 0, Delivery::AtOnce),
+            watching("b", &["d/x"], None, 0, Delivery::AtOnce),
+            watching("c", &["e"], None, 0, Delivery::AtOnce),
+        );
         let mut e = started(vec![a, b, c], &clock, &changes);
         file_changed(&mut e, 1, &["d/x"], false);
         file_changed(&mut e, 2, &["d/y"], false);
         e.run_until_idle().unwrap();
-        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal"), wake_runs(&e, "c", "signal")), (1, 1, 0), "a heard two changes in one run; b only the one it declared");
+        assert_eq!(
+            (
+                wake_runs(&e, "a", "signal"),
+                wake_runs(&e, "b", "signal"),
+                wake_runs(&e, "c", "signal")
+            ),
+            (1, 1, 0),
+            "a heard two changes in one run; b only the one it declared"
+        );
         file_changed(&mut e, 3, &["z/q", "d/sub/deep"], false);
         e.run_until_idle().unwrap();
-        assert_eq!((runs(&e, "a"), runs(&e, "b"), runs(&e, "c")), (2, 2, 1), "an undeclared path, or one deeper than a declared directory, wakes none");
+        assert_eq!(
+            (runs(&e, "a"), runs(&e, "b"), runs(&e, "c")),
+            (2, 2, 1),
+            "an undeclared path, or one deeper than a declared directory, wakes none"
+        );
     }
 
     fn forge_watching(name: &'static str, kinds: &[ForgeKind]) -> Registration {
         let (reg, _) = watching(name, &[], None, 0, Delivery::AtOnce);
-        let wake = crate::event::Wake { forge: kinds.to_vec(), ..reg.wake.clone().unwrap() };
+        let wake = crate::event::Wake {
+            forge: kinds.to_vec(),
+            ..reg.wake.clone().unwrap()
+        };
         reg.with_wake(wake)
     }
 
-    fn forge_changed(e: &mut Engine, id: &str, repository: &str, kind: ForgeKind, number: Option<u64>) {
-        e.submit(&ForgeChanged::submit_id(id), FORGE_STREAM, ForgeChanged { repository: repository.into(), kind, number }.kind()).unwrap();
+    fn forge_changed(
+        e: &mut Engine,
+        id: &str,
+        repository: &str,
+        kind: ForgeKind,
+        number: Option<u64>,
+    ) {
+        e.submit(
+            &ForgeChanged::submit_id(id),
+            FORGE_STREAM,
+            ForgeChanged {
+                repository: repository.into(),
+                kind,
+                number,
+            }
+            .kind(),
+        )
+        .unwrap();
     }
 
     #[test_id(t0y2a9e)]
     #[test]
-    fn a_forge_change_wakes_once_exactly_the_rows_declaring_its_kind_for_a_repository_the_engine_was_told_of() {
+    fn a_forge_change_wakes_once_exactly_the_rows_declaring_its_kind_for_a_repository_the_engine_was_told_of(
+    ) {
         let (clock, changes) = quiet();
-        let mut e = started(vec![forge_watching("pr", &[ForgeKind::PullRequest]), forge_watching("issue", &[ForgeKind::Issue]), forge_watching("none", &[])], &clock, &changes).with_forge_repos(["acme/widgets".to_string()].into());
-        forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::PullRequest, Some(3));
+        let mut e = started(
+            vec![
+                forge_watching("pr", &[ForgeKind::PullRequest]),
+                forge_watching("issue", &[ForgeKind::Issue]),
+                forge_watching("none", &[]),
+            ],
+            &clock,
+            &changes,
+        )
+        .with_forge_repos(["acme/widgets".to_string()].into());
+        forge_changed(
+            &mut e,
+            "d1",
+            "acme/widgets",
+            ForgeKind::PullRequest,
+            Some(3),
+        );
         e.run_until_idle().unwrap();
-        assert_eq!((wake_runs(&e, "pr", "signal"), wake_runs(&e, "issue", "signal"), wake_runs(&e, "none", "signal")), (1, 0, 0), "only the row declaring the pull-request kind is woken");
-        forge_changed(&mut e, "d2", "acme/elsewhere", ForgeKind::PullRequest, Some(4));
+        assert_eq!(
+            (
+                wake_runs(&e, "pr", "signal"),
+                wake_runs(&e, "issue", "signal"),
+                wake_runs(&e, "none", "signal")
+            ),
+            (1, 0, 0),
+            "only the row declaring the pull-request kind is woken"
+        );
+        forge_changed(
+            &mut e,
+            "d2",
+            "acme/elsewhere",
+            ForgeKind::PullRequest,
+            Some(4),
+        );
         e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "pr"), 2, "its first run was the boot tick, its second the wake; an unregistered repository wakes nothing more");
         forge_changed(&mut e, "d3", "acme/widgets", ForgeKind::Check, None);
@@ -3435,16 +5089,48 @@ mod tests {
     fn a_store_reload_before_the_tick_keeps_the_forge_delivery_still_waiting() {
         let (clock, changes) = quiet();
         let seen = Seen::default();
-        let wake = crate::event::Wake { reads: vec!["lifecycle/"], forge: vec![ForgeKind::PullRequest], keys: true, min_gap_ms: 30_000, ..Default::default() };
-        let mut e = started(vec![Registration::new("a", Looker { tag: "a", seen: seen.clone() }).with_wake(wake)], &clock, &changes).with_forge_repos(["acme/widgets".to_string()].into());
-        forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::PullRequest, Some(3));
-        let reload = StoreChanged { rev: 2, reload: true, ..Default::default() };
+        let wake = crate::event::Wake {
+            reads: vec!["lifecycle/"],
+            forge: vec![ForgeKind::PullRequest],
+            keys: true,
+            min_gap_ms: 30_000,
+            ..Default::default()
+        };
+        let mut e = started(
+            vec![Registration::new(
+                "a",
+                Looker {
+                    tag: "a",
+                    seen: seen.clone(),
+                },
+            )
+            .with_wake(wake)],
+            &clock,
+            &changes,
+        )
+        .with_forge_repos(["acme/widgets".to_string()].into());
+        forge_changed(
+            &mut e,
+            "d1",
+            "acme/widgets",
+            ForgeKind::PullRequest,
+            Some(3),
+        );
+        let reload = StoreChanged {
+            rev: 2,
+            reload: true,
+            ..Default::default()
+        };
         e.submit("c1", STORE_STREAM, reload.kind()).unwrap();
         e.run_until_idle().unwrap();
         clock.advance(30_000);
         e.run_until_idle().unwrap();
         let last = seen.lock().unwrap().last().cloned().unwrap();
-        assert!(last.contains(&format!("{FORGE_KIND_PREFIX}pull_request")) && last.contains(&STORE_KEYS_OVERFLOW.to_string()), "{last:?}");
+        assert!(
+            last.contains(&format!("{FORGE_KIND_PREFIX}pull_request"))
+                && last.contains(&STORE_KEYS_OVERFLOW.to_string()),
+            "{last:?}"
+        );
     }
 
     struct Acting(&'static str);
@@ -3454,16 +5140,29 @@ mod tests {
             std::slice::from_ref(&self.0)
         }
         fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
-            vec![Command::Probe(EffectSpec::probe("look", "", 1_000)), Command::Effect(EffectSpec::keyed("write", format!("w{}", ev.at), "", 1_000))]
+            vec![
+                Command::Probe(EffectSpec::probe("look", "", 1_000)),
+                Command::Effect(EffectSpec::keyed("write", format!("w{}", ev.at), "", 1_000)),
+            ]
         }
     }
 
     fn acts_of(sink: &crate::wide::MemSink) -> Vec<(String, String, i64)> {
-        sink.records().iter().filter(|r| r.get("unit") == Some(&FORGE_ACT_UNIT.into())).map(|r| {
-            let text = |k: &str| match r.get(k) { Some(Value::Str(s)) => s.clone(), other => panic!("{k}: {other:?}") };
-            let ms = match r.get("forge.delivery_to_act_ms") { Some(Value::Int(i)) => *i, other => panic!("{other:?}") };
-            (text("task"), text("forge.kind"), ms)
-        }).collect()
+        sink.records()
+            .iter()
+            .filter(|r| r.get("unit") == Some(&FORGE_ACT_UNIT.into()))
+            .map(|r| {
+                let text = |k: &str| match r.get(k) {
+                    Some(Value::Str(s)) => s.clone(),
+                    other => panic!("{k}: {other:?}"),
+                };
+                let ms = match r.get("forge.delivery_to_act_ms") {
+                    Some(Value::Int(i)) => *i,
+                    other => panic!("{other:?}"),
+                };
+                (text("task"), text("forge.kind"), ms)
+            })
+            .collect()
     }
 
     struct ForgeLooker(&'static str);
@@ -3479,33 +5178,77 @@ mod tests {
 
     #[test_id(tj4n6xe)]
     #[test]
-    fn a_forge_delivery_while_the_look_is_unanswered_brings_one_more_run_after_it_ends_with_no_other_wake() {
+    fn a_forge_delivery_while_the_look_is_unanswered_brings_one_more_run_after_it_ends_with_no_other_wake(
+    ) {
         let (clock, changes) = quiet();
         let sink = crate::wide::MemSink::new();
-        let wake = crate::event::Wake { forge: vec![ForgeKind::Check], min_gap_ms: 120_000, ..Default::default() };
+        let wake = crate::event::Wake {
+            forge: vec![ForgeKind::Check],
+            min_gap_ms: 120_000,
+            ..Default::default()
+        };
         let regs = vec![Registration::new("q", ForgeLooker("q")).with_wake(wake)];
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(3_600_000, changes).with_sink(sink.clone()).with_forge_repos(["acme/widgets".to_string()].into());
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(3_600_000, changes)
+            .with_sink(sink.clone())
+            .with_forge_repos(["acme/widgets".to_string()].into());
         e.start("q", EventKind::new("q", ""));
         e.run_until_idle().unwrap();
         clock.advance(5_000);
         forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::Check, Some(7));
         e.run_until_idle().unwrap();
-        let causes = || -> Vec<Value> { sink.records().iter().filter(|r| r.get("unit") == Some(&RUN_UNIT.into())).map(|r| r["cause"].clone()).collect() };
-        assert_eq!(causes(), vec!["boot".into()], "the delivery began no run while the look was in flight");
-        let look = e.pending_effects().into_iter().find(|p| p.spec.name == "look").expect("the look is unanswered").key;
-        assert!(e.complete(&look, Outcome::Succeeded(String::new())).unwrap());
+        let causes = || -> Vec<Value> {
+            sink.records()
+                .iter()
+                .filter(|r| r.get("unit") == Some(&RUN_UNIT.into()))
+                .map(|r| r["cause"].clone())
+                .collect()
+        };
+        assert_eq!(
+            causes(),
+            vec!["boot".into()],
+            "the delivery began no run while the look was in flight"
+        );
+        let look = e
+            .pending_effects()
+            .into_iter()
+            .find(|p| p.spec.name == "look")
+            .expect("the look is unanswered")
+            .key;
+        assert!(e
+            .complete(&look, Outcome::Succeeded(String::new()))
+            .unwrap());
         e.run_until_idle().unwrap();
-        assert_eq!(causes(), vec!["boot".into(), "forge".into()], "the answer to the look let the delivery's run begin");
+        assert_eq!(
+            causes(),
+            vec!["boot".into(), "forge".into()],
+            "the answer to the look let the delivery's run begin"
+        );
     }
 
     #[test_id(tanmygi)]
     #[test]
-    fn under_virtual_time_a_forge_delivery_and_the_woken_tasks_first_act_for_it_write_one_delivery_to_act_record() {
+    fn under_virtual_time_a_forge_delivery_and_the_woken_tasks_first_act_for_it_write_one_delivery_to_act_record(
+    ) {
         let (clock, changes) = quiet();
         let sink = crate::wide::MemSink::new();
-        let row = |task: &'static str, kind| Registration::new(task, Acting(task)).with_wake(crate::event::Wake { forge: vec![kind], delivery: Delivery::Batch { window_ms: 4_000 }, ..Default::default() });
-        let regs = vec![row("intake.gh", ForgeKind::Issue), row("queue.step", ForgeKind::Check)];
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(3_600_000, changes.clone()).with_sink(sink.clone()).with_forge_repos(["acme/widgets".to_string()].into());
+        let row = |task: &'static str, kind| {
+            Registration::new(task, Acting(task)).with_wake(crate::event::Wake {
+                forge: vec![kind],
+                delivery: Delivery::Batch { window_ms: 4_000 },
+                ..Default::default()
+            })
+        };
+        let regs = vec![
+            row("intake.gh", ForgeKind::Issue),
+            row("queue.step", ForgeKind::Check),
+        ];
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(3_600_000, changes.clone())
+            .with_sink(sink.clone())
+            .with_forge_repos(["acme/widgets".to_string()].into());
         for task in ["intake.gh", "queue.step"] {
             e.start(task, EventKind::new(task, ""));
         }
@@ -3520,13 +5263,24 @@ mod tests {
         assert_eq!(acts_of(&sink), [], "the runs are armed, not yet begun");
         clock.advance(3_000);
         e.run_until_idle().unwrap();
-        assert_eq!(acts_of(&sink), [("intake.gh".to_string(), "issue".to_string(), 4_000)], "one sample for the first issue delivery, none for the check that is not yet due");
+        assert_eq!(
+            acts_of(&sink),
+            [("intake.gh".to_string(), "issue".to_string(), 4_000)],
+            "one sample for the first issue delivery, none for the check that is not yet due"
+        );
         clock.advance(1_000);
         e.run_until_idle().unwrap();
-        assert_eq!(acts_of(&sink)[1..], [("queue.step".to_string(), "check".to_string(), 4_000)]);
+        assert_eq!(
+            acts_of(&sink)[1..],
+            [("queue.step".to_string(), "check".to_string(), 4_000)]
+        );
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!(acts_of(&sink).len(), 2, "a later run for no delivery adds none");
+        assert_eq!(
+            acts_of(&sink).len(),
+            2,
+            "a later run for no delivery adds none"
+        );
     }
 
     #[test_id(t441bgj)]
@@ -3539,19 +5293,52 @@ mod tests {
             }
             fn handle(&self, ctx: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
                 let mut seen = self.0.lock().unwrap();
-                seen.push(ctx.delivered().iter().filter_map(|d| TopicChanged::from_delivery(d)).map(|c| c.payload).collect());
-                vec![Command::Effect(EffectSpec::keyed("observe", format!("observe:{}", seen.len()), "", 600_000))]
+                seen.push(
+                    ctx.delivered()
+                        .iter()
+                        .filter_map(|d| TopicChanged::from_delivery(d))
+                        .map(|c| c.payload)
+                        .collect(),
+                );
+                vec![Command::Effect(EffectSpec::keyed(
+                    "observe",
+                    format!("observe:{}", seen.len()),
+                    "",
+                    600_000,
+                ))]
             }
         }
         let (clock, changes) = quiet();
         let seen: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
-        let wake = crate::event::Wake { topics: vec!["a/+".into()], ..Default::default() };
-        let mut e = started(vec![Registration::new("observer", Observes(seen.clone())).with_mode(Mode::Act).with_wake(wake)], &clock, &changes);
+        let wake = crate::event::Wake {
+            topics: vec!["a/+".into()],
+            ..Default::default()
+        };
+        let mut e = started(
+            vec![Registration::new("observer", Observes(seen.clone()))
+                .with_mode(Mode::Act)
+                .with_wake(wake)],
+            &clock,
+            &changes,
+        );
         for (id, payload) in [("1", "old"), ("2", "new")] {
-            e.submit(id, TOPIC_STREAM, TopicChanged { topic: "a/b".into(), payload: payload.into() }.kind()).unwrap();
+            e.submit(
+                id,
+                TOPIC_STREAM,
+                TopicChanged {
+                    topic: "a/b".into(),
+                    payload: payload.into(),
+                }
+                .kind(),
+            )
+            .unwrap();
             e.run_until_idle().unwrap();
         }
-        assert_eq!(seen.lock().unwrap().len(), 1, "the boot tick's effect is still in flight");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "the boot tick's effect is still in flight"
+        );
         let key = e.pending_effects().remove(0).key;
         e.complete(&key, Outcome::Succeeded(String::new())).unwrap();
         e.run_until_idle().unwrap();
@@ -3562,9 +5349,16 @@ mod tests {
 
     #[test_id(tlbszmc)]
     #[test]
-    fn a_file_a_task_ignores_under_a_declared_directory_wakes_it_no_more_but_a_file_it_declares_itself_still_does() {
+    fn a_file_a_task_ignores_under_a_declared_directory_wakes_it_no_more_but_a_file_it_declares_itself_still_does(
+    ) {
         let (clock, changes) = quiet();
-        let with_ignored = |reg: Registration| { let wake = crate::event::Wake { ignored: vec!["d/x".into()], ..reg.wake.clone().unwrap() }; reg.with_wake(wake) };
+        let with_ignored = |reg: Registration| {
+            let wake = crate::event::Wake {
+                ignored: vec!["d/x".into()],
+                ..reg.wake.clone().unwrap()
+            };
+            reg.with_wake(wake)
+        };
         let (a, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
         let (b, _) = watching("b", &["d"], None, 0, Delivery::AtOnce);
         let (c, _) = watching("c", &["d/x"], None, 0, Delivery::AtOnce);
@@ -3576,36 +5370,73 @@ mod tests {
 
     #[test_id(tw8k3pz)]
     #[test]
-    fn a_file_rewritten_unchanged_wakes_no_task_and_one_taken_away_wakes_only_a_task_that_reads_more_than_arrivals() {
+    fn a_file_rewritten_unchanged_wakes_no_task_and_one_taken_away_wakes_only_a_task_that_reads_more_than_arrivals(
+    ) {
         let (clock, changes) = quiet();
         let (a, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
         let (b, _) = watching("b", &["d"], None, 0, Delivery::AtOnce);
-        let b = { let wake = crate::event::Wake { arrivals: vec!["d".into()], ..b.wake.clone().unwrap() }; b.with_wake(wake) };
+        let b = {
+            let wake = crate::event::Wake {
+                arrivals: vec!["d".into()],
+                ..b.wake.clone().unwrap()
+            };
+            b.with_wake(wake)
+        };
         let mut e = started(vec![a, b], &clock, &changes);
-        let c = FileChanged { seq: 1, paths: vec!["d/x".into()], unchanged: vec!["d/x".into()], ..Default::default() };
+        let c = FileChanged {
+            seq: 1,
+            paths: vec!["d/x".into()],
+            unchanged: vec!["d/x".into()],
+            ..Default::default()
+        };
         e.submit("file/1", FILE_STREAM, c.kind()).unwrap();
         e.run_until_idle().unwrap();
-        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (0, 0), "a rewrite with the content it held wakes none");
-        let c = FileChanged { seq: 2, paths: vec!["d/y".into()], gone: vec!["d/y".into()], ..Default::default() };
+        assert_eq!(
+            (wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")),
+            (0, 0),
+            "a rewrite with the content it held wakes none"
+        );
+        let c = FileChanged {
+            seq: 2,
+            paths: vec!["d/y".into()],
+            gone: vec!["d/y".into()],
+            ..Default::default()
+        };
         e.submit("file/2", FILE_STREAM, c.kind()).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (1, 0), "a removal wakes the task that reads more than arrivals, not the one that declared arrivals");
         file_changed(&mut e, 3, &["d/z"], false);
         e.run_until_idle().unwrap();
-        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (2, 1), "an arrival wakes both");
+        assert_eq!(
+            (wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")),
+            (2, 1),
+            "an arrival wakes both"
+        );
     }
 
     #[test_id(t1dof48)]
     #[test]
-    fn a_file_change_among_a_thousand_ticking_tasks_wakes_the_one_declaring_it_without_a_pairwise_comparison() {
+    fn a_file_change_among_a_thousand_ticking_tasks_wakes_the_one_declaring_it_without_a_pairwise_comparison(
+    ) {
         let (clock, changes) = quiet();
-        let names: Vec<&'static str> = (0..1_000).map(|i| &*Box::leak(format!("t{i}").into_boxed_str())).collect();
-        let regs = names.iter().map(|n| watching(n, &[&format!("dir/{n}")], None, 0, Delivery::AtOnce).0).collect();
+        let names: Vec<&'static str> = (0..1_000)
+            .map(|i| &*Box::leak(format!("t{i}").into_boxed_str()))
+            .collect();
+        let regs = names
+            .iter()
+            .map(|n| watching(n, &[&format!("dir/{n}")], None, 0, Delivery::AtOnce).0)
+            .collect();
         let mut e = started(regs, &clock, &changes);
         let before = crate::event::declares_calls();
         file_changed(&mut e, 1, &["dir/t417/x"], false);
         e.run_until_idle().unwrap();
-        let woke: Vec<String> = e.status().tasks.into_iter().filter(|t| t.runs_by_wake.get("signal") == Some(&1)).map(|t| t.name).collect();
+        let woke: Vec<String> = e
+            .status()
+            .tasks
+            .into_iter()
+            .filter(|t| t.runs_by_wake.get("signal") == Some(&1))
+            .map(|t| t.name)
+            .collect();
         assert_eq!(woke, ["t417"]);
         assert_eq!(crate::event::declares_calls(), before);
     }
@@ -3614,21 +5445,53 @@ mod tests {
     #[test]
     fn a_unit_ran_wakes_exactly_the_tasks_declaring_that_unit_whichever_stream_it_landed_on() {
         let (clock, changes) = quiet();
-        let wake = |units: &[&str]| crate::event::Wake { units: units.iter().map(|u| u.to_string()).collect(), ..Default::default() };
-        let (a, b) = (Registration::new("a", Looker { tag: "a", seen: Seen::default() }).with_wake(wake(&["x.service"])), Registration::new("b", Looker { tag: "b", seen: Seen::default() }).with_wake(wake(&["y.service"])));
+        let wake = |units: &[&str]| crate::event::Wake {
+            units: units.iter().map(|u| u.to_string()).collect(),
+            ..Default::default()
+        };
+        let (a, b) = (
+            Registration::new(
+                "a",
+                Looker {
+                    tag: "a",
+                    seen: Seen::default(),
+                },
+            )
+            .with_wake(wake(&["x.service"])),
+            Registration::new(
+                "b",
+                Looker {
+                    tag: "b",
+                    seen: Seen::default(),
+                },
+            )
+            .with_wake(wake(&["y.service"])),
+        );
         let mut e = started(vec![a, b], &clock, &changes);
-        let ran = |name: &str| crate::units::UnitRan { handle: crate::units::UnitHandle::named(name), exit: crate::units::Exit::Code(0), duration_ms: 1 }.event_kind();
+        let ran = |name: &str| {
+            crate::units::UnitRan {
+                handle: crate::units::UnitHandle::named(name),
+                exit: crate::units::Exit::Code(0),
+                duration_ms: 1,
+            }
+            .event_kind()
+        };
         e.submit("u/1", "units", ran("x.service")).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b")), (2, 1));
         e.submit("u/2", "units", ran("z.service")).unwrap();
         e.run_until_idle().unwrap();
-        assert_eq!((runs(&e, "a"), runs(&e, "b")), (2, 1), "a unit no row declared wakes none");
+        assert_eq!(
+            (runs(&e, "a"), runs(&e, "b")),
+            (2, 1),
+            "a unit no row declared wakes none"
+        );
     }
 
     #[test_id(tn3mob9)]
     #[test]
-    fn a_unit_ran_starts_a_run_only_in_a_task_that_declared_the_unit_or_owns_the_stream_it_landed_on() {
+    fn a_unit_ran_starts_a_run_only_in_a_task_that_declared_the_unit_or_owns_the_stream_it_landed_on(
+    ) {
         struct Both([EventKindTag; 2]);
         impl Handler for Both {
             fn interests(&self) -> &[EventKindTag] {
@@ -3639,33 +5502,98 @@ mod tests {
             }
         }
         let (clock, changes) = quiet();
-        let wake = |units: &[&str]| crate::event::Wake { units: units.iter().map(|u| u.to_string()).collect(), ..Default::default() };
-        let reg = |name: &'static str, units: &[&str]| Registration::new(name, Both([name, crate::units::UNIT_RAN])).with_wake(wake(units));
-        let mut e = started(vec![reg("declares", &["x.service"]), reg("silent", &[]), reg("other", &["y.service"])], &clock, &changes);
-        let ran = |name: &str| crate::units::UnitRan { handle: crate::units::UnitHandle::named(name), exit: crate::units::Exit::Code(0), duration_ms: 1 }.event_kind();
-        let before: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        let wake = |units: &[&str]| crate::event::Wake {
+            units: units.iter().map(|u| u.to_string()).collect(),
+            ..Default::default()
+        };
+        let reg = |name: &'static str, units: &[&str]| {
+            Registration::new(name, Both([name, crate::units::UNIT_RAN])).with_wake(wake(units))
+        };
+        let mut e = started(
+            vec![
+                reg("declares", &["x.service"]),
+                reg("silent", &[]),
+                reg("other", &["y.service"]),
+            ],
+            &clock,
+            &changes,
+        );
+        let ran = |name: &str| {
+            crate::units::UnitRan {
+                handle: crate::units::UnitHandle::named(name),
+                exit: crate::units::Exit::Code(0),
+                duration_ms: 1,
+            }
+            .event_kind()
+        };
+        let before: Vec<u64> = ["declares", "silent", "other"]
+            .iter()
+            .map(|t| runs(&e, t))
+            .collect();
         e.submit("u/1", "units", ran("x.service")).unwrap();
         e.run_until_idle().unwrap();
-        let after: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
-        assert_eq!((after[0] - before[0], after[1] - before[1], after[2] - before[2]), (2, 0, 0), "only the row declaring the unit runs");
+        let after: Vec<u64> = ["declares", "silent", "other"]
+            .iter()
+            .map(|t| runs(&e, t))
+            .collect();
+        assert_eq!(
+            (
+                after[0] - before[0],
+                after[1] - before[1],
+                after[2] - before[2]
+            ),
+            (2, 0, 0),
+            "only the row declaring the unit runs"
+        );
         e.submit("u/2", "units", ran("z.service")).unwrap();
         e.run_until_idle().unwrap();
-        let last: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        let last: Vec<u64> = ["declares", "silent", "other"]
+            .iter()
+            .map(|t| runs(&e, t))
+            .collect();
         assert_eq!(last, after, "a unit no row declared starts no run");
-        let own = crate::units::UnitRan { handle: crate::units::UnitHandle::of("silent", "k").unwrap(), exit: crate::units::Exit::Code(0), duration_ms: 1 }.event_kind();
+        let own = crate::units::UnitRan {
+            handle: crate::units::UnitHandle::of("silent", "k").unwrap(),
+            exit: crate::units::Exit::Code(0),
+            duration_ms: 1,
+        }
+        .event_kind();
         e.submit("u/3", "units", own).unwrap();
         e.run_until_idle().unwrap();
-        let started: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
-        assert_eq!((started[0] - last[0], started[1] - last[1], started[2] - last[2]), (0, 1, 0), "the end of a unit a task started reaches that task alone");
+        let started: Vec<u64> = ["declares", "silent", "other"]
+            .iter()
+            .map(|t| runs(&e, t))
+            .collect();
+        assert_eq!(
+            (
+                started[0] - last[0],
+                started[1] - last[1],
+                started[2] - last[2]
+            ),
+            (0, 1, 0),
+            "the end of a unit a task started reaches that task alone"
+        );
         e.submit("u/4", "silent", ran("z.service")).unwrap();
         e.run_until_idle().unwrap();
-        let landed: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
-        assert_eq!((landed[0] - started[0], landed[1] - started[1], landed[2] - started[2]), (0, 1, 0), "an end landed on a task's own stream reaches that task alone");
+        let landed: Vec<u64> = ["declares", "silent", "other"]
+            .iter()
+            .map(|t| runs(&e, t))
+            .collect();
+        assert_eq!(
+            (
+                landed[0] - started[0],
+                landed[1] - started[1],
+                landed[2] - started[2]
+            ),
+            (0, 1, 0),
+            "an end landed on a task's own stream reaches that task alone"
+        );
     }
 
     #[test_id(ttb2c5q)]
     #[test]
-    fn a_write_to_a_staging_name_in_a_declared_directory_starts_no_run_and_the_landing_rename_does() {
+    fn a_write_to_a_staging_name_in_a_declared_directory_starts_no_run_and_the_landing_rename_does()
+    {
         let (clock, changes) = quiet();
         let (reg, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
         let mut e = started(vec![reg], &clock, &changes);
@@ -3677,7 +5605,11 @@ mod tests {
         assert_eq!(wake_runs(&e, "a", "signal"), 1);
         file_changed(&mut e, 3, &["d/page.tmpl"], false);
         e.run_until_idle().unwrap();
-        assert_eq!(wake_runs(&e, "a", "signal"), 2, "a name that merely contains .tmp is a file");
+        assert_eq!(
+            wake_runs(&e, "a", "signal"),
+            2,
+            "a name that merely contains .tmp is a file"
+        );
     }
 
     #[test_id(tcrzy87)]
@@ -3697,9 +5629,14 @@ mod tests {
 
     #[test_id(twvr3w2)]
     #[test]
-    fn an_overflowed_file_change_wakes_every_task_with_files_once_and_delivers_what_each_declared() {
+    fn an_overflowed_file_change_wakes_every_task_with_files_once_and_delivers_what_each_declared()
+    {
         let (clock, changes) = quiet();
-        let ((a, seen), (b, _), none) = (watching("a", &["d", "e"], None, 0, Delivery::AtOnce), watching("b", &["f"], None, 0, Delivery::AtOnce), watching("none", &[], None, 0, Delivery::AtOnce));
+        let ((a, seen), (b, _), none) = (
+            watching("a", &["d", "e"], None, 0, Delivery::AtOnce),
+            watching("b", &["f"], None, 0, Delivery::AtOnce),
+            watching("none", &[], None, 0, Delivery::AtOnce),
+        );
         let mut e = started(vec![a, b, none.0], &clock, &changes);
         file_changed(&mut e, 1, &[], true);
         file_changed(&mut e, 2, &[], true);
@@ -3717,7 +5654,11 @@ mod tests {
                 &["a"]
             }
             fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
-                if ev.at == 0 { vec![Command::Due { at: 45_000 }] } else { vec![] }
+                if ev.at == 0 {
+                    vec![Command::Due { at: 45_000 }]
+                } else {
+                    vec![]
+                }
             }
         }
         let (clock, changes) = quiet();
@@ -3740,12 +5681,21 @@ mod tests {
                 &["a", "elsewhere"]
             }
             fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
-                if ev.kind.tag == "elsewhere" { vec![Command::Due { at: 45_000 }] } else { vec![] }
+                if ev.kind.tag == "elsewhere" {
+                    vec![Command::Due { at: 45_000 }]
+                } else {
+                    vec![]
+                }
             }
         }
         let (clock, changes) = quiet();
-        let mut e = started(vec![Registration::new("a", Dues).with_wake(crate::event::Wake::default())], &clock, &changes);
-        e.submit("x/1", "other-stream", EventKind::new("elsewhere", "")).unwrap();
+        let mut e = started(
+            vec![Registration::new("a", Dues).with_wake(crate::event::Wake::default())],
+            &clock,
+            &changes,
+        );
+        e.submit("x/1", "other-stream", EventKind::new("elsewhere", ""))
+            .unwrap();
         e.run_until_idle().unwrap();
         clock.advance(44_999);
         e.run_until_idle().unwrap();
@@ -3770,7 +5720,10 @@ mod tests {
     /// Task "a" with `d` on demand and `w` at once, no period.
     fn on_demand_d() -> (Registration, Seen) {
         let (reg, seen) = watching("a", &["d", "w"], None, 0, Delivery::AtOnce);
-        let wake = crate::event::Wake { by_cause: vec![(Cause::File("d".into()), Delivery::OnDemand)], ..reg.wake.clone().unwrap() };
+        let wake = crate::event::Wake {
+            by_cause: vec![(Cause::File("d".into()), Delivery::OnDemand)],
+            ..reg.wake.clone().unwrap()
+        };
         (reg.with_wake(wake), seen)
     }
 
@@ -3789,7 +5742,8 @@ mod tests {
 
     #[test_id(t72xcm4)]
     #[test]
-    fn n_events_on_an_on_demand_cause_over_an_hour_run_the_task_zero_times_and_its_next_run_sees_all_n() {
+    fn n_events_on_an_on_demand_cause_over_an_hour_run_the_task_zero_times_and_its_next_run_sees_all_n(
+    ) {
         let (clock, changes) = quiet();
         let (reg, seen) = on_demand_d();
         let mut e = started(vec![reg], &clock, &changes);
@@ -3815,18 +5769,40 @@ mod tests {
         assert_eq!(seen.lock().unwrap().last().unwrap(), &want);
         e.wake("a");
         e.run_until_idle().unwrap();
-        assert_eq!((runs(&e, "a"), seen.lock().unwrap().last().unwrap().len()), (3, 0));
+        assert_eq!(
+            (runs(&e, "a"), seen.lock().unwrap().last().unwrap().len()),
+            (3, 0)
+        );
     }
 
     #[test_id(t574p7j)]
     #[test]
     fn an_on_demand_store_prefix_is_never_swept_and_a_reload_does_not_arm_it() {
         let (clock, changes) = quiet();
-        let reading = |name: &'static str, reads: Vec<&'static str>, by_cause: Vec<(Cause, Delivery)>| {
-            Registration::new(name, Looker { tag: name, seen: Seen::default() }).with_wake(crate::event::Wake { reads, by_cause, ..Default::default() })
-        };
+        let reading =
+            |name: &'static str, reads: Vec<&'static str>, by_cause: Vec<(Cause, Delivery)>| {
+                Registration::new(
+                    name,
+                    Looker {
+                        tag: name,
+                        seen: Seen::default(),
+                    },
+                )
+                .with_wake(crate::event::Wake {
+                    reads,
+                    by_cause,
+                    ..Default::default()
+                })
+            };
         let held = vec![(Cause::Read("held/"), Delivery::OnDemand)];
-        let mut e = started(vec![reading("a", vec!["held/", "live/"], held.clone()), reading("b", vec!["held/"], held)], &clock, &changes);
+        let mut e = started(
+            vec![
+                reading("a", vec!["held/", "live/"], held.clone()),
+                reading("b", vec!["held/"], held),
+            ],
+            &clock,
+            &changes,
+        );
         for i in 0..60u64 {
             changes.set(2 + i);
             changed_at(&mut e, &format!("h{i}"), 2 + i, &["held/k"], false);
@@ -3838,26 +5814,61 @@ mod tests {
             clock.advance(60_000);
             e.run_until_idle().unwrap();
         }
-        assert_eq!(runs(&e, "b"), 1, "an all-on-demand task is armed by neither a signal, a reload nor a sweep");
-        assert_eq!(runs(&e, "a"), 2, "only the reload, which may have moved live/, ran the mixed task; the sweep did not");
+        assert_eq!(
+            runs(&e, "b"),
+            1,
+            "an all-on-demand task is armed by neither a signal, a reload nor a sweep"
+        );
+        assert_eq!(
+            runs(&e, "a"),
+            2,
+            "only the reload, which may have moved live/, ran the mixed task; the sweep did not"
+        );
         changed_at(&mut e, "live", 100, &["live/k"], false);
         e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "a"), 3);
     }
 
-    fn reading(name: &'static str, reads: Vec<&'static str>, by_cause: Vec<(Cause, Delivery)>) -> Registration {
-        Registration::new(name, Looker { tag: name, seen: Seen::default() }).with_wake(crate::event::Wake { reads, by_cause, ..Default::default() })
+    fn reading(
+        name: &'static str,
+        reads: Vec<&'static str>,
+        by_cause: Vec<(Cause, Delivery)>,
+    ) -> Registration {
+        Registration::new(
+            name,
+            Looker {
+                tag: name,
+                seen: Seen::default(),
+            },
+        )
+        .with_wake(crate::event::Wake {
+            reads,
+            by_cause,
+            ..Default::default()
+        })
     }
 
     #[test_id(tl6ujr6)]
     #[test]
-    fn one_change_hitting_a_batch_and_an_at_once_cause_runs_at_the_earlier_and_never_for_on_demand_alone() {
+    fn one_change_hitting_a_batch_and_an_at_once_cause_runs_at_the_earlier_and_never_for_on_demand_alone(
+    ) {
         let (clock, changes) = quiet();
-        let causes = vec![(Cause::Read("slow/"), Delivery::Batch { window_ms: 5_000 }), (Cause::Read("held/"), Delivery::OnDemand)];
-        let mut e = started(vec![reading("a", vec!["slow/", "fast/", "held/"], causes)], &clock, &changes);
+        let causes = vec![
+            (Cause::Read("slow/"), Delivery::Batch { window_ms: 5_000 }),
+            (Cause::Read("held/"), Delivery::OnDemand),
+        ];
+        let mut e = started(
+            vec![reading("a", vec!["slow/", "fast/", "held/"], causes)],
+            &clock,
+            &changes,
+        );
         changed_at(&mut e, "c1", 2, &["slow/x", "fast/y", "held/z"], false);
         e.run_until_idle().unwrap();
-        assert_eq!(runs(&e, "a"), 2, "the at-once cause is ready now, before the batch window");
+        assert_eq!(
+            runs(&e, "a"),
+            2,
+            "the at-once cause is ready now, before the batch window"
+        );
         changed_at(&mut e, "c2", 3, &["slow/x", "held/z"], false);
         e.run_until_idle().unwrap();
         clock.advance(4_999);
@@ -3871,10 +5882,19 @@ mod tests {
     #[test_id(tvghfr7)]
     #[test]
     fn the_sweep_still_runs_a_mixed_task_when_an_at_once_read_may_have_lost_its_notification() {
-        for (heard, ran) in [(vec![], true), (vec!["other/k"], false), (vec!["held/k"], false), (vec!["held/k", "other/k"], false)] {
+        for (heard, ran) in [
+            (vec![], true),
+            (vec!["other/k"], false),
+            (vec!["held/k"], false),
+            (vec!["held/k", "other/k"], false),
+        ] {
             let (clock, changes) = quiet();
             let held = vec![(Cause::Read("held/"), Delivery::OnDemand)];
-            let mut e = started(vec![reading("a", vec!["held/", "live/"], held)], &clock, &changes);
+            let mut e = started(
+                vec![reading("a", vec!["held/", "live/"], held)],
+                &clock,
+                &changes,
+            );
             changes.set(2);
             if !heard.is_empty() {
                 changed_at(&mut e, "c", 2, &heard, false);
@@ -3891,25 +5911,47 @@ mod tests {
     #[test]
     fn a_revision_the_store_source_never_announced_is_swept_and_one_it_announced_is_not() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false), woken("b", &["b/"], false, 0, &[], false)], &clock, &changes);
+        let mut e = started(
+            vec![
+                woken("a", &["a/"], false, 0, &[], false),
+                woken("b", &["b/"], false, 0, &[], false),
+            ],
+            &clock,
+            &changes,
+        );
         changes.set(2);
         changed_at(&mut e, "c2", 2, &["b/x"], false);
         e.run_until_idle().unwrap();
         let before = (runs(&e, "a"), runs(&e, "b"));
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!((runs(&e, "a"), runs(&e, "b")), before, "rev 2 was announced with its keys: no row is swept for it");
+        assert_eq!(
+            (runs(&e, "a"), runs(&e, "b")),
+            before,
+            "rev 2 was announced with its keys: no row is swept for it"
+        );
         changes.set(3);
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!((runs(&e, "a"), runs(&e, "b")), (before.0 + 1, before.1 + 1), "rev 3 was never announced: each row that reads the store is swept once");
+        assert_eq!(
+            (runs(&e, "a"), runs(&e, "b")),
+            (before.0 + 1, before.1 + 1),
+            "rev 3 was never announced: each row that reads the store is swept once"
+        );
     }
 
     #[test_id(t6h67iv)]
     #[test]
     fn a_lost_revision_is_swept_though_a_later_one_was_announced_for_other_rows() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false), woken("b", &["b/"], false, 0, &[], false)], &clock, &changes);
+        let mut e = started(
+            vec![
+                woken("a", &["a/"], false, 0, &[], false),
+                woken("b", &["b/"], false, 0, &[], false),
+            ],
+            &clock,
+            &changes,
+        );
         let boot = (wake_runs(&e, "a", "sweep"), wake_runs(&e, "b", "sweep"));
         changes.set(2);
         changes.set(3);
@@ -3919,14 +5961,28 @@ mod tests {
         e.run_until_idle().unwrap();
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!((wake_runs(&e, "a", "sweep") - boot.0, wake_runs(&e, "b", "sweep") - boot.1, wake_runs(&e, "b", "signal")), (1, 0, 1));
+        assert_eq!(
+            (
+                wake_runs(&e, "a", "sweep") - boot.0,
+                wake_runs(&e, "b", "sweep") - boot.1,
+                wake_runs(&e, "b", "signal")
+            ),
+            (1, 0, 1)
+        );
     }
 
     #[test_id(tgsebew)]
     #[test]
     fn revisions_the_store_skipped_between_announcements_are_not_swept() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false), woken("b", &["b/"], false, 0, &[], false)], &clock, &changes);
+        let mut e = started(
+            vec![
+                woken("a", &["a/"], false, 0, &[], false),
+                woken("b", &["b/"], false, 0, &[], false),
+            ],
+            &clock,
+            &changes,
+        );
         let boot = (wake_runs(&e, "a", "sweep"), wake_runs(&e, "b", "sweep"));
         changes.set(2);
         changed_after(&mut e, "c2", 2, None, &["b/x"], false);
@@ -3938,7 +5994,10 @@ mod tests {
             clock.advance(60_000);
             e.run_until_idle().unwrap();
         }
-        assert_eq!((wake_runs(&e, "a", "sweep"), wake_runs(&e, "b", "sweep")), boot);
+        assert_eq!(
+            (wake_runs(&e, "a", "sweep"), wake_runs(&e, "b", "sweep")),
+            boot
+        );
     }
 
     #[test_id(thoxpxz)]
@@ -3960,8 +6019,18 @@ mod tests {
     #[test]
     fn a_by_cause_entry_naming_an_undeclared_cause_is_refused_at_open() {
         let (reg, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
-        let wake = crate::event::Wake { by_cause: vec![(Cause::File("nope".into()), Delivery::OnDemand)], ..reg.wake.clone().unwrap() };
-        let err = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), vec![reg.with_wake(wake)], 1).err().expect("refused");
+        let wake = crate::event::Wake {
+            by_cause: vec![(Cause::File("nope".into()), Delivery::OnDemand)],
+            ..reg.wake.clone().unwrap()
+        };
+        let err = Engine::open(
+            MemJournal::new(),
+            Arc::new(VirtualClock::new(0)),
+            vec![reg.with_wake(wake)],
+            1,
+        )
+        .err()
+        .expect("refused");
         let text = err.to_string();
         assert!(text.contains("task a") && text.contains("nope"), "{text}");
     }
@@ -3982,18 +6051,32 @@ mod tests {
         e.run_until_idle().unwrap();
         clock.advance(10_000);
         e.run_until_idle().unwrap();
-        let seen = seen.lock().unwrap().iter().filter(|d| !d.is_empty()).cloned().collect();
+        let seen = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| !d.is_empty())
+            .cloned()
+            .collect();
         (wake_runs(&e, "a", "signal"), seen)
     }
 
     #[test_id(t7v5oec)]
     #[test]
     fn a_hundred_events_in_one_delivery_window_are_one_run_that_sees_all_of_them() {
-        let want: Vec<String> = { let mut w: Vec<String> = (0..100).map(|i| format!("d/f{i}")).collect(); w.sort(); w };
+        let want: Vec<String> = {
+            let mut w: Vec<String> = (0..100).map(|i| format!("d/f{i}")).collect();
+            w.sort();
+            w
+        };
         let (at_once_runs, at_once) = burst(Delivery::AtOnce, 0);
         let (batch_runs, batch) = burst(Delivery::Batch { window_ms: 5_000 }, 20);
         assert_eq!((at_once_runs, batch_runs), (1, 1));
-        assert_eq!((at_once, batch), (vec![want.clone()], vec![want]), "the same source and task: only the subscription's delivery differs");
+        assert_eq!(
+            (at_once, batch),
+            (vec![want.clone()], vec![want]),
+            "the same source and task: only the subscription's delivery differs"
+        );
     }
 
     #[test_id(t8as44i)]
@@ -4016,7 +6099,11 @@ mod tests {
     #[test]
     fn a_due_time_arms_the_tick_with_a_timer_wake_and_is_the_next_timer() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 0, &[45_000], false)], &clock, &changes);
+        let mut e = started(
+            vec![woken("a", &["a/"], false, 0, &[45_000], false)],
+            &clock,
+            &changes,
+        );
         assert_eq!(e.next_timer_at(), Some(45_000));
         clock.advance(44_999);
         e.run_until_idle().unwrap();
@@ -4030,7 +6117,11 @@ mod tests {
     #[test]
     fn a_wake_waits_out_the_min_gap_and_a_polling_task_keeps_its_own_timer() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], true, 30_000, &[], false)], &clock, &changes);
+        let mut e = started(
+            vec![woken("a", &["a/"], true, 30_000, &[], false)],
+            &clock,
+            &changes,
+        );
         clock.advance(5_000);
         changed(&mut e, "c1", &["a/x"], false);
         e.run_until_idle().unwrap();
@@ -4038,7 +6129,11 @@ mod tests {
         assert_eq!(e.next_timer_at(), Some(30_000));
         clock.advance(25_000);
         e.run_until_idle().unwrap();
-        assert_eq!(runs(&e, "a"), 2, "one run at 30 s, not a second for the poll timer");
+        assert_eq!(
+            runs(&e, "a"),
+            2,
+            "one run at 30 s, not a second for the poll timer"
+        );
         clock.advance(30_000);
         e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "a"), 3, "its own cadence goes on");
@@ -4048,7 +6143,11 @@ mod tests {
     #[test]
     fn a_task_woken_by_a_store_change_and_not_yet_run_shows_that_wake_as_next_due() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 30_000, &[], false)], &clock, &changes);
+        let mut e = started(
+            vec![woken("a", &["a/"], false, 30_000, &[], false)],
+            &clock,
+            &changes,
+        );
         let due = |e: &Engine| e.status().tasks[0].next_due_at;
         clock.advance(5_000);
         changed(&mut e, "c1", &["a/x"], false);
@@ -4058,7 +6157,11 @@ mod tests {
         clock.advance(25_000);
         e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "a"), 2);
-        assert_eq!(due(&e), Some(60_000), "a wake that ran is no longer owed; the sweep is next");
+        assert_eq!(
+            due(&e),
+            Some(60_000),
+            "a wake that ran is no longer owed; the sweep is next"
+        );
     }
 
     #[test_id(t4jaf3v)]
@@ -4079,12 +6182,20 @@ mod tests {
     #[test]
     fn the_earliest_due_of_a_stream_wins_and_is_gone_once_the_tick_has_run() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], false, 0, &[50_000, 40_000], false)], &clock, &changes);
+        let mut e = started(
+            vec![woken("a", &["a/"], false, 0, &[50_000, 40_000], false)],
+            &clock,
+            &changes,
+        );
         assert_eq!(e.next_timer_at(), Some(40_000));
         clock.advance(40_000);
         e.run_until_idle().unwrap();
         assert_eq!(wake_runs(&e, "a", "timer"), 1);
-        assert_eq!(e.next_timer_at(), Some(60_000), "the later due did not outlive the tick it was beaten by");
+        assert_eq!(
+            e.next_timer_at(),
+            Some(60_000),
+            "the later due did not outlive the tick it was beaten by"
+        );
         clock.advance(10_000);
         e.run_until_idle().unwrap();
         assert_eq!(wake_runs(&e, "a", "timer"), 1);
@@ -4094,12 +6205,20 @@ mod tests {
     #[test]
     fn a_polling_task_given_a_due_time_runs_at_it_and_keeps_its_cadence_after() {
         let (clock, changes) = quiet();
-        let mut e = started(vec![woken("a", &["a/"], true, 30_000, &[10_000], false)], &clock, &changes);
+        let mut e = started(
+            vec![woken("a", &["a/"], true, 30_000, &[10_000], false)],
+            &clock,
+            &changes,
+        );
         assert_eq!(e.next_timer_at(), Some(10_000));
         clock.advance(10_000);
         e.run_until_idle().unwrap();
         assert_eq!(wake_runs(&e, "a", "timer"), 1);
-        assert_eq!(e.next_timer_at(), Some(40_000), "its own cadence re-armed from the due tick");
+        assert_eq!(
+            e.next_timer_at(),
+            Some(40_000),
+            "its own cadence re-armed from the due tick"
+        );
     }
 
     /// A tick that re-arms every 30 s and acts on every tick, the boot tick included; with `probe`, it acts on the probe's answer, twice.
@@ -4118,7 +6237,10 @@ mod tests {
             if ev.kind.tag == EFFECT_SUCCEEDED {
                 return vec![write("w1"), write("w2")];
             }
-            let mut cmds = vec![Command::Timer { at: ev.at + 30_000, kind: EventKind::new(self.tag, "again") }];
+            let mut cmds = vec![Command::Timer {
+                at: ev.at + 30_000,
+                kind: EventKind::new(self.tag, "again"),
+            }];
             if !self.probe {
                 cmds.push(write("w"));
             } else if ev.at > 0 {
@@ -4128,18 +6250,46 @@ mod tests {
         }
     }
 
-    fn acting(name: &'static str, reads: &[&'static str], polls: bool, probe: bool) -> Registration {
-        Registration::new(name, Actor { tags: [name, EFFECT_SUCCEEDED], tag: name, probe }).with_wake(crate::event::Wake { reads: reads.to_vec(), period_ms: polls.then_some(30_000), ..Default::default() })
+    fn acting(
+        name: &'static str,
+        reads: &[&'static str],
+        polls: bool,
+        probe: bool,
+    ) -> Registration {
+        Registration::new(
+            name,
+            Actor {
+                tags: [name, EFFECT_SUCCEEDED],
+                tag: name,
+                probe,
+            },
+        )
+        .with_wake(crate::event::Wake {
+            reads: reads.to_vec(),
+            period_ms: polls.then_some(30_000),
+            ..Default::default()
+        })
     }
 
     fn found(e: &Engine, sink: &Arc<crate::wide::MemSink>) -> (u64, usize) {
-        (e.status().tasks.iter().map(|t| t.sweep_found).sum(), sweep_found_records(sink).len())
+        (
+            e.status().tasks.iter().map(|t| t.sweep_found).sum(),
+            sweep_found_records(sink).len(),
+        )
     }
 
-    fn booted(regs: Vec<Registration>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>, at: Option<u64>) -> (Engine, Arc<crate::wide::MemSink>) {
+    fn booted(
+        regs: Vec<Registration>,
+        clock: &VirtualClock,
+        changes: &Arc<crate::changes::ScriptedChanges>,
+        at: Option<u64>,
+    ) -> (Engine, Arc<crate::wide::MemSink>) {
         let sink = crate::wide::MemSink::new();
         let streams: Vec<String> = regs.iter().map(|r| r.name.clone()).collect();
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone()).with_sink(sink.clone());
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone())
+            .with_sink(sink.clone());
         for s in &streams {
             match at {
                 Some(at) => e.start_at(s, EventKind::new(s, ""), at),
@@ -4156,9 +6306,26 @@ mod tests {
     fn a_boot_tick_is_never_found_on_the_sweep_however_it_was_handed_over() {
         for at in [None, Some(5_000)] {
             let (clock, changes) = quiet();
-            let regs = vec![acting("only", &["a/"], false, false), acting("polled", &["a/"], true, false), Registration::new("bare", Actor { tags: ["bare", EFFECT_SUCCEEDED], tag: "bare", probe: false })];
+            let regs = vec![
+                acting("only", &["a/"], false, false),
+                acting("polled", &["a/"], true, false),
+                Registration::new(
+                    "bare",
+                    Actor {
+                        tags: ["bare", EFFECT_SUCCEEDED],
+                        tag: "bare",
+                        probe: false,
+                    },
+                ),
+            ];
             let (e, sink) = booted(regs, &clock, &changes, at);
-            assert!(e.status().tasks.iter().all(|t| t.runs_by_wake.get("sweep") == Some(&1)), "{at:?}: every row booted");
+            assert!(
+                e.status()
+                    .tasks
+                    .iter()
+                    .all(|t| t.runs_by_wake.get("sweep") == Some(&1)),
+                "{at:?}: every row booted"
+            );
             assert_eq!(found(&e, &sink), (0, 0), "{at:?}");
         }
     }
@@ -4167,7 +6334,17 @@ mod tests {
     #[test]
     fn a_rows_own_cadence_tick_is_never_found_on_the_sweep_when_the_store_moved() {
         let (clock, changes) = quiet();
-        let regs = vec![Registration::new("bare", Actor { tags: ["bare", EFFECT_SUCCEEDED], tag: "bare", probe: false }), acting("polled", &["a/"], true, false)];
+        let regs = vec![
+            Registration::new(
+                "bare",
+                Actor {
+                    tags: ["bare", EFFECT_SUCCEEDED],
+                    tag: "bare",
+                    probe: false,
+                },
+            ),
+            acting("polled", &["a/"], true, false),
+        ];
         let (mut e, sink) = booted(regs, &clock, &changes, None);
         changes.set(7);
         for _ in 0..3 {
@@ -4182,7 +6359,12 @@ mod tests {
     #[test]
     fn a_polled_row_a_change_woke_between_cadence_ticks_is_not_found_on_the_sweep() {
         let (clock, changes) = quiet();
-        let (mut e, sink) = booted(vec![acting("polled", &["a/"], true, false)], &clock, &changes, None);
+        let (mut e, sink) = booted(
+            vec![acting("polled", &["a/"], true, false)],
+            &clock,
+            &changes,
+            None,
+        );
         changes.set(7);
         clock.advance(10_000);
         changed(&mut e, "c1", &["a/x"], false);
@@ -4196,7 +6378,12 @@ mod tests {
     #[test]
     fn a_change_queued_when_the_sweep_falls_due_wakes_the_row_and_is_not_a_miss() {
         let (clock, changes) = quiet();
-        let (mut e, sink) = booted(vec![woken("a", &["a/"], false, 0, &[], true)], &clock, &changes, None);
+        let (mut e, sink) = booted(
+            vec![woken("a", &["a/"], false, 0, &[], true)],
+            &clock,
+            &changes,
+            None,
+        );
         changes.set(7);
         changed(&mut e, "c1", &["a/x"], false);
         clock.advance(60_000);
@@ -4209,11 +6396,20 @@ mod tests {
     #[test]
     fn a_due_time_and_the_sweep_falling_due_together_run_the_row_once_as_woken() {
         let (clock, changes) = quiet();
-        let (mut e, sink) = booted(vec![woken("a", &["a/"], false, 0, &[60_000], true)], &clock, &changes, None);
+        let (mut e, sink) = booted(
+            vec![woken("a", &["a/"], false, 0, &[60_000], true)],
+            &clock,
+            &changes,
+            None,
+        );
         changes.set(7);
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!((wake_runs(&e, "a", "timer"), wake_runs(&e, "a", "sweep")), (1, 1), "one run as woken; the sweep's is the boot tick");
+        assert_eq!(
+            (wake_runs(&e, "a", "timer"), wake_runs(&e, "a", "sweep")),
+            (1, 1),
+            "one run as woken; the sweep's is the boot tick"
+        );
         changed_at(&mut e, "c1", 8, &["a/x"], false);
         e.run_until_idle().unwrap();
         clock.advance(60_000);
@@ -4226,19 +6422,35 @@ mod tests {
     fn a_change_naming_the_reads_before_the_probe_answers_clears_the_sweep_find() {
         for (named, want) in [(true, (0, 0)), (false, (1, 1))] {
             let (clock, changes) = quiet();
-            let (mut e, sink) = booted(vec![acting("only", &["a/"], false, true)], &clock, &changes, None);
+            let (mut e, sink) = booted(
+                vec![acting("only", &["a/"], false, true)],
+                &clock,
+                &changes,
+                None,
+            );
             changes.set(7);
             clock.advance(60_000);
             e.run_until_idle().unwrap();
-            let probe = e.pending_effects().into_iter().find(|p| p.spec.name == "look").expect("the sweep's tick probed").key;
+            let probe = e
+                .pending_effects()
+                .into_iter()
+                .find(|p| p.spec.name == "look")
+                .expect("the sweep's tick probed")
+                .key;
             if named {
                 changed(&mut e, "c1", &["a/x"], false);
             }
-            assert!(e.complete(&probe, Outcome::Succeeded(String::new())).unwrap());
+            assert!(e
+                .complete(&probe, Outcome::Succeeded(String::new()))
+                .unwrap());
             e.run_until_idle().unwrap();
             clock.advance(60_000);
             e.run_until_idle().unwrap();
-            assert_eq!(found(&e, &sink), want, "named: {named}; two effects admitted by the answer count once");
+            assert_eq!(
+                found(&e, &sink),
+                want,
+                "named: {named}; two effects admitted by the answer count once"
+            );
         }
     }
 
@@ -4247,28 +6459,51 @@ mod tests {
     fn a_sweep_during_a_pending_effect_starts_no_run_and_the_next_after_it_ends_does() {
         let (clock, changes) = quiet();
         let regs = vec![acting("only", &["a/"], false, true)];
-        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(4_000, changes.clone());
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(4_000, changes.clone());
         e.start("only", EventKind::new("only", ""));
         e.run_until_idle().unwrap();
         changes.set(7);
         clock.advance(4_000);
         e.run_until_idle().unwrap();
-        assert_eq!(wake_runs(&e, "only", "sweep"), 2, "the boot tick and the sweep's, whose probe is now in flight");
+        assert_eq!(
+            wake_runs(&e, "only", "sweep"),
+            2,
+            "the boot tick and the sweep's, whose probe is now in flight"
+        );
         changes.set(8);
         clock.advance(4_000);
         e.run_until_idle().unwrap();
-        assert_eq!(wake_runs(&e, "only", "sweep"), 2, "a wake is already carrying the row");
-        let look = e.pending_effects().into_iter().find(|p| p.spec.name == "look").unwrap().key;
-        assert!(e.complete(&look, Outcome::Succeeded(String::new())).unwrap());
+        assert_eq!(
+            wake_runs(&e, "only", "sweep"),
+            2,
+            "a wake is already carrying the row"
+        );
+        let look = e
+            .pending_effects()
+            .into_iter()
+            .find(|p| p.spec.name == "look")
+            .unwrap()
+            .key;
+        assert!(e
+            .complete(&look, Outcome::Succeeded(String::new()))
+            .unwrap());
         e.run_until_idle().unwrap();
         for write in e.pending_effects() {
-            assert!(e.complete(&write.key, Outcome::Failed("scripted".into())).unwrap());
+            assert!(e
+                .complete(&write.key, Outcome::Failed("scripted".into()))
+                .unwrap());
         }
         e.run_until_idle().unwrap();
         assert!(e.pending_effects().is_empty());
         clock.advance(4_000);
         e.run_until_idle().unwrap();
-        assert_eq!(wake_runs(&e, "only", "sweep"), 3, "the row's last_rev was left, so it runs");
+        assert_eq!(
+            wake_runs(&e, "only", "sweep"),
+            3,
+            "the row's last_rev was left, so it runs"
+        );
     }
 
     #[test_id(t7kq2ve)]
@@ -4299,7 +6534,10 @@ mod tests {
         sweep_once(&mut e, &clock);
         let found = audit.0.lock().unwrap().clone();
         assert_eq!(found.len(), 1);
-        assert_eq!((found[0].lost, found[0].changed.clone()), (false, vec!["edges/".to_string(), "z/".to_string()]));
+        assert_eq!(
+            (found[0].lost, found[0].changed.clone()),
+            (false, vec!["edges/".to_string(), "z/".to_string()])
+        );
     }
 
     #[test_id(t5w8hjn)]
@@ -4376,7 +6614,14 @@ mod tests {
             if ev.at != 0 || ev.kind.tag != self.tags[0] {
                 return vec![];
             }
-            self.timer.map(|at| Command::Timer { at, kind: EventKind::new(self.tags[1], "") }).into_iter().chain(self.due.map(|at| Command::Due { at })).collect()
+            self.timer
+                .map(|at| Command::Timer {
+                    at,
+                    kind: EventKind::new(self.tags[1], ""),
+                })
+                .into_iter()
+                .chain(self.due.map(|at| Command::Due { at }))
+                .collect()
         }
     }
 
@@ -4388,25 +6633,59 @@ mod tests {
             &["a"]
         }
         fn handle(&self, ctx: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
-            vec![Command::Timer { at: ctx.now() + 30_000, kind: EventKind::new("a", "") }]
+            vec![Command::Timer {
+                at: ctx.now() + 30_000,
+                kind: EventKind::new("a", ""),
+            }]
         }
     }
 
     fn cadence() -> Registration {
-        Registration::new("a", Cadence).with_wake(crate::event::Wake { reads: vec!["a/"], period_ms: Some(30_000), ..Default::default() })
+        Registration::new("a", Cadence).with_wake(crate::event::Wake {
+            reads: vec!["a/"],
+            period_ms: Some(30_000),
+            ..Default::default()
+        })
     }
 
     fn armer(timer: Option<u64>, due: Option<u64>) -> Registration {
-        Registration::new("a", Armer { tags: ["a", "a.late"], timer, due }).with_wake(crate::event::Wake { reads: vec!["a/"], ..Default::default() })
+        Registration::new(
+            "a",
+            Armer {
+                tags: ["a", "a.late"],
+                timer,
+                due,
+            },
+        )
+        .with_wake(crate::event::Wake {
+            reads: vec!["a/"],
+            ..Default::default()
+        })
     }
 
     /// An engine on `journal` that was never handed a boot tick: what a restart is.
-    fn restarted(journal: &Arc<MemJournal>, regs: Vec<Registration>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>, sink: &Arc<crate::wide::MemSink>) -> Engine {
-        Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone()).with_sink(sink.clone())
+    fn restarted(
+        journal: &Arc<MemJournal>,
+        regs: Vec<Registration>,
+        clock: &VirtualClock,
+        changes: &Arc<crate::changes::ScriptedChanges>,
+        sink: &Arc<crate::wide::MemSink>,
+    ) -> Engine {
+        Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone())
+            .with_sink(sink.clone())
     }
 
-    fn first_life(journal: &Arc<MemJournal>, regs: Vec<Registration>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>) {
-        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+    fn first_life(
+        journal: &Arc<MemJournal>,
+        regs: Vec<Registration>,
+        clock: &VirtualClock,
+        changes: &Arc<crate::changes::ScriptedChanges>,
+    ) {
+        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone());
         e.start("a", EventKind::new("a", ""));
         e.run_until_idle().unwrap();
     }
@@ -4416,10 +6695,21 @@ mod tests {
     fn a_restarted_task_whose_reads_have_not_moved_does_not_run_and_a_change_then_runs_it_once() {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
-        first_life(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+        first_life(
+            &journal,
+            vec![woken("a", &["a/"], false, 0, &[], false)],
+            &clock,
+            &changes,
+        );
         clock.advance(10_000);
         let sink = crate::wide::MemSink::new();
-        let mut e = restarted(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes, &sink);
+        let mut e = restarted(
+            &journal,
+            vec![woken("a", &["a/"], false, 0, &[], false)],
+            &clock,
+            &changes,
+            &sink,
+        );
         e.run_until_idle().unwrap();
         clock.advance(60_000);
         e.run_until_idle().unwrap();
@@ -4441,10 +6731,20 @@ mod tests {
             let journal = MemJournal::new();
             first_life(&journal, vec![armer(Some(60_000), None)], &clock, &changes);
             clock.advance(restart_at);
-            let mut e = restarted(&journal, vec![armer(Some(60_000), None)], &clock, &changes, &crate::wide::MemSink::new());
+            let mut e = restarted(
+                &journal,
+                vec![armer(Some(60_000), None)],
+                &clock,
+                &changes,
+                &crate::wide::MemSink::new(),
+            );
             e.run_until_idle().unwrap();
             let fired = |e: &Engine| wake_runs(e, "a", "timer");
-            assert_eq!(fired(&e), u64::from(restart_at >= 60_000), "restart at {restart_at}");
+            assert_eq!(
+                fired(&e),
+                u64::from(restart_at >= 60_000),
+                "restart at {restart_at}"
+            );
             clock.advance(fires_at - restart_at);
             e.run_until_idle().unwrap();
             clock.advance(60_000);
@@ -4461,9 +6761,19 @@ mod tests {
             let journal = MemJournal::new();
             first_life(&journal, vec![armer(None, Some(60_000))], &clock, &changes);
             clock.advance(restart_at);
-            let mut e = restarted(&journal, vec![armer(None, Some(60_000))], &clock, &changes, &crate::wide::MemSink::new());
+            let mut e = restarted(
+                &journal,
+                vec![armer(None, Some(60_000))],
+                &clock,
+                &changes,
+                &crate::wide::MemSink::new(),
+            );
             e.run_until_idle().unwrap();
-            assert_eq!(wake_runs(&e, "a", "timer"), u64::from(restart_at >= 60_000), "restart at {restart_at}");
+            assert_eq!(
+                wake_runs(&e, "a", "timer"),
+                u64::from(restart_at >= 60_000),
+                "restart at {restart_at}"
+            );
             clock.advance(fires_at - restart_at);
             e.run_until_idle().unwrap();
             clock.advance(60_000);
@@ -4482,13 +6792,24 @@ mod tests {
             std::slice::from_ref(&self.tag)
         }
         fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
-            self.every.map(|ms| Command::Due { at: ev.at + ms }).into_iter().collect()
+            self.every
+                .map(|ms| Command::Due { at: ev.at + ms })
+                .into_iter()
+                .collect()
         }
     }
 
     fn wake_row_writes(journal: &Arc<MemJournal>, name: &str) -> usize {
         let skey = format!("{WAKE_KEY_PREFIX}{name}");
-        journal.commits().iter().filter(|t| t.state.iter().any(|r| r.task == SCHEDULER_TASK && r.skey == skey)).count()
+        journal
+            .commits()
+            .iter()
+            .filter(|t| {
+                t.state
+                    .iter()
+                    .any(|r| r.task == SCHEDULER_TASK && r.skey == skey)
+            })
+            .count()
     }
 
     #[test_id(tnaqs8l)]
@@ -4496,8 +6817,20 @@ mod tests {
     fn a_task_woken_by_a_file_while_the_store_moves_elsewhere_stores_no_wake_row() {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
-        let reg = Registration::new("a", Rearmer { tag: "a", every: None }).with_wake(crate::event::Wake { files: vec!["d".into()], ..Default::default() });
-        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg], 1).unwrap().with_sweep(60_000, changes.clone());
+        let reg = Registration::new(
+            "a",
+            Rearmer {
+                tag: "a",
+                every: None,
+            },
+        )
+        .with_wake(crate::event::Wake {
+            files: vec!["d".into()],
+            ..Default::default()
+        });
+        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg], 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone());
         e.start("a", EventKind::new("a", ""));
         e.run_until_idle().unwrap();
         let (before, ran) = (wake_row_writes(&journal, "a"), runs(&e, "a"));
@@ -4508,7 +6841,11 @@ mod tests {
             e.run_until_idle().unwrap();
         }
         assert_eq!(runs(&e, "a") - ran, 50, "each file change ran the task");
-        assert_eq!(wake_row_writes(&journal, "a"), before, "fifty file wakes with nothing of the task's own to save must store no wake row");
+        assert_eq!(
+            wake_row_writes(&journal, "a"),
+            before,
+            "fifty file wakes with nothing of the task's own to save must store no wake row"
+        );
     }
 
     #[test_id(tr5nh8e)]
@@ -4516,8 +6853,22 @@ mod tests {
     fn a_task_that_re_arms_its_due_time_each_run_stores_its_wake_row_once_a_slack_not_once_a_run() {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
-        let reg = || Registration::new("a", Rearmer { tag: "a", every: Some(3_000) }).with_wake(crate::event::Wake { reads: vec!["a/"], ..Default::default() });
-        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg()], 1).unwrap().with_sweep(60_000, changes.clone());
+        let reg = || {
+            Registration::new(
+                "a",
+                Rearmer {
+                    tag: "a",
+                    every: Some(3_000),
+                },
+            )
+            .with_wake(crate::event::Wake {
+                reads: vec!["a/"],
+                ..Default::default()
+            })
+        };
+        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg()], 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone());
         e.start("a", EventKind::new("a", ""));
         e.run_until_idle().unwrap();
         let (before, ran) = (wake_row_writes(&journal, "a"), runs(&e, "a"));
@@ -4527,12 +6878,25 @@ mod tests {
         }
         assert_eq!(runs(&e, "a") - ran, 100, "the due time fired each time");
         let writes = wake_row_writes(&journal, "a") - before;
-        assert!(writes <= 300_000 / REARM_SLACK_MS as usize + 1, "a hundred re-arms over five minutes stored the wake row {writes} times");
+        assert!(
+            writes <= 300_000 / REARM_SLACK_MS as usize + 1,
+            "a hundred re-arms over five minutes stored the wake row {writes} times"
+        );
         drop(e);
         clock.advance(120_000);
-        let mut e = restarted(&journal, vec![reg()], &clock, &changes, &crate::wide::MemSink::new());
+        let mut e = restarted(
+            &journal,
+            vec![reg()],
+            &clock,
+            &changes,
+            &crate::wide::MemSink::new(),
+        );
         e.run_until_idle().unwrap();
-        assert_eq!(wake_runs(&e, "a", "timer"), 1, "a restart after the saved due time fires it once");
+        assert_eq!(
+            wake_runs(&e, "a", "timer"),
+            1,
+            "a restart after the saved due time fires it once"
+        );
     }
 
     #[test_id(tb5r1xh)]
@@ -4543,12 +6907,28 @@ mod tests {
             let journal = MemJournal::new();
             first_life(&journal, vec![cadence()], &clock, &changes);
             clock.advance(restart_at);
-            let mut e = restarted(&journal, vec![cadence()], &clock, &changes, &crate::wide::MemSink::new());
+            let mut e = restarted(
+                &journal,
+                vec![cadence()],
+                &clock,
+                &changes,
+                &crate::wide::MemSink::new(),
+            );
             e.run_until_idle().unwrap();
             clock.advance(30_000u64.saturating_sub(restart_at));
             e.run_until_idle().unwrap();
-            assert_eq!(runs(&e, "a"), 1, "restart at {restart_at}: the period fired once");
-            assert_eq!(e.next_timer_at().filter(|t| *t > clock.now_ms()).map(|t| t - clock.now_ms()), Some(30_000), "restart at {restart_at}: and was re-armed");
+            assert_eq!(
+                runs(&e, "a"),
+                1,
+                "restart at {restart_at}: the period fired once"
+            );
+            assert_eq!(
+                e.next_timer_at()
+                    .filter(|t| *t > clock.now_ms())
+                    .map(|t| t - clock.now_ms()),
+                Some(30_000),
+                "restart at {restart_at}: and was re-armed"
+            );
         }
     }
 
@@ -4559,8 +6939,19 @@ mod tests {
     }
 
     /// Restarts the engine on `journal` and hands the row its file: the engine, once idle.
-    fn delivered_after_restart(journal: &Arc<MemJournal>, reg: Registration, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>) -> Engine {
-        let mut e = restarted(journal, vec![reg], clock, changes, &crate::wide::MemSink::new());
+    fn delivered_after_restart(
+        journal: &Arc<MemJournal>,
+        reg: Registration,
+        clock: &VirtualClock,
+        changes: &Arc<crate::changes::ScriptedChanges>,
+    ) -> Engine {
+        let mut e = restarted(
+            journal,
+            vec![reg],
+            clock,
+            changes,
+            &crate::wide::MemSink::new(),
+        );
         file_changed(&mut e, 1, &["d"], false);
         e.run_until_idle().unwrap();
         e
@@ -4591,21 +6982,49 @@ mod tests {
 
     #[test_id(tgw5kgw)]
     #[test]
-    fn a_backstop_counts_from_the_last_run_across_a_restart_and_runs_once_when_it_fell_due_while_down() {
-        let backstop = || Registration::new("a", Looker { tag: "a", seen: Seen::default() }).with_wake(crate::event::Wake { reads: vec!["a/"], backstop_ms: Some(10 * MIN), ..Default::default() });
+    fn a_backstop_counts_from_the_last_run_across_a_restart_and_runs_once_when_it_fell_due_while_down(
+    ) {
+        let backstop = || {
+            Registration::new(
+                "a",
+                Looker {
+                    tag: "a",
+                    seen: Seen::default(),
+                },
+            )
+            .with_wake(crate::event::Wake {
+                reads: vec!["a/"],
+                backstop_ms: Some(10 * MIN),
+                ..Default::default()
+            })
+        };
         for (down_for, at_restart) in [(4 * MIN, 0), (25 * MIN, 1)] {
             let (clock, changes) = quiet();
             clock.advance(60 * MIN);
             let journal = MemJournal::new();
             first_life(&journal, vec![backstop()], &clock, &changes);
             clock.advance(down_for);
-            let mut e = restarted(&journal, vec![backstop()], &clock, &changes, &crate::wide::MemSink::new());
+            let mut e = restarted(
+                &journal,
+                vec![backstop()],
+                &clock,
+                &changes,
+                &crate::wide::MemSink::new(),
+            );
             assert_eq!(after(&mut e, &clock, 0), at_restart, "down for {down_for}");
             if at_restart == 0 {
-                assert_eq!(after(&mut e, &clock, 10 * MIN - down_for - 1), 0, "short of one period after the last run");
+                assert_eq!(
+                    after(&mut e, &clock, 10 * MIN - down_for - 1),
+                    0,
+                    "short of one period after the last run"
+                );
                 assert_eq!(after(&mut e, &clock, 1), 1);
             } else {
-                assert_eq!(after(&mut e, &clock, 10 * MIN - 1), 1, "the missed passes are one pass");
+                assert_eq!(
+                    after(&mut e, &clock, 10 * MIN - 1),
+                    1,
+                    "the missed passes are one pass"
+                );
             }
         }
     }
@@ -4616,15 +7035,28 @@ mod tests {
         let (clock, changes) = quiet();
         clock.advance(60 * MIN);
         let journal = MemJournal::new();
-        let mut first = restarted(&journal, vec![gapped(20 * MIN)], &clock, &changes, &crate::wide::MemSink::new());
+        let mut first = restarted(
+            &journal,
+            vec![gapped(20 * MIN)],
+            &clock,
+            &changes,
+            &crate::wide::MemSink::new(),
+        );
         first.start("a", EventKind::new("a", ""));
         assert_eq!(after(&mut first, &clock, 0), 1, "no saved row at all");
         let key = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
-        let mut saved = journal.state_row(&key).expect("the first life kept its wake row");
+        let mut saved = journal
+            .state_row(&key)
+            .expect("the first life kept its wake row");
         let mut row: serde_json::Value = serde_json::from_str(&saved.value).unwrap();
         row.as_object_mut().unwrap().remove("ran_at");
         saved.value = row.to_string();
-        journal.commit(&Turn { state: vec![saved], ..Default::default() }).unwrap();
+        journal
+            .commit(&Turn {
+                state: vec![saved],
+                ..Default::default()
+            })
+            .unwrap();
         clock.advance(MIN);
         let e = delivered_after_restart(&journal, gapped(20 * MIN), &clock, &changes);
         assert_eq!(runs(&e, "a"), 1, "a row saved with no last run");
@@ -4651,11 +7083,18 @@ mod tests {
         let journal = MemJournal::new();
         first_life(&journal, vec![gapped(20 * MIN)], &clock, &changes);
         let key = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
-        let mut saved = journal.state_row(&key).expect("the first life kept its wake row");
+        let mut saved = journal
+            .state_row(&key)
+            .expect("the first life kept its wake row");
         let mut row: serde_json::Value = serde_json::from_str(&saved.value).unwrap();
         row["ran_at"] = (600 * MIN).into();
         saved.value = row.to_string();
-        journal.commit(&Turn { state: vec![saved], ..Default::default() }).unwrap();
+        journal
+            .commit(&Turn {
+                state: vec![saved],
+                ..Default::default()
+            })
+            .unwrap();
         let mut e = delivered_after_restart(&journal, gapped(20 * MIN), &clock, &changes);
         assert_eq!(after(&mut e, &clock, 20 * MIN - 1), 0);
         assert_eq!(after(&mut e, &clock, 1), 1);
@@ -4666,30 +7105,60 @@ mod tests {
     fn the_saved_last_run_lags_by_no_more_than_the_slack_and_stores_no_other_rows_wake_row() {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
-        let backstop = crate::event::Wake { files: vec!["d".into()], backstop_ms: Some(10 * MIN), ..Default::default() };
-        let regs = vec![Registration::new("a", Looker { tag: "a", seen: Seen::default() }).with_wake(backstop), woken("p", &["p/"], false, 0, &[], false)];
-        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+        let backstop = crate::event::Wake {
+            files: vec!["d".into()],
+            backstop_ms: Some(10 * MIN),
+            ..Default::default()
+        };
+        let regs = vec![
+            Registration::new(
+                "a",
+                Looker {
+                    tag: "a",
+                    seen: Seen::default(),
+                },
+            )
+            .with_wake(backstop),
+            woken("p", &["p/"], false, 0, &[], false),
+        ];
+        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone());
         e.start("a", EventKind::new("a", ""));
         e.start("p", EventKind::new("p", ""));
         e.run_until_idle().unwrap();
         changes.set(2);
         changed_at(&mut e, "c2", 2, &["p/x"], false);
         e.run_until_idle().unwrap();
-        let (before, others) = (wake_row_writes(&journal, "a"), wake_row_writes(&journal, "p"));
+        let (before, others) = (
+            wake_row_writes(&journal, "a"),
+            wake_row_writes(&journal, "p"),
+        );
         let key = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
         let ran = runs(&e, "a");
         for seq in 1..=30 {
             clock.advance(10_000);
             file_changed(&mut e, seq, &["d"], false);
             e.run_until_idle().unwrap();
-            let saved: serde_json::Value = serde_json::from_str(&journal.state_row(&key).unwrap().value).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_str(&journal.state_row(&key).unwrap().value).unwrap();
             let lag = clock.now_ms() - saved["ran_at"].as_u64().expect("a saved last run");
-            assert!(lag <= REARM_SLACK_MS, "run {seq}: the saved last run lags by {lag} ms");
+            assert!(
+                lag <= REARM_SLACK_MS,
+                "run {seq}: the saved last run lags by {lag} ms"
+            );
         }
         assert_eq!(runs(&e, "a") - ran, 30, "each delivery ran the task");
-        assert_eq!(wake_row_writes(&journal, "p"), others, "another row's wake row rode a turn that only saved a run time");
+        assert_eq!(
+            wake_row_writes(&journal, "p"),
+            others,
+            "another row's wake row rode a turn that only saved a run time"
+        );
         let writes = wake_row_writes(&journal, "a") - before;
-        assert!(writes <= 300_000 / REARM_SLACK_MS as usize, "thirty runs over five minutes stored the wake row {writes} times");
+        assert!(
+            writes <= 300_000 / REARM_SLACK_MS as usize,
+            "thirty runs over five minutes stored the wake row {writes} times"
+        );
     }
 
     #[test_id(tm4l1fg)]
@@ -4697,7 +7166,14 @@ mod tests {
     fn a_gap_no_longer_than_the_slack_stores_no_run_time() {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
-        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![gapped(REARM_SLACK_MS)], 1).unwrap().with_sweep(60_000, changes.clone());
+        let mut e = Engine::open(
+            journal.clone(),
+            Arc::new(clock.clone()),
+            vec![gapped(REARM_SLACK_MS)],
+            1,
+        )
+        .unwrap()
+        .with_sweep(60_000, changes.clone());
         e.start("a", EventKind::new("a", ""));
         e.run_until_idle().unwrap();
         let (before, ran) = (wake_row_writes(&journal, "a"), runs(&e, "a"));
@@ -4706,7 +7182,10 @@ mod tests {
             file_changed(&mut e, seq, &["d"], false);
             e.run_until_idle().unwrap();
         }
-        assert_eq!((runs(&e, "a") - ran, wake_row_writes(&journal, "a")), (5, before));
+        assert_eq!(
+            (runs(&e, "a") - ran, wake_row_writes(&journal, "a")),
+            (5, before)
+        );
     }
 
     #[test_id(tz8k3pa)]
@@ -4715,9 +7194,16 @@ mod tests {
         for case in ["absent", "unreadable", "ahead"] {
             let (clock, changes) = quiet();
             let journal = MemJournal::new();
-            first_life(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+            first_life(
+                &journal,
+                vec![woken("a", &["a/"], false, 0, &[], false)],
+                &clock,
+                &changes,
+            );
             let row = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
-            let mut saved = journal.state_row(&row).expect("the first life kept its wake row");
+            let mut saved = journal
+                .state_row(&row)
+                .expect("the first life kept its wake row");
             match case {
                 "absent" => journal.forget_state(&row),
                 "unreadable" => saved.value = "{not json".into(),
@@ -4728,11 +7214,22 @@ mod tests {
                 }
             }
             if case != "absent" {
-                journal.commit(&Turn { state: vec![saved], ..Default::default() }).unwrap();
+                journal
+                    .commit(&Turn {
+                        state: vec![saved],
+                        ..Default::default()
+                    })
+                    .unwrap();
             }
             clock.advance(10_000);
             let sink = crate::wide::MemSink::new();
-            let mut e = restarted(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes, &sink);
+            let mut e = restarted(
+                &journal,
+                vec![woken("a", &["a/"], false, 0, &[], false)],
+                &clock,
+                &changes,
+                &sink,
+            );
             e.run_until_idle().unwrap();
             changes.set(2);
             changed_at(&mut e, "c2", 2, &["a/x"], false);
@@ -4741,9 +7238,19 @@ mod tests {
             assert_eq!(runs(&e, "a"), 0, "{case}");
             let why = e.status().tasks[0].stalled.clone().unwrap_or_default();
             assert!(why.contains("saved revision"), "{case}: {why}");
-            let lines: Vec<_> = sink.records().into_iter().filter(|r| r.get("unit") == Some(&"scheduler.restore".into())).collect();
+            let lines: Vec<_> = sink
+                .records()
+                .into_iter()
+                .filter(|r| r.get("unit") == Some(&"scheduler.restore".into()))
+                .collect();
             assert_eq!(lines.len(), 1, "{case}");
-            assert!(lines[0].get("restore.stalled").is_some_and(|v| format!("{v:?}").contains("a: saved revision")), "{case}: {:?}", lines[0]);
+            assert!(
+                lines[0]
+                    .get("restore.stalled")
+                    .is_some_and(|v| format!("{v:?}").contains("a: saved revision")),
+                "{case}: {:?}",
+                lines[0]
+            );
         }
     }
 
@@ -4752,15 +7259,29 @@ mod tests {
     fn a_restart_that_cannot_read_the_stores_revision_names_the_task_and_does_not_run_it() {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
-        first_life(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+        first_life(
+            &journal,
+            vec![woken("a", &["a/"], false, 0, &[], false)],
+            &clock,
+            &changes,
+        );
         let unread = Arc::new(crate::changes::ScriptedChanges::default());
         let sink = crate::wide::MemSink::new();
-        let mut e = restarted(&journal, vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &unread, &sink);
+        let mut e = restarted(
+            &journal,
+            vec![woken("a", &["a/"], false, 0, &[], false)],
+            &clock,
+            &unread,
+            &sink,
+        );
         e.run_until_idle().unwrap();
         clock.advance(60_000);
         e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "a"), 0);
-        assert!(e.status().tasks[0].stalled.as_deref().is_some_and(|why| why.contains("revision is unreadable")));
+        assert!(e.status().tasks[0]
+            .stalled
+            .as_deref()
+            .is_some_and(|why| why.contains("revision is unreadable")));
     }
 
     #[test_id(twlugii)]
@@ -4769,22 +7290,38 @@ mod tests {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
         let regs = || vec![woken("a", &["a/"], false, 0, &[], false)];
-        let mut first = Engine::open(journal.clone(), Arc::new(clock.clone()), regs(), 1).unwrap().with_sweep(60_000, changes.clone());
+        let mut first = Engine::open(journal.clone(), Arc::new(clock.clone()), regs(), 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone());
         first.start("a", EventKind::new("a", ""));
         first.run_until_idle().unwrap();
         let committed = journal.commits().len();
         changes.set(2);
         changed_at(&mut first, "c2", 2, &["a/x"], false);
         first.run_until_idle().unwrap();
-        assert_eq!((runs(&first, "a"), journal.commits().len()), (2, committed), "the task ran and stored nothing");
+        assert_eq!(
+            (runs(&first, "a"), journal.commits().len()),
+            (2, committed),
+            "the task ran and stored nothing"
+        );
         first.halt_at_boot("stop").unwrap();
         first.run_until_idle().unwrap();
         clock.advance(10_000);
-        let mut e = restarted(&journal, regs(), &clock, &changes, &crate::wide::MemSink::new());
+        let mut e = restarted(
+            &journal,
+            regs(),
+            &clock,
+            &changes,
+            &crate::wide::MemSink::new(),
+        );
         e.run_until_idle().unwrap();
         clock.advance(60_000);
         e.run_until_idle().unwrap();
-        assert_eq!(runs(&e, "a"), 0, "the halt's turn carried the revision the task ran at");
+        assert_eq!(
+            runs(&e, "a"),
+            0,
+            "the halt's turn carried the revision the task ran at"
+        );
     }
 
     /// Takes its due time away on each tick and arms it again `rearm` later, once its probe answers;
@@ -4803,30 +7340,65 @@ mod tests {
             assert_ne!(ev.kind.tag, "boom", "the stream is quarantined");
             if ev.kind.tag == "a" {
                 let first = (ctx.now() == 0).then_some(Command::Due { at: 600_000 });
-                let timer = self.timer.filter(|_| ctx.now() > 0).map(|at| Command::Timer { at, kind: EventKind::new("a.late", "") });
-                return first.into_iter().chain(timer).chain([Command::Probe(EffectSpec::probe("look", "", 60_000))]).collect();
+                let timer = self
+                    .timer
+                    .filter(|_| ctx.now() > 0)
+                    .map(|at| Command::Timer {
+                        at,
+                        kind: EventKind::new("a.late", ""),
+                    });
+                return first
+                    .into_iter()
+                    .chain(timer)
+                    .chain([Command::Probe(EffectSpec::probe("look", "", 60_000))])
+                    .collect();
             }
-            self.rearm.filter(|_| ctx.now() > 0).map(|at| Command::Due { at }).into_iter().collect()
+            self.rearm
+                .filter(|_| ctx.now() > 0)
+                .map(|at| Command::Due { at })
+                .into_iter()
+                .collect()
         }
     }
 
     fn answered(e: &mut Engine) {
         e.run_until_idle().unwrap();
         for p in e.pending_effects() {
-            e.complete(&p.key, Outcome::Succeeded(String::new())).unwrap();
+            e.complete(&p.key, Outcome::Succeeded(String::new()))
+                .unwrap();
         }
         e.run_until_idle().unwrap();
     }
 
     fn rearming(handler: Rearming) -> Vec<Registration> {
-        vec![Registration::new("a", handler).with_wake(crate::event::Wake { reads: vec!["a/"], ..Default::default() })]
+        vec![
+            Registration::new("a", handler).with_wake(crate::event::Wake {
+                reads: vec!["a/"],
+                ..Default::default()
+            }),
+        ]
     }
 
     /// A task holding a due time at 600 s, woken by a change at 10 s and left with its probe unanswered.
-    fn woken_mid_pass(handler: Rearming) -> (Engine, Arc<MemJournal>, VirtualClock, Arc<crate::changes::ScriptedChanges>, usize) {
+    fn woken_mid_pass(
+        handler: Rearming,
+    ) -> (
+        Engine,
+        Arc<MemJournal>,
+        VirtualClock,
+        Arc<crate::changes::ScriptedChanges>,
+        usize,
+    ) {
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
-        let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), rearming(handler), 1).unwrap().with_sweep(60_000, changes.clone());
+        let mut e = Engine::open(
+            journal.clone(),
+            Arc::new(clock.clone()),
+            rearming(handler),
+            1,
+        )
+        .unwrap()
+        .with_sweep(60_000, changes.clone());
         e.start("a", EventKind::new("a", ""));
         answered(&mut e);
         let committed = journal.commits().len();
@@ -4840,7 +7412,13 @@ mod tests {
 
     /// The due time of each wake row committed since the `from`th turn.
     fn stored_dues(journal: &Arc<MemJournal>, from: usize) -> Vec<Option<u64>> {
-        journal.commits_from(from).iter().flat_map(|t| &t.state).filter(|r| r.skey == "wake/a").map(|r| serde_json::from_str::<WakeRow>(&r.value).unwrap().due_at).collect()
+        journal
+            .commits_from(from)
+            .iter()
+            .flat_map(|t| &t.state)
+            .filter(|r| r.skey == "wake/a")
+            .map(|r| serde_json::from_str::<WakeRow>(&r.value).unwrap().due_at)
+            .collect()
     }
 
     /// The wake rows committed by one woken pass, its probe answered.
@@ -4853,7 +7431,10 @@ mod tests {
     #[test_id(t92yun7)]
     #[test]
     fn a_pass_that_re_arms_the_due_time_it_took_commits_no_turn() {
-        assert_eq!(writes_of_a_woken_pass(Some(600_000)), Vec::<Option<u64>>::new());
+        assert_eq!(
+            writes_of_a_woken_pass(Some(600_000)),
+            Vec::<Option<u64>>::new()
+        );
     }
 
     #[test_id(tue2ymm)]
@@ -4864,13 +7445,27 @@ mod tests {
 
     #[test_id(tps3yoa)]
     #[test]
-    fn a_timer_armed_by_a_pass_is_stored_at_once_with_the_due_time_it_took_and_a_restart_fires_each_once() {
-        let (e, journal, clock, changes, committed) = woken_mid_pass(Rearming { rearm: None, timer: Some(900_000) });
+    fn a_timer_armed_by_a_pass_is_stored_at_once_with_the_due_time_it_took_and_a_restart_fires_each_once(
+    ) {
+        let (e, journal, clock, changes, committed) = woken_mid_pass(Rearming {
+            rearm: None,
+            timer: Some(900_000),
+        });
         assert_eq!(stored_dues(&journal, committed), [Some(600_000)]);
         drop(e);
-        let mut e = restarted(&journal, rearming(Rearming::default()), &clock, &changes, &crate::wide::MemSink::new());
+        let mut e = restarted(
+            &journal,
+            rearming(Rearming::default()),
+            &clock,
+            &changes,
+            &crate::wide::MemSink::new(),
+        );
         let held = e.restorable().deadlines;
-        assert_eq!(held.values().copied().collect::<Vec<_>>(), [900_000, 600_000], "the timer, then the due time: {held:?}");
+        assert_eq!(
+            held.values().copied().collect::<Vec<_>>(),
+            [900_000, 600_000],
+            "the timer, then the due time: {held:?}"
+        );
         for at in [600_000, 900_000, 1_200_000] {
             clock.advance_to(at);
             answered(&mut e);
@@ -4884,7 +7479,11 @@ mod tests {
         let (mut e, journal, _, _, committed) = woken_mid_pass(Rearming::default());
         e.submit("b", "a", EventKind::new("boom", "")).unwrap();
         e.run_until_idle().unwrap();
-        assert_eq!(stored_dues(&journal, committed), Vec::<Option<u64>>::new(), "the probe is still out");
+        assert_eq!(
+            stored_dues(&journal, committed),
+            Vec::<Option<u64>>::new(),
+            "the probe is still out"
+        );
         answered(&mut e);
         assert_eq!(stored_dues(&journal, committed), [None]);
     }
@@ -4897,15 +7496,34 @@ mod tests {
         let regs = || vec![woken("a", &["a/"], false, 0, &[], false)];
         first_life(&journal, regs(), &clock, &changes);
         let key = (SCHEDULER_TASK.to_string(), "wake/a".to_string());
-        let mut saved = journal.state_row(&key).expect("the first life kept its wake row");
+        let mut saved = journal
+            .state_row(&key)
+            .expect("the first life kept its wake row");
         let mut row: WakeRow = serde_json::from_str(&saved.value).unwrap();
         row.rev = Some(9);
         saved.value = serde_json::to_string(&row).unwrap();
-        journal.commit(&Turn { state: vec![saved], ..Default::default() }).unwrap();
-        let mut e = restarted(&journal, regs(), &clock, &changes, &crate::wide::MemSink::new());
+        journal
+            .commit(&Turn {
+                state: vec![saved],
+                ..Default::default()
+            })
+            .unwrap();
+        let mut e = restarted(
+            &journal,
+            regs(),
+            &clock,
+            &changes,
+            &crate::wide::MemSink::new(),
+        );
         e.start("a", EventKind::new("a", ""));
         e.run_until_idle().unwrap();
-        let mut again = restarted(&journal, regs(), &clock, &changes, &crate::wide::MemSink::new());
+        let mut again = restarted(
+            &journal,
+            regs(),
+            &clock,
+            &changes,
+            &crate::wide::MemSink::new(),
+        );
         again.run_until_idle().unwrap();
         assert_eq!(again.status().tasks[0].stalled, None);
     }
@@ -4919,23 +7537,45 @@ mod tests {
                 &["a", "a.late"]
             }
             fn handle(&self, ctx: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
-                vec![Command::Timer { at: ctx.now() + 100_000, kind: EventKind::new("a.late", "") }]
+                vec![Command::Timer {
+                    at: ctx.now() + 100_000,
+                    kind: EventKind::new("a.late", ""),
+                }]
             }
         }
-        let regs = || vec![Registration::new("a", Backoff).with_wake(crate::event::Wake { reads: vec!["a/"], ..Default::default() })];
+        let regs = || {
+            vec![
+                Registration::new("a", Backoff).with_wake(crate::event::Wake {
+                    reads: vec!["a/"],
+                    ..Default::default()
+                }),
+            ]
+        };
         let (clock, changes) = quiet();
         let journal = MemJournal::new();
-        let mut first = Engine::open(journal.clone(), Arc::new(clock.clone()), regs(), 1).unwrap().with_sweep(60_000, changes.clone());
+        let mut first = Engine::open(journal.clone(), Arc::new(clock.clone()), regs(), 1)
+            .unwrap()
+            .with_sweep(60_000, changes.clone());
         first.start("a", EventKind::new("a", ""));
         first.run_until_idle().unwrap();
         clock.advance(100_000);
         first.run_until_idle().unwrap();
         clock.advance(50_000);
-        let mut e = restarted(&journal, regs(), &clock, &changes, &crate::wide::MemSink::new());
+        let mut e = restarted(
+            &journal,
+            regs(),
+            &clock,
+            &changes,
+            &crate::wide::MemSink::new(),
+        );
         e.run_until_idle().unwrap();
         clock.advance(40_000);
         e.run_until_idle().unwrap();
-        assert_eq!(wake_runs(&e, "a", "timer"), 0, "the re-armed time is still ahead");
+        assert_eq!(
+            wake_runs(&e, "a", "timer"),
+            0,
+            "the re-armed time is still ahead"
+        );
         clock.advance(10_000);
         e.run_until_idle().unwrap();
         assert_eq!(wake_runs(&e, "a", "timer"), 1);

@@ -16,7 +16,11 @@ pub struct IntegrationOptIn {
 
 /// The cargo targets under `<dir>/tests/`, relative to `dir`: `tests/x.rs` and `tests/x/main.rs`.
 fn disk_targets(tree: &Tree, dir: &str) -> BTreeSet<String> {
-    let prefix = if dir.is_empty() { "tests/".to_string() } else { format!("{dir}/tests/") };
+    let prefix = if dir.is_empty() {
+        "tests/".to_string()
+    } else {
+        format!("{dir}/tests/")
+    };
     tree.entries
         .iter()
         .filter_map(|e| e.path.strip_prefix(&prefix))
@@ -29,7 +33,12 @@ fn disk_targets(tree: &Tree, dir: &str) -> BTreeSet<String> {
 }
 
 fn finding(path: &str, message: String) -> Finding {
-    Finding { rule: NAME, path: path.into(), line: None, message }
+    Finding {
+        rule: NAME,
+        path: path.into(),
+        line: None,
+        message,
+    }
 }
 
 /// The findings for one manifest against the targets on disk.
@@ -39,12 +48,23 @@ fn judge(manifest: &str, text: &str, disk: &BTreeSet<String>) -> Vec<Finding> {
         Err(e) => return vec![finding(manifest, format!("does not parse: {e}"))],
     };
     let mut out = Vec::new();
-    let auto = v.get("package").and_then(|p| p.get("autotests")).and_then(|a| a.as_bool());
+    let auto = v
+        .get("package")
+        .and_then(|p| p.get("autotests"))
+        .and_then(|a| a.as_bool());
     if auto != Some(false) {
-        out.push(finding(manifest, "tests/ has targets but [package] does not set autotests = false".into()));
+        out.push(finding(
+            manifest,
+            "tests/ has targets but [package] does not set autotests = false".into(),
+        ));
     }
     let mut declared = BTreeSet::new();
-    for t in v.get("test").and_then(|t| t.as_array()).into_iter().flatten() {
+    for t in v
+        .get("test")
+        .and_then(|t| t.as_array())
+        .into_iter()
+        .flatten()
+    {
         let name = t.get("name").and_then(|n| n.as_str()).unwrap_or("");
         let path = match t.get("path").and_then(|p| p.as_str()) {
             Some(p) => p.to_string(),
@@ -56,15 +76,24 @@ fn judge(manifest: &str, text: &str, disk: &BTreeSet<String>) -> Vec<Finding> {
             .and_then(|r| r.as_array())
             .is_some_and(|r| r.iter().any(|f| f.as_str() == Some(FEATURE)));
         if !gated {
-            out.push(finding(manifest, format!("[[test]] {name} lacks required-features = [\"{FEATURE}\"]")));
+            out.push(finding(
+                manifest,
+                format!("[[test]] {name} lacks required-features = [\"{FEATURE}\"]"),
+            ));
         }
         if !disk.contains(&path) {
-            out.push(finding(manifest, format!("[[test]] {name} names {path}, which is not a target on disk")));
+            out.push(finding(
+                manifest,
+                format!("[[test]] {name} names {path}, which is not a target on disk"),
+            ));
         }
         declared.insert(path);
     }
     for missing in disk.difference(&declared) {
-        out.push(finding(manifest, format!("{missing} has no [[test]]; with autotests = false cargo never builds it")));
+        out.push(finding(
+            manifest,
+            format!("{missing} has no [[test]]; with autotests = false cargo never builds it"),
+        ));
     }
     out
 }
@@ -83,7 +112,11 @@ impl Rule for IntegrationOptIn {
         let mut out = Vec::new();
         let mut targets = 0;
         for e in crate::scope(tree, self)? {
-            let dir = e.path.strip_suffix("Cargo.toml").unwrap_or("").trim_end_matches('/');
+            let dir = e
+                .path
+                .strip_suffix("Cargo.toml")
+                .unwrap_or("")
+                .trim_end_matches('/');
             let disk = disk_targets(tree, dir);
             if disk.is_empty() {
                 continue;
@@ -93,7 +126,9 @@ impl Rule for IntegrationOptIn {
             out.extend(judge(&e.path, &String::from_utf8_lossy(c), &disk));
         }
         if targets == 0 {
-            return Err(LintError::Refused("no crate has a tests/ target — nothing to lint".into()));
+            return Err(LintError::Refused(
+                "no crate has a tests/ target — nothing to lint".into(),
+            ));
         }
         if out.is_empty() {
             self.checked.set(Some(targets));
@@ -102,7 +137,9 @@ impl Rule for IntegrationOptIn {
     }
 
     fn checked(&self) -> Option<(usize, String)> {
-        self.checked.get().map(|n| (n, "integration test targets".into()))
+        self.checked
+            .get()
+            .map(|n| (n, "integration test targets".into()))
     }
 
     fn hint(&self) -> &'static str {
@@ -124,12 +161,20 @@ const CLOSED: &str = "integration-closed";
 
 fn path_deps(v: &toml::Value) -> BTreeSet<String> {
     let mut tables: Vec<&toml::Value> = vec![v];
-    tables.extend(v.get("target").and_then(|t| t.as_table()).into_iter().flat_map(|t| t.values()));
+    tables.extend(
+        v.get("target")
+            .and_then(|t| t.as_table())
+            .into_iter()
+            .flat_map(|t| t.values()),
+    );
     let mut out = BTreeSet::new();
     for t in tables {
         for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
             for (key, d) in t.get(kind).and_then(|d| d.as_table()).into_iter().flatten() {
-                if d.get("path").and_then(|p| p.as_str()).is_some_and(|p| p != ".") {
+                if d.get("path")
+                    .and_then(|p| p.as_str())
+                    .is_some_and(|p| p != ".")
+                {
                     out.insert(key.clone());
                 }
             }
@@ -141,7 +186,17 @@ fn path_deps(v: &toml::Value) -> BTreeSet<String> {
 fn judge_closed(manifest: &str, text: &str) -> (usize, Vec<Finding>) {
     let v: toml::Value = match toml::from_str(text) {
         Ok(v) => v,
-        Err(e) => return (0, vec![Finding { rule: CLOSED, path: manifest.into(), line: None, message: format!("does not parse: {e}") }]),
+        Err(e) => {
+            return (
+                0,
+                vec![Finding {
+                    rule: CLOSED,
+                    path: manifest.into(),
+                    line: None,
+                    message: format!("does not parse: {e}"),
+                }],
+            )
+        }
     };
     let enabled: BTreeSet<String> = v
         .get("features")
@@ -156,7 +211,14 @@ fn judge_closed(manifest: &str, text: &str) -> (usize, Vec<Finding>) {
     let out = deps
         .iter()
         .filter(|d| !enabled.contains(&format!("{d}/{FEATURE}")))
-        .map(|d| Finding { rule: CLOSED, path: manifest.into(), line: None, message: format!("[features] {FEATURE} does not enable \"{d}/{FEATURE}\", a path dependency") })
+        .map(|d| Finding {
+            rule: CLOSED,
+            path: manifest.into(),
+            line: None,
+            message: format!(
+                "[features] {FEATURE} does not enable \"{d}/{FEATURE}\", a path dependency"
+            ),
+        })
         .collect();
     (deps.len(), out)
 }
@@ -180,7 +242,9 @@ impl Rule for IntegrationClosed {
             out.extend(f);
         }
         if edges == 0 {
-            return Err(LintError::Refused("no manifest has a path dependency — nothing to lint".into()));
+            return Err(LintError::Refused(
+                "no manifest has a path dependency — nothing to lint".into(),
+            ));
         }
         if out.is_empty() {
             self.checked.set(Some(edges));
@@ -198,7 +262,10 @@ impl Rule for IntegrationClosed {
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![Box::new(IntegrationOptIn::default()), Box::new(IntegrationClosed::default())]
+    vec![
+        Box::new(IntegrationOptIn::default()),
+        Box::new(IntegrationClosed::default()),
+    ]
 }
 
 #[cfg(test)]
@@ -217,13 +284,18 @@ mod tests {
             all.push(f);
         }
         let tree = Tree::from_paths(t.path(), all, std::iter::empty::<&str>());
-        IntegrationOptIn::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        IntegrationOptIn::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tsi84x0)]
     #[test]
     fn a_gated_target_passes_and_is_counted() {
-        assert_eq!(run(GOOD, &["a/tests/it/main.rs", "a/tests/it/helper.rs"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(GOOD, &["a/tests/it/main.rs", "a/tests/it/helper.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tljxw38)]
@@ -240,7 +312,10 @@ mod tests {
     fn a_path_that_misses_the_target_is_refused_both_ways() {
         let bad = GOOD.replace("tests/it/main.rs", "tests/ti/main.rs");
         let r = run(&bad, &["a/tests/it/main.rs"]).unwrap();
-        assert!(r.iter().any(|m| m.contains("not a target on disk")), "{r:?}");
+        assert!(
+            r.iter().any(|m| m.contains("not a target on disk")),
+            "{r:?}"
+        );
         assert!(r.iter().any(|m| m.contains("has no [[test]]")), "{r:?}");
     }
 
@@ -259,26 +334,53 @@ mod tests {
         let m = "[package]\nname = \"a\"\nautotests = false\n\n[[test]]\nname = \"x\"\nrequired-features = [\"integration\"]\n";
         assert_eq!(run(m, &["a/tests/x.rs"]).unwrap(), Vec::<String>::new());
         let r = run(m, &["a/tests/x.rs", "a/tests/y.rs"]).unwrap();
-        assert!(r.iter().any(|m| m.contains("tests/y.rs has no [[test]]")), "{r:?}");
+        assert!(
+            r.iter().any(|m| m.contains("tests/y.rs has no [[test]]")),
+            "{r:?}"
+        );
     }
 
     #[test_id(ta0a5i7)]
     #[test]
     fn cargo_lists_the_target_the_rule_accepts_as_gated() {
         let t = TempDir::new("iop-cargo");
-        t.write("Cargo.toml", &format!("{GOOD}\n[features]\nintegration = []\n").replace("name = \"a\"", "name = \"a\"\nversion = \"0.0.0\"\nedition = \"2021\""));
+        t.write(
+            "Cargo.toml",
+            &format!("{GOOD}\n[features]\nintegration = []\n").replace(
+                "name = \"a\"",
+                "name = \"a\"\nversion = \"0.0.0\"\nedition = \"2021\"",
+            ),
+        );
         t.write("src/lib.rs", "");
         t.write("tests/it/main.rs", "");
         let out = std::process::Command::new("cargo")
-            .args(["metadata", "--no-deps", "--offline", "--format-version", "1", "--manifest-path"])
+            .args([
+                "metadata",
+                "--no-deps",
+                "--offline",
+                "--format-version",
+                "1",
+                "--manifest-path",
+            ])
             .arg(t.path().join("Cargo.toml"))
             .output()
             .expect("cargo runs");
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let json = String::from_utf8_lossy(&out.stdout);
-        assert!(json.contains("\"required-features\":[\"integration\"]"), "{json}");
+        assert!(
+            json.contains("\"required-features\":[\"integration\"]"),
+            "{json}"
+        );
         assert!(json.contains("\"name\":\"it\""), "{json}");
-        let tree = Tree::from_paths(t.path(), ["Cargo.toml", "tests/it/main.rs"], std::iter::empty::<&str>());
+        let tree = Tree::from_paths(
+            t.path(),
+            ["Cargo.toml", "tests/it/main.rs"],
+            std::iter::empty::<&str>(),
+        );
         assert!(IntegrationOptIn::default().check(&tree).unwrap().is_empty());
     }
 
@@ -291,7 +393,13 @@ mod tests {
         let msgs: Vec<_> = f.iter().map(|f| f.message.clone()).collect();
         assert_eq!(msgs.len(), 1, "{msgs:?}");
         assert!(msgs[0].contains("\"d/integration\""), "{msgs:?}");
-        let (n, f) = judge_closed("a/Cargo.toml", &CLOSED_OK.replace("\"c?/integration\"]", "\"c?/integration\", \"d/integration\"]"));
+        let (n, f) = judge_closed(
+            "a/Cargo.toml",
+            &CLOSED_OK.replace(
+                "\"c?/integration\"]",
+                "\"c?/integration\", \"d/integration\"]",
+            ),
+        );
         assert_eq!((n, f.len()), (3, 0));
     }
 

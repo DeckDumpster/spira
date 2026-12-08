@@ -15,5 +15,9 @@ fn submit_records_the_bead_branch_tip_when_read_from_a_checkout_of_another_branc
     let head = git(&["rev-parse", "HEAD"]);
     assert_ne!(branch, head);
 
-    assert_eq!(work::read_tip("sp-tip1", d.path()), Some(branch), "HEAD of this checkout is main at {head}");
+    assert_eq!(
+        work::read_tip("sp-tip1", d.path()),
+        Some(branch),
+        "HEAD of this checkout is main at {head}"
+    );
 }

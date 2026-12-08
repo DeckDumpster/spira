@@ -23,7 +23,9 @@ fn fixture_toml_reads_the_home_under_the_environment_lock_not_a_neighbours_swap(
         fixture_toml(&out, &[])
     });
     a.join().unwrap();
-    let p = b.join().expect("fixture_toml waited for the swap to end and read the real home");
+    let p = b
+        .join()
+        .expect("fixture_toml waited for the swap to end and read the real home");
     assert!(p.exists());
 }
 

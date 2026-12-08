@@ -22,12 +22,20 @@ fn make_executable(p: &Path) {
 }
 
 fn real_git() -> String {
-    let out = Command::new("bash").args(["-c", "command -v git"]).output().unwrap();
+    let out = Command::new("bash")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
 fn git(w: &Path, args: &[&str]) -> String {
-    let o = Command::new(real_git()).arg("-C").arg(w).args(args).output().unwrap();
+    let o = Command::new(real_git())
+        .arg("-C")
+        .arg(w)
+        .args(args)
+        .output()
+        .unwrap();
     String::from_utf8(o.stdout).unwrap().trim().to_string()
 }
 
@@ -36,7 +44,10 @@ fn wiki(tag: &str) -> (TempDir, PathBuf) {
     let w = t.path().join("wiki");
     fs::create_dir(&w).unwrap();
     let bare = t.path().join("origin.git");
-    git(t.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    git(
+        t.path(),
+        &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
+    );
     git(&w, &["init", "-q", "-b", "main"]);
     git(&w, &["config", "user.email", "t@example.com"]);
     git(&w, &["config", "user.name", "t"]);
@@ -54,12 +65,25 @@ fn head(w: &Path) -> String {
 
 fn run(w: &Path, paths: &str, msg: &str, wait: &str, path_env: Option<&str>) -> Output {
     let mut c = Command::new("bash");
-    c.arg(script()).arg(w).arg(msg).env("WIKI_COMMIT_LOCK_WAIT", wait);
+    c.arg(script())
+        .arg(w)
+        .arg(msg)
+        .env("WIKI_COMMIT_LOCK_WAIT", wait);
     if let Some(p) = path_env {
         c.env("PATH", p);
     }
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(paths.as_bytes()).unwrap();
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(paths.as_bytes())
+        .unwrap();
     child.wait_with_output().unwrap()
 }
 
@@ -183,7 +207,11 @@ fn a_failing_pre_commit_hook_fails_the_script_and_its_text_reaches_stderr() {
     fs::write(w.join("hook.md"), "h\n").unwrap();
     let hook = w.join(".git/hooks/pre-commit");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, "#!/bin/sh\necho \"hook-says-no-commit\" >&2\nexit 1\n").unwrap();
+    fs::write(
+        &hook,
+        "#!/bin/sh\necho \"hook-says-no-commit\" >&2\nexit 1\n",
+    )
+    .unwrap();
     make_executable(&hook);
     let o = run(&w, "hook.md\n", "hooked", "1", None);
     assert_ne!(o.status.code(), Some(0));
@@ -197,7 +225,10 @@ fn remote_main(t: &TempDir) -> String {
 fn refuse_pushes(t: &TempDir) {
     let hook = t.path().join("origin.git/hooks/pre-receive");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    testkit::write_exe(&hook, "#!/bin/sh\necho 'REJECTED — refusing for the test'\nexit 1\n");
+    testkit::write_exe(
+        &hook,
+        "#!/bin/sh\necho 'REJECTED — refusing for the test'\nexit 1\n",
+    );
 }
 
 #[test_id(tjkwkgd)]
@@ -243,7 +274,9 @@ fn an_unreachable_remote_undoes_the_commit() {
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert!(stderr(&o).contains("push failed:"), "{}", stderr(&o));
     assert_eq!(git(&w, &["rev-parse", "HEAD"]), pre);
-    assert!(git(&w, &["status", "--porcelain"]).lines().any(|l| l == "?? page.md"));
+    assert!(git(&w, &["status", "--porcelain"])
+        .lines()
+        .any(|l| l == "?? page.md"));
 }
 
 #[test_id(tlkpo9t)]
@@ -252,11 +285,18 @@ fn a_head_that_moved_during_the_transfer_is_left_in_place() {
     let (t, w) = wiki("wc-moved");
     refuse_pushes(&t);
     let hook = w.join(".git/hooks").join(["pre", "push"].join("-"));
-    testkit::write_exe(&hook, "#!/bin/sh\ngit commit -q --allow-empty -m intruder\nexit 0\n");
+    testkit::write_exe(
+        &hook,
+        "#!/bin/sh\ngit commit -q --allow-empty -m intruder\nexit 0\n",
+    );
     fs::write(w.join("page.md"), "x\n").unwrap();
     let o = run(&w, "page.md\n", "msg", "1", None);
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
-    assert!(stderr(&o).contains("commit left in place"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("commit left in place"),
+        "{}",
+        stderr(&o)
+    );
     assert_eq!(git(&w, &["log", "-2", "--format=%s"]), "intruder\nmsg");
 }
 

@@ -21,7 +21,8 @@ const LOG: &str = "build-dir.log";
 /// At this size the log becomes `<LOG>.1`, replacing the one before.
 const LOG_CAP_BYTES: u64 = 1 << 20;
 const POLL: Duration = Duration::from_millis(500);
-const USAGE: &str = "usage: spira-build-dir lease --who <label> --pid <pid> [--root <tree>] --repo <name>";
+const USAGE: &str =
+    "usage: spira-build-dir lease --who <label> --pid <pid> [--root <tree>] --repo <name>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,7 +50,14 @@ fn lower_priority(id: i32) {
     // SAFETY: setpriority takes integers and touches no memory of ours.
     unsafe { libc::setpriority(libc::PRIO_PROCESS, id as libc::id_t, NICE_FLOOR) };
     // SAFETY: ioprio_set takes three integers and touches no memory of ours.
-    unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, i64::from(id), IOPRIO_CLASS_IDLE << 13) };
+    unsafe {
+        libc::syscall(
+            libc::SYS_ioprio_set,
+            IOPRIO_WHO_PROCESS,
+            i64::from(id),
+            IOPRIO_CLASS_IDLE << 13,
+        )
+    };
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -62,7 +70,9 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 fn lease(args: &[String]) -> Result<(), String> {
     let who = flag(args, "--who").filter(|w| !w.is_empty()).ok_or(USAGE)?;
     let pid = flag(args, "--pid").ok_or(USAGE)?;
-    let repo = flag(args, "--repo").filter(|r| !r.is_empty()).ok_or(USAGE)?;
+    let repo = flag(args, "--repo")
+        .filter(|r| !r.is_empty())
+        .ok_or(USAGE)?;
     let target = pid
         .parse::<i32>()
         .map_err(|_| format!("--pid {pid:?} is not a process id"))?;
@@ -137,14 +147,23 @@ fn hold(args: &[String]) -> Result<(), String> {
     let dir = lease.dir().to_path_buf();
     let report = lease.report(who);
     let released = lease.release();
-    eprintln!("released build directory {}: {}", dir.display(), released.trimmed);
+    eprintln!(
+        "released build directory {}: {}",
+        dir.display(),
+        released.trimmed
+    );
     log_report(&report);
     bd::meter_report(&report);
     released.deleted.iter().for_each(|d| eprintln!("{d}"));
     bd::meter_evictions(&released.deleted);
-    if let Some(bases) = spira_config::process::cfg(bd::BASE_ENV).ok().map(|v| bd::parse_bases(&v)) {
+    if let Some(bases) = spira_config::process::cfg(bd::BASE_ENV)
+        .ok()
+        .map(|v| bd::parse_bases(&v))
+    {
         bd::reap_in_background(&bases);
-        let budget = spira_config::process::cfg_parse::<i64>(bd::BUDGET_ENV).unwrap_or(0).max(0) as u64;
+        let budget = spira_config::process::cfg_parse::<i64>(bd::BUDGET_ENV)
+            .unwrap_or(0)
+            .max(0) as u64;
         bd::meter(&bases, &dir, budget.saturating_mul(1 << 30));
     }
     Ok(())
@@ -152,8 +171,16 @@ fn hold(args: &[String]) -> Result<(), String> {
 
 /// The holder outlives its caller's stderr, so its report goes to a log under `SPIRA_RUN`.
 fn log_report(report: &bd::LeaseReport) {
-    let at = tsd::iso_utc(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
-    let written = spira_config::process::cfg("SPIRA_RUN").and_then(|run| append(Path::new(&run), &format!("{at} {report}\n")).map_err(|e| format!("{run}/{LOG}: {e}")));
+    let at = tsd::iso_utc(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    );
+    let written = spira_config::process::cfg("SPIRA_RUN").and_then(|run| {
+        append(Path::new(&run), &format!("{at} {report}\n"))
+            .map_err(|e| format!("{run}/{LOG}: {e}"))
+    });
     if let Err(e) = written {
         eprintln!("cannot log the lease report ({e}): {report}");
     }
@@ -164,14 +191,24 @@ fn append(run: &Path, line: &str) -> std::io::Result<()> {
     if std::fs::metadata(run.join(LOG)).is_ok_and(|m| m.len() >= LOG_CAP_BYTES) {
         std::fs::rename(run.join(LOG), run.join(format!("{LOG}.1")))?;
     }
-    std::fs::OpenOptions::new().append(true).create(true).open(run.join(LOG))?.write_all(line.as_bytes())
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(run.join(LOG))?
+        .write_all(line.as_bytes())
 }
 
 fn script() -> Result<PathBuf, String> {
     Ok(spira_config::resolve::locate_home_for_process()?.join(bd::CLEAN_SCRIPT))
 }
 
-fn take(who: &str, pid: i32, root: &Path, repo: &str, out: &mut impl Write) -> Result<bd::Lease, String> {
+fn take(
+    who: &str,
+    pid: i32,
+    root: &Path,
+    repo: &str,
+    out: &mut impl Write,
+) -> Result<bd::Lease, String> {
     let bases = bd::parse_bases(&spira_config::process::cfg(bd::BASE_ENV)?);
     if bases.is_empty() {
         return Err(format!(
@@ -180,7 +217,8 @@ fn take(who: &str, pid: i32, root: &Path, repo: &str, out: &mut impl Write) -> R
         ));
     }
     let ceiling = spira_config::process::cfg_parse(bd::CEILING_ENV)?;
-    let mut lease = bd::lease_for(&bases, who, repo, ceiling, bd::HolderKind::Hand).map_err(|e| format!("cannot lease a build directory under {bases:?}: {e}"))?;
+    let mut lease = bd::lease_for(&bases, who, repo, ceiling, bd::HolderKind::Hand)
+        .map_err(|e| format!("cannot lease a build directory under {bases:?}: {e}"))?;
     lease.note_holder_pid(pid);
     lease.note_tree_path(root);
     for note in &lease.notes {
@@ -198,14 +236,24 @@ fn take(who: &str, pid: i32, root: &Path, repo: &str, out: &mut impl Write) -> R
         }
         Err(e) => {
             lease.after_failed_clean(&e);
-            let _ = writeln!(out, "# selective clean failed ({e}) — {}", lease.report(who));
+            let _ = writeln!(
+                out,
+                "# selective clean failed ({e}) — {}",
+                lease.report(who)
+            );
         }
     }
     let budget = spira_config::process::cfg_parse::<i64>(bd::BUDGET_ENV)?.max(0) as u64;
     let budget = budget.saturating_mul(1 << 30);
-    let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &spira_config::resolve::locate_home_for_process()?);
+    let registry = spira_config::repos::Registry::from_env(
+        std::env::vars().collect(),
+        &spira_config::resolve::locate_home_for_process()?,
+    );
     let (deleted, refused) = bd::evict_at_lease(&bases, budget, &registry);
-    for line in refused.into_iter().chain(deleted.iter().map(ToString::to_string)) {
+    for line in refused
+        .into_iter()
+        .chain(deleted.iter().map(ToString::to_string))
+    {
         let _ = writeln!(out, "# {line}");
     }
     bd::meter_evictions(&deleted);
@@ -228,13 +276,17 @@ mod tests {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let victim = std::thread::spawn(move || {
             // SAFETY: gettid takes nothing and returns this thread's id.
-            tell.send(unsafe { libc::syscall(libc::SYS_gettid) } as i32).unwrap();
+            tell.send(unsafe { libc::syscall(libc::SYS_gettid) } as i32)
+                .unwrap();
             let _ = held.recv();
         });
         let tid = told.recv().unwrap();
         lower_priority(tid);
         // SAFETY: getpriority takes two integers; -1 is also a valid nice, so errno is cleared first.
-        let nice = unsafe { *libc::__errno_location() = 0; libc::getpriority(libc::PRIO_PROCESS, tid as libc::id_t) };
+        let nice = unsafe {
+            *libc::__errno_location() = 0;
+            libc::getpriority(libc::PRIO_PROCESS, tid as libc::id_t)
+        };
         // SAFETY: ioprio_get takes two integers and touches no memory of ours.
         let io = unsafe { libc::syscall(libc::SYS_ioprio_get, IOPRIO_WHO_PROCESS, i64::from(tid)) };
         drop(release);

@@ -241,7 +241,9 @@ pub fn ever_disabled(conn: &Connection) -> Result<Vec<(String, i64)>, String> {
     let mut stmt = conn
         .prepare("SELECT test, MIN(at) FROM test_state_history WHERE verb = 'disable' GROUP BY test ORDER BY test")
         .map_err(sql)?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(sql)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(sql)
 }
 
@@ -359,7 +361,13 @@ mod tests {
         activate(&c, 300, "test:t0oneaa", "fixed", "ryan").unwrap();
         disable(&c, 400, 50, &s("test:t0oneaa", None)).unwrap();
         activate(&c, 500, "test:t0twoaa", "fixed", "ryan").unwrap();
-        assert_eq!(ever_disabled(&c).unwrap(), vec![("test:t0oneaa".to_string(), 100), ("test:t0twoaa".to_string(), 200)]);
+        assert_eq!(
+            ever_disabled(&c).unwrap(),
+            vec![
+                ("test:t0oneaa".to_string(), 100),
+                ("test:t0twoaa".to_string(), 200)
+            ]
+        );
     }
 
     #[test_id(tvqh1ej)]

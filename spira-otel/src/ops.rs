@@ -37,11 +37,20 @@ pub fn emit(run: &Path, service: &str, op: &Op) {
     put("phase", op.phase.as_deref().map(s));
     put("subject", Some(s(&op.subject)));
     put("repo", op.repo.as_deref().map(s));
-    put("start_ms", Some(ms(op.start.duration_since(UNIX_EPOCH).unwrap_or_default())));
+    put(
+        "start_ms",
+        Some(ms(op.start.duration_since(UNIX_EPOCH).unwrap_or_default())),
+    );
     put("duration_ms", Some(ms(op.duration)));
     put("result", Some(s(&op.result)));
-    put("write_bytes", op.cost.as_ref().map(|c| Attr::Int(c.write_bytes as i64)));
-    put("cpu_seconds", op.cost.as_ref().map(|c| Attr::Float(c.cpu_seconds)));
+    put(
+        "write_bytes",
+        op.cost.as_ref().map(|c| Attr::Int(c.write_bytes as i64)),
+    );
+    put(
+        "cpu_seconds",
+        op.cost.as_ref().map(|c| Attr::Float(c.cpu_seconds)),
+    );
     put("tests", op.tests.map(|t| Attr::Int(t as i64)));
     put("place", op.place.as_deref().map(s));
     let _ = LogSink::new(crate::dir_of(run), service).write(EVENT, &attrs, SystemTime::now());
@@ -64,7 +73,10 @@ mod tests {
             start: UNIX_EPOCH + Duration::from_secs(1000),
             duration: Duration::from_millis(2500),
             result: "PASS".into(),
-            cost: Some(Cost { write_bytes: 4096, cpu_seconds: 1.5 }),
+            cost: Some(Cost {
+                write_bytes: 4096,
+                cpu_seconds: 1.5,
+            }),
             tests: Some(7),
             place: Some("host".into()),
         }
@@ -82,12 +94,33 @@ mod tests {
         let d = testkit::TempDir::new("otel-ops");
         emit(d.path(), "svc", &op());
         let r = read(d.path());
-        let get = |k: &str| r.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_else(|| panic!("{k} missing"));
-        for (k, want) in [("operation", "gate"), ("phase", "build"), ("subject", "sp-a"), ("repo", "r"), ("result", "PASS"), ("place", "host")] {
+        let get = |k: &str| {
+            r.iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| panic!("{k} missing"))
+        };
+        for (k, want) in [
+            ("operation", "gate"),
+            ("phase", "build"),
+            ("subject", "sp-a"),
+            ("repo", "r"),
+            ("result", "PASS"),
+            ("place", "host"),
+        ] {
             assert_eq!(get(k)["stringValue"], want, "{k}");
         }
-        for (k, want) in [("start_ms", "1000000"), ("duration_ms", "2500"), ("write_bytes", "4096"), ("tests", "7")] {
-            assert_eq!(get(k)["intValue"].to_string().trim_matches('"'), want, "{k}");
+        for (k, want) in [
+            ("start_ms", "1000000"),
+            ("duration_ms", "2500"),
+            ("write_bytes", "4096"),
+            ("tests", "7"),
+        ] {
+            assert_eq!(
+                get(k)["intValue"].to_string().trim_matches('"'),
+                want,
+                "{k}"
+            );
         }
         assert_eq!(get("cpu_seconds")["doubleValue"], 1.5);
     }
@@ -96,9 +129,27 @@ mod tests {
     #[test]
     fn an_op_without_cost_tests_or_phase_writes_none_of_those_attributes() {
         let d = testkit::TempDir::new("otel-ops-bare");
-        emit(d.path(), "svc", &Op { cost: None, tests: None, phase: None, repo: None, place: None, ..op() });
+        emit(
+            d.path(),
+            "svc",
+            &Op {
+                cost: None,
+                tests: None,
+                phase: None,
+                repo: None,
+                place: None,
+                ..op()
+            },
+        );
         let r = read(d.path());
-        for k in ["write_bytes", "cpu_seconds", "tests", "phase", "repo", "place"] {
+        for k in [
+            "write_bytes",
+            "cpu_seconds",
+            "tests",
+            "phase",
+            "repo",
+            "place",
+        ] {
             assert!(!r.iter().any(|(n, _)| n == k), "{k}");
         }
     }
@@ -106,8 +157,16 @@ mod tests {
     #[test_id(tftdud3)]
     #[test]
     fn the_heavy_operations_panel_runs_the_pinned_query() {
-        let dash: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
-        let panel = dash["panels"].as_array().unwrap().iter().find(|p| p["title"] == "heavy operations").expect("the panel");
+        let dash: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/harness-cost.json"
+        ))
+        .unwrap();
+        let panel = dash["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["title"] == "heavy operations")
+            .expect("the panel");
         assert_eq!(panel["targets"][0]["expr"], ops_query());
         assert_eq!(panel["datasource"]["uid"], "${DS_VL}");
     }

@@ -8,6 +8,7 @@ use sim::replay::checks;
 #[test_id(tmf6jxj)]
 #[test]
 #[ignore = "slice-sized: costs seconds"]
-fn the_lifecycle_sections_one_hour_rate_falls_below_its_day_rate_while_the_stacked_pointer_stands() {
+fn the_lifecycle_sections_one_hour_rate_falls_below_its_day_rate_while_the_stacked_pointer_stands()
+{
     checks::the_lifecycle_sections_one_hour_rate_falls_below_its_day_rate_while_the_stacked_pointer_stands();
 }

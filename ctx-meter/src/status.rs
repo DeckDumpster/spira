@@ -21,7 +21,11 @@ pub fn lock() -> MutexGuard<'static, ()> {
 }
 
 pub fn valid_session(sid: &str) -> bool {
-    !sid.is_empty() && sid.len() <= 128 && sid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !sid.is_empty()
+        && sid.len() <= 128
+        && sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 pub fn sessions_dir(run: &Path) -> PathBuf {
@@ -72,7 +76,12 @@ pub fn read_status(path: &Path) -> Option<Status> {
 
 /// Seconds since `path` was last written or touched; `None` when it cannot be stat'd.
 pub fn age(path: &Path, now: i64) -> Option<f64> {
-    let m = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let m = std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
     Some(now as f64 - m.as_secs_f64())
 }
 
@@ -104,14 +113,31 @@ pub fn put_status(path: &Path, s: &Status) -> Wrote {
 /// The collector's in-flight segment while its writer is running, else empty (rendered
 /// `?inflight`). The snapshot is written only on a change, so its own age says nothing.
 pub fn inflight_now(cfg: &Config, now: i64) -> String {
-    let reply = (!cfg.scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::tasks(&cfg.scheduler_socket, &[spira_config::scheduler_link::COCKPIT_WRITER_TASK]).ok()).flatten();
-    if spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now).is_none_or(|a| a > STALE_SECS) {
+    let reply = (!cfg.scheduler_socket.as_os_str().is_empty())
+        .then(|| {
+            spira_config::scheduler_link::tasks(
+                &cfg.scheduler_socket,
+                &[spira_config::scheduler_link::COCKPIT_WRITER_TASK],
+            )
+            .ok()
+        })
+        .flatten();
+    if spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now)
+        .is_none_or(|a| a > STALE_SECS)
+    {
         return String::new();
     }
-    let Ok(bytes) = std::fs::read(cfg.run.join("cockpit.env")) else { return String::new() };
+    let Ok(bytes) = std::fs::read(cfg.run.join("cockpit.env")) else {
+        return String::new();
+    };
     for line in String::from_utf8_lossy(&bytes).lines() {
         if let Some(v) = line.strip_prefix("SP_INFLIGHT_SEG=") {
-            return if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') { &v[1..v.len() - 1] } else { v }.to_string();
+            return if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
+                &v[1..v.len() - 1]
+            } else {
+                v
+            }
+            .to_string();
         }
     }
     String::new()
@@ -120,7 +146,11 @@ pub fn inflight_now(cfg: &Config, now: i64) -> String {
 /// What the status line says about the session `rec` names, measured from its transcript; `inflight` is carried in, not measured here.
 pub fn compute(cfg: &Config, rec: &Record, inflight: String) -> Status {
     let tp = transcript::resolve_line(&cfg.projects, &rec.session, &rec.transcript, &rec.cwd);
-    let s = if tp.is_empty() { transcript::Scan::default() } else { transcript::scan(&cfg.run, &tp) };
+    let s = if tp.is_empty() {
+        transcript::Scan::default()
+    } else {
+        transcript::scan(&cfg.run, &tp)
+    };
     Status {
         warn: cfg.warn,
         high: cfg.high,
@@ -141,13 +171,22 @@ pub fn refresh_session(cfg: &Config, now: i64, sid: &str) -> Option<Wrote> {
     }
     let rec = read_record(&sessions_dir(&cfg.status).join(format!("{sid}.json")))?;
     let path = status_dir(&cfg.status).join(format!("{sid}.json"));
-    let inflight = read_status(&path).map(|s| s.inflight).unwrap_or_else(|| inflight_now(cfg, now));
+    let inflight = read_status(&path)
+        .map(|s| s.inflight)
+        .unwrap_or_else(|| inflight_now(cfg, now));
     Some(put_status(&path, &compute(cfg, &rec, inflight)))
 }
 
 /// Every session that has a record.
 pub fn sessions(status_root: &Path) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(sessions_dir(status_root)).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).filter_map(|n| n.strip_suffix(".json").map(String::from)).filter(|s| valid_session(s)).collect();
+    let mut out: Vec<String> = std::fs::read_dir(sessions_dir(status_root))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".json").map(String::from))
+        .filter(|s| valid_session(s))
+        .collect();
     out.sort();
     out
 }
@@ -157,12 +196,18 @@ pub fn sessions(status_root: &Path) -> Vec<String> {
 pub fn set_inflight(status_root: &Path, seg: &str) -> (usize, usize) {
     let _guard = lock();
     let (mut rewrote, mut touched) = (0, 0);
-    for e in std::fs::read_dir(status_dir(status_root)).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(status_dir(status_root))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         let path = e.path();
         if path.extension().is_none_or(|x| x != "json") {
             continue;
         }
-        let Some(mut st) = read_status(&path) else { continue };
+        let Some(mut st) = read_status(&path) else {
+            continue;
+        };
         st.inflight = seg.to_string();
         match put_status(&path, &st) {
             Wrote::Rewrote => rewrote += 1,
@@ -175,12 +220,20 @@ pub fn set_inflight(status_root: &Path, seg: &str) -> (usize, usize) {
 /// Removes records not touched for `idle` seconds, and the status of any session without a
 /// record. The caller holds [`lock`].
 pub fn prune(status_root: &Path, now: i64, idle: i64) {
-    for e in std::fs::read_dir(sessions_dir(status_root)).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(sessions_dir(status_root))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         if age(&e.path(), now).is_some_and(|a| a > idle as f64) {
             let _ = std::fs::remove_file(e.path());
         }
     }
-    for e in std::fs::read_dir(status_dir(status_root)).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(status_dir(status_root))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         if !sessions_dir(status_root).join(e.file_name()).exists() {
             let _ = std::fs::remove_file(e.path());
         }

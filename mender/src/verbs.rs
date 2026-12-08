@@ -4,8 +4,8 @@
 use crate::outcome::{self, Answer, Kind};
 use crate::pack::{Member, MergePack, Pack, Spec};
 use crate::probe::{self, ProbeAnswer, ProbeRequest};
-use lifecycle::mending::ProbeRecord;
 use crate::signature;
+use lifecycle::mending::ProbeRecord;
 
 pub const ACTOR: &str = "mender";
 const DIFF_CAP: usize = 24_000;
@@ -34,7 +34,10 @@ type Reply = Result<String, String>;
 fn lc_ok(w: &dyn World, args: &[&str]) -> Reply {
     match w.lc(args) {
         (0, out) => Ok(out),
-        (code, out) => Err(format!("spira-lc {} refused ({code}): {out}", args.first().copied().unwrap_or(""))),
+        (code, out) => Err(format!(
+            "spira-lc {} refused ({code}): {out}",
+            args.first().copied().unwrap_or("")
+        )),
     }
 }
 
@@ -47,17 +50,26 @@ fn member(w: &dyn World, spec: &Spec, bead: &str, tip: &str) -> Result<Member, S
     let range = format!("{}...{tip}", spec.base);
     let files = w.git(&spec.repo, &["diff", "--name-only", &range])?;
     let diff = w.git(&spec.repo, &["diff", &range])?;
-    Ok(Member { bead: bead.into(), tip: tip.into(), files: files.lines().map(str::to_string).collect(), diff })
+    Ok(Member {
+        bead: bead.into(),
+        tip: tip.into(),
+        files: files.lines().map(str::to_string).collect(),
+        diff,
+    })
 }
 
 pub(crate) fn members(w: &dyn World, spec: &Spec) -> Result<Vec<Member>, String> {
-    spec.members.iter().map(|m| member(w, spec, &m.bead, &m.tip)).collect()
+    spec.members
+        .iter()
+        .map(|m| member(w, spec, &m.bead, &m.tip))
+        .collect()
 }
 
 pub fn design_paths(description: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for tok in description.split_whitespace() {
-        let tok = tok.trim_matches(|c: char| matches!(c, '`' | '(' | ')' | ',' | ';' | '"' | '\'' | '.'));
+        let tok =
+            tok.trim_matches(|c: char| matches!(c, '`' | '(' | ')' | ',' | ';' | '"' | '\'' | '.'));
         if let Some(i) = tok.find("wiki/") {
             let rest = &tok[i + "wiki/".len()..];
             if rest.ends_with(".md") && !out.iter().any(|p| p == rest) {
@@ -69,10 +81,23 @@ pub fn design_paths(description: &str) -> Vec<String> {
 }
 
 fn merge_pack(w: &dyn World, spec: &Spec, merge: &crate::pack::MergeSpec) -> Reply {
-    let tip = &spec.members.iter().find(|m| m.bead == merge.bead).ok_or_else(|| format!("{} is not a member of {}", merge.bead, spec.batch))?.tip;
+    let tip = &spec
+        .members
+        .iter()
+        .find(|m| m.bead == merge.bead)
+        .ok_or_else(|| format!("{} is not a member of {}", merge.bead, spec.batch))?
+        .tip;
     let member_diff = w.git(&spec.repo, &["diff", &format!("{}...{tip}", merge.onto)])?;
     let onto_diff = w.git(&spec.repo, &["diff", &format!("{tip}...{}", merge.onto)])?;
-    let mut text = MergePack { spec, merge, tip, member_diff: &member_diff, onto_diff: &onto_diff, diff_cap: DIFF_CAP }.render();
+    let mut text = MergePack {
+        spec,
+        merge,
+        tip,
+        member_diff: &member_diff,
+        onto_diff: &onto_diff,
+        diff_cap: DIFF_CAP,
+    }
+    .render();
     text.push_str("\n## Whole bead of the member, then of the item it conflicts with\n");
     for id in std::iter::once(&merge.bead).chain(&merge.onto_beads) {
         text.push_str(&format!("\n{}\n", bead(w, id)?));
@@ -88,9 +113,22 @@ pub fn pack(w: &dyn World, spec_path: &str) -> Reply {
     let output = spec.output.clone();
     let ms = members(w, &spec)?;
     let hits = signature::scan(&output);
-    let mut text = Pack { spec: &spec, output: &output, hits: &hits, members: &ms, diff_cap: DIFF_CAP }.render();
-    text.push_str(&format!("\n## Fast tool: paths\n\n{}\n", paths_report(&spec, &ms).0));
-    text.push_str(&format!("\n## Fast tool: attribution\n\n{}", crate::attribution::report(w, &spec, &ms)));
+    let mut text = Pack {
+        spec: &spec,
+        output: &output,
+        hits: &hits,
+        members: &ms,
+        diff_cap: DIFF_CAP,
+    }
+    .render();
+    text.push_str(&format!(
+        "\n## Fast tool: paths\n\n{}\n",
+        paths_report(&spec, &ms).0
+    ));
+    text.push_str(&format!(
+        "\n## Fast tool: attribution\n\n{}",
+        crate::attribution::report(w, &spec, &ms)
+    ));
     text.push_str("\n## Whole bead of each member\n");
     for m in &ms {
         text.push_str(&format!("\n{}\n", bead(w, &m.bead)?));
@@ -100,7 +138,11 @@ pub fn pack(w: &dyn World, spec_path: &str) -> Reply {
 
 pub fn diff(w: &dyn World, spec_path: &str, bead_id: &str) -> Reply {
     let spec = load_spec(w, spec_path)?;
-    let m = spec.members.iter().find(|m| m.bead == bead_id).ok_or_else(|| format!("{bead_id} is not a member of {}", spec.batch))?;
+    let m = spec
+        .members
+        .iter()
+        .find(|m| m.bead == bead_id)
+        .ok_or_else(|| format!("{bead_id} is not a member of {}", spec.batch))?;
     Ok(member(w, &spec, &m.bead, &m.tip)?.diff)
 }
 
@@ -108,10 +150,16 @@ pub fn diff(w: &dyn World, spec_path: &str, bead_id: &str) -> Reply {
 /// design the description names.
 pub fn bead(w: &dyn World, id: &str) -> Reply {
     let (shown, prose) = rendered(&lc_ok(w, &["content", "show", id])?)?;
-    let mut out = format!("## Bead {id}\n\n{shown}\n\n### Comments\n\n{}\n\n### History\n\n{}\n", lc_ok(w, &["content", "comments", id])?, lc_ok(w, &["history", id])?);
+    let mut out = format!(
+        "## Bead {id}\n\n{shown}\n\n### Comments\n\n{}\n\n### History\n\n{}\n",
+        lc_ok(w, &["content", "comments", id])?,
+        lc_ok(w, &["history", id])?
+    );
     for p in design_paths(&prose) {
         out.push_str(&format!("\n### Source design: {p}\n\n"));
-        let full = w.wiki().map(|root| format!("{}/{p}", root.trim_end_matches('/')));
+        let full = w
+            .wiki()
+            .map(|root| format!("{}/{p}", root.trim_end_matches('/')));
         match full.and_then(|f| w.read(&f)) {
             Ok(t) => out.push_str(&t.lines().take(DESIGN_LINES).collect::<Vec<_>>().join("\n")),
             Err(e) => out.push_str(&format!("(unreadable: {e})")),
@@ -124,14 +172,28 @@ pub fn bead(w: &dyn World, id: &str) -> Reply {
 /// The bead rows `content show` answered, as the pack prints them, and their free text as the
 /// design paths are read from it (a JSON string holds its newlines escaped).
 fn rendered(shown: &str) -> Result<(String, String), String> {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(shown).map_err(|e| format!("content show: not the bead rows ({e})"))?;
-    let prose = rows.iter().flat_map(|r| ["description", "design", "acceptance_criteria", "notes"].map(|k| r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string())).collect::<Vec<_>>().join("\n");
-    Ok((serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?, prose))
+    let rows: Vec<serde_json::Value> = serde_json::from_str(shown)
+        .map_err(|e| format!("content show: not the bead rows ({e})"))?;
+    let prose = rows
+        .iter()
+        .flat_map(|r| {
+            ["description", "design", "acceptance_criteria", "notes"]
+                .map(|k| r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string())
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok((
+        serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?,
+        prose,
+    ))
 }
 
 pub fn round_members(w: &dyn World, spec_path: &str) -> Reply {
     let spec = load_spec(w, spec_path)?;
-    let mut out = format!("round {} (pass {}), base {}\n", spec.batch, spec.pass, spec.base);
+    let mut out = format!(
+        "round {} (pass {}), base {}\n",
+        spec.batch, spec.pass, spec.base
+    );
     for m in &spec.members {
         let state = lc_ok(w, &["show", &m.bead]).unwrap_or_else(|e| e);
         out.push_str(&format!("\n{} @ {}\n{state}\n", m.bead, m.tip));
@@ -157,7 +219,10 @@ pub fn verdicts(w: &dyn World, spec_path: &str) -> Reply {
 
 pub fn landing(w: &dyn World, spec_path: &str) -> Reply {
     let spec = load_spec(w, spec_path)?;
-    w.git(&spec.repo, &["log", "--format=%h %an %s", "-n", "20", &spec.base])
+    w.git(
+        &spec.repo,
+        &["log", "--format=%h %an %s", "-n", "20", &spec.base],
+    )
 }
 
 pub(crate) fn record(w: &dyn World, spec: &Spec, rec: ProbeRecord) -> String {
@@ -171,14 +236,29 @@ pub(crate) fn record(w: &dyn World, spec: &Spec, rec: ProbeRecord) -> String {
 pub fn paths(w: &dyn World, spec_path: &str) -> Reply {
     let spec = load_spec(w, spec_path)?;
     let (mut out, answer) = paths_report(&spec, &members(w, &spec)?);
-    out.push_str(&record(w, &spec, ProbeRecord { call: "paths".into(), without: vec![], tests: vec![], answer, failed: vec![], kept: String::new(), ..Default::default() }));
+    out.push_str(&record(
+        w,
+        &spec,
+        ProbeRecord {
+            call: "paths".into(),
+            without: vec![],
+            tests: vec![],
+            answer,
+            failed: vec![],
+            kept: String::new(),
+            ..Default::default()
+        },
+    ));
     Ok(out)
 }
 
 /// What `paths` prints, and the one-line answer its call is recorded with.
 fn paths_report(spec: &Spec, members: &[Member]) -> (String, String) {
     let matched = probe::match_members(&spec.output, members);
-    let mut out = format!("paths {} pass {} {} names, per member:\n", spec.batch, spec.pass, spec.suite);
+    let mut out = format!(
+        "paths {} pass {} {} names, per member:\n",
+        spec.batch, spec.pass, spec.suite
+    );
     let mut hit: Vec<&str> = Vec::new();
     for (bead, found) in &matched {
         if found.is_empty() {
@@ -189,34 +269,62 @@ fn paths_report(spec: &Spec, members: &[Member]) -> (String, String) {
         out.push_str(&format!("\n{bead}:"));
         for (path, marks) in found {
             let marks: Vec<&str> = marks.iter().map(|m| m.label()).collect();
-            let marked = if marks.is_empty() { String::new() } else { format!("  [{}]", marks.join("; ")) };
+            let marked = if marks.is_empty() {
+                String::new()
+            } else {
+                format!("  [{}]", marks.join("; "))
+            };
             out.push_str(&format!("\n  {path}{marked}"));
         }
     }
-    let answer = if hit.is_empty() { "no member matched".to_string() } else { format!("matched: {}", hit.join(", ")) };
+    let answer = if hit.is_empty() {
+        "no member matched".to_string()
+    } else {
+        format!("matched: {}", hit.join(", "))
+    };
     (out, answer)
 }
 
 fn earlier_probe(w: &dyn World, spec: &Spec, req: &ProbeRequest) -> Option<(ProbeAnswer, String)> {
     let (code, listed) = w.lc(&["mending", "list", "--batch", &spec.batch]);
-    let rows: Vec<serde_json::Value> = if code == 0 { serde_json::from_str(&listed).ok()? } else { return None };
-    rows.iter().filter(|r| r["pass"] == spec.pass).flat_map(|r| r["probes"].as_array().cloned().unwrap_or_default()).find_map(|p| {
-        let rec: ProbeRecord = serde_json::from_value(p).ok()?;
-        let same = rec.call == "rerun" && rec.tests == req.tests && rec.without == req.without;
-        let by = rec.by.clone();
-        match (same, rec.answer.as_str()) {
-            (true, "green") => Some((ProbeAnswer::Green { kept: rec.kept }, by)),
-            (true, "red") => Some((ProbeAnswer::Red { failed: rec.failed, kept: rec.kept }, by)),
-            _ => None,
-        }
-    })
+    let rows: Vec<serde_json::Value> = if code == 0 {
+        serde_json::from_str(&listed).ok()?
+    } else {
+        return None;
+    };
+    rows.iter()
+        .filter(|r| r["pass"] == spec.pass)
+        .flat_map(|r| r["probes"].as_array().cloned().unwrap_or_default())
+        .find_map(|p| {
+            let rec: ProbeRecord = serde_json::from_value(p).ok()?;
+            let same = rec.call == "rerun" && rec.tests == req.tests && rec.without == req.without;
+            let by = rec.by.clone();
+            match (same, rec.answer.as_str()) {
+                (true, "green") => Some((ProbeAnswer::Green { kept: rec.kept }, by)),
+                (true, "red") => Some((
+                    ProbeAnswer::Red {
+                        failed: rec.failed,
+                        kept: rec.kept,
+                    },
+                    by,
+                )),
+                _ => None,
+            }
+        })
 }
 
-fn await_answer(w: &dyn World, spec: &Spec, dir: &str, req: &ProbeRequest) -> Result<ProbeAnswer, String> {
+fn await_answer(
+    w: &dyn World,
+    spec: &Spec,
+    dir: &str,
+    req: &ProbeRequest,
+) -> Result<ProbeAnswer, String> {
     let id = req.id();
     let deadline = match target_row(w, spec).and_then(|r| r["deadline"].as_i64()) {
         Some(at) => at,
-        None => w.now().saturating_add(i64::try_from(w.deadline_secs()?).unwrap_or(i64::MAX)),
+        None => w
+            .now()
+            .saturating_add(i64::try_from(w.deadline_secs()?).unwrap_or(i64::MAX)),
     };
     w.probe_request(dir, &id, req)?;
     loop {
@@ -224,7 +332,10 @@ fn await_answer(w: &dyn World, spec: &Spec, dir: &str, req: &ProbeRequest) -> Re
             return Ok(answer);
         }
         if w.now() >= deadline {
-            return Ok(ProbeAnswer::NoVerdict { why: "deadline".into(), kept: String::new() });
+            return Ok(ProbeAnswer::NoVerdict {
+                why: "deadline".into(),
+                kept: String::new(),
+            });
         }
         w.sleep(1);
     }
@@ -236,20 +347,47 @@ pub fn rerun(w: &dyn World, spec_path: &str, without: &[&str]) -> Reply {
     let removed = probe::removal(&spec, without)?;
     let tests = probe::failing_tests(&spec.output);
     if tests.is_empty() {
-        return Err(format!("rerun: {} pass {} {} lists no failing test to run", spec.batch, spec.pass, spec.suite));
+        return Err(format!(
+            "rerun: {} pass {} {} lists no failing test to run",
+            spec.batch, spec.pass, spec.suite
+        ));
     }
-    let req = ProbeRequest { batch: spec.batch.clone(), pass: spec.pass, suite: spec.suite.clone(), tests, without: removed };
+    let req = ProbeRequest {
+        batch: spec.batch.clone(),
+        pass: spec.pass,
+        suite: spec.suite.clone(),
+        tests,
+        without: removed,
+    };
     let (answer, source, reused_from) = match earlier_probe(w, &spec, &req) {
-        Some((had, by)) => (had, "answered from the probe already made in this pass", if by.is_empty() { "mender".to_string() } else { by }),
+        Some((had, by)) => (
+            had,
+            "answered from the probe already made in this pass",
+            if by.is_empty() {
+                "mender".to_string()
+            } else {
+                by
+            },
+        ),
         None => {
-            let dir = spec.probes.as_deref().ok_or("rerun: this failure has no probe directory, so the round cannot be asked")?;
-            (await_answer(w, &spec, dir, &req)?, "run on the round's tree", String::new())
+            let dir = spec.probes.as_deref().ok_or(
+                "rerun: this failure has no probe directory, so the round cannot be asked",
+            )?;
+            (
+                await_answer(w, &spec, dir, &req)?,
+                "run on the round's tree",
+                String::new(),
+            )
         }
     };
     let mut out = format!(
         "rerun without {} ({source})\ntests: {}\nanswer: {}",
         req.without.join(", "),
-        req.tests.iter().filter_map(|l| batcher::unitattr::failing_words(l).map(|[_, _, t]| t)).collect::<Vec<_>>().join(", "),
+        req.tests
+            .iter()
+            .filter_map(|l| batcher::unitattr::failing_words(l).map(|[_, _, t]| t))
+            .collect::<Vec<_>>()
+            .join(", "),
         answer.label()
     );
     if !answer.failed().is_empty() {
@@ -258,13 +396,28 @@ pub fn rerun(w: &dyn World, spec_path: &str, without: &[&str]) -> Reply {
     if !answer.kept().is_empty() {
         out.push_str(&format!("\noutput kept at: {}", answer.kept()));
     }
-    let rec = ProbeRecord { call: "rerun".into(), without: req.without, tests: req.tests, answer: answer.label(), failed: answer.failed().to_vec(), kept: answer.kept().to_string(), by: String::new(), reused_from };
+    let rec = ProbeRecord {
+        call: "rerun".into(),
+        without: req.without,
+        tests: req.tests,
+        answer: answer.label(),
+        failed: answer.failed().to_vec(),
+        kept: answer.kept().to_string(),
+        by: String::new(),
+        reused_from,
+    };
     out.push_str(&record(w, &spec, rec));
     Ok(out)
 }
 
 fn target(spec: &Spec) -> [String; 5] {
-    [spec.batch.clone(), "--pass".into(), spec.pass.to_string(), "--suite".into(), spec.suite.clone()]
+    [
+        spec.batch.clone(),
+        "--pass".into(),
+        spec.pass.to_string(),
+        "--suite".into(),
+        spec.suite.clone(),
+    ]
 }
 
 fn event(w: &dyn World, spec: &Spec, kind: serde_json::Value) -> Reply {
@@ -300,32 +453,67 @@ pub fn diagnose(w: &dyn World, spec_path: &str, text: &str) -> Reply {
     if text.trim().is_empty() {
         return Err("diagnose: the text goes on stdin".into());
     }
-    event(w, &spec, serde_json::json!({"Diagnosis": {"text": text.trim()}}))
+    event(
+        w,
+        &spec,
+        serde_json::json!({"Diagnosis": {"text": text.trim()}}),
+    )
 }
 
 fn target_row(w: &dyn World, spec: &Spec) -> Option<serde_json::Value> {
     let (code, out) = w.lc(&["mending", "list", "--batch", &spec.batch]);
-    let rows: Vec<serde_json::Value> = if code == 0 { serde_json::from_str(&out).unwrap_or_default() } else { vec![] };
-    rows.into_iter().find(|r| r["pass"] == spec.pass && r["suite"] == spec.suite.as_str())
+    let rows: Vec<serde_json::Value> = if code == 0 {
+        serde_json::from_str(&out).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    rows.into_iter()
+        .find(|r| r["pass"] == spec.pass && r["suite"] == spec.suite.as_str())
 }
 
 fn settled_state(row: &serde_json::Value) -> Option<&str> {
-    row["state"].as_str().filter(|s| !matches!(*s, "WAITING" | "MENDING"))
+    row["state"]
+        .as_str()
+        .filter(|s| !matches!(*s, "WAITING" | "MENDING"))
 }
 
-pub fn finish(w: &dyn World, spec_path: &str, kind: &str, diagnosis: &str, checks: Option<&str>, ask: Option<&str>, members: &[&str]) -> Reply {
+pub fn finish(
+    w: &dyn World,
+    spec_path: &str,
+    kind: &str,
+    diagnosis: &str,
+    checks: Option<&str>,
+    ask: Option<&str>,
+    members: &[&str],
+) -> Reply {
     let spec = load_spec(w, spec_path)?;
-    let kind = Kind::parse(kind).ok_or_else(|| format!("{kind:?} is not an outcome: mended | environment | flaky | return | unsure"))?;
+    let kind = Kind::parse(kind).ok_or_else(|| {
+        format!("{kind:?} is not an outcome: mended | environment | flaky | return | unsure")
+    })?;
     if spec.merge.is_some() && matches!(kind, Kind::Environment | Kind::Flaky) {
         return Err("a member's merge conflict is neither environment nor flaky: mend it, return it, or say unsure".into());
     }
     let own: Vec<&str> = spec.merge.iter().map(|m| m.bead.as_str()).collect();
-    let members = if members.is_empty() && kind == Kind::Return { &own[..] } else { members };
+    let members = if members.is_empty() && kind == Kind::Return {
+        &own[..]
+    } else {
+        members
+    };
     let round: Vec<&str> = spec.members.iter().map(|m| m.bead.as_str()).collect();
-    let text = outcome::validate(&Answer { kind, diagnosis, checks, ask, members, round: &round })?;
+    let text = outcome::validate(&Answer {
+        kind,
+        diagnosis,
+        checks,
+        ask,
+        members,
+        round: &round,
+    })?;
     let row = target_row(w, &spec);
     if let Some(state) = row.as_ref().and_then(settled_state) {
-        return Ok(format!("no-op: {} pass {} {} is already {state}; no event sent", spec.batch, spec.pass, spec.suite));
+        return Ok(format!(
+            "no-op: {} pass {} {} is already {state}; no event sent",
+            spec.batch, spec.pass, spec.suite
+        ));
     }
     if !row.is_some_and(|r| !r["triage_ended_at"].is_null()) {
         event(w, &spec, serde_json::json!({"TriageEnded": {"at": 0}}))?;
@@ -340,14 +528,23 @@ pub fn finish(w: &dyn World, spec_path: &str, kind: &str, diagnosis: &str, check
 const FENCE_LIST: &str = "spira/mend-fences";
 const SUITE_GLOB: &str = "**/test-*.sh";
 
-fn numstat(w: &dyn World, repo: &str, from: &str, to: &str) -> Result<Vec<(String, u32, u32)>, String> {
+fn numstat(
+    w: &dyn World,
+    repo: &str,
+    from: &str,
+    to: &str,
+) -> Result<Vec<(String, u32, u32)>, String> {
     let out = w.git(repo, &["diff", "--numstat", "--no-renames", from, to])?;
     Ok(out
         .lines()
         .filter_map(|l| {
             let mut f = l.splitn(3, '\t');
             let (add, del, path) = (f.next()?, f.next()?, f.next()?);
-            Some((path.to_string(), add.parse().unwrap_or(0), del.parse().unwrap_or(0)))
+            Some((
+                path.to_string(),
+                add.parse().unwrap_or(0),
+                del.parse().unwrap_or(0),
+            ))
         })
         .collect())
 }
@@ -355,7 +552,12 @@ fn numstat(w: &dyn World, repo: &str, from: &str, to: &str) -> Result<Vec<(Strin
 fn crate_dir(w: &dyn World, repo: &str, rev: &str, file: &str) -> Option<String> {
     let mut dir = file.rsplit_once('/')?.0;
     loop {
-        if w.git(repo, &["cat-file", "-e", &format!("{rev}:{dir}/Cargo.toml")]).is_ok() {
+        if w.git(
+            repo,
+            &["cat-file", "-e", &format!("{rev}:{dir}/Cargo.toml")],
+        )
+        .is_ok()
+        {
             return Some(dir.to_string());
         }
         dir = dir.rsplit_once('/')?.0;
@@ -380,16 +582,27 @@ struct MenderSides<'a> {
 
 impl lifecycle::mending::Sides for MenderSides<'_> {
     fn merge_parent(&self, tip: &str) -> Option<String> {
-        self.w.git(self.repo, &["rev-parse", "--verify", &format!("{tip}^2")]).ok().map(|s| s.trim().to_string())
+        self.w
+            .git(self.repo, &["rev-parse", "--verify", &format!("{tip}^2")])
+            .ok()
+            .map(|s| s.trim().to_string())
     }
     fn fork(&self, a: &str, b: &str) -> Option<String> {
-        self.w.git(self.repo, &["merge-base", a, b]).ok().map(|s| s.trim().to_string())
+        self.w
+            .git(self.repo, &["merge-base", a, b])
+            .ok()
+            .map(|s| s.trim().to_string())
     }
     fn changed(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
-        Ok(numstat(self.w, self.repo, from, to)?.into_iter().map(|(p, _, _)| p).collect())
+        Ok(numstat(self.w, self.repo, from, to)?
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .collect())
     }
     fn text(&self, rev: &str, path: &str) -> String {
-        self.w.git(self.repo, &["show", &format!("{rev}:{path}")]).unwrap_or_default()
+        self.w
+            .git(self.repo, &["show", &format!("{rev}:{path}")])
+            .unwrap_or_default()
     }
 }
 
@@ -397,24 +610,57 @@ impl lifecycle::mending::Sides for MenderSides<'_> {
 /// assess; the machine, not the mender, decides whether the mend is taken.
 fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
     let beads: Vec<&str> = spec.members.iter().map(|m| m.bead.as_str()).collect();
-    let recorded: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&lc_ok(w, &["mending", "tips", "--batch", &spec.batch, "--beads", &beads.join(",")])?).map_err(|e| format!("spira-lc mending tips: {e}"))?;
+    let recorded: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&lc_ok(
+        w,
+        &[
+            "mending",
+            "tips",
+            "--batch",
+            &spec.batch,
+            "--beads",
+            &beads.join(","),
+        ],
+    )?)
+    .map_err(|e| format!("spira-lc mending tips: {e}"))?;
     let mut moves = Vec::new();
     let mut changes: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
     let mut required: Vec<String> = Vec::new();
     for m in &spec.members {
-        let current = recorded.get(&m.bead).and_then(|t| t.as_str()).unwrap_or(&m.tip).to_string();
+        let current = recorded
+            .get(&m.bead)
+            .and_then(|t| t.as_str())
+            .unwrap_or(&m.tip)
+            .to_string();
         let branch = format!("refs/heads/spira/{}", m.bead);
-        let tip = w.git(&spec.repo, &["rev-parse", "--verify", &format!("{branch}^{{commit}}")])?.trim().to_string();
+        let tip = w
+            .git(
+                &spec.repo,
+                &["rev-parse", "--verify", &format!("{branch}^{{commit}}")],
+            )?
+            .trim()
+            .to_string();
         if tip == current {
             continue;
         }
-        if w.git(&spec.repo, &["merge-base", "--is-ancestor", &current, &tip]).is_err() {
+        if w.git(&spec.repo, &["merge-base", "--is-ancestor", &current, &tip])
+            .is_err()
+        {
             return Err(format!("mended: {branch} at {tip} is not built on {current}, the tip this round last saw; rebuild the fix on it"));
         }
         if let Some(merge) = &spec.merge {
-            if let Err(why) = lifecycle::mending::resolution_refusal(&MenderSides { w, repo: &spec.repo }, &current, &tip) {
-                let _ = event(w, spec, serde_json::json!({"Return": {"at": 0, "diagnosis": why, "members": [merge.bead]}}));
+            if let Err(why) = lifecycle::mending::resolution_refusal(
+                &MenderSides {
+                    w,
+                    repo: &spec.repo,
+                },
+                &current,
+                &tip,
+            ) {
+                let _ = event(
+                    w,
+                    spec,
+                    serde_json::json!({"Return": {"at": 0, "diagnosis": why, "members": [merge.bead]}}),
+                );
                 return Err(format!("mended: {why} — the row is returned"));
             }
             moves.push(format!("{}:{current}:{tip}", m.bead));
@@ -427,7 +673,11 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
             e.0 += a;
             e.1 += d;
         }
-        required.extend(lifecycle::mending::required_checks(&paths, |p| crate_dir(w, &spec.repo, &tip, p), |p| suites_naming(w, &spec.repo, &tip, p)));
+        required.extend(lifecycle::mending::required_checks(
+            &paths,
+            |p| crate_dir(w, &spec.repo, &tip, p),
+            |p| suites_naming(w, &spec.repo, &tip, p),
+        ));
         moves.push(format!("{}:{current}:{tip}", m.bead));
     }
     if moves.is_empty() {
@@ -437,29 +687,62 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
     required.dedup();
     let mut member_files = Vec::new();
     for m in &spec.members {
-        member_files.extend(numstat(w, &spec.repo, &spec.base, &m.tip)?.into_iter().map(|(p, _, _)| p));
+        member_files.extend(
+            numstat(w, &spec.repo, &spec.base, &m.tip)?
+                .into_iter()
+                .map(|(p, _, _)| p),
+        );
     }
     let fences: Vec<String> = w
-        .git(&spec.repo, &["show", &format!("{}:{FENCE_LIST}", spec.base)])
-        .map_err(|e| format!("{FENCE_LIST} is not at the round's base, so a mend cannot be assessed: {e}"))?
+        .git(
+            &spec.repo,
+            &["show", &format!("{}:{FENCE_LIST}", spec.base)],
+        )
+        .map_err(|e| {
+            format!("{FENCE_LIST} is not at the round's base, so a mend cannot be assessed: {e}")
+        })?
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(String::from)
         .collect();
     let facts = lifecycle::mending::MendFacts {
-        changes: changes.into_iter().map(|(path, (added, deleted))| lifecycle::mending::FileChange { path, added, deleted }).collect(),
+        changes: changes
+            .into_iter()
+            .map(|(path, (added, deleted))| lifecycle::mending::FileChange {
+                path,
+                added,
+                deleted,
+            })
+            .collect(),
         member_files,
         required_checks: required,
-        checked: checks.split(|c: char| c == ',' || c.is_whitespace()).filter(|c| c.starts_with("crate:") || c.starts_with("suite:")).map(String::from).collect(),
+        checked: checks
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|c| c.starts_with("crate:") || c.starts_with("suite:"))
+            .map(String::from)
+            .collect(),
         ask: ask.map(String::from),
         hand: None,
     };
-    let (members, facts, fences) = (moves.join(","), serde_json::to_string(&facts).map_err(|e| e.to_string())?, serde_json::to_string(&fences).map_err(|e| e.to_string())?);
+    let (members, facts, fences) = (
+        moves.join(","),
+        serde_json::to_string(&facts).map_err(|e| e.to_string())?,
+        serde_json::to_string(&fences).map_err(|e| e.to_string())?,
+    );
     let t = target(spec);
     let mut args = vec!["mending", "mend"];
     args.extend(t.iter().map(String::as_str));
-    args.extend(["--members", &members, "--facts", &facts, "--fences", &fences, "--actor", ACTOR]);
+    args.extend([
+        "--members",
+        &members,
+        "--facts",
+        &facts,
+        "--fences",
+        &fences,
+        "--actor",
+        ACTOR,
+    ]);
     lc_ok(w, &args)
 }
 
@@ -485,18 +768,44 @@ mod tests {
         fn new() -> Fake {
             let spec = r#"{"batch":"r-9","pass":3,"suite":"test-x.sh","repo":"repo","base":"main","output":"ok 1\nfork: retry: Resource temporarily unavailable\n",
                 "members":[{"bead":"sp-a","tip":"aaa"},{"bead":"sp-b","tip":"bbb"}]}"#;
-            let mut f = Fake { files: HashMap::new(), git_out: HashMap::new(), lc_answers: HashMap::new(), calls: RefCell::new(vec![]), deadline: Ok(417), clock: std::cell::Cell::new(1000), asked: RefCell::new(vec![]), script: RefCell::new(vec![]) };
+            let mut f = Fake {
+                files: HashMap::new(),
+                git_out: HashMap::new(),
+                lc_answers: HashMap::new(),
+                calls: RefCell::new(vec![]),
+                deadline: Ok(417),
+                clock: std::cell::Cell::new(1000),
+                asked: RefCell::new(vec![]),
+                script: RefCell::new(vec![]),
+            };
             f.files.insert("spec".into(), spec.into());
-            f.lc_answers.insert("content show sp-a".into(), (0, r#"[{"id":"sp-a","labels":[]}]"#.into()));
-            f.lc_answers.insert("content show sp-b".into(), (0, r#"[{"id":"sp-b","labels":[]}]"#.into()));
-            f.git_out.insert("diff --name-only main...aaa".into(), "spira/lib.sh\n".into());
-            f.git_out.insert("diff main...aaa".into(), "+changed lib".into());
-            f.git_out.insert("diff --name-only main...bbb".into(), "docs/a.md\n".into());
-            f.git_out.insert("diff main...bbb".into(), "+changed doc".into());
+            f.lc_answers.insert(
+                "content show sp-a".into(),
+                (0, r#"[{"id":"sp-a","labels":[]}]"#.into()),
+            );
+            f.lc_answers.insert(
+                "content show sp-b".into(),
+                (0, r#"[{"id":"sp-b","labels":[]}]"#.into()),
+            );
+            f.git_out.insert(
+                "diff --name-only main...aaa".into(),
+                "spira/lib.sh\n".into(),
+            );
+            f.git_out
+                .insert("diff main...aaa".into(), "+changed lib".into());
+            f.git_out
+                .insert("diff --name-only main...bbb".into(), "docs/a.md\n".into());
+            f.git_out
+                .insert("diff main...bbb".into(), "+changed doc".into());
             f
         }
         fn lc_calls(&self) -> Vec<String> {
-            self.calls.borrow().iter().filter(|c| c.starts_with("lc ")).cloned().collect()
+            self.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.starts_with("lc "))
+                .cloned()
+                .collect()
         }
     }
 
@@ -504,13 +813,22 @@ mod tests {
         fn lc(&self, args: &[&str]) -> (i32, String) {
             let key = args.join(" ");
             self.calls.borrow_mut().push(format!("lc {key}"));
-            self.lc_answers.get(&key).cloned().unwrap_or((0, format!("<{}>", args[..2.min(args.len())].join(" "))))
+            self.lc_answers
+                .get(&key)
+                .cloned()
+                .unwrap_or((0, format!("<{}>", args[..2.min(args.len())].join(" "))))
         }
         fn git(&self, _repo: &str, args: &[&str]) -> Result<String, String> {
-            self.git_out.get(&args.join(" ")).cloned().ok_or_else(|| format!("no git answer for {args:?}"))
+            self.git_out
+                .get(&args.join(" "))
+                .cloned()
+                .ok_or_else(|| format!("no git answer for {args:?}"))
         }
         fn read(&self, path: &str) -> Result<String, String> {
-            self.files.get(path).cloned().ok_or_else(|| format!("no file {path}"))
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| format!("no file {path}"))
         }
         fn deadline_secs(&self) -> Result<u64, String> {
             self.deadline.clone()
@@ -548,15 +866,25 @@ mod tests {
             ],
         });
         w.files.insert("spec".into(), spec.to_string());
-        for (tip, files) in [("e", "spira-runtime/tests/task_reads_observed.rs\n"), ("i", "reconciler-flow/src/engine.rs\n"), ("o", "mender/src/pack.rs\n"), ("s", "docs/x.md\n")] {
-            w.git_out.insert(format!("diff --name-only main...{tip}"), files.into());
-            w.git_out.insert(format!("diff main...{tip}"), format!("+{tip}"));
+        for (tip, files) in [
+            ("e", "spira-runtime/tests/task_reads_observed.rs\n"),
+            ("i", "reconciler-flow/src/engine.rs\n"),
+            ("o", "mender/src/pack.rs\n"),
+            ("s", "docs/x.md\n"),
+        ] {
+            w.git_out
+                .insert(format!("diff --name-only main...{tip}"), files.into());
+            w.git_out
+                .insert(format!("diff main...{tip}"), format!("+{tip}"));
         }
         w
     }
 
     fn rerun_records(w: &Fake) -> Vec<String> {
-        w.lc_calls().into_iter().filter(|c| c.contains("mending event") && c.contains("\"Probe\"")).collect()
+        w.lc_calls()
+            .into_iter()
+            .filter(|c| c.contains("mending event") && c.contains("\"Probe\""))
+            .collect()
     }
 
     #[test_id(tinhlon)]
@@ -565,9 +893,16 @@ mod tests {
         let w = round(TKFUIQ1);
         let out = paths(&w, "spec").unwrap();
         assert!(out.contains("sp-etgz99:\n  spira-runtime/tests/task_reads_observed.rs  [the failing test's own file; panic location]"), "{out}");
-        assert!(out.contains("sp-iudkox:\n  reconciler-flow/src/engine.rs\n"), "{out}");
+        assert!(
+            out.contains("sp-iudkox:\n  reconciler-flow/src/engine.rs\n"),
+            "{out}"
+        );
         assert!(out.contains("sp-other: no match"), "{out}");
-        assert_eq!(rerun_records(&w).len(), 1, "the call is recorded on the failure");
+        assert_eq!(
+            rerun_records(&w).len(),
+            1,
+            "the call is recorded on the failure"
+        );
     }
 
     #[test_id(tjq2hps)]
@@ -575,30 +910,59 @@ mod tests {
     fn a_path_named_only_as_the_panic_location_or_by_the_failing_binary_is_marked_as_that() {
         let panic_in_source = "FAIL reconciler-flow::flow t\nthread 't' panicked at reconciler-flow/src/engine.rs:7:1:\nboom\n";
         let out = paths(&round(panic_in_source), "spec").unwrap();
-        assert!(out.contains("sp-iudkox:\n  reconciler-flow/src/engine.rs  [panic location]\n"), "{out}");
+        assert!(
+            out.contains("sp-iudkox:\n  reconciler-flow/src/engine.rs  [panic location]\n"),
+            "{out}"
+        );
         let by_binary = "FAIL spira-runtime::task_reads_observed t\nassertion failed at spira-runtime/tests/task_reads_observed.rs\n";
         let out = paths(&round(by_binary), "spec").unwrap();
-        assert!(out.contains("task_reads_observed.rs  [the failing test's own file]\n"), "{out}");
+        assert!(
+            out.contains("task_reads_observed.rs  [the failing test's own file]\n"),
+            "{out}"
+        );
     }
 
     #[test_id(tu4vaj2)]
     #[test]
     fn a_rerun_green_without_a_member_names_the_removal_the_kept_output_and_is_recorded() {
         let w = round(TKFUIQ1);
-        w.script.borrow_mut().push(ProbeAnswer::Green { kept: "probes/b4".into() });
+        w.script.borrow_mut().push(ProbeAnswer::Green {
+            kept: "probes/b4".into(),
+        });
         let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
-        assert!(out.contains("rerun without sp-iudkox") && out.contains("tests: tkfuiq1") && out.contains("answer: green") && out.contains("output kept at: probes/b4"), "{out}");
+        assert!(
+            out.contains("rerun without sp-iudkox")
+                && out.contains("tests: tkfuiq1")
+                && out.contains("answer: green")
+                && out.contains("output kept at: probes/b4"),
+            "{out}"
+        );
         let asked = w.asked.borrow();
-        assert_eq!((asked.len(), asked[0].without.clone()), (1, vec!["sp-iudkox".to_string()]));
+        assert_eq!(
+            (asked.len(), asked[0].without.clone()),
+            (1, vec!["sp-iudkox".to_string()])
+        );
         let records = rerun_records(&w);
-        assert!(records.len() == 1 && records[0].contains("\"answer\":\"green\"") && records[0].contains("probes/b4") && records[0].contains("sp-iudkox"), "{records:?}");
+        assert!(
+            records.len() == 1
+                && records[0].contains("\"answer\":\"green\"")
+                && records[0].contains("probes/b4")
+                && records[0].contains("sp-iudkox"),
+            "{records:?}"
+        );
     }
 
     #[test_id(t1xyll4)]
     #[test]
     fn a_rerun_the_round_does_not_answer_by_the_mender_deadline_is_no_verdict_deadline() {
         let mut w = round(TKFUIQ1);
-        w.lc_answers.insert("mending list --batch r-9".into(), (0, r#"[{"pass":3,"suite":"unit-tests","deadline":1005,"probes":[]}]"#.into()));
+        w.lc_answers.insert(
+            "mending list --batch r-9".into(),
+            (
+                0,
+                r#"[{"pass":3,"suite":"unit-tests","deadline":1005,"probes":[]}]"#.into(),
+            ),
+        );
         let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
         assert!(out.contains("answer: no verdict: deadline"), "{out}");
         assert_eq!(w.now(), 1005, "it waited out the deadline and no longer");
@@ -610,9 +974,16 @@ mod tests {
     fn a_rerun_already_probed_in_the_pass_answers_from_that_probe_and_runs_nothing() {
         let mut w = round(TKFUIQ1);
         let had = serde_json::json!([{"pass": 3, "suite": "other-suite", "probes": [{"call": "rerun", "without": ["sp-iudkox"], "tests": ["FAIL spira-runtime::task_reads_observed tkfuiq1"], "answer": "red", "failed": ["tkfuiq1"], "kept": "probes/b2"}]}]);
-        w.lc_answers.insert("mending list --batch r-9".into(), (0, had.to_string()));
+        w.lc_answers
+            .insert("mending list --batch r-9".into(), (0, had.to_string()));
         let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
-        assert!(out.contains("answer: red") && out.contains("failed: tkfuiq1") && out.contains("probes/b2") && out.contains("already made in this pass"), "{out}");
+        assert!(
+            out.contains("answer: red")
+                && out.contains("failed: tkfuiq1")
+                && out.contains("probes/b2")
+                && out.contains("already made in this pass"),
+            "{out}"
+        );
         assert!(w.asked.borrow().is_empty(), "the round was not asked again");
     }
 
@@ -626,27 +997,62 @@ mod tests {
     #[test]
     fn a_rerun_equal_to_a_probe_the_batcher_made_answers_from_it_and_notes_the_reuse() {
         let mut w = round(TKFUIQ1);
-        w.lc_answers.insert("mending list --batch r-9".into(), (0, rerun_held("batcher", "green", &["sp-iudkox"], &[HELD_TEST]).to_string()));
+        w.lc_answers.insert(
+            "mending list --batch r-9".into(),
+            (
+                0,
+                rerun_held("batcher", "green", &["sp-iudkox"], &[HELD_TEST]).to_string(),
+            ),
+        );
         let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
-        assert!(out.contains("answer: green") && out.contains("probes/b7") && out.contains("answered from the probe already made in this pass"), "{out}");
-        assert!(w.asked.borrow().is_empty(), "nothing was written to the probe directory");
+        assert!(
+            out.contains("answer: green")
+                && out.contains("probes/b7")
+                && out.contains("answered from the probe already made in this pass"),
+            "{out}"
+        );
+        assert!(
+            w.asked.borrow().is_empty(),
+            "nothing was written to the probe directory"
+        );
         let records = rerun_records(&w);
-        assert!(records.len() == 1 && records[0].contains("\"reused_from\":\"batcher\""), "{records:?}");
+        assert!(
+            records.len() == 1 && records[0].contains("\"reused_from\":\"batcher\""),
+            "{records:?}"
+        );
     }
 
     #[test_id(txc8h3q)]
     #[test]
     fn a_batcher_probe_with_no_verdict_or_other_tests_or_another_member_set_is_run_fresh() {
         let held = [
-            rerun_held("batcher", "no verdict: deadline", &["sp-iudkox"], &[HELD_TEST]),
-            rerun_held("batcher", "green", &["sp-iudkox"], &["FAIL spira-runtime::task_reads_observed other"]),
-            rerun_held("batcher", "green", &["sp-etgz99", "sp-onetgz"], &[HELD_TEST]),
+            rerun_held(
+                "batcher",
+                "no verdict: deadline",
+                &["sp-iudkox"],
+                &[HELD_TEST],
+            ),
+            rerun_held(
+                "batcher",
+                "green",
+                &["sp-iudkox"],
+                &["FAIL spira-runtime::task_reads_observed other"],
+            ),
+            rerun_held(
+                "batcher",
+                "green",
+                &["sp-etgz99", "sp-onetgz"],
+                &[HELD_TEST],
+            ),
         ];
         for had in held {
             let w = round(TKFUIQ1);
-            w.script.borrow_mut().push(ProbeAnswer::Green { kept: "probes/b4".into() });
+            w.script.borrow_mut().push(ProbeAnswer::Green {
+                kept: "probes/b4".into(),
+            });
             let mut w = w;
-            w.lc_answers.insert("mending list --batch r-9".into(), (0, had.to_string()));
+            w.lc_answers
+                .insert("mending list --batch r-9".into(), (0, had.to_string()));
             let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
             assert!(out.contains("run on the round's tree"), "{had}: {out}");
             assert_eq!(w.asked.borrow().len(), 1, "{had}");
@@ -657,9 +1063,12 @@ mod tests {
     #[test]
     fn a_probe_recorded_in_another_pass_answers_nothing() {
         let mut w = round(TKFUIQ1);
-        w.script.borrow_mut().push(ProbeAnswer::Green { kept: "probes/b4".into() });
+        w.script.borrow_mut().push(ProbeAnswer::Green {
+            kept: "probes/b4".into(),
+        });
         let had = serde_json::json!([{"pass": 2, "suite": "unit-tests", "probes": [{"call": "rerun", "by": "batcher", "without": ["sp-iudkox"], "tests": [HELD_TEST], "answer": "green", "failed": [], "kept": "probes/b7"}]}]);
-        w.lc_answers.insert("mending list --batch r-9".into(), (0, had.to_string()));
+        w.lc_answers
+            .insert("mending list --batch r-9".into(), (0, had.to_string()));
         let out = rerun(&w, "spec", &["sp-iudkox"]).unwrap();
         assert!(out.contains("run on the round's tree"), "{out}");
     }
@@ -668,10 +1077,18 @@ mod tests {
     #[test]
     fn removing_a_member_removes_the_members_stacked_on_it() {
         let w = round(TKFUIQ1);
-        w.script.borrow_mut().push(ProbeAnswer::Red { failed: vec!["tkfuiq1".into()], kept: String::new() });
+        w.script.borrow_mut().push(ProbeAnswer::Red {
+            failed: vec!["tkfuiq1".into()],
+            kept: String::new(),
+        });
         rerun(&w, "spec", &["sp-etgz99"]).unwrap();
-        assert_eq!(w.asked.borrow()[0].without, vec!["sp-etgz99".to_string(), "sp-onetgz".to_string()]);
-        assert!(rerun(&w, "spec", &["sp-nobody"]).unwrap_err().contains("not a member"));
+        assert_eq!(
+            w.asked.borrow()[0].without,
+            vec!["sp-etgz99".to_string(), "sp-onetgz".to_string()]
+        );
+        assert!(rerun(&w, "spec", &["sp-nobody"])
+            .unwrap_err()
+            .contains("not a member"));
     }
 
     #[test_id(tep9v8f)]
@@ -679,13 +1096,20 @@ mod tests {
     fn the_pack_gives_each_member_its_files_and_its_whole_bead() {
         let mut w = Fake::new();
         w.lc_answers.insert("content show sp-a".into(), (0, r#"[{"id":"sp-a","title":"T","description":"DESC see brain\nwiki/projects/x/design.md for it","labels":[]}]"#.into()));
-        w.files.insert("wiki/projects/x/design.md".into(), "THE DESIGN".into());
+        w.files
+            .insert("wiki/projects/x/design.md".into(), "THE DESIGN".into());
         let text = pack(&w, "spec").unwrap();
         assert!(text.contains("EAGAIN at output line 2"), "{text}");
         assert!(text.contains("- sp-a @ aaa: spira/lib.sh"), "{text}");
-        assert!(text.contains("## Bead sp-a") && text.contains("DESC see brain"), "{text}");
+        assert!(
+            text.contains("## Bead sp-a") && text.contains("DESC see brain"),
+            "{text}"
+        );
         assert!(text.contains("THE DESIGN"), "{text}");
-        assert!(text.contains("- sp-b @ bbb: docs/a.md") && text.contains("## Bead sp-b"), "{text}");
+        assert!(
+            text.contains("- sp-b @ bbb: docs/a.md") && text.contains("## Bead sp-b"),
+            "{text}"
+        );
         assert!(text.contains("+changed doc"), "every diff is in the pack");
     }
 
@@ -693,21 +1117,33 @@ mod tests {
     #[test]
     fn an_unreadable_design_says_so() {
         let mut w = Fake::new();
-        w.lc_answers.insert("content show sp-a".into(), (0, r#"[{"id":"sp-a","description":"see wiki/gone.md"}]"#.into()));
-        assert!(pack(&w, "spec").unwrap().contains("(unreadable: no file wiki/gone.md)"));
+        w.lc_answers.insert(
+            "content show sp-a".into(),
+            (
+                0,
+                r#"[{"id":"sp-a","description":"see wiki/gone.md"}]"#.into(),
+            ),
+        );
+        assert!(pack(&w, "spec")
+            .unwrap()
+            .contains("(unreadable: no file wiki/gone.md)"));
     }
 
     #[test_id(tp9fsk9)]
     #[test]
     fn design_paths_are_found_once_and_prose_is_ignored() {
-        assert_eq!(design_paths("brain wiki/a/b.md, and (wiki/a/b.md) and wiki/c"), vec!["a/b.md"]);
+        assert_eq!(
+            design_paths("brain wiki/a/b.md, and (wiki/a/b.md) and wiki/c"),
+            vec!["a/b.md"]
+        );
     }
 
     #[test_id(twpgjud)]
     #[test]
     fn a_bead_that_cannot_be_read_fails_the_pack_rather_than_hiding() {
         let mut w = Fake::new();
-        w.lc_answers.insert("content show sp-a".into(), (2, "cannot tell".into()));
+        w.lc_answers
+            .insert("content show sp-a".into(), (2, "cannot tell".into()));
         assert!(pack(&w, "spec").unwrap_err().contains("refused"));
     }
 
@@ -722,10 +1158,20 @@ mod tests {
         });
         w.files.insert("spec".into(), spec.to_string());
         let text = pack(&w, "spec").unwrap();
-        assert!(rerun_records(&w).is_empty(), "reading the pack records nothing on the failure");
+        assert!(
+            rerun_records(&w).is_empty(),
+            "reading the pack records nothing on the failure"
+        );
         assert!(text.contains("sp-a:\n  spira/lib.sh"), "{text}");
-        assert!(text.contains("## Compiler errors") && text.contains("members touching spira/lib.sh: sp-a"), "{text}");
-        for printed in [paths(&w, "spec").unwrap(), crate::attribution::attribution(&w, "spec").unwrap()] {
+        assert!(
+            text.contains("## Compiler errors")
+                && text.contains("members touching spira/lib.sh: sp-a"),
+            "{text}"
+        );
+        for printed in [
+            paths(&w, "spec").unwrap(),
+            crate::attribution::attribution(&w, "spec").unwrap(),
+        ] {
             assert!(text.contains(&printed), "{printed}\nnot in\n{text}");
         }
     }
@@ -734,7 +1180,11 @@ mod tests {
     #[test]
     fn a_merge_pack_carries_neither_fast_tool() {
         let text = pack(&merge_world(), "spec").unwrap();
-        for absent in ["names, per member:", "what each rule finds", "## Compiler errors"] {
+        for absent in [
+            "names, per member:",
+            "what each rule finds",
+            "## Compiler errors",
+        ] {
             assert!(!text.contains(absent), "{absent}: {text}");
         }
     }
@@ -744,12 +1194,27 @@ mod tests {
     fn the_mender_rune_says_the_pack_carries_the_fast_tools_and_still_calls_rerun() {
         let rune = include_str!("../../spira/runes/mender.md");
         let from = rune.find("## The sequence").expect("a sequence");
-        let sequence = rune[from..from + rune[from..].find("## What you may ask for").expect("the next heading")].split_whitespace().collect::<Vec<_>>().join(" ");
+        let sequence = rune[from..from
+            + rune[from..]
+                .find("## What you may ask for")
+                .expect("the next heading")]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         for call in ["work mender paths", "work mender attribution"] {
-            assert!(!sequence.contains(call), "{call} is still a call: {sequence}");
+            assert!(
+                !sequence.contains(call),
+                "{call} is still a call: {sequence}"
+            );
         }
-        assert!(sequence.contains("The pack carries the output of `paths` and `attribution`"), "{sequence}");
-        assert!(sequence.contains("work mender rerun <spec> --without"), "{sequence}");
+        assert!(
+            sequence.contains("The pack carries the output of `paths` and `attribution`"),
+            "{sequence}"
+        );
+        assert!(
+            sequence.contains("work mender rerun <spec> --without"),
+            "{sequence}"
+        );
     }
 
     #[test_id(tk80j1x)]
@@ -766,11 +1231,32 @@ mod tests {
     #[test]
     fn an_outcome_stamps_triage_then_the_diagnosis_then_the_terminal_event() {
         let w = Fake::new();
-        finish(&w, "spec", "return", "wrong approach at spira/lib.sh:12", None, None, &["sp-b"]).unwrap();
-        let calls: Vec<String> = w.lc_calls().into_iter().filter(|c| c.contains("mending event")).collect();
+        finish(
+            &w,
+            "spec",
+            "return",
+            "wrong approach at spira/lib.sh:12",
+            None,
+            None,
+            &["sp-b"],
+        )
+        .unwrap();
+        let calls: Vec<String> = w
+            .lc_calls()
+            .into_iter()
+            .filter(|c| c.contains("mending event"))
+            .collect();
         assert_eq!(calls.len(), 3);
-        assert!(calls[0].contains("TriageEnded") && calls[1].contains("Diagnosis") && calls[2].contains("\"Return\"") && calls[2].contains("\"members\":[\"sp-b\"]"), "{calls:?}");
-        assert!(calls.iter().all(|c| c.contains("--pass 3 --suite test-x.sh") && c.ends_with("--actor mender")));
+        assert!(
+            calls[0].contains("TriageEnded")
+                && calls[1].contains("Diagnosis")
+                && calls[2].contains("\"Return\"")
+                && calls[2].contains("\"members\":[\"sp-b\"]"),
+            "{calls:?}"
+        );
+        assert!(calls
+            .iter()
+            .all(|c| c.contains("--pass 3 --suite test-x.sh") && c.ends_with("--actor mender")));
     }
 
     #[test_id(t15krdi)]
@@ -778,7 +1264,16 @@ mod tests {
     fn a_return_naming_no_member_or_a_non_member_is_refused_naming_the_specs_members() {
         let w = Fake::new();
         for members in [&[][..], &["sp-z"][..]] {
-            let err = finish(&w, "spec", "return", "wrong approach at spira/lib.sh:12", None, None, members).unwrap_err();
+            let err = finish(
+                &w,
+                "spec",
+                "return",
+                "wrong approach at spira/lib.sh:12",
+                None,
+                None,
+                members,
+            )
+            .unwrap_err();
             assert!(err.contains("sp-a, sp-b"), "{err}");
         }
         assert!(w.lc_calls().iter().all(|c| !c.contains("mending event")));
@@ -786,15 +1281,38 @@ mod tests {
 
     fn mend_world() -> Fake {
         let mut w = Fake::new();
-        w.lc_answers.insert("mending tips --batch r-9 --beads sp-a,sp-b".into(), (0, "{}".into()));
-        w.git_out.insert("rev-parse --verify refs/heads/spira/sp-a^{commit}".into(), "a2\n".into());
-        w.git_out.insert("rev-parse --verify refs/heads/spira/sp-b^{commit}".into(), "bbb\n".into());
-        w.git_out.insert("merge-base --is-ancestor aaa a2".into(), String::new());
-        w.git_out.insert("diff --numstat --no-renames aaa a2".into(), "3\t1\tmender/src/x.rs\n".into());
-        w.git_out.insert("diff --numstat --no-renames main aaa".into(), "1\t0\tmender/src/x.rs\n".into());
-        w.git_out.insert("diff --numstat --no-renames main bbb".into(), "1\t0\tdocs/a.md\n".into());
-        w.git_out.insert("cat-file -e a2:mender/Cargo.toml".into(), String::new());
-        w.git_out.insert("show main:spira/mend-fences".into(), "# fences\nspira/fence-list\n".into());
+        w.lc_answers.insert(
+            "mending tips --batch r-9 --beads sp-a,sp-b".into(),
+            (0, "{}".into()),
+        );
+        w.git_out.insert(
+            "rev-parse --verify refs/heads/spira/sp-a^{commit}".into(),
+            "a2\n".into(),
+        );
+        w.git_out.insert(
+            "rev-parse --verify refs/heads/spira/sp-b^{commit}".into(),
+            "bbb\n".into(),
+        );
+        w.git_out
+            .insert("merge-base --is-ancestor aaa a2".into(), String::new());
+        w.git_out.insert(
+            "diff --numstat --no-renames aaa a2".into(),
+            "3\t1\tmender/src/x.rs\n".into(),
+        );
+        w.git_out.insert(
+            "diff --numstat --no-renames main aaa".into(),
+            "1\t0\tmender/src/x.rs\n".into(),
+        );
+        w.git_out.insert(
+            "diff --numstat --no-renames main bbb".into(),
+            "1\t0\tdocs/a.md\n".into(),
+        );
+        w.git_out
+            .insert("cat-file -e a2:mender/Cargo.toml".into(), String::new());
+        w.git_out.insert(
+            "show main:spira/mend-fences".into(),
+            "# fences\nspira/fence-list\n".into(),
+        );
         w
     }
 
@@ -806,10 +1324,21 @@ mod tests {
     fn merge_world() -> Fake {
         let mut w = Fake::new();
         w.files.insert("spec".into(), MERGE_SPEC.into());
-        w.lc_answers.insert("content show sp-a".into(), (0, r#"[{"id":"sp-a","description":"MEMBER BODY"}]"#.into()));
-        w.lc_answers.insert("content show sp-b".into(), (0, r#"[{"id":"sp-b","description":"OTHER ITEM BODY"}]"#.into()));
-        w.git_out.insert("diff ccc...aaa".into(), "+member side".into());
-        w.git_out.insert("diff aaa...ccc".into(), "+other side".into());
+        w.lc_answers.insert(
+            "content show sp-a".into(),
+            (0, r#"[{"id":"sp-a","description":"MEMBER BODY"}]"#.into()),
+        );
+        w.lc_answers.insert(
+            "content show sp-b".into(),
+            (
+                0,
+                r#"[{"id":"sp-b","description":"OTHER ITEM BODY"}]"#.into(),
+            ),
+        );
+        w.git_out
+            .insert("diff ccc...aaa".into(), "+member side".into());
+        w.git_out
+            .insert("diff aaa...ccc".into(), "+other side".into());
         w
     }
 
@@ -817,10 +1346,21 @@ mod tests {
     #[test]
     fn a_merge_pack_prints_the_hunks_both_sides_diffs_and_both_bead_bodies() {
         let text = pack(&merge_world(), "spec").unwrap();
-        for want in ["src/x.rs (both edit one body)", "<<<<<<< ours", "+member side", "+other side", "MEMBER BODY", "OTHER ITEM BODY", "## Bead sp-b"] {
+        for want in [
+            "src/x.rs (both edit one body)",
+            "<<<<<<< ours",
+            "+member side",
+            "+other side",
+            "MEMBER BODY",
+            "OTHER ITEM BODY",
+            "## Bead sp-b",
+        ] {
             assert!(text.contains(want), "{want} missing: {text}");
         }
-        assert!(!text.contains("Suite output"), "a merge conflict has no suite output: {text}");
+        assert!(
+            !text.contains("Suite output"),
+            "a merge conflict has no suite output: {text}"
+        );
     }
 
     #[test_id(tb0p7x2)]
@@ -838,62 +1378,171 @@ mod tests {
     #[test]
     fn a_return_of_a_merge_row_names_its_member_without_being_told() {
         let w = merge_world();
-        finish(&w, "spec", "return", "turns on intent at src/x.rs:9", None, None, &[]).unwrap();
-        assert!(w.lc_calls().iter().any(|c| c.contains("\"Return\"") && c.contains("\"members\":[\"sp-a\"]")), "{:?}", w.lc_calls());
+        finish(
+            &w,
+            "spec",
+            "return",
+            "turns on intent at src/x.rs:9",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            w.lc_calls()
+                .iter()
+                .any(|c| c.contains("\"Return\"") && c.contains("\"members\":[\"sp-a\"]")),
+            "{:?}",
+            w.lc_calls()
+        );
     }
 
     fn resolving(result: &str) -> Fake {
         let mut w = merge_world();
-        w.lc_answers.insert("mending tips --batch r-9 --beads sp-a".into(), (0, "{}".into()));
-        w.git_out.insert("rev-parse --verify refs/heads/spira/sp-a^{commit}".into(), "a2\n".into());
-        w.git_out.insert("merge-base --is-ancestor aaa a2".into(), String::new());
-        w.git_out.insert("rev-parse --verify a2^2".into(), "ccc\n".into());
-        w.git_out.insert("merge-base aaa ccc".into(), "fff\n".into());
-        w.git_out.insert("diff --numstat --no-renames fff aaa".into(), "1\t0\tsrc/x.rs\n".into());
-        w.git_out.insert("diff --numstat --no-renames fff ccc".into(), "1\t0\tsrc/x.rs\n".into());
-        w.git_out.insert("show fff:src/x.rs".into(), "keep\n".into());
-        w.git_out.insert("show aaa:src/x.rs".into(), "keep\nmember line\n".into());
-        w.git_out.insert("show ccc:src/x.rs".into(), "keep\nother line\n".into());
+        w.lc_answers.insert(
+            "mending tips --batch r-9 --beads sp-a".into(),
+            (0, "{}".into()),
+        );
+        w.git_out.insert(
+            "rev-parse --verify refs/heads/spira/sp-a^{commit}".into(),
+            "a2\n".into(),
+        );
+        w.git_out
+            .insert("merge-base --is-ancestor aaa a2".into(), String::new());
+        w.git_out
+            .insert("rev-parse --verify a2^2".into(), "ccc\n".into());
+        w.git_out
+            .insert("merge-base aaa ccc".into(), "fff\n".into());
+        w.git_out.insert(
+            "diff --numstat --no-renames fff aaa".into(),
+            "1\t0\tsrc/x.rs\n".into(),
+        );
+        w.git_out.insert(
+            "diff --numstat --no-renames fff ccc".into(),
+            "1\t0\tsrc/x.rs\n".into(),
+        );
+        w.git_out
+            .insert("show fff:src/x.rs".into(), "keep\n".into());
+        w.git_out
+            .insert("show aaa:src/x.rs".into(), "keep\nmember line\n".into());
+        w.git_out
+            .insert("show ccc:src/x.rs".into(), "keep\nother line\n".into());
         w.git_out.insert("show a2:src/x.rs".into(), result.into());
-        w.git_out.insert("diff --numstat --no-renames main aaa".into(), "1\t0\tsrc/x.rs\n".into());
-        w.git_out.insert("show main:spira/mend-fences".into(), String::new());
+        w.git_out.insert(
+            "diff --numstat --no-renames main aaa".into(),
+            "1\t0\tsrc/x.rs\n".into(),
+        );
+        w.git_out
+            .insert("show main:spira/mend-fences".into(), String::new());
         w
     }
 
     #[test_id(tcfxy7g)]
     #[test]
-    fn a_merge_resolution_keeping_both_sides_is_mended_and_one_dropping_a_line_returns_the_row_quoting_it() {
+    fn a_merge_resolution_keeping_both_sides_is_mended_and_one_dropping_a_line_returns_the_row_quoting_it(
+    ) {
         let ok = resolving("keep\nmember line\nother line\n");
-        finish(&ok, "spec", "mended", "merged", Some("crate:mender"), None, &[]).unwrap();
-        assert!(ok.lc_calls().iter().any(|c| c.starts_with("lc mending mend r-9 --pass 0 --suite merge:sp-a --members sp-a:aaa:a2")), "{:?}", ok.lc_calls());
+        finish(
+            &ok,
+            "spec",
+            "mended",
+            "merged",
+            Some("crate:mender"),
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            ok.lc_calls().iter().any(|c| c.starts_with(
+                "lc mending mend r-9 --pass 0 --suite merge:sp-a --members sp-a:aaa:a2"
+            )),
+            "{:?}",
+            ok.lc_calls()
+        );
         let lossy = resolving("keep\nother line\n");
-        let err = finish(&lossy, "spec", "mended", "merged", Some("crate:mender"), None, &[]).unwrap_err();
-        assert!(err.contains("drops a line the member added: member line"), "{err}");
+        let err = finish(
+            &lossy,
+            "spec",
+            "mended",
+            "merged",
+            Some("crate:mender"),
+            None,
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("drops a line the member added: member line"),
+            "{err}"
+        );
         let calls = lossy.lc_calls();
-        assert!(!calls.iter().any(|c| c.starts_with("lc mending mend ")), "{calls:?}");
-        assert!(calls.iter().any(|c| c.contains("\"Return\"") && c.contains("member line")), "{calls:?}");
+        assert!(
+            !calls.iter().any(|c| c.starts_with("lc mending mend ")),
+            "{calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("\"Return\"") && c.contains("member line")),
+            "{calls:?}"
+        );
     }
 
     #[test_id(tzojqr4)]
     #[test]
     fn a_mended_outcome_goes_through_mending_mend_with_the_branch_head_as_the_tip() {
         let w = mend_world();
-        finish(&w, "spec", "mended", "fixed", Some("crate:mender"), None, &[]).unwrap();
+        finish(
+            &w,
+            "spec",
+            "mended",
+            "fixed",
+            Some("crate:mender"),
+            None,
+            &[],
+        )
+        .unwrap();
         let calls = w.lc_calls();
         assert!(!calls.iter().any(|c| c.contains("Mended")), "{calls:?}");
-        let mend = calls.iter().find(|c| c.starts_with("lc mending mend ")).expect("mending mend was called");
-        assert!(mend.starts_with("lc mending mend r-9 --pass 3 --suite test-x.sh --members sp-a:aaa:a2 --facts "), "{mend}");
-        assert!(mend.contains(r#""required_checks":["crate:mender"]"#) && mend.contains(r#""checked":["crate:mender"]"#), "{mend}");
-        assert!(mend.contains(r#"--fences ["spira/fence-list"] --actor mender"#), "{mend}");
+        let mend = calls
+            .iter()
+            .find(|c| c.starts_with("lc mending mend "))
+            .expect("mending mend was called");
+        assert!(
+            mend.starts_with(
+                "lc mending mend r-9 --pass 3 --suite test-x.sh --members sp-a:aaa:a2 --facts "
+            ),
+            "{mend}"
+        );
+        assert!(
+            mend.contains(r#""required_checks":["crate:mender"]"#)
+                && mend.contains(r#""checked":["crate:mender"]"#),
+            "{mend}"
+        );
+        assert!(
+            mend.contains(r#"--fences ["spira/fence-list"] --actor mender"#),
+            "{mend}"
+        );
     }
 
     #[test_id(t4e74m5)]
     #[test]
     fn a_kept_mend_carries_its_ask_to_the_machine_so_a_mend_needing_one_is_taken() {
         let w = mend_world();
-        finish(&w, "spec", "mended", "fixed", Some("crate:mender"), Some("sp-ask1"), &[]).unwrap();
+        finish(
+            &w,
+            "spec",
+            "mended",
+            "fixed",
+            Some("crate:mender"),
+            Some("sp-ask1"),
+            &[],
+        )
+        .unwrap();
         let calls = w.lc_calls();
-        let mend = calls.iter().find(|c| c.starts_with("lc mending mend ")).expect("mending mend was called");
+        let mend = calls
+            .iter()
+            .find(|c| c.starts_with("lc mending mend "))
+            .expect("mending mend was called");
         assert!(mend.contains(r#""ask":"sp-ask1""#), "{mend}");
     }
 
@@ -901,9 +1550,25 @@ mod tests {
     #[test]
     fn a_mended_outcome_with_no_moved_branch_sends_no_mend() {
         let mut w = mend_world();
-        w.git_out.insert("rev-parse --verify refs/heads/spira/sp-a^{commit}".into(), "aaa".into());
-        assert!(finish(&w, "spec", "mended", "fixed", Some("crate:mender"), None, &[]).unwrap_err().contains("no member branch has moved"));
-        assert!(!w.lc_calls().iter().any(|c| c.starts_with("lc mending mend ")));
+        w.git_out.insert(
+            "rev-parse --verify refs/heads/spira/sp-a^{commit}".into(),
+            "aaa".into(),
+        );
+        assert!(finish(
+            &w,
+            "spec",
+            "mended",
+            "fixed",
+            Some("crate:mender"),
+            None,
+            &[]
+        )
+        .unwrap_err()
+        .contains("no member branch has moved"));
+        assert!(!w
+            .lc_calls()
+            .iter()
+            .any(|c| c.starts_with("lc mending mend ")));
     }
 
     #[test_id(t3nyp1q)]
@@ -912,12 +1577,31 @@ mod tests {
         let mut w = Fake::new();
         w.lc_answers.insert(
             "mending list --batch r-9".into(),
-            (0, r#"[{"pass":3,"suite":"test-x.sh","triage_ended_at":1700000000}]"#.into()),
+            (
+                0,
+                r#"[{"pass":3,"suite":"test-x.sh","triage_ended_at":1700000000}]"#.into(),
+            ),
         );
-        finish(&w, "spec", "flaky", "passes on its own rerun in the history", None, None, &[]).unwrap();
-        let events: Vec<String> = w.lc_calls().into_iter().filter(|c| c.contains("mending event")).collect();
+        finish(
+            &w,
+            "spec",
+            "flaky",
+            "passes on its own rerun in the history",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        let events: Vec<String> = w
+            .lc_calls()
+            .into_iter()
+            .filter(|c| c.contains("mending event"))
+            .collect();
         assert_eq!(events.len(), 2);
-        assert!(!events.iter().any(|c| c.contains("TriageEnded")), "{events:?}");
+        assert!(
+            !events.iter().any(|c| c.contains("TriageEnded")),
+            "{events:?}"
+        );
     }
 
     #[test_id(teoup3e)]
@@ -926,11 +1610,27 @@ mod tests {
         let mut w = Fake::new();
         w.lc_answers.insert(
             "mending list --batch r-9".into(),
-            (0, r#"[{"pass":3,"suite":"test-x.sh","state":"RETURNED","triage_ended_at":1}]"#.into()),
+            (
+                0,
+                r#"[{"pass":3,"suite":"test-x.sh","state":"RETURNED","triage_ended_at":1}]"#.into(),
+            ),
         );
-        let out = finish(&w, "spec", "environment", "EAGAIN at output line 2", None, None, &[]).unwrap();
+        let out = finish(
+            &w,
+            "spec",
+            "environment",
+            "EAGAIN at output line 2",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
         assert!(out.contains("no-op") && out.contains("RETURNED"), "{out}");
-        assert!(!w.lc_calls().iter().any(|c| c.contains("mending event")), "{:?}", w.lc_calls());
+        assert!(
+            !w.lc_calls().iter().any(|c| c.contains("mending event")),
+            "{:?}",
+            w.lc_calls()
+        );
     }
 
     #[test_id(tnb5r8d)]
@@ -948,8 +1648,20 @@ mod tests {
     fn a_machine_refusal_of_the_terminal_event_is_the_answer() {
         let mut w = Fake::new();
         let kind = r#"{"Environment":{"at":0}}"#;
-        w.lc_answers.insert(format!("mending event r-9 --pass 3 --suite test-x.sh --kind {kind} --actor mender"), (3, "refused: DeadlinePassed".into()));
-        let err = finish(&w, "spec", "environment", "EAGAIN at output line 2", None, None, &[]).unwrap_err();
+        w.lc_answers.insert(
+            format!("mending event r-9 --pass 3 --suite test-x.sh --kind {kind} --actor mender"),
+            (3, "refused: DeadlinePassed".into()),
+        );
+        let err = finish(
+            &w,
+            "spec",
+            "environment",
+            "EAGAIN at output line 2",
+            None,
+            None,
+            &[],
+        )
+        .unwrap_err();
         assert!(err.contains("DeadlinePassed"), "{err}");
     }
 
@@ -962,7 +1674,11 @@ mod tests {
         verdicts(&w, "spec").unwrap();
         assert_eq!(
             w.lc_calls(),
-            vec!["lc mending list --batch r-9", "lc history r-9 --machine batch", "lc fact list --ids sp-a,sp-b"]
+            vec![
+                "lc mending list --batch r-9",
+                "lc history r-9 --machine batch",
+                "lc fact list --ids sp-a,sp-b"
+            ]
         );
     }
 

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-use crate::live::Running as Live;
 use crate::answer::{Answer, Entry, Kind, Running};
+use crate::live::Running as Live;
 
 const SKIPPED_DIRS: [&str; 4] = ["target", ".git", "tests", "node_modules"];
 

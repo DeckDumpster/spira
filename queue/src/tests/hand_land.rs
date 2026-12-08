@@ -11,7 +11,14 @@ const T_ROUND: &str = "3333333333333333333333333333333333333333";
 fn world() -> T {
     let t = round_world();
     assert_eq!(
-        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb", "--name", "hand-1"]),
+        t.run(&[
+            "round",
+            "open",
+            "--members",
+            "sp-a:ta,sp-b:tb",
+            "--name",
+            "hand-1"
+        ]),
         0,
         "{}",
         t.err()
@@ -50,10 +57,21 @@ fn state(t: &T, id: &str) -> String {
 #[test]
 fn land_local_under_an_open_round_exits_3_naming_the_round_and_the_verb() {
     let t = world();
-    assert_eq!(t.run(&["land-local", "--head", TIP, "--members", &format!("sp-z:{TIP}")]), 3);
+    assert_eq!(
+        t.run(&[
+            "land-local",
+            "--head",
+            TIP,
+            "--members",
+            &format!("sp-z:{TIP}")
+        ]),
+        3
+    );
     let e = t.err();
     assert!(
-        e.contains("a round is open on b0 (hand-1, phase") && e.contains("members sp-a,sp-b") && e.contains("queue hand-land"),
+        e.contains("a round is open on b0 (hand-1, phase")
+            && e.contains("members sp-a,sp-b")
+            && e.contains("queue hand-land"),
         "{e}"
     );
     assert_eq!(t.landed_ref().as_deref(), Some("b0"), "nothing moved");
@@ -66,7 +84,18 @@ fn land_local_with_no_round_open_still_lands() {
     t.git.ancestor("b0", TIP);
     t.git.trees.borrow_mut().insert(TIP.into(), T1.into());
     t.certify("spira", T1, gate::cert::Source::Round, "-");
-    assert_eq!(t.run(&["land-local", "--head", TIP, "--members", &format!("sp-z:{TIP}")]), 0, "{}", t.err());
+    assert_eq!(
+        t.run(&[
+            "land-local",
+            "--head",
+            TIP,
+            "--members",
+            &format!("sp-z:{TIP}")
+        ]),
+        0,
+        "{}",
+        t.err()
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(TIP));
 }
 
@@ -77,9 +106,16 @@ fn a_dry_run_prints_the_round_its_green_passes_and_the_cost_and_changes_nothing(
     t.certify("spira", T_ROUND, gate::cert::Source::Round, "-");
     assert_eq!(hand_land(&t, &["--dry-run"]), 0, "{}", t.err());
     let o = t.out();
-    assert!(o.contains("round hand-1 phase") && o.contains("members sp-a,sp-b") && o.contains("1 green pass(es)"), "{o}");
     assert!(
-        o.contains("round hand-1 will be voided: 2 member(s) re-queued, 1 green pass(es) discarded"),
+        o.contains("round hand-1 phase")
+            && o.contains("members sp-a,sp-b")
+            && o.contains("1 green pass(es)"),
+        "{o}"
+    );
+    assert!(
+        o.contains(
+            "round hand-1 will be voided: 2 member(s) re-queued, 1 green pass(es) discarded"
+        ),
         "{o}"
     );
     assert!(o.contains(&format!("tip {TIP} contains local/main")), "{o}");
@@ -93,7 +129,11 @@ fn a_dry_run_prints_the_round_its_green_passes_and_the_cost_and_changes_nothing(
 fn a_dry_run_with_wait_says_the_landing_waits_and_with_no_round_says_none_is_open() {
     let t = world();
     assert_eq!(hand_land(&t, &["--dry-run", "--round", "wait"]), 0);
-    assert!(t.out().contains("landing waits for round hand-1"), "{}", t.out());
+    assert!(
+        t.out().contains("landing waits for round hand-1"),
+        "{}",
+        t.out()
+    );
     let none = round_world();
     none.git.ancestor("b0", TIP);
     assert_eq!(hand_land(&none, &["--dry-run"]), 0);
@@ -104,11 +144,29 @@ fn a_dry_run_with_wait_says_the_landing_waits_and_with_no_round_says_none_is_ope
 #[test]
 fn a_dry_run_names_the_config_keys_the_tip_adds_and_retires() {
     let t = world();
-    t.git.stat("b0", TIP, &[("spira/conf.d/SPIRA_NEW", 3, 0), ("spira/conf.d/SPIRA_OLD", 0, 3), ("src/a.rs", 1, 1)]);
-    t.git.files.borrow_mut().insert(format!("{TIP}:spira/conf.d/SPIRA_NEW"), "x".into());
-    t.git.files.borrow_mut().insert("b0:spira/conf.d/SPIRA_OLD".into(), "x".into());
+    t.git.stat(
+        "b0",
+        TIP,
+        &[
+            ("spira/conf.d/SPIRA_NEW", 3, 0),
+            ("spira/conf.d/SPIRA_OLD", 0, 3),
+            ("src/a.rs", 1, 1),
+        ],
+    );
+    t.git
+        .files
+        .borrow_mut()
+        .insert(format!("{TIP}:spira/conf.d/SPIRA_NEW"), "x".into());
+    t.git
+        .files
+        .borrow_mut()
+        .insert("b0:spira/conf.d/SPIRA_OLD".into(), "x".into());
     assert_eq!(hand_land(&t, &["--dry-run"]), 0, "{}", t.err());
-    assert!(t.out().contains("adds: SPIRA_NEW; retires: SPIRA_OLD"), "{}", t.out());
+    assert!(
+        t.out().contains("adds: SPIRA_NEW; retires: SPIRA_OLD"),
+        "{}",
+        t.out()
+    );
 }
 
 #[test_id(t7jgb0s)]
@@ -116,7 +174,11 @@ fn a_dry_run_names_the_config_keys_the_tip_adds_and_retires() {
 fn a_hand_landing_needs_a_round_policy() {
     let t = world();
     assert_eq!(hand_land(&t, &[]), 2);
-    assert!(t.err().contains("--round wait|subvert is required"), "{}", t.err());
+    assert!(
+        t.err().contains("--round wait|subvert is required"),
+        "{}",
+        t.err()
+    );
     assert_eq!(hand_land(&t, &["--round", "later"]), 2);
 }
 
@@ -126,19 +188,44 @@ fn subvert_voids_the_round_with_the_cause_lands_and_hands_the_members_back() {
     let t = world();
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
     let log = t.landing_log();
-    let abandon = log.lines().find(|l| l.contains("ROUND-ABANDON")).unwrap_or_default();
-    assert!(abandon.contains("cause=hand-landing by=concierge bead=sp-z"), "{log}");
-    assert!(abandon.contains(" by=concierge reason=cause=hand-landing"), "the event itself names the hand landing's actor: {log}");
+    let abandon = log
+        .lines()
+        .find(|l| l.contains("ROUND-ABANDON"))
+        .unwrap_or_default();
+    assert!(
+        abandon.contains("cause=hand-landing by=concierge bead=sp-z"),
+        "{log}"
+    );
+    assert!(
+        abandon.contains(" by=concierge reason=cause=hand-landing"),
+        "the event itself names the hand landing's actor: {log}"
+    );
     let recs = spira_otel::logs::read_all(&spira_otel::dir_of(&t.s().run), "queue");
-    assert!(recs.iter().any(|r| r.iter().any(|(k, v)| k == "by" && v["stringValue"] == "concierge")), "{recs:?}");
-    assert!(log.contains("HAND-LAND") && log.contains("round=subvert") && log.contains("voided=hand-1"), "{log}");
+    assert!(
+        recs.iter().any(|r| r
+            .iter()
+            .any(|(k, v)| k == "by" && v["stringValue"] == "concierge")),
+        "{recs:?}"
+    );
+    assert!(
+        log.contains("HAND-LAND") && log.contains("round=subvert") && log.contains("voided=hand-1"),
+        "{log}"
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(TIP));
     assert!(!t.qfile("round").exists(), "the round is closed");
     for id in ["sp-a", "sp-b"] {
         assert_eq!(state(&t, id), "CERTIFIED", "{id} is back as it was");
     }
-    assert!(t.out().contains("member sp-a: ") && t.out().contains(" in the round, returned as CERTIFIED"), "{}", t.out());
-    assert!(!t.qfile("cut-hold").exists(), "the cut hold is lifted when the landing is done");
+    assert!(
+        t.out().contains("member sp-a: ")
+            && t.out().contains(" in the round, returned as CERTIFIED"),
+        "{}",
+        t.out()
+    );
+    assert!(
+        !t.qfile("cut-hold").exists(),
+        "the cut hold is lifted when the landing is done"
+    );
 }
 
 #[test_id(tbu057k)]
@@ -147,7 +234,11 @@ fn subvert_takes_a_leased_round_under_its_holders_token() {
     let t = world();
     t.lc.leases.borrow_mut().insert(
         "spira/hand-1".into(),
-        Ok(Some(RoundLease { holder: Some("batcher".into()), token: "7-1".into(), ttl_left_secs: 60 })),
+        Ok(Some(RoundLease {
+            holder: Some("batcher".into()),
+            token: "7-1".into(),
+            ttl_left_secs: 60,
+        })),
     );
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
     assert_eq!(t.landed_ref().as_deref(), Some(TIP));
@@ -167,12 +258,18 @@ fn wait_holds_the_cut_until_the_round_ends_then_lands_in_that_gap() {
         s.set(s.get() + 1);
         if s.get() == 3 {
             // SAFETY: the world outlives the verb that sleeps.
-            unsafe { &*lc }.batch_states.borrow_mut().insert("hand-1".into(), ("LANDED".into(), "9".into()));
+            unsafe { &*lc }
+                .batch_states
+                .borrow_mut()
+                .insert("hand-1".into(), ("LANDED".into(), "9".into()));
             e.set(true);
         }
     }));
     assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
-    assert!(ended.get() && seen.get() == 3, "it waited for the round and no longer");
+    assert!(
+        ended.get() && seen.get() == 3,
+        "it waited for the round and no longer"
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(TIP));
     assert!(!hold.exists(), "released after the landing");
     assert!(t.out().contains("waiting for round hand-1"), "{}", t.out());
@@ -184,7 +281,11 @@ fn wait_holds_the_cut_until_the_round_ends_then_lands_in_that_gap() {
 fn wait_gives_up_at_the_rounds_bound_lands_nothing_and_lifts_the_hold() {
     let t = world();
     assert_eq!(hand_land(&t, &["--round", "wait"]), 1);
-    assert!(t.err().contains("round hand-1 is still open after"), "{}", t.err());
+    assert!(
+        t.err().contains("round hand-1 is still open after"),
+        "{}",
+        t.err()
+    );
     assert_eq!(t.landed_ref().as_deref(), Some("b0"));
     assert!(!t.qfile("cut-hold").exists());
 }
@@ -212,7 +313,11 @@ fn a_tip_that_does_not_contain_the_landing_ref_is_refused_before_anything_is_tou
     let t = world();
     t.git.set("refs/heads/local/main", "b1");
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 1);
-    assert!(t.err().contains("does not contain local/main"), "{}", t.err());
+    assert!(
+        t.err().contains("does not contain local/main"),
+        "{}",
+        t.err()
+    );
     assert!(t.qfile("round").exists() && !t.lc.has("abandon-batch"));
 }
 
@@ -232,7 +337,12 @@ fn a_new_release_is_read_through_after_it_is_activated() {
     let mut t = world();
     let bins = harness(&mut t);
     let wt = bins.path().display().to_string();
-    assert_eq!(hand_land(&t, &["--round", "subvert", "--worktree", &wt]), 0, "{}", t.err());
+    assert_eq!(
+        hand_land(&t, &["--round", "subvert", "--worktree", &wt]),
+        0,
+        "{}",
+        t.err()
+    );
     assert!(release_argv(&t).iter().any(|a| a.starts_with("activate ")));
     assert!(t.lc.has("fresh-read show sp-z") && t.lc.has("fresh-read content show sp-z"));
     assert!(t.landing_log().contains("verify=ok"), "{}", t.landing_log());
@@ -243,29 +353,75 @@ fn a_new_release_is_read_through_after_it_is_activated() {
 fn a_release_whose_content_read_is_refused_is_rolled_back_and_the_read_is_named() {
     let mut t = world();
     let bins = harness(&mut t);
-    *t.lc.fresh_refused.borrow_mut() = Some(("content show", "content door: SPIRA_NEW is not declared".into()));
+    *t.lc.fresh_refused.borrow_mut() = Some((
+        "content show",
+        "content door: SPIRA_NEW is not declared".into(),
+    ));
     let wt = bins.path().display().to_string();
     assert_eq!(hand_land(&t, &["--round", "subvert", "--worktree", &wt]), 3);
     let e = t.err();
-    assert!(e.contains("content read") && e.contains("content door: SPIRA_NEW is not declared"), "{e}");
-    assert!(e.contains("local/main stays at") && e.contains("queue rollback-local spira"), "{e}");
-    let activations = release_argv(&t).iter().filter(|a| a.starts_with("activate ")).count();
-    assert_eq!(activations, 2, "the new release, then the one it replaced: {:?}", release_argv(&t));
-    assert!(release_argv(&t).iter().any(|a| a.starts_with("activate r1 ")), "{:?}", release_argv(&t));
-    assert_eq!(t.landed_ref().as_deref(), Some(TIP), "the landing ref stays moved");
-    assert!(t.landing_log().contains("verify=failed"), "{}", t.landing_log());
+    assert!(
+        e.contains("content read") && e.contains("content door: SPIRA_NEW is not declared"),
+        "{e}"
+    );
+    assert!(
+        e.contains("local/main stays at") && e.contains("queue rollback-local spira"),
+        "{e}"
+    );
+    let activations = release_argv(&t)
+        .iter()
+        .filter(|a| a.starts_with("activate "))
+        .count();
+    assert_eq!(
+        activations,
+        2,
+        "the new release, then the one it replaced: {:?}",
+        release_argv(&t)
+    );
+    assert!(
+        release_argv(&t)
+            .iter()
+            .any(|a| a.starts_with("activate r1 ")),
+        "{:?}",
+        release_argv(&t)
+    );
+    assert_eq!(
+        t.landed_ref().as_deref(),
+        Some(TIP),
+        "the landing ref stays moved"
+    );
+    assert!(
+        t.landing_log().contains("verify=failed"),
+        "{}",
+        t.landing_log()
+    );
 }
 
 const MISMATCH: &str = "round-vm run: refusing binaries: tree sha 3033 does not match expected cdc7 — nothing installed";
 
 fn round_vm_refuses_its_tree(t: &T) {
-    *t.scripts.round_vm.borrow_mut() = RunOut { rc: 2, out: String::new(), err: MISMATCH.into() };
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc: 2,
+        out: String::new(),
+        err: MISMATCH.into(),
+    };
 }
 
 fn open_round_for_certify() -> (T, String) {
     let t = round_world();
-    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]), 0, "{}", t.err());
-    let batch = t.lc.batch_states.borrow().keys().next().cloned().unwrap_or_else(|| "hand".into());
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch =
+        t.lc.batch_states
+            .borrow()
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "hand".into());
     let batch = fs::read_to_string(t.qfile("round"))
         .unwrap()
         .lines()
@@ -280,15 +436,35 @@ fn a_pass_refused_for_its_tree_after_the_base_moved_says_so_and_rebuilds_instead
     let (t, batch) = open_round_for_certify();
     t.git.set("refs/heads/local/main", "b1");
     t.git.ancestor("b0", "b1");
-    t.git.bases.borrow_mut().insert(("b1".into(), "merged-tb".into()), "b0".into());
-    t.git.log.borrow_mut().push(RangeCommit { sha: "b1b1b1b1b1b1".into(), parents: vec!["b0".into()], subject: "sp-ixhu8a: landed by hand".into() });
+    t.git
+        .bases
+        .borrow_mut()
+        .insert(("b1".into(), "merged-tb".into()), "b0".into());
+    t.git.log.borrow_mut().push(RangeCommit {
+        sha: "b1b1b1b1b1b1".into(),
+        parents: vec!["b0".into()],
+        subject: "sp-ixhu8a: landed by hand".into(),
+    });
     round_vm_refuses_its_tree(&t);
-    assert_eq!(t.run(&["round", "certify", &batch]), crate::ops::LAND_BASE_MOVED);
+    assert_eq!(
+        t.run(&["round", "certify", &batch]),
+        crate::ops::LAND_BASE_MOVED
+    );
     let e = t.err();
-    assert!(e.contains("base moved from b0 to b1 by b1b1b1b sp-ixhu8a: landed by hand"), "{e}");
+    assert!(
+        e.contains("base moved from b0 to b1 by b1b1b1b sp-ixhu8a: landed by hand"),
+        "{e}"
+    );
     assert!(!e.contains("round-vm exited 2"), "not a harness fault: {e}");
-    assert!(e.contains("re-merged"), "the round was rebuilt on the new base: {e}");
-    assert!(t.landing_log().contains("QUEUE ROUND-REMERGE"), "{}", t.landing_log());
+    assert!(
+        e.contains("re-merged"),
+        "the round was rebuilt on the new base: {e}"
+    );
+    assert!(
+        t.landing_log().contains("QUEUE ROUND-REMERGE"),
+        "{}",
+        t.landing_log()
+    );
 }
 
 #[test_id(t3anwb5)]
@@ -310,20 +486,33 @@ fn wait_refuses_a_tip_that_the_round_it_waited_for_landed_past() {
     let git: *const FGit = &t.git;
     *t.clock.on_sleep.borrow_mut() = Some(Box::new(move || {
         // SAFETY: the world outlives the verb that sleeps.
-        unsafe { &*lc }.batch_states.borrow_mut().insert("hand-1".into(), ("LANDED".into(), "9".into()));
+        unsafe { &*lc }
+            .batch_states
+            .borrow_mut()
+            .insert("hand-1".into(), ("LANDED".into(), "9".into()));
         unsafe { &*git }.set("refs/heads/local/main", "b9");
     }));
     assert_eq!(hand_land(&t, &["--round", "wait"]), 1);
     let e = t.err();
-    assert!(e.contains("moved to b9 while this waited") && e.contains("rebase the tip"), "{e}");
+    assert!(
+        e.contains("moved to b9 while this waited") && e.contains("rebase the tip"),
+        "{e}"
+    );
     assert_eq!(t.landed_ref().as_deref(), Some("b9"), "this landed nothing");
     assert!(!t.qfile("cut-hold").exists());
-    assert!(t.landing_log().contains("verify=refused: base moved"), "{}", t.landing_log());
+    assert!(
+        t.landing_log().contains("verify=refused: base moved"),
+        "{}",
+        t.landing_log()
+    );
 }
 
 fn uncertified_world() -> T {
     let t = world();
-    t.git.trees.borrow_mut().insert(TIP.into(), "9999999999999999999999999999999999999999".into());
+    t.git.trees.borrow_mut().insert(
+        TIP.into(),
+        "9999999999999999999999999999999999999999".into(),
+    );
     t.git.ancestor("b0", "b0");
     t
 }
@@ -334,7 +523,11 @@ fn subvert_lands_an_uncertified_tip_on_the_verbs_own_evidence_with_no_environmen
     let t = uncertified_world();
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
     assert_eq!(t.landed_ref().as_deref(), Some(TIP));
-    assert!(t.landing_log().contains("QUEUE UNGATED") && t.landing_log().contains("by=concierge"), "{}", t.landing_log());
+    assert!(
+        t.landing_log().contains("QUEUE UNGATED") && t.landing_log().contains("by=concierge"),
+        "{}",
+        t.landing_log()
+    );
     assert!(t.out().contains("verify: "), "{}", t.out());
 }
 
@@ -343,8 +536,20 @@ fn subvert_lands_an_uncertified_tip_on_the_verbs_own_evidence_with_no_environmen
 fn a_landing_that_cannot_be_admitted_exits_before_the_round_is_touched() {
     let t = uncertified_world();
     let rc = t.run(&[
-        "hand-land", "sp-z", "--tip", TIP, "--by", "nobody", "--reason", "r", "--evidence", "e",
-        "--evidence-tip", TIP, "--round", "subvert",
+        "hand-land",
+        "sp-z",
+        "--tip",
+        TIP,
+        "--by",
+        "nobody",
+        "--reason",
+        "r",
+        "--evidence",
+        "e",
+        "--evidence-tip",
+        TIP,
+        "--round",
+        "subvert",
     ]);
     assert_eq!(rc, 1, "{}", t.err());
     assert!(t.err().contains("cannot be landed ungated"), "{}", t.err());
@@ -357,7 +562,11 @@ fn a_landing_that_cannot_be_admitted_exits_before_the_round_is_touched() {
 #[test]
 fn a_certified_bead_at_an_older_tip_is_landed_at_the_tip_given_and_the_line_names_both() {
     let t = uncertified_world();
-    t.lc.rows.borrow_mut().as_mut().unwrap().retain(|r| r.bead_id != "sp-z");
+    t.lc.rows
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .retain(|r| r.bead_id != "sp-z");
     t.lc_row("sp-z", "CERTIFIED", "older0000", 100);
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
     assert!(
@@ -365,7 +574,11 @@ fn a_certified_bead_at_an_older_tip_is_landed_at_the_tip_given_and_the_line_name
         "{}",
         t.out()
     );
-    assert!(t.out().contains("member sp-a: "), "the round was voided first: {}", t.out());
+    assert!(
+        t.out().contains("member sp-a: "),
+        "the round was voided first: {}",
+        t.out()
+    );
 }
 
 #[test_id(t7kg9rv)]
@@ -377,16 +590,23 @@ fn the_verbs_own_flags_win_over_a_conflicting_ungated_environment() {
     t.var("SPIRA_LAND_UNGATED_EVIDENCE", "no-such-rev");
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
     let log = t.landing_log();
-    assert!(log.contains("by=concierge") && !log.contains("env reason"), "{log}");
+    assert!(
+        log.contains("by=concierge") && !log.contains("env reason"),
+        "{log}"
+    );
 }
 
 #[test_id(tbh6xqm)]
 #[test]
 fn a_landing_refused_after_the_round_was_voided_says_so_and_what_state_the_bead_is_in() {
     let t = uncertified_world();
-    assert_eq!(hand_land(&t, &["--round", "subvert", "--worktree", "no such;dir"]), 1);
+    assert_eq!(
+        hand_land(&t, &["--round", "subvert", "--worktree", "no such;dir"]),
+        1
+    );
     assert!(
-        t.err().contains("round hand-1 was voided and nothing landed; sp-z is "),
+        t.err()
+            .contains("round hand-1 was voided and nothing landed; sp-z is "),
         "{}",
         t.err()
     );
@@ -405,7 +625,13 @@ fn certified_harness_world() -> (T, testkit::TempDir) {
 }
 
 fn build_calls(t: &T) -> Vec<String> {
-    t.scripts.calls.borrow().iter().filter(|c| c.starts_with("build_release ")).cloned().collect()
+    t.scripts
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("build_release "))
+        .cloned()
+        .collect()
 }
 
 #[test_id(t59avjv)]
@@ -417,7 +643,10 @@ fn a_certified_harness_bead_with_no_round_open_lands_on_a_build_of_the_tip_it_ma
     assert!(t.out().contains("sp-z landed at"), "{}", t.out());
     let builds = build_calls(&t);
     assert_eq!(builds.len(), 1, "{builds:?}");
-    assert!(builds[0].contains("/worktree/") && builds[0].ends_with(" sp-z"), "{builds:?}");
+    assert!(
+        builds[0].contains("/worktree/") && builds[0].ends_with(" sp-z"),
+        "{builds:?}"
+    );
     assert!(release_argv(&t).iter().any(|a| a.starts_with("activate ")));
 }
 
@@ -429,7 +658,12 @@ fn a_hand_landing_given_a_worktree_builds_nothing() {
     fs::create_dir_all(bins.path().join("target/release")).unwrap();
     testkit::write_exe(bins.path().join("target/release/release"), "#!/bin/sh\n");
     let wt = bins.path().display().to_string();
-    assert_eq!(hand_land(&t, &["--round", "wait", "--worktree", &wt]), 0, "{}", t.err());
+    assert_eq!(
+        hand_land(&t, &["--round", "wait", "--worktree", &wt]),
+        0,
+        "{}",
+        t.err()
+    );
     assert!(build_calls(&t).is_empty());
 }
 
@@ -453,10 +687,15 @@ fn a_hand_landing_of_a_release_tree_builds_nothing() {
 #[test]
 fn a_refused_landing_step_exits_non_zero_and_says_the_bead_did_not_land() {
     let (t, _keep) = certified_harness_world();
-    *t.scripts.build_refused.borrow_mut() = Some("cargo build --profile release failed (rc=101)".into());
+    *t.scripts.build_refused.borrow_mut() =
+        Some("cargo build --profile release failed (rc=101)".into());
     let rc = hand_land(&t, &["--round", "wait"]);
     assert_ne!(rc, 0, "{}", t.out());
-    assert!(t.err().contains("sp-z did not land") && t.err().contains("rc=101"), "{}", t.err());
+    assert!(
+        t.err().contains("sp-z did not land") && t.err().contains("rc=101"),
+        "{}",
+        t.err()
+    );
     assert_eq!(t.landed_ref().as_deref(), Some("b0"));
     assert_eq!(state(&t, "sp-z"), "CERTIFIED");
 }
@@ -478,7 +717,12 @@ fn a_dry_run_says_a_build_will_be_needed_and_its_last_measured_duration() {
     fs::create_dir_all(secs.parent().unwrap()).unwrap();
     fs::write(&secs, "412\n").unwrap();
     assert_eq!(hand_land(&t, &["--dry-run"]), 0, "{}", t.err());
-    assert!(t.out().contains("will build the release from the tip") && t.out().contains("last build took 412s"), "{}", t.out());
+    assert!(
+        t.out().contains("will build the release from the tip")
+            && t.out().contains("last build took 412s"),
+        "{}",
+        t.out()
+    );
     assert!(build_calls(&t).is_empty());
 }
 
@@ -487,7 +731,10 @@ fn a_dry_run_says_a_build_will_be_needed_and_its_last_measured_duration() {
 fn a_build_that_succeeds_records_its_duration_for_the_next_dry_run() {
     let (t, _keep) = certified_harness_world();
     assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
-    assert_eq!(fs::read_to_string(t.s().run.join("release-build-secs")).unwrap(), "0\n");
+    assert_eq!(
+        fs::read_to_string(t.s().run.join("release-build-secs")).unwrap(),
+        "0\n"
+    );
 }
 
 #[test_id(t8xqjts)]
@@ -496,14 +743,31 @@ fn a_hand_land_clears_its_beads_registry_rows() {
     let t = world();
     *t.scripts.clear_landed.borrow_mut() = Some(Ok(vec!["test:t0aaaaa".into()]));
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
-    assert!(t.scripts.calls.borrow().iter().any(|c| c == "clear-landed sp-z"), "{:?}", t.scripts.calls.borrow());
-    assert!(t.out().contains("landing cleared registry row(s) test:t0aaaaa"), "{}", t.out());
+    assert!(
+        t.scripts
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c == "clear-landed sp-z"),
+        "{:?}",
+        t.scripts.calls.borrow()
+    );
+    assert!(
+        t.out()
+            .contains("landing cleared registry row(s) test:t0aaaaa"),
+        "{}",
+        t.out()
+    );
 }
 
 fn publish_after_hand_landing(t: &T) -> i32 {
     t.git.set("refs/remotes/origin/main", "f0");
     t.git.ancestor("f0", TIP);
-    t.lc.rows.borrow_mut().as_mut().unwrap().retain(|r| r.bead_id != "sp-z");
+    t.lc.rows
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .retain(|r| r.bead_id != "sp-z");
     t.lc_row("sp-z", "LANDED", TIP, 200);
     *t.git.log.borrow_mut() = vec![RangeCommit {
         sha: TIP.into(),
@@ -514,17 +778,32 @@ fn publish_after_hand_landing(t: &T) -> i32 {
 }
 
 fn full_suite_recorded(t: &T) -> bool {
-    spira_config::local_pass::check(&t.s().run, spira_config::local_pass::Kind::FullSuite, TIP, None, "t", "0").is_ok()
+    spira_config::local_pass::check(
+        &t.s().run,
+        spira_config::local_pass::Kind::FullSuite,
+        TIP,
+        None,
+        "t",
+        "0",
+    )
+    .is_ok()
 }
 
 #[test_id(tgw6ce9)]
 #[test]
 fn an_ungated_hand_landing_with_the_full_suite_flag_publishes_with_no_override() {
     let t = uncertified_world();
-    assert_eq!(hand_land(&t, &["--round", "subvert", "--evidence-full-suite"]), 0, "{}", t.err());
+    assert_eq!(
+        hand_land(&t, &["--round", "subvert", "--evidence-full-suite"]),
+        0,
+        "{}",
+        t.err()
+    );
     assert!(full_suite_recorded(&t));
     assert_eq!(publish_after_hand_landing(&t), 0, "{}", t.err());
-    assert!(fs::read_to_string(t.qfile("publish")).unwrap().contains(&format!("members=sp-z:{TIP}")));
+    assert!(fs::read_to_string(t.qfile("publish"))
+        .unwrap()
+        .contains(&format!("members=sp-z:{TIP}")));
 }
 
 #[test_id(tj700ey)]
@@ -535,7 +814,11 @@ fn an_ungated_hand_landing_without_the_flag_records_nothing_and_publish_names_th
     assert!(!full_suite_recorded(&t));
     assert!(t.out().contains("--evidence-full-suite"), "{}", t.out());
     assert_ne!(publish_after_hand_landing(&t), 0);
-    assert!(t.err().contains("no full-suite local-pass record"), "{}", t.err());
+    assert!(
+        t.err().contains("no full-suite local-pass record"),
+        "{}",
+        t.err()
+    );
 }
 
 #[test_id(tzj9300)]
@@ -551,8 +834,21 @@ fn a_hand_landing_certified_by_a_round_records_the_pass_without_the_flag() {
 fn a_refused_hand_landing_records_no_pass() {
     let t = uncertified_world();
     let rc = t.run(&[
-        "hand-land", "sp-z", "--tip", TIP, "--by", "nobody", "--reason", "r", "--evidence", "e",
-        "--evidence-tip", TIP, "--evidence-full-suite", "--round", "subvert",
+        "hand-land",
+        "sp-z",
+        "--tip",
+        TIP,
+        "--by",
+        "nobody",
+        "--reason",
+        "r",
+        "--evidence",
+        "e",
+        "--evidence-tip",
+        TIP,
+        "--evidence-full-suite",
+        "--round",
+        "subvert",
     ]);
     assert_eq!(rc, 1, "{}", t.err());
     assert!(!full_suite_recorded(&t));
@@ -565,13 +861,26 @@ fn a_failed_release_build_under_subvert_leaves_the_round_voided_and_lands_nothin
     t.lib.s.home_repo = "spira".into();
     release_in_force(&t);
     *t.scripts.watched.borrow_mut() = Some(t.qfile("cut-hold"));
-    *t.scripts.build_refused.borrow_mut() = Some("selective clean of /build/9 failed (exit status: 124)".into());
+    *t.scripts.build_refused.borrow_mut() =
+        Some("selective clean of /build/9 failed (exit status: 124)".into());
     assert_ne!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.out());
-    assert_eq!(*t.scripts.watched_at_build.borrow(), [true], "the cut hold is held across the build");
+    assert_eq!(
+        *t.scripts.watched_at_build.borrow(),
+        [true],
+        "the cut hold is held across the build"
+    );
     assert!(!t.qfile("cut-hold").exists(), "the hold is lifted");
     let e = t.err();
-    assert!(e.contains("selective clean") && e.contains("round hand-1 was voided and nothing landed") && e.contains("sp-z did not land"), "{e}");
-    assert!(!t.qfile("round").exists() && t.lc.has("abandon-batch"), "the round was voided");
+    assert!(
+        e.contains("selective clean")
+            && e.contains("round hand-1 was voided and nothing landed")
+            && e.contains("sp-z did not land"),
+        "{e}"
+    );
+    assert!(
+        !t.qfile("round").exists() && t.lc.has("abandon-batch"),
+        "the round was voided"
+    );
     assert_eq!(t.landed_ref().as_deref(), Some("b0"));
 }
 
@@ -582,12 +891,24 @@ fn a_failed_release_build_under_wait_never_holds_the_cut_and_voids_no_round() {
     t.lib.s.home_repo = "spira".into();
     release_in_force(&t);
     *t.scripts.watched.borrow_mut() = Some(t.qfile("cut-hold"));
-    *t.scripts.build_refused.borrow_mut() = Some("selective clean of /build/9 failed (exit status: 124)".into());
+    *t.scripts.build_refused.borrow_mut() =
+        Some("selective clean of /build/9 failed (exit status: 124)".into());
     assert_ne!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.out());
-    assert_eq!(*t.scripts.watched_at_build.borrow(), [false], "the cut hold is not held across the build");
+    assert_eq!(
+        *t.scripts.watched_at_build.borrow(),
+        [false],
+        "the cut hold is not held across the build"
+    );
     assert!(!t.qfile("cut-hold").exists());
-    assert!(t.err().contains("selective clean") && t.err().contains("sp-z did not land"), "{}", t.err());
-    assert!(t.qfile("round").exists() && !t.lc.has("abandon-batch"), "nothing was voided for a build that failed");
+    assert!(
+        t.err().contains("selective clean") && t.err().contains("sp-z did not land"),
+        "{}",
+        t.err()
+    );
+    assert!(
+        t.qfile("round").exists() && !t.lc.has("abandon-batch"),
+        "nothing was voided for a build that failed"
+    );
     assert_eq!(t.landed_ref().as_deref(), Some("b0"));
 }
 
@@ -599,12 +920,26 @@ fn subvert_has_voided_the_round_and_holds_the_cut_when_the_build_starts() {
     release_in_force(&t);
     t.git.set("HEAD", TIP);
     let at_build = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let (seen, lc, hold, round) = (at_build.clone(), &t.lc as *const FLc, t.qfile("cut-hold"), t.qfile("round"));
+    let (seen, lc, hold, round) = (
+        at_build.clone(),
+        &t.lc as *const FLc,
+        t.qfile("cut-hold"),
+        t.qfile("round"),
+    );
     // SAFETY: the world outlives the verb that builds.
-    *t.scripts.on_build.borrow_mut() =
-        Some(Box::new(move || seen.borrow_mut().push((unsafe { &*lc }.has("abandon-batch"), hold.exists(), round.exists()))));
+    *t.scripts.on_build.borrow_mut() = Some(Box::new(move || {
+        seen.borrow_mut().push((
+            unsafe { &*lc }.has("abandon-batch"),
+            hold.exists(),
+            round.exists(),
+        ))
+    }));
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
-    assert_eq!(*at_build.borrow(), [(true, true, false)], "voided, held, round gone at build start");
+    assert_eq!(
+        *at_build.borrow(),
+        [(true, true, false)],
+        "voided, held, round gone at build start"
+    );
     assert_eq!(t.landed_ref().as_deref(), Some(TIP));
     assert!(!t.qfile("cut-hold").exists());
 }
@@ -628,7 +963,10 @@ fn a_text_only_tip_lands_on_the_release_in_forces_binaries_and_builds_none() {
     assert_eq!(t.landed_ref().as_deref(), Some(TIP));
     let rel = release_argv(&t).join("\n");
     let bins = t.s().releases.clone().unwrap().join("b0/bin");
-    assert!(rel.contains(&format!("--bin-dir {}", bins.display())), "{rel}");
+    assert!(
+        rel.contains(&format!("--bin-dir {}", bins.display())),
+        "{rel}"
+    );
 }
 
 #[test_id(t8fvhai)]
@@ -639,21 +977,46 @@ fn a_base_that_moved_during_the_build_refuses_before_any_round_is_voided() {
     release_in_force(&t);
     let git: *const FGit = &t.git;
     // SAFETY: the world outlives the verb that builds.
-    *t.scripts.on_build.borrow_mut() = Some(Box::new(move || unsafe { &*git }.set("refs/heads/local/main", "b9")));
+    *t.scripts.on_build.borrow_mut() = Some(Box::new(move || {
+        unsafe { &*git }.set("refs/heads/local/main", "b9")
+    }));
     assert_eq!(hand_land(&t, &["--round", "wait"]), 1, "{}", t.out());
-    assert!(t.err().contains("moved to b9") && t.err().contains("rebase the tip"), "{}", t.err());
-    assert!(t.qfile("round").exists() && !t.lc.has("abandon-batch"), "the round was left alone");
+    assert!(
+        t.err().contains("moved to b9") && t.err().contains("rebase the tip"),
+        "{}",
+        t.err()
+    );
+    assert!(
+        t.qfile("round").exists() && !t.lc.has("abandon-batch"),
+        "the round was left alone"
+    );
     assert!(!t.qfile("cut-hold").exists());
 }
 
 fn synced_tree(t: &T) -> PathBuf {
-    let calls: Vec<String> = t.scripts.calls.borrow().iter().filter_map(|c| c.strip_prefix("boundary-sync ")).map(str::to_string).collect();
+    let calls: Vec<String> = t
+        .scripts
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|c| c.strip_prefix("boundary-sync "))
+        .map(str::to_string)
+        .collect();
     assert_eq!(calls.len(), 1, "{calls:?}");
     PathBuf::from(&calls[0])
 }
 
 fn tree_at(t: &T, tree: &Path, sha: &str) {
-    assert_eq!(t.git.refs.borrow().get(&format!("{}:HEAD", tree.display())).map(String::as_str), Some(sha), "{}", tree.display());
+    assert_eq!(
+        t.git
+            .refs
+            .borrow()
+            .get(&format!("{}:HEAD", tree.display()))
+            .map(String::as_str),
+        Some(sha),
+        "{}",
+        tree.display()
+    );
 }
 
 #[test_id(tbs2k9m)]
@@ -680,7 +1043,10 @@ fn a_hand_landing_that_built_the_tip_syncs_the_boundary_from_the_build_tree() {
     assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
     assert_eq!(build_calls(&t).len(), 1);
     let tree = synced_tree(&t);
-    assert!(build_calls(&t)[0].contains(&tree.display().to_string()), "{tree:?}");
+    assert!(
+        build_calls(&t)[0].contains(&tree.display().to_string()),
+        "{tree:?}"
+    );
     tree_at(&t, &tree, TIP);
 }
 
@@ -698,8 +1064,18 @@ fn a_boundary_sync_that_cannot_check_out_the_head_says_so_and_never_reads_the_re
     t.lc_row("sp-z", "CERTIFIED", TIP, 100);
     *t.git.add_refused.borrow_mut() = Some(TIP.into());
     hand_land(&t, &["--round", "wait"]);
-    assert!(t.err().contains("boundary.sh sync failed (cannot check out"), "{}", t.err());
-    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("boundary-sync")));
+    assert!(
+        t.err()
+            .contains("boundary.sh sync failed (cannot check out"),
+        "{}",
+        t.err()
+    );
+    assert!(!t
+        .scripts
+        .calls
+        .borrow()
+        .iter()
+        .any(|c| c.starts_with("boundary-sync")));
 }
 
 const SECRET: &str = "sentinel-secret-9f3a";
@@ -743,7 +1119,12 @@ fn needs_a_release_world() -> (T, testkit::TempDir) {
 fn a_subvert_hand_landing_builds_verifies_and_activates_in_the_schedulers_environment() {
     let (t, _keep) = needs_a_release_world();
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
-    steps_run_in_the_schedulers_environment(&["build", "release verify", "release activate", "fresh-read"]);
+    steps_run_in_the_schedulers_environment(&[
+        "build",
+        "release verify",
+        "release activate",
+        "fresh-read",
+    ]);
     assert_eq!(t.landed_ref().as_deref(), Some(TIP));
 }
 
@@ -753,7 +1134,12 @@ fn a_wait_hand_landing_with_no_round_open_runs_its_steps_in_the_schedulers_envir
     let (t, _keep) = certified_harness_world();
     with_scheduler_env(&t);
     assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
-    steps_run_in_the_schedulers_environment(&["build", "release verify", "release activate", "fresh-read"]);
+    steps_run_in_the_schedulers_environment(&[
+        "build",
+        "release verify",
+        "release activate",
+        "fresh-read",
+    ]);
     assert_eq!(t.landed_ref().as_deref(), Some(TIP));
 }
 
@@ -761,17 +1147,24 @@ fn a_wait_hand_landing_with_no_round_open_runs_its_steps_in_the_schedulers_envir
 #[test]
 fn a_scheduler_environment_that_cannot_be_read_refuses_before_anything_is_touched() {
     let (t, _keep) = needs_a_release_world();
-    *t.env.scheduler.borrow_mut() = Some(Err("spira-runtime-prod.service has no running process".into()));
+    *t.env.scheduler.borrow_mut() = Some(Err(
+        "spira-runtime-prod.service has no running process".into()
+    ));
     assert_ne!(hand_land(&t, &["--round", "subvert"]), 0);
     assert!(t.err().contains("cannot read the scheduler's environment: spira-runtime-prod.service has no running process"), "{}", t.err());
     assert_eq!(t.landed_ref().as_deref(), Some("b0"));
     assert!(!t.lc.has("abandon-batch"), "no round was voided");
     assert!(build_calls(&t).is_empty() && !t.qfile("cut-hold").exists());
-    assert!(super::SEEN.with(|s| s.borrow().is_empty()), "no step ran in any environment");
+    assert!(
+        super::SEEN.with(|s| s.borrow().is_empty()),
+        "no step ran in any environment"
+    );
 }
 
 fn hand_land_samples(t: &T, extra: &[&str]) -> Vec<(Option<String>, f64)> {
-    let (_, got) = spira_otel::metrics::fixture::capture(|s| crate::telemetry::run(s, Some("hand-land"), || hand_land(t, extra)));
+    let (_, got) = spira_otel::metrics::fixture::capture(|s| {
+        crate::telemetry::run(s, Some("hand-land"), || hand_land(t, extra))
+    });
     got.iter()
         .filter(|c| c.name == crate::telemetry::HAND_LAND)
         .map(|c| (c.label("repo").map(String::from), c.value))
@@ -796,8 +1189,16 @@ fn a_hand_landing_prints_and_logs_no_line_holding_the_backup_secret() {
     let (t, _keep) = needs_a_release_world();
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
     let recs = spira_otel::logs::read_all(&spira_otel::dir_of(&t.s().run), "queue");
-    for (what, text) in [("out", t.out()), ("err", t.err()), ("landing log", t.landing_log()), ("records", format!("{recs:?}"))] {
+    for (what, text) in [
+        ("out", t.out()),
+        ("err", t.err()),
+        ("landing log", t.landing_log()),
+        ("records", format!("{recs:?}")),
+    ] {
         assert!(!text.contains(SECRET), "{what} holds the secret");
     }
-    assert!(!t.out().is_empty() && t.landing_log().contains("HAND-LAND"), "positive control: the verb printed and logged");
+    assert!(
+        !t.out().is_empty() && t.landing_log().contains("HAND-LAND"),
+        "positive control: the verb printed and logged"
+    );
 }

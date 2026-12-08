@@ -2,8 +2,8 @@
 //! [`ContainerRuntime`]; [`Podman`] is the real one, and the orchestration is unit-tested
 //! against a fake (fixture.rs, run.rs tests). DESIGN.md §4.2, decision D2.
 
-use spira_config::bounded::Counted as _;
 use ports::Keep;
+use spira_config::bounded::Counted as _;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,7 +33,11 @@ pub static CANCEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 pub fn cancelled() -> bool {
     (OBSERVE_CANCEL.with(|o| o.get()) && CANCEL.load(Ordering::SeqCst))
-        || LOCAL_CANCEL.with(|l| l.borrow().as_ref().is_some_and(|t| t.load(Ordering::SeqCst)))
+        || LOCAL_CANCEL.with(|l| {
+            l.borrow()
+                .as_ref()
+                .is_some_and(|t| t.load(Ordering::SeqCst))
+        })
         || crate::cap::tripped()
 }
 
@@ -194,7 +198,13 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     }
     for o in &req.overlays {
         a.push("-v".into());
-        a.push(format!("{}:{}:O,upperdir={},workdir={}", o.lower.display(), o.ctr, o.upper.display(), o.work.display()));
+        a.push(format!(
+            "{}:{}:O,upperdir={},workdir={}",
+            o.lower.display(),
+            o.ctr,
+            o.upper.display(),
+            o.work.display()
+        ));
     }
     if let Some(c) = &req.cpus {
         a.push("--cpus".into());
@@ -204,7 +214,10 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
         a.push(PIDS_LIMIT_FLAG.into());
         a.push(n.to_string());
     }
-    if let Some(end) = req.container_end(Instant::now()).filter(|_| req.ends_itself) {
+    if let Some(end) = req
+        .container_end(Instant::now())
+        .filter(|_| req.ends_itself)
+    {
         a.push(TIMEOUT_FLAG.into());
         a.push(end.as_secs().max(1).to_string());
     }
@@ -244,7 +257,13 @@ pub trait ContainerRuntime: Send + Sync {
     fn testenv(&self, args: &[String], deadline: Option<Instant>) -> ExecOutcome;
     /// `podman cp <name>:<from> <to>`: a directory in the container (its tmpfs included)
     /// copied to `to` on the host, which must not exist yet. Killed past `deadline`.
-    fn copy_out(&self, name: &str, from: &str, to: &Path, deadline: Option<Instant>) -> Result<(), String>;
+    fn copy_out(
+        &self,
+        name: &str,
+        from: &str,
+        to: &Path,
+        deadline: Option<Instant>,
+    ) -> Result<(), String>;
 }
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -257,7 +276,10 @@ fn temp_output() -> PathBuf {
     ))
 }
 
-fn live_deadline(deadline: Option<Instant>, compile: Option<&crate::unit::CompileTime>) -> Option<Instant> {
+fn live_deadline(
+    deadline: Option<Instant>,
+    compile: Option<&crate::unit::CompileTime>,
+) -> Option<Instant> {
     deadline.map(|d| compile.map_or(d, |c| c.push(d)))
 }
 
@@ -409,23 +431,29 @@ impl Podman {
         Ok(cmd)
     }
     fn podman_out(&self, args: &[&str]) -> Option<String> {
-        let o = self.command().ok()?
+        let o = self
+            .command()
+            .ok()?
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .counted().output()
+            .counted()
+            .output()
             .ok()?;
         o.status
             .success()
             .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
     fn podman_quiet(&self, args: &[&str]) -> bool {
-        let Ok(mut cmd) = self.command() else { return false };
+        let Ok(mut cmd) = self.command() else {
+            return false;
+        };
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted().status()
+            .counted()
+            .status()
             .map(|s| s.success())
             .unwrap_or(false)
     }
@@ -462,7 +490,9 @@ fn exec_via(cmd: Command, req: &ExecRequest) -> ExecOutcome {
     if rc == 255 {
         if let Some(exit_file) = exec_wait_timeout_file(&output) {
             let grace = match req.live_deadline() {
-                Some(d) => d.saturating_duration_since(Instant::now()).min(EXEC_WAIT_RECOVERY_GRACE),
+                Some(d) => d
+                    .saturating_duration_since(Instant::now())
+                    .min(EXEC_WAIT_RECOVERY_GRACE),
                 None => EXEC_WAIT_RECOVERY_GRACE,
             };
             if let Some(real_rc) = recover_lost_exit(&exit_file, grace) {
@@ -477,7 +507,10 @@ fn exec_via(cmd: Command, req: &ExecRequest) -> ExecOutcome {
 }
 
 fn refused(why: &str) -> ExecOutcome {
-    ExecOutcome { rc: 127, output: format!("testenv: {why}\n") }
+    ExecOutcome {
+        rc: 127,
+        output: format!("testenv: {why}\n"),
+    }
 }
 
 impl ContainerRuntime for Podman {
@@ -487,7 +520,10 @@ impl ContainerRuntime for Podman {
             Err(e) => return refused(&e),
         };
         let rc = run_bounded(cmd, &req.output, req.timeout, req.deadline);
-        ExecOutcome { rc, output: read_lossy(&req.output) }
+        ExecOutcome {
+            rc,
+            output: read_lossy(&req.output),
+        }
     }
     fn exec(&self, req: &ExecRequest) -> ExecOutcome {
         match self.exec_command(req) {
@@ -546,7 +582,8 @@ impl ContainerRuntime for Podman {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
-            .counted().spawn();
+            .counted()
+            .spawn();
     }
 
     fn testenv(&self, args: &[String], deadline: Option<Instant>) -> ExecOutcome {
@@ -563,7 +600,13 @@ impl ContainerRuntime for Podman {
         capture_bounded(cmd, deadline)
     }
 
-    fn copy_out(&self, name: &str, from: &str, to: &Path, deadline: Option<Instant>) -> Result<(), String> {
+    fn copy_out(
+        &self,
+        name: &str,
+        from: &str,
+        to: &Path,
+        deadline: Option<Instant>,
+    ) -> Result<(), String> {
         let mut cmd = self.command()?;
         cmd.arg("cp")
             .arg(format!("{name}:{from}"))
@@ -594,7 +637,12 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
             }
         }
     };
-    let reader = match child.stdout.take().map(|out| ports::drain("testenv-stdout", out, Keep::All)).transpose() {
+    let reader = match child
+        .stdout
+        .take()
+        .map(|out| ports::drain("testenv-stdout", out, Keep::All))
+        .transpose()
+    {
         Ok(r) => r,
         Err(e) => {
             // SAFETY: signalling the process group of a child we spawned.
@@ -630,7 +678,10 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
 #[cfg(test)]
 mod tests {
     fn tmpdir(c: &std::process::Command) -> Option<std::path::PathBuf> {
-        c.get_envs().find(|(k, _)| *k == "TMPDIR").and_then(|(_, v)| v).map(std::path::PathBuf::from)
+        c.get_envs()
+            .find(|(k, _)| *k == "TMPDIR")
+            .and_then(|(_, v)| v)
+            .map(std::path::PathBuf::from)
     }
 
     #[test_id(th30drm)]
@@ -643,13 +694,25 @@ mod tests {
             scratch_root: root.path().to_path_buf(),
         };
         let want = Some(root.path().join(crate::util::PODMAN_TMP));
-        let run = super::RunRequest { image: "ghcr.io/astral-sh/uv".into(), ..Default::default() };
+        let run = super::RunRequest {
+            image: "ghcr.io/astral-sh/uv".into(),
+            ..Default::default()
+        };
         assert_eq!(tmpdir(&rt.run_command(&run).unwrap()), want);
-        assert_eq!(tmpdir(&rt.exec_command(&super::ExecRequest::new("c", &["x"])).unwrap()), want);
+        assert_eq!(
+            tmpdir(
+                &rt.exec_command(&super::ExecRequest::new("c", &["x"]))
+                    .unwrap()
+            ),
+            want
+        );
         assert_eq!(tmpdir(&rt.command().unwrap()), want);
         let blocked = root.path().join("file");
         std::fs::write(&blocked, "").unwrap();
-        let bad = super::Podman { scratch_root: blocked, ..rt };
+        let bad = super::Podman {
+            scratch_root: blocked,
+            ..rt
+        };
         assert!(bad.command().is_err());
         assert_eq!(bad.exec(&super::ExecRequest::new("c", &["x"])).rc, 127);
     }
@@ -670,7 +733,11 @@ mod tests {
     #[test_id(tnbpppa)]
     #[test]
     fn an_execs_deadline_does_not_run_while_it_compiles() {
-        assert_eq!(exec_past_a_deadline(None), super::RC_DEADLINE, "control: the deadline kills a child that outlives it");
+        assert_eq!(
+            exec_past_a_deadline(None),
+            super::RC_DEADLINE,
+            "control: the deadline kills a child that outlives it"
+        );
         let compiling = crate::unit::CompileTime::default();
         compiling.begin();
         assert_eq!(exec_past_a_deadline(Some(compiling)), 0);
@@ -686,7 +753,12 @@ mod tests {
             workdir: "w".into(),
             env: vec![],
             mounts: vec![],
-            overlays: vec![Overlay { lower: "l".into(), upper: "u".into(), work: "k".into(), ctr: "c".into() }],
+            overlays: vec![Overlay {
+                lower: "l".into(),
+                upper: "u".into(),
+                work: "k".into(),
+                ctr: "c".into(),
+            }],
             argv: vec!["x".into()],
             timeout: None,
             deadline: None,
@@ -699,12 +771,25 @@ mod tests {
         let a = podman_run_args(&req);
         let i = a.iter().position(|x| x == "--cpus").expect("--cpus passed");
         assert_eq!(a[i + 1], "1.5");
-        let i = a.iter().position(|x| x == PIDS_LIMIT_FLAG).expect("--pids-limit passed");
+        let i = a
+            .iter()
+            .position(|x| x == PIDS_LIMIT_FLAG)
+            .expect("--pids-limit passed");
         assert_eq!(a[i + 1], "12345");
-        assert!(!podman_run_args(&req).iter().any(|x| x == TIMEOUT_FLAG), "a request that does not end itself passes no end");
-        let timed = RunRequest { ends_itself: true, timeout: Some(Duration::from_secs(30)), ..req.clone() };
+        assert!(
+            !podman_run_args(&req).iter().any(|x| x == TIMEOUT_FLAG),
+            "a request that does not end itself passes no end"
+        );
+        let timed = RunRequest {
+            ends_itself: true,
+            timeout: Some(Duration::from_secs(30)),
+            ..req.clone()
+        };
         assert!(podman_run_args(&timed).iter().any(|x| x == TIMEOUT_FLAG));
-        let none = RunRequest { pids_limit: None, ..req };
+        let none = RunRequest {
+            pids_limit: None,
+            ..req
+        };
         assert!(!podman_run_args(&none).iter().any(|x| x == PIDS_LIMIT_FLAG));
     }
 
@@ -729,10 +814,20 @@ mod tests {
     #[test_id(tlmmga1)]
     #[test]
     fn tail_keeps_only_the_last_lines_of_the_output() {
-        let o = ExecOutcome { rc: 5, output: "a\nb\nc\nd".into() };
+        let o = ExecOutcome {
+            rc: 5,
+            output: "a\nb\nc\nd".into(),
+        };
         assert_eq!(o.tail(2), "c\nd");
         assert_eq!(o.tail(10), "a\nb\nc\nd");
-        assert_eq!(ExecOutcome { rc: 1, output: String::new() }.tail(3), "");
+        assert_eq!(
+            ExecOutcome {
+                rc: 1,
+                output: String::new()
+            }
+            .tail(3),
+            ""
+        );
     }
 
     #[test_id(ti8jcgt)]

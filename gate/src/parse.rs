@@ -25,7 +25,11 @@ fn suites_where(out: &str, statuses: &[&str], killed: bool) -> Vec<String> {
     seen
 }
 
-fn with_tiers(mut seen: Vec<String>, tiers: &[Tier], counts: impl Fn(Status) -> bool) -> Vec<String> {
+fn with_tiers(
+    mut seen: Vec<String>,
+    tiers: &[Tier],
+    counts: impl Fn(Status) -> bool,
+) -> Vec<String> {
     for t in tiers.iter().filter(|t| counts(t.status)) {
         if !seen.contains(&t.name) {
             seen.push(t.name.clone());
@@ -36,15 +40,23 @@ fn with_tiers(mut seen: Vec<String>, tiers: &[Tier], counts: impl Fn(Status) -> 
 
 /// `red_suites`: RED, TIMEOUT, FAILED, or killed; and each tier recorded red.
 pub fn red_suites(out: &str, tiers: &[Tier]) -> Vec<String> {
-    with_tiers(suites_where(out, &["RED", "TIMEOUT", "FAILED"], true), tiers, |s| s == Status::Red)
+    with_tiers(
+        suites_where(out, &["RED", "TIMEOUT", "FAILED"], true),
+        tiers,
+        |s| s == Status::Red,
+    )
 }
 
 /// The backticked argument of each `error: test failed, to rerun pass `…`` line, once each.
 pub fn cargo_reruns(out: &str) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     for l in out.lines() {
-        let Some(rest) = l.trim().strip_prefix("error: test failed, to rerun pass `") else { continue };
-        let Some(arg) = rest.strip_suffix('`') else { continue };
+        let Some(rest) = l.trim().strip_prefix("error: test failed, to rerun pass `") else {
+            continue;
+        };
+        let Some(arg) = rest.strip_suffix('`') else {
+            continue;
+        };
         if !v.iter().any(|x| x == arg) {
             v.push(arg.to_string());
         }
@@ -58,13 +70,18 @@ pub fn cargo_reruns(out: &str) -> Vec<String> {
 /// A line quoted in a test's own output names nothing.
 pub fn failed_tests(out: &str) -> Vec<String> {
     let (blocks, outside) = spira_config::ejection::libtest_blocks(out);
-    let named = outside.into_iter().filter_map(|l| match l.trim_end().strip_prefix("test ") {
-        Some(rest) => rest.strip_suffix(" ... FAILED"),
-        None => spira_config::unit_tier::nextest_red(l),
-    });
+    let named = outside
+        .into_iter()
+        .filter_map(|l| match l.trim_end().strip_prefix("test ") {
+            Some(rest) => rest.strip_suffix(" ... FAILED"),
+            None => spira_config::unit_tier::nextest_red(l),
+        });
     let mut seen: Vec<String> = Vec::new();
     for name in named.chain(blocks.into_iter().map(|(name, _)| name)) {
-        if !name.is_empty() && !name.contains(char::is_whitespace) && !seen.iter().any(|x| x == name) {
+        if !name.is_empty()
+            && !name.contains(char::is_whitespace)
+            && !seen.iter().any(|x| x == name)
+        {
             seen.push(name.to_string());
         }
     }
@@ -83,9 +100,17 @@ pub fn failed_test_packages(out: &str) -> Vec<(String, Option<String>)> {
                 (name == test).then(|| binary.split("::").next().unwrap_or(binary).to_string())
             });
             let libtest = || {
-                let at = lines.iter().position(|l| l.strip_prefix("test ").and_then(|r| r.strip_suffix(" ... FAILED")) == Some(test.as_str()))?;
+                let at = lines.iter().position(|l| {
+                    l.strip_prefix("test ")
+                        .and_then(|r| r.strip_suffix(" ... FAILED"))
+                        == Some(test.as_str())
+                })?;
                 let rerun = cargo_reruns(&lines[at..].join("\n")).into_iter().next()?;
-                rerun.strip_prefix("-p ")?.split(' ').next().map(str::to_string)
+                rerun
+                    .strip_prefix("-p ")?
+                    .split(' ')
+                    .next()
+                    .map(str::to_string)
             };
             let package = nextest.or_else(libtest);
             (test, package)
@@ -106,28 +131,40 @@ pub fn failed_nextest(out: &str) -> Vec<String> {
 
 /// The seconds on `test`'s nextest `<status> [ <secs>s]` line in `out`.
 pub fn nextest_secs(out: &str, status: &str, test: &str) -> Option<f64> {
-    out.lines().filter(|l| !spira_config::unit_tier::quoted(l)).find_map(|l| {
-        let rest = l.trim().strip_prefix(status)?.strip_prefix(' ')?;
-        let (time, after) = rest.trim_start().strip_prefix('[')?.split_once(']')?;
-        (after.split_whitespace().next_back() == Some(test)).then_some(())?;
-        time.trim().strip_suffix('s')?.trim().parse().ok()
-    })
+    out.lines()
+        .filter(|l| !spira_config::unit_tier::quoted(l))
+        .find_map(|l| {
+            let rest = l.trim().strip_prefix(status)?.strip_prefix(' ')?;
+            let (time, after) = rest.trim_start().strip_prefix('[')?.split_once(']')?;
+            (after.split_whitespace().next_back() == Some(test)).then_some(())?;
+            time.trim().strip_suffix('s')?.trim().parse().ok()
+        })
 }
 
 /// How `test` failed in `out`: `timeout` for a nextest `TIMEOUT` line, `red` otherwise.
 pub fn red_kind(out: &str, test: &str) -> &'static str {
-    let timed_out = out.lines().any(|l| l.trim_start().starts_with("TIMEOUT ") && spira_config::unit_tier::nextest_red(l) == Some(test));
-    if timed_out { "timeout" } else { "red" }
+    let timed_out = out.lines().any(|l| {
+        l.trim_start().starts_with("TIMEOUT ")
+            && spira_config::unit_tier::nextest_red(l) == Some(test)
+    });
+    if timed_out {
+        "timeout"
+    } else {
+        "red"
+    }
 }
 
 /// Whether `out` shows `test` passing: a nextest `PASS [` line ending in its name, or a libtest
 /// `test <name> ... ok` line.
 pub fn passed_test(out: &str, test: &str) -> bool {
-    out.lines().filter(|l| !spira_config::unit_tier::quoted(l)).any(|l| {
-        let l = l.trim();
-        l.strip_prefix("test ").is_some_and(|r| r.strip_suffix(" ... ok") == Some(test))
-            || (l.starts_with("PASS [") && l.split_whitespace().next_back() == Some(test))
-    })
+    out.lines()
+        .filter(|l| !spira_config::unit_tier::quoted(l))
+        .any(|l| {
+            let l = l.trim();
+            l.strip_prefix("test ")
+                .is_some_and(|r| r.strip_suffix(" ... ok") == Some(test))
+                || (l.starts_with("PASS [") && l.split_whitespace().next_back() == Some(test))
+        })
 }
 
 /// Opens the line a unit trial adds when a later phase fails after its fences exited non-zero.
@@ -142,7 +179,9 @@ pub fn red_fence(out: &str) -> bool {
 /// The fence named by the first `<fence>: REFUSED` line, e.g. `lifecycle-guard`.
 fn refused_fence(out: &str) -> Option<String> {
     let ident = |n: &str| {
-        !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        !n.is_empty()
+            && n.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     };
     out.lines().find_map(|l| {
         let name = l.trim().split_once(": REFUSED")?.0;
@@ -168,22 +207,26 @@ pub fn fence_refusal(out: &str) -> Option<String> {
 
 /// `ran_suites`: every suite the runner reported any status for, and every recorded tier.
 pub fn ran_suites(out: &str, tiers: &[Tier]) -> Vec<String> {
-    with_tiers(suites_where(
-        out,
-        &[
-            "ok",
-            "SKIPPED",
-            "SKIP-REQ",
-            "TIMEOUT",
-            "RED",
-            "QUARANTINED-RED",
-            "DISABLED",
-            "UNREACHED",
-            "FAILED",
-            "FAULT",
-        ],
-        true,
-    ), tiers, |_| true)
+    with_tiers(
+        suites_where(
+            out,
+            &[
+                "ok",
+                "SKIPPED",
+                "SKIP-REQ",
+                "TIMEOUT",
+                "RED",
+                "QUARANTINED-RED",
+                "DISABLED",
+                "UNREACHED",
+                "FAILED",
+                "FAULT",
+            ],
+            true,
+        ),
+        tiers,
+        |_| true,
+    )
 }
 
 /// The `ran=<n>` of the runner's last `VERDICT` line, if it printed one.
@@ -260,7 +303,13 @@ pub fn harness_fault_detail(out: &str) -> Option<String> {
 /// runner's own words (what it refused and why), without the passing steps, the fences' summary
 /// lines or the gate's restatement of the command.
 pub fn fault_detail(msg: &str) -> String {
-    const NOISE: &[&str] = &["gate: command:", "gate: phase ", "gate: VERDICT", "gate-step ok", "fence: "];
+    const NOISE: &[&str] = &[
+        "gate: command:",
+        "gate: phase ",
+        "gate: VERDICT",
+        "gate-step ok",
+        "fence: ",
+    ];
     let kept: Vec<&str> = msg
         .lines()
         .map(str::trim)
@@ -284,7 +333,12 @@ pub fn testenv_fault_reason(out: &str) -> Option<String> {
 /// whichever pool said it.
 pub fn queue_secs(out: &str) -> u64 {
     out.split_whitespace()
-        .filter_map(|w| w.strip_prefix("queue-wait=")?.strip_suffix('s')?.parse::<u64>().ok())
+        .filter_map(|w| {
+            w.strip_prefix("queue-wait=")?
+                .strip_suffix('s')?
+                .parse::<u64>()
+                .ok()
+        })
         .sum()
 }
 
@@ -326,7 +380,11 @@ pub fn red_units(out: &str, tiers: &[Tier]) -> Vec<String> {
         }
     }
     for l in out.lines() {
-        let Some(name) = l.trim().strip_prefix("gate: phase '").and_then(|r| r.split('\'').next()) else {
+        let Some(name) = l
+            .trim()
+            .strip_prefix("gate: phase '")
+            .and_then(|r| r.split('\'').next())
+        else {
             continue;
         };
         let u = format!("phase:{name}");
@@ -343,15 +401,23 @@ pub fn red_units(out: &str, tiers: &[Tier]) -> Vec<String> {
 pub fn cache_transport_failure(out: &str) -> bool {
     let lower = out.to_lowercase();
     lower.contains("sccache: error")
-        && ["connection reset", "connection refused", "failed to execute compile", "failed to create temp dir"]
-            .iter()
-            .any(|m| lower.contains(m))
+        && [
+            "connection reset",
+            "connection refused",
+            "failed to execute compile",
+            "failed to create temp dir",
+        ]
+        .iter()
+        .any(|m| lower.contains(m))
 }
 
 /// The server's own words for a cache fault: the first `caused by:` line after the first
 /// `sccache: error` line that names a path or an os error, else the error line itself.
 pub fn cache_failure_line(out: &str) -> Option<&str> {
-    let mut lines = out.lines().map(str::trim).skip_while(|l| !l.to_lowercase().starts_with("sccache: error"));
+    let mut lines = out
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| !l.to_lowercase().starts_with("sccache: error"));
     let head = lines.next()?;
     let cause = lines.find(|l| {
         let l = l.to_lowercase();
@@ -363,7 +429,10 @@ pub fn cache_failure_line(out: &str) -> Option<&str> {
 /// A test that could not find a binary cargo built for it: the output names a
 /// `CARGO_BIN_EXE_*` path that is missing. Never the branch's red.
 pub fn missing_built_binary(out: &str) -> bool {
-    out.lines().any(|l| l.contains("CARGO_BIN_EXE_") && (l.contains("is_file()") || l.contains("NotFound") || l.contains("No such file")))
+    out.lines().any(|l| {
+        l.contains("CARGO_BIN_EXE_")
+            && (l.contains("is_file()") || l.contains("NotFound") || l.contains("No such file"))
+    })
 }
 
 /// Whose fault a failed branch trial is (`gate_attribute`).
@@ -409,7 +478,9 @@ pub fn attribute(
         let base_ran_set = ran_suites(base_out, base_tiers);
         let base_steps = step_units(base_out);
         let fences_only_red = !base_steps.is_empty()
-            && base_reds.iter().all(|r| !r.starts_with("phase:") && base_steps.iter().any(|(s, red)| s == r && *red));
+            && base_reds.iter().all(|r| {
+                !r.starts_with("phase:") && base_steps.iter().any(|(s, red)| s == r && *red)
+            });
         let own = |u: &String| {
             if absent_on_base.contains(u) {
                 return Some(true);
@@ -456,12 +527,21 @@ pub fn tail_bytes(s: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    fn attribute(branch: &str, base_ran: bool, base_rc: i32, base: &str, absent: &[String]) -> Attribution {
+    fn attribute(
+        branch: &str,
+        base_ran: bool,
+        base_rc: i32,
+        base: &str,
+        absent: &[String],
+    ) -> Attribution {
         super::attribute((branch, &[]), base_ran, base_rc, (base, &[]), absent)
     }
 
     fn tier(name: &str, status: crate::tier::Status) -> crate::tier::Tier {
-        crate::tier::Tier { name: name.into(), status }
+        crate::tier::Tier {
+            name: name.into(),
+            status,
+        }
     }
 
     #[test_id(t9daavf)]
@@ -479,7 +559,11 @@ mod tests {
     #[test_id(t39c9o9)]
     #[test]
     fn a_printed_tier_row_names_nothing_without_the_record() {
-        for l in ["  gate                             RED     after 12s", "  gate ok 3s", "  build FAULT x after 3s"] {
+        for l in [
+            "  gate                             RED     after 12s",
+            "  gate ok 3s",
+            "  build FAULT x after 3s",
+        ] {
             assert!(super::ran_suites(l, &[]).is_empty(), "{l}");
             assert!(super::red_suites(l, &[]).is_empty(), "{l}");
         }
@@ -493,16 +577,26 @@ mod tests {
     }
 
     const NONE: &[String] = &[];
-    const STEPS_BASE: &str = "gate-step RED rc=1 :: spira-lint\ngate-step ok rc=0 :: build-fence\n  test-s1.sh RED rc=1";
+    const STEPS_BASE: &str =
+        "gate-step RED rc=1 :: spira-lint\ngate-step ok rc=0 :: build-fence\n  test-s1.sh RED rc=1";
 
     #[test_id(tsb06ud)]
     #[test]
     fn a_unit_red_on_both_is_inherited_and_the_branchs_own_is_named() {
         let branch = "gate-step RED rc=1 :: spira-lint\ngate-step RED rc=1 :: lifecycle-guard\n  test-s1.sh RED rc=1\n  test-s2.sh RED rc=1";
-        assert_eq!(attribute(branch, true, 1, STEPS_BASE, NONE), Attribution::BranchRed("lifecycle-guard".into()));
-        assert_eq!(red_units(branch, &[]), vec!["test-s1.sh", "test-s2.sh", "spira-lint", "lifecycle-guard"]);
+        assert_eq!(
+            attribute(branch, true, 1, STEPS_BASE, NONE),
+            Attribution::BranchRed("lifecycle-guard".into())
+        );
+        assert_eq!(
+            red_units(branch, &[]),
+            vec!["test-s1.sh", "test-s2.sh", "spira-lint", "lifecycle-guard"]
+        );
         let inherited = "gate-step RED rc=1 :: spira-lint\n  test-s1.sh RED rc=1";
-        assert_eq!(attribute(inherited, true, 1, STEPS_BASE, NONE), Attribution::BaseRed("test-s1.sh".into()));
+        assert_eq!(
+            attribute(inherited, true, 1, STEPS_BASE, NONE),
+            Attribution::BaseRed("test-s1.sh".into())
+        );
     }
 
     #[test_id(tc8uddx)]
@@ -519,15 +613,29 @@ mod tests {
     fn a_cache_transport_error_is_found_and_a_compile_error_is_not() {
         let wedged = "error: could not compile `x`\nsccache: error: failed to execute compile\ncaused by: Connection reset by peer (os error 104)\n";
         assert!(cache_transport_failure(wedged));
-        assert!(!cache_transport_failure("error[E0308]: mismatched types\n --> src/lib.rs:1:1\n"));
-        assert!(!cache_transport_failure("test result: FAILED. Connection reset by peer in a test\n"));
+        assert!(!cache_transport_failure(
+            "error[E0308]: mismatched types\n --> src/lib.rs:1:1\n"
+        ));
+        assert!(!cache_transport_failure(
+            "test result: FAILED. Connection reset by peer in a test\n"
+        ));
         let tmp = "sccache: error: Failed to create temp dir\nsccache: caused by: Failed to create temp dir\nsccache: caused by: No such file or directory (os error 2) at path \"/w/.runtime/session-tmp-1/sccache29LXwu\"\n";
         assert!(cache_transport_failure(tmp));
-        assert!(!cache_transport_failure("test x ... FAILED: Failed to create temp dir\n"));
-        assert!(cache_failure_line(tmp).unwrap().ends_with("os error 2) at path \"/w/.runtime/session-tmp-1/sccache29LXwu\""));
-        assert_eq!(cache_failure_line("sccache: error: failed to execute compile\n"), Some("sccache: error: failed to execute compile"));
+        assert!(!cache_transport_failure(
+            "test x ... FAILED: Failed to create temp dir\n"
+        ));
+        assert!(cache_failure_line(tmp)
+            .unwrap()
+            .ends_with("os error 2) at path \"/w/.runtime/session-tmp-1/sccache29LXwu\""));
+        assert_eq!(
+            cache_failure_line("sccache: error: failed to execute compile\n"),
+            Some("sccache: error: failed to execute compile")
+        );
         assert_eq!(cache_failure_line("error[E0308]\n"), None);
-        assert_eq!(cache_failure_line("SCCACHE: Error: Failed to create temp dir\n"), Some("SCCACHE: Error: Failed to create temp dir"));
+        assert_eq!(
+            cache_failure_line("SCCACHE: Error: Failed to create temp dir\n"),
+            Some("SCCACHE: Error: Failed to create temp dir")
+        );
     }
 
     #[test_id(tx4c6ih)]
@@ -539,7 +647,8 @@ mod tests {
         assert_eq!(red_kind(nextest, "t::hangs"), "red");
         assert_eq!(nextest_secs(nextest, "TIMEOUT", "t::hangs"), None);
         assert!(!passed_test(nextest, "t::outer"));
-        let libtest = "---- t::outer stdout ----\ntest t::hangs ... FAILED\n\nfailures:\n    t::outer\n";
+        let libtest =
+            "---- t::outer stdout ----\ntest t::hangs ... FAILED\n\nfailures:\n    t::outer\n";
         assert_eq!(failed_tests(libtest), ["t::outer"]);
     }
 
@@ -550,9 +659,15 @@ mod tests {
         assert_eq!(failed_tests(out), vec!["a::bad".to_string()]);
         assert!(failed_tests("test result: FAILED\n").is_empty());
         let nx = "        PASS [   0.007s] (1/2) fx t::quick\n     TIMEOUT [   4.002s] (2/2) fx t::sleeper\n        FAIL [   0.1s] fx t::bad\n     TIMEOUT [   4.002s] (2/2) fx t::sleeper\n";
-        assert_eq!(failed_tests(nx), vec!["t::sleeper".to_string(), "t::bad".to_string()]);
+        assert_eq!(
+            failed_tests(nx),
+            vec!["t::sleeper".to_string(), "t::bad".to_string()]
+        );
         let padded = "        FAIL [   0.1s] ( 3/12) fx t::padded\n  SIGSEGV [   0.1s] (12/12) fx t::crashed\n";
-        assert_eq!(failed_tests(padded), vec!["t::padded".to_string(), "t::crashed".to_string()]);
+        assert_eq!(
+            failed_tests(padded),
+            vec!["t::padded".to_string(), "t::crashed".to_string()]
+        );
     }
 
     #[test_id(txon81y)]
@@ -560,7 +675,12 @@ mod tests {
     fn a_failed_test_belongs_to_its_nextest_binarys_package_or_cargos_rerun_package() {
         let nextest = "        FAIL [   0.1s] (1/2) queue::bin/helpers t::a\n        FAIL [   0.1s] (2/2) spira-pub t::b\n";
         let libtest = "test t::c ... FAILED\nfailures:\nerror: test failed, to rerun pass `-p sim --test git_idle`\ntest t::d ... FAILED\n";
-        let owner = |o: &str| failed_test_packages(o).into_iter().map(|(t, p)| format!("{t}={}", p.unwrap_or_default())).collect::<Vec<_>>();
+        let owner = |o: &str| {
+            failed_test_packages(o)
+                .into_iter()
+                .map(|(t, p)| format!("{t}={}", p.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(owner(nextest), ["t::a=queue", "t::b=spira-pub"]);
         assert_eq!(owner(libtest), ["t::c=sim", "t::d="]);
     }
@@ -569,7 +689,10 @@ mod tests {
     #[test]
     fn failed_tests_reads_a_fail_and_a_timeout_from_a_tests_binary() {
         let log = "        PASS [   0.1s] ( 1/3) spira::it t::quick\n        FAIL [   0.4s] ( 2/3) spira::it t::bad\n     TIMEOUT [ 120.0s] ( 3/3) spira::it t::hung\n";
-        assert_eq!(failed_tests(log), vec!["t::bad".to_string(), "t::hung".to_string()]);
+        assert_eq!(
+            failed_tests(log),
+            vec!["t::bad".to_string(), "t::hung".to_string()]
+        );
     }
 
     #[test_id(tv8ldse)]
@@ -577,7 +700,10 @@ mod tests {
     fn a_red_that_also_leaked_is_a_failed_test_with_its_package() {
         let log = "        PASS [   0.1s] ( 1/2) spira::it t::quick\n  FAIL + LEAK [   0.293s] ( 2/2) cockpit-ops t::leaky\n";
         assert_eq!(failed_tests(log), vec!["t::leaky".to_string()]);
-        assert_eq!(failed_test_packages(log), vec![("t::leaky".to_string(), Some("cockpit-ops".to_string()))]);
+        assert_eq!(
+            failed_test_packages(log),
+            vec![("t::leaky".to_string(), Some("cockpit-ops".to_string()))]
+        );
     }
 
     #[test_id(tcccka8)]
@@ -588,8 +714,14 @@ mod tests {
         assert_eq!(fence_refusal("some text: REFUSED\n"), None);
         assert_eq!(fence_refusal("all green"), None);
         let lint = "scanning\nprocess-exit-in-library: spira/x.rs:13: lists a path that no longer needs an exception\n";
-        assert_eq!(fence_refusal(lint), Some("process-exit-in-library".to_string()));
-        assert_eq!(fence_refusal("error: boom\ngate: x\nsome-text here: y\n"), None);
+        assert_eq!(
+            fence_refusal(lint),
+            Some("process-exit-in-library".to_string())
+        );
+        assert_eq!(
+            fence_refusal("error: boom\ngate: x\nsome-text here: y\n"),
+            None
+        );
     }
 
     #[test_id(t6hn493)]
@@ -615,16 +747,25 @@ mod tests {
     #[test_id(tiektu9)]
     #[test]
     fn verdict_ran_reads_the_runners_count() {
-        assert_eq!(verdict_ran("  a.sh ok\nVERDICT GREEN ran=66 skipped=2"), Some(66));
+        assert_eq!(
+            verdict_ran("  a.sh ok\nVERDICT GREEN ran=66 skipped=2"),
+            Some(66)
+        );
         assert_eq!(verdict_ran("VERDICT RED ran=3 red=1"), Some(3));
-        assert!(suites_step_ran("VERDICT EMPTY rc=5 ran=0 skipped=2 — all 2 selected suites skipped", &[]));
+        assert!(suites_step_ran(
+            "VERDICT EMPTY rc=5 ran=0 skipped=2 — all 2 selected suites skipped",
+            &[]
+        ));
         assert_eq!(verdict_ran("a.sh ok\nran=5 but no verdict"), None);
     }
 
     #[test_id(tv1y66k)]
     #[test]
     fn a_fault_line_counts_as_ran() {
-        assert_eq!(ran_suites("  test-f.sh   FAULT   podman lost the exit status", &[]), ["test-f.sh"]);
+        assert_eq!(
+            ran_suites("  test-f.sh   FAULT   podman lost the exit status", &[]),
+            ["test-f.sh"]
+        );
     }
 
     #[test_id(tapg7o4)]
@@ -658,7 +799,9 @@ mod tests {
     #[test_id(tinkyw1)]
     #[test]
     fn a_missing_cargo_bin_exe_path_is_found_and_other_failures_are_not() {
-        assert!(missing_built_binary("assertion failed: Path::new(env!(\"CARGO_BIN_EXE_spira-claim\")).is_file()"));
+        assert!(missing_built_binary(
+            "assertion failed: Path::new(env!(\"CARGO_BIN_EXE_spira-claim\")).is_file()"
+        ));
         assert!(!missing_built_binary("assertion failed: x.is_file()"));
         assert!(!missing_built_binary("error[E0308]: mismatched types"));
     }
@@ -685,8 +828,17 @@ mod tests {
     fn fault_detail_keeps_the_runners_refusal_and_drops_the_passing_steps() {
         let msg = "gate: g's own gate reported a harness fault (exit 75)\ngate: command: x && y\nfence: lint checked 3 files\ngate-step ok rc=0 :: lint\nbatch: KEY is not declared; refusing\nVERDICT FAULT rc=2 ran=0 reason=settings-refused\ngate: phase 'reentry' failed (exit 75): _b=0\ngate: VERDICT=NO_VERDICT reason=harness-fault";
         let d = fault_detail(msg);
-        assert!(d.contains("KEY is not declared") && d.contains("reason=settings-refused"), "{d}");
-        assert!(!d.contains('\n') && !d.contains("fence:") && !d.contains("_b=0") && !d.contains("gate-step"), "{d}");
+        assert!(
+            d.contains("KEY is not declared") && d.contains("reason=settings-refused"),
+            "{d}"
+        );
+        assert!(
+            !d.contains('\n')
+                && !d.contains("fence:")
+                && !d.contains("_b=0")
+                && !d.contains("gate-step"),
+            "{d}"
+        );
         assert_eq!(fault_detail("gate: command: x"), "");
     }
 
@@ -706,8 +858,6 @@ mod tests {
         assert_eq!(harness_fault_detail("nothing"), None);
     }
 
-
-
     #[test_id(tuamak1)]
     #[test]
     fn attribution_base_untestable_when_the_base_did_not_run() {
@@ -725,7 +875,10 @@ mod tests {
             attribute(branch, true, 1, "gate-step RED rc=1 :: spira-lint", NONE),
             Attribution::BranchRed("phase:test".into())
         );
-        assert_eq!(attribute(branch, true, 1, "", NONE), Attribution::BaseUntestable);
+        assert_eq!(
+            attribute(branch, true, 1, "", NONE),
+            Attribution::BaseUntestable
+        );
     }
 
     #[test_id(t3fp839)]
@@ -865,13 +1018,26 @@ pub fn step_secs(steps: &str, phase_end: u64) -> (Vec<(String, u64)>, usize) {
     let mut starts: Vec<(String, u64)> = Vec::new();
     let mut skipped = 0;
     for line in steps.lines().filter(|l| !l.trim().is_empty()) {
-        match line.split_once('\t').map(|(n, e)| (n.trim(), e.trim().parse::<u64>())) {
+        match line
+            .split_once('\t')
+            .map(|(n, e)| (n.trim(), e.trim().parse::<u64>()))
+        {
             Some((n, Ok(e))) if !n.is_empty() => starts.push((n.to_string(), e)),
             _ => skipped += 1,
         }
     }
-    let ends: Vec<u64> = starts.iter().skip(1).map(|s| s.1).chain([phase_end]).collect();
-    let secs = starts.into_iter().zip(ends).filter(|((n, _), _)| n != STEPS_END).map(|((n, e), end)| (n, end.saturating_sub(e))).collect();
+    let ends: Vec<u64> = starts
+        .iter()
+        .skip(1)
+        .map(|s| s.1)
+        .chain([phase_end])
+        .collect();
+    let secs = starts
+        .into_iter()
+        .zip(ends)
+        .filter(|((n, _), _)| n != STEPS_END)
+        .map(|((n, e), end)| (n, end.saturating_sub(e)))
+        .collect();
     (secs, skipped)
 }
 
@@ -881,7 +1047,9 @@ pub fn slowest_step(steps: &str, phase_end: u64) -> Option<(String, u64)> {
 }
 
 pub fn longest(steps: Vec<(String, u64)>) -> Option<(String, u64)> {
-    steps.into_iter().reduce(|best, s| if s.1 > best.1 { s } else { best })
+    steps
+        .into_iter()
+        .reduce(|best, s| if s.1 > best.1 { s } else { best })
 }
 
 #[cfg(test)]
@@ -897,15 +1065,24 @@ mod step_tests {
     #[test_id(td2ilf1)]
     #[test]
     fn a_malformed_line_is_skipped_and_counted() {
-        let (steps, skipped) = step_secs("fences\t10\nno tab here\nsuites\tsoon\n\tbare\nsuites\t14\n", 20);
-        assert_eq!(steps, vec![("fences".to_string(), 4), ("suites".to_string(), 6)]);
+        let (steps, skipped) = step_secs(
+            "fences\t10\nno tab here\nsuites\tsoon\n\tbare\nsuites\t14\n",
+            20,
+        );
+        assert_eq!(
+            steps,
+            vec![("fences".to_string(), 4), ("suites".to_string(), 6)]
+        );
         assert_eq!(skipped, 3);
     }
 
     #[test_id(t214890)]
     #[test]
     fn a_single_step_lasts_until_the_phase_end() {
-        assert_eq!(slowest_step("build\t10\n", 25), Some(("build".to_string(), 15)));
+        assert_eq!(
+            slowest_step("build\t10\n", 25),
+            Some(("build".to_string(), 15))
+        );
     }
 
     #[test_id(tw6nhc3)]
@@ -919,7 +1096,10 @@ mod step_tests {
     #[test_id(t63be1w)]
     #[test]
     fn the_longest_step_wins_and_a_tie_keeps_the_first() {
-        assert_eq!(slowest_step("a\t0\nb\t5\nc\t10\n", 15), Some(("a".to_string(), 5)));
+        assert_eq!(
+            slowest_step("a\t0\nb\t5\nc\t10\n", 15),
+            Some(("a".to_string(), 5))
+        );
     }
 }
 
@@ -950,7 +1130,13 @@ fn finished_secs(line: &str) -> Option<f64> {
 }
 
 /// The names `test_split` returns, in order.
-pub const TEST_PARTS: [&str; 5] = ["test-build", "test-list", "test", "test-integration", "test-other"];
+pub const TEST_PARTS: [&str; 5] = [
+    "test-build",
+    "test-list",
+    "test",
+    "test-integration",
+    "test-other",
+];
 
 /// The unit test phase's wall split into [`TEST_PARTS`] by the `gate-substep` markers the phase
 /// prints. Each compile is credited to the command whose marker follows it and is capped at that
@@ -964,9 +1150,17 @@ pub fn test_split(out: &str, wall: u64) -> Option<Vec<(String, u64)>> {
             pending += s;
             continue;
         }
-        let Some(rest) = line.trim().strip_prefix(crate::compose::SUBSTEP_MARK) else { continue };
+        let Some(rest) = line.trim().strip_prefix(crate::compose::SUBSTEP_MARK) else {
+            continue;
+        };
         let mut w = rest.split_whitespace();
-        let (Some(label), Some(secs)) = (w.next(), w.next().and_then(|s| s.strip_prefix("secs=")?.parse::<f64>().ok())) else { continue };
+        let (Some(label), Some(secs)) = (
+            w.next(),
+            w.next()
+                .and_then(|s| s.strip_prefix("secs=")?.parse::<f64>().ok()),
+        ) else {
+            continue;
+        };
         let own = pending.min(secs);
         pending = 0.0;
         match label {
@@ -1019,7 +1213,10 @@ mod test_split_tests {
     fn a_short_compile_or_a_gate_that_never_built_is_not_a_recompile() {
         assert_eq!(recompiled_secs([("build", 1), ("test-build", 30)]), None);
         assert_eq!(recompiled_secs([("test-build", 207)]), None);
-        assert_eq!(recompiled_secs([("build", 1), ("test-build", 207)]), Some(207));
+        assert_eq!(
+            recompiled_secs([("build", 1), ("test-build", 207)]),
+            Some(207)
+        );
     }
 
     const FIN: &str = "    Finished `test` profile [unoptimized + debuginfo] target(s) in";
@@ -1050,7 +1247,11 @@ mod test_split_tests {
         let out = format!("{FIN} 3.00s\ngate-substep unit secs=50\n{FIN} 3.00s\ngate-substep integration secs=40\n");
         for wall in [0, 7, 60, 200] {
             let p = test_split(&out, wall).unwrap();
-            assert_eq!(p.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), TEST_PARTS, "{wall}");
+            assert_eq!(
+                p.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
+                TEST_PARTS,
+                "{wall}"
+            );
             assert_eq!(sum(&p), wall, "{p:?}");
         }
     }

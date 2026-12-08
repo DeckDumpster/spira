@@ -1,20 +1,22 @@
 //! The trial, in the order DESIGN.md "Order of the trial" gives. One way out: [`Trial::finish`].
 
 use crate::cert;
+use crate::compose::{self, Composition, Forces};
 use crate::def::{self, Resolved};
 use crate::fence;
-use crate::compose::{self, Composition, Forces};
 use crate::key::{self, KeyInputs};
-use crate::own;
-use spira_config::ejection;
 use crate::machine::{self, GateState, Run};
+use crate::own;
 use crate::parse::{self, Attribution};
-use crate::ports::{Call, Ctx, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Merge, OtherRed, Side, World};
-use rebase_stale::merge_into;
+use crate::ports::{
+    Call, Ctx, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Merge, OtherRed, Side, World,
+};
 use crate::stall;
 use crate::stopped::Stopped;
 use crate::tier::{self, Tier};
 use crate::toolkey;
+use rebase_stale::merge_into;
+use spira_config::ejection;
 use spira_config::gate_source::{DefinitionAnswer, DefinitionSource};
 use spira_config::GateMode;
 use std::path::{Path, PathBuf};
@@ -44,7 +46,9 @@ pub struct Verdict {
 /// A build directory is sound to reuse when the gate judged the tree, was cut at a cap, or built
 /// and ran the branch before the base's fences failed; a refusal means the target itself is suspect.
 pub(crate) fn hands_on_build(vd: &Verdict) -> bool {
-    vd.status != NOVERDICT || crate::publish::is_cap_reason(&vd.reason) || vd.reason == "base-untestable"
+    vd.status != NOVERDICT
+        || crate::publish::is_cap_reason(&vd.reason)
+        || vd.reason == "base-untestable"
 }
 
 fn v(status: i32, reason: &str, msg: impl Into<String>) -> Verdict {
@@ -213,12 +217,34 @@ fn load_kill(first: &str, again: &str, test: &str) -> Option<(f64, f64)> {
 
 /// The command that runs the failing tests of a red unit test phase once more; empty for any other red.
 fn red_rerun_command(comp: &Composition, out: &str) -> String {
-    let Composition::Unit { crates, targets, .. } = comp else { return String::new() };
-    let rerunnable = |t: &&String| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
+    let Composition::Unit {
+        crates, targets, ..
+    } = comp
+    else {
+        return String::new();
+    };
+    let rerunnable = |t: &&String| {
+        t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+    };
     let failed = parse::failed_tests(out);
-    let nextest: Vec<String> = parse::failed_nextest(out).into_iter().filter(|t| rerunnable(&t)).collect();
-    let libtest: Vec<String> = failed.iter().filter(|t| !parse::failed_nextest(out).contains(t)).filter(rerunnable).cloned().collect();
-    compose::unit_rerun_command(crates, *targets, &nextest, &parse::cargo_reruns(out), &libtest)
+    let nextest: Vec<String> = parse::failed_nextest(out)
+        .into_iter()
+        .filter(|t| rerunnable(&t))
+        .collect();
+    let libtest: Vec<String> = failed
+        .iter()
+        .filter(|t| !parse::failed_nextest(out).contains(t))
+        .filter(rerunnable)
+        .cloned()
+        .collect();
+    compose::unit_rerun_command(
+        crates,
+        *targets,
+        &nextest,
+        &parse::cargo_reruns(out),
+        &libtest,
+    )
 }
 
 /// The one discriminating rerun of a red unit test phase (DESIGN.md "The rerun of a red test"):
@@ -226,19 +252,33 @@ fn red_rerun_command(comp: &Composition, out: &str) -> String {
 /// green on the rerun is handed to the gate judge: only its `test` ruling files the fix bead and
 /// writes the registry row, `host` lets the verdict stand with its evidence, and `branch` or no
 /// ruling is the branch's red. `Err` is a verdict that ends the trial.
-fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Result<RerunNote, Verdict> {
+fn rerun_red_tests<W: World>(
+    w: &W,
+    at: RerunScope,
+    name: &str,
+    cmd: &str,
+) -> Result<RerunNote, Verdict> {
     if !matches!(at.comp, Composition::Unit { .. }) {
         return Ok(RerunNote::default());
     }
     let failed = parse::failed_tests(at.out);
-    if parse::red_units(at.out, at.tiers) != ["phase:test"] || failed.is_empty() || parse::red_fence(at.out) {
+    if parse::red_units(at.out, at.tiers) != ["phase:test"]
+        || failed.is_empty()
+        || parse::red_fence(at.out)
+    {
         return Ok(RerunNote::default());
     }
     let rerun_cmd = red_rerun_command(at.comp, at.out);
     let mut again = String::new();
     if !rerun_cmd.is_empty() {
         if *at.test_secs >= at.deadline {
-            return Err(deadline_verdict(at.deadline, "test-rerun", *at.test_secs, &rerun_cmd, ""));
+            return Err(deadline_verdict(
+                at.deadline,
+                "test-rerun",
+                *at.test_secs,
+                &rerun_cmd,
+                "",
+            ));
         }
         let t = w.now();
         let (rc, o) = w.run_gate(at.tree, &at.env, at.timeout, &rerun_cmd);
@@ -246,14 +286,24 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         *at.test_secs += wall;
         at.phases.push(("test-rerun".into(), wall));
         if rc == 124 && at.by_deadline {
-            return Err(deadline_verdict(at.deadline, "test-rerun", *at.test_secs, &rerun_cmd, &o));
+            return Err(deadline_verdict(
+                at.deadline,
+                "test-rerun",
+                *at.test_secs,
+                &rerun_cmd,
+                &o,
+            ));
         }
         if rc == 124 {
             return Err(v(NOVERDICT, "timeout", format!(
                 "gate: {name}'s rerun of its red tests was killed at {}s — it judged nothing.\ngate: command: {rerun_cmd}\ngate: this is the harness's budget, not a fault in the branch; raise SPIRA_GATE_TIMEOUT.\n{o}", at.timeout)));
         }
         if w.signalled() {
-            return Err(v(NOVERDICT, "died", format!("gate: signalled during the rerun of the red tests of {name}")));
+            return Err(v(
+                NOVERDICT,
+                "died",
+                format!("gate: signalled during the rerun of the red tests of {name}"),
+            ));
         }
         again = o;
     }
@@ -270,7 +320,11 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         at.reruns.push(format!("{t}:{first}/{second}"));
         bucket.push(t.clone());
     }
-    let bead = if at.bead.is_empty() { "an unnamed branch".to_string() } else { at.bead.to_string() };
+    let bead = if at.bead.is_empty() {
+        "an unnamed branch".to_string()
+    } else {
+        at.bead.to_string()
+    };
     let (mut notes, mut judged, mut held, mut charged) = (String::new(), 0, Vec::new(), Vec::new());
     for t in cleared {
         let first = parse::red_kind(at.out, &t);
@@ -298,7 +352,11 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
             continue;
         };
         judged += 1;
-        let how = if first == "timeout" { "killed at the slow timeout, then green" } else { "red, then green" };
+        let how = if first == "timeout" {
+            "killed at the slow timeout, then green"
+        } else {
+            "red, then green"
+        };
         let (ruled, secs) = judge_cleared(w, &at, &t, &again, &rerun_cmd);
         *at.test_secs += secs;
         let relabel = |reruns: &mut Vec<String>, to: &str| {
@@ -342,8 +400,17 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
             }
         }
     }
-    if twice.is_empty() && unproven.is_empty() && unrecorded.is_empty() && held.is_empty() && charged.is_empty() {
-        return Err(v(PASS, "pass", format!("gate: {name}'s own gate failed: {cmd}\n{}\n{notes}", at.out)));
+    if twice.is_empty()
+        && unproven.is_empty()
+        && unrecorded.is_empty()
+        && held.is_empty()
+        && charged.is_empty()
+    {
+        return Err(v(
+            PASS,
+            "pass",
+            format!("gate: {name}'s own gate failed: {cmd}\n{}\n{notes}", at.out),
+        ));
     }
     let spaced = |l: &[String]| l.join(" ");
     let mut tail = String::new();
@@ -353,13 +420,20 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         tail.push('\n');
     }
     if !twice.is_empty() {
-        tail.push_str(&format!("gate: red twice on the same tree {}: {}\n", at.tree_id, spaced(&twice)));
+        tail.push_str(&format!(
+            "gate: red twice on the same tree {}: {}\n",
+            at.tree_id,
+            spaced(&twice)
+        ));
     }
     if !unproven.is_empty() {
         tail.push_str(&format!("gate: not rerun: {}\n", spaced(&unproven)));
     }
     if !unrecorded.is_empty() {
-        tail.push_str(&format!("gate: flipped but carries no test id, so no registry row can hold it: {}\n", spaced(&unrecorded)));
+        tail.push_str(&format!(
+            "gate: flipped but carries no test id, so no registry row can hold it: {}\n",
+            spaced(&unrecorded)
+        ));
     }
     if !held.is_empty() {
         let line = format!("gate: held back by the flip cap ({MAX_GATE_FLIPS}): {} — more flips than the cap in one gate is the box, not the tests; no row, no bead", spaced(&held));
@@ -367,20 +441,33 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         tail.push_str(&line);
         tail.push('\n');
     }
-    Ok(RerunNote { text: format!("\n{}", tail.trim_end()), charged: !held.is_empty() || !charged.is_empty() })
+    Ok(RerunNote {
+        text: format!("\n{}", tail.trim_end()),
+        charged: !held.is_empty() || !charged.is_empty(),
+    })
 }
 
 /// What the killed `test` was blocked on, one line each, ahead of whatever tail of `out` a reader
 /// is handed; empty when its `TIMEOUT` carries no capture.
 fn capture_lines(out: &str, test: &str) -> String {
-    spira_config::unit_tier::stall_capture(out, test).map(|c| format!("{c}\n")).unwrap_or_default()
+    spira_config::unit_tier::stall_capture(out, test)
+        .map(|c| format!("{c}\n"))
+        .unwrap_or_default()
 }
 
 /// The gate judge's ruling on one test the rerun cleared. Its reruns run the gate's failing tests
 /// on the branch tree or the base tree, and the tree is put back at the branch's after. Err is no
 /// verdict, including a diff or history the judge could not be handed.
-fn judge_cleared<W: World>(w: &W, at: &RerunScope, test: &str, again: &str, rerun_cmd: &str) -> (Result<FlipJudged, String>, u64) {
-    let Ok(deadline_secs) = at.judge_deadline.clone() else { return (Err(at.judge_deadline.clone().unwrap_err()), 0) };
+fn judge_cleared<W: World>(
+    w: &W,
+    at: &RerunScope,
+    test: &str,
+    again: &str,
+    rerun_cmd: &str,
+) -> (Result<FlipJudged, String>, u64) {
+    let Ok(deadline_secs) = at.judge_deadline.clone() else {
+        return (Err(at.judge_deadline.clone().unwrap_err()), 0);
+    };
     let diff = match w.diff_text(at.repo_path, at.base_rev, at.rev) {
         Ok(d) => d,
         Err(e) => return (Err(format!("the diff could not be read: {e}")), 0),
@@ -388,13 +475,22 @@ fn judge_cleared<W: World>(w: &W, at: &RerunScope, test: &str, again: &str, reru
     let history = match crate::ports::flip_test_id(test) {
         Some(id) => match w.registry_history(&id) {
             Ok(h) => h,
-            Err(e) => return (Err(format!("the registry history could not be read: {e}")), 0),
+            Err(e) => {
+                return (
+                    Err(format!("the registry history could not be read: {e}")),
+                    0,
+                )
+            }
         },
         None => String::new(),
     };
     let (secs, moved) = (std::cell::Cell::new(0u64), std::cell::Cell::new(false));
     let rerun_on = |side: Side| -> String {
-        let (rev, tree_id) = if side == Side::Branch { (at.rev, at.want) } else { (at.base_rev, at.base_rev) };
+        let (rev, tree_id) = if side == Side::Branch {
+            (at.rev, at.want)
+        } else {
+            (at.base_rev, at.base_rev)
+        };
         if rerun_cmd.is_empty() {
             return "no rerun command can be built for this red".into();
         }
@@ -407,7 +503,11 @@ fn judge_cleared<W: World>(w: &W, at: &RerunScope, test: &str, again: &str, reru
         secs.set(secs.get() + w.now().saturating_sub(t));
         format!("exit {rc}\n{}", parse::tail_bytes(&o, 8000))
     };
-    let first_output = format!("{}{}", capture_lines(at.out, test), parse::tail_bytes(at.out, 8000));
+    let first_output = format!(
+        "{}{}",
+        capture_lines(at.out, test),
+        parse::tail_bytes(at.out, 8000)
+    );
     let ruled = w.judge_flip(&FlipAsk {
         bead: at.bead,
         tip: at.rev,
@@ -422,7 +522,10 @@ fn judge_cleared<W: World>(w: &W, at: &RerunScope, test: &str, again: &str, reru
     });
     if moved.get() {
         if let Err(e) = w.checkout(at.repo_path, at.tree, at.rev, at.want) {
-            w.eprint(&format!("gate: the tree could not be put back at {} after the judge's reruns: {e}", at.rev));
+            w.eprint(&format!(
+                "gate: the tree could not be put back at {} after the judge's reruns: {e}",
+                at.rev
+            ));
         }
     }
     (ruled, secs.get())
@@ -443,7 +546,11 @@ enum Stop {
 const JUDGE_DEADLINE_KEY: &str = "SPIRA_GATE_JUDGE_DEADLINE_SECS";
 
 fn judge_deadline(raw: &str) -> Result<u64, String> {
-    raw.trim().parse::<u64>().ok().filter(|s| *s > 0).ok_or_else(|| format!("{JUDGE_DEADLINE_KEY} is not a positive number of seconds: {raw:?}"))
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|s| *s > 0)
+        .ok_or_else(|| format!("{JUDGE_DEADLINE_KEY} is not a positive number of seconds: {raw:?}"))
 }
 
 struct DisableScope<'a> {
@@ -455,13 +562,34 @@ struct DisableScope<'a> {
 
 /// The fix bead and the registry row that disable `test`; the note line on success. A record that
 /// cannot be written is the `flip-unrecorded` NO_VERDICT: a flip is never passed without it.
-fn disable_test<W: World>(w: &W, at: &DisableScope, test: &str, id: &str, title: &str, body: &str, reason: &str) -> Result<String, Verdict> {
-    let unrecordable = |what: &str, e: String| v(NOVERDICT, "flip-unrecorded", format!(
-        "gate: {}'s test {test} flipped ({}), but {what}: {e}\ngate: a flip is never passed without its record; no verdict for {}.", at.name, at.seen, at.bead));
-    let fix = w.file_flip_fix(at.repo, test, title, body).map_err(|e| unrecordable("its fix bead could not be filed", e))?;
-    let row = w.registry_disable(id, &fix, reason).map_err(|e| unrecordable(&format!("its registry row could not be written (fix bead {fix})"), e))?;
+fn disable_test<W: World>(
+    w: &W,
+    at: &DisableScope,
+    test: &str,
+    id: &str,
+    title: &str,
+    body: &str,
+    reason: &str,
+) -> Result<String, Verdict> {
+    let unrecordable = |what: &str, e: String| {
+        v(NOVERDICT, "flip-unrecorded", format!(
+        "gate: {}'s test {test} flipped ({}), but {what}: {e}\ngate: a flip is never passed without its record; no verdict for {}.", at.name, at.seen, at.bead))
+    };
+    let fix = w
+        .file_flip_fix(at.repo, test, title, body)
+        .map_err(|e| unrecordable("its fix bead could not be filed", e))?;
+    let row = w.registry_disable(id, &fix, reason).map_err(|e| {
+        unrecordable(
+            &format!("its registry row could not be written (fix bead {fix})"),
+            e,
+        )
+    })?;
     let until = crate::real::utc_of(row.until.max(0) as u64);
-    let line = format!("gate: flipped — {test} {}; disabled until {}, fix bead {fix}", at.seen, &until[..10]);
+    let line = format!(
+        "gate: flipped — {test} {}; disabled until {}, fix bead {fix}",
+        at.seen,
+        &until[..10]
+    );
     w.eprint(&line);
     Ok(line)
 }
@@ -565,7 +693,11 @@ impl<'w, W: World> Trial<'w, W> {
         // Unset SPIRA_RELEASE, or a tail entry inside a release or a checkout, is a refusal
         // naming it, never a fallback.
         if let Err(e) = self.resolve_build(&ctx) {
-            return v(NOVERDICT, "release-unset", format!("gate: {e} — refusing to judge"));
+            return v(
+                NOVERDICT,
+                "release-unset",
+                format!("gate: {e} — refusing to judge"),
+            );
         }
         self.s.home_dir = ctx.var("HOME").to_string();
         self.s.release = ctx.var(spira_config::RELEASE_ENV).to_string();
@@ -576,7 +708,13 @@ impl<'w, W: World> Trial<'w, W> {
         self.s.target_root = ctx.var("SPIRA_GATE_TARGET_ROOT").to_string();
         match Self::target_limits(&ctx) {
             Ok(lim) => self.s.target_cap_mib = lim.cap_mib,
-            Err(e) => return v(NOVERDICT, "target-cap-unset", format!("gate: {e} — refusing to judge")),
+            Err(e) => {
+                return v(
+                    NOVERDICT,
+                    "target-cap-unset",
+                    format!("gate: {e} — refusing to judge"),
+                )
+            }
         }
         self.s.gate_log = PathBuf::from(
             ctx.var_or("SPIRA_GATE_LOG", &format!("{}/gate.log", self.s.run))
@@ -606,8 +744,12 @@ impl<'w, W: World> Trial<'w, W> {
             } else {
                 format!("gate: {map} declares base '{}' for it, but that ref did not verify in {} (missing, or git timed out under load)", ctx.declared_base, repo.display())
             };
-            return v(NOVERDICT, "no-base", format!(
-                "gate: cannot resolve the ref '{name}' lands on — refusing to guess a base\n{why}"));
+            return v(
+                NOVERDICT,
+                "no-base",
+                format!(
+                "gate: cannot resolve the ref '{name}' lands on — refusing to guess a base\n{why}"),
+            );
         };
         // THE BASE IS PINNED (sp-hh5h0): the landing ref is resolved to a commit once, here,
         // and every later read — the merge, the touched set, the gate string's
@@ -643,12 +785,29 @@ impl<'w, W: World> Trial<'w, W> {
                 let list: String = paths
                     .iter()
                     .fold(String::new(), |acc, p| acc + "gate:   " + p + "\n");
-                let id = if self.s.bead.is_empty() { br.as_str() } else { self.s.bead.as_str() };
-                let tip = if self.s.branch_tip == "-" { br.as_str() } else { self.s.branch_tip.as_str() };
+                let id = if self.s.bead.is_empty() {
+                    br.as_str()
+                } else {
+                    self.s.bead.as_str()
+                };
+                let tip = if self.s.branch_tip == "-" {
+                    br.as_str()
+                } else {
+                    self.s.branch_tip.as_str()
+                };
                 let run = PathBuf::from(&self.s.run);
-                let scratch = run.join("worktree").join(format!(".gate-resolve-{name}-{}", w.pid()));
+                let scratch = run
+                    .join("worktree")
+                    .join(format!(".gate-resolve-{name}-{}", w.pid()));
                 let target = run.join("gate-resolve.target");
-                let job = crate::ports::Conflict { id, branch_tip: tip, base_rev: &base_rev, base_label: &base, scratch: &scratch, target: &target };
+                let job = crate::ports::Conflict {
+                    id,
+                    branch_tip: tip,
+                    base_rev: &base_rev,
+                    base_label: &base,
+                    scratch: &scratch,
+                    target: &target,
+                };
                 match w.resolve_conflict(&repo, &job) {
                     Ok(merge_into::Outcome::Resolved(r)) => {
                         for f in &r.files {
@@ -659,11 +818,21 @@ impl<'w, W: World> Trial<'w, W> {
                         match w.diff_names(&repo, &range) {
                             Ok(f) => files = f,
                             Err(out) => {
-                                return v(NOVERDICT, "no-diff", format!("gate: cannot diff {base}...{} in {name}\n{out}", r.tip));
+                                return v(
+                                    NOVERDICT,
+                                    "no-diff",
+                                    format!(
+                                        "gate: cannot diff {base}...{} in {name}\n{out}",
+                                        r.tip
+                                    ),
+                                );
                             }
                         }
                         status_list = w.diff_name_status(&repo, &range);
-                        let Some(tree) = w.rev_parse(&repo, &format!("{}^{{tree}}", r.tip)).filter(|t| !t.is_empty()) else {
+                        let Some(tree) = w
+                            .rev_parse(&repo, &format!("{}^{{tree}}", r.tip))
+                            .filter(|t| !t.is_empty())
+                        else {
                             return v(NOVERDICT, "merge-failed", format!("gate: cannot read the tree of the resolution of {br} onto {base} in {name} — refusing to judge the branch alone."));
                         };
                         resolved_tip = Some(r.tip);
@@ -730,7 +899,12 @@ impl<'w, W: World> Trial<'w, W> {
                 "gate: skew is not on PATH — refusing to land unchecked".to_string(),
             );
         };
-        let (skew_rc, skew_out) = w.skew_foreign(&skew, &repo, &base_rev, resolved_tip.as_deref().unwrap_or(&br));
+        let (skew_rc, skew_out) = w.skew_foreign(
+            &skew,
+            &repo,
+            &base_rev,
+            resolved_tip.as_deref().unwrap_or(&br),
+        );
         if skew_rc == 3 {
             return v(NOVERDICT, "skew-init-fault", format!(
                 "gate: skew could not initialize — conf.sh or the database may be unavailable.\ngate: the foreign-harness check did not run; this is a machinery fault, not a branch fault.\n{skew_out}"));
@@ -756,8 +930,11 @@ impl<'w, W: World> Trial<'w, W> {
         match cite_rc {
             0 => {}
             3 => {
-                return v(FAIL, "phantom-bead-id", format!(
-                    "gate: {br} cites a bead id that does not exist:\n{cite_out}"));
+                return v(
+                    FAIL,
+                    "phantom-bead-id",
+                    format!("gate: {br} cites a bead id that does not exist:\n{cite_out}"),
+                );
             }
             _ => {
                 return v(NOVERDICT, "commit-cite-fault", format!(
@@ -774,15 +951,31 @@ impl<'w, W: World> Trial<'w, W> {
         let base_blob = w.show_blob(&repo, &base_rev, def::PATH);
         let tree_blob = w.show_blob(&repo, &rev, def::PATH);
         let local = ctx.land == spira_config::gate_source::QUEUE_LOCAL;
-        let declaration = |at: &str| w.show_blob(&repo, at, own::DECL).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let declaration = |at: &str| {
+            w.show_blob(&repo, at, own::DECL)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+        };
         let (base_decl, tree_decl) = (declaration(&base_rev), declaration(&rev));
         let has_image = |at: &str| local && w.ls_tree_has(&repo, at, own::HARNESS_IMAGE);
-        let base_side = def::Side { steps: base_blob.as_deref(), declaration: base_decl.as_deref(), containerfile: has_image(&base_rev) };
-        let tree_side = def::Side { steps: tree_blob.as_deref(), declaration: tree_decl.as_deref(), containerfile: has_image(&rev) };
+        let base_side = def::Side {
+            steps: base_blob.as_deref(),
+            declaration: base_decl.as_deref(),
+            containerfile: has_image(&base_rev),
+        };
+        let tree_side = def::Side {
+            steps: tree_blob.as_deref(),
+            declaration: tree_decl.as_deref(),
+            containerfile: has_image(&rev),
+        };
         let mut testenv: Option<(Vec<String>, bool)> = None;
         let (cmd, tree_def) = match def::resolve(base_side, tree_side, &ctx.land, &column) {
             Resolved::Column(c) => {
-                self.s.ran = if c.trim().is_empty() { "syntax" } else { "column" }.into();
+                self.s.ran = if c.trim().is_empty() {
+                    "syntax"
+                } else {
+                    "column"
+                }
+                .into();
                 (c, None)
             }
             Resolved::Tree(d) => {
@@ -812,7 +1005,14 @@ impl<'w, W: World> Trial<'w, W> {
         };
         let base_def = def::resolve_base(base_side, &ctx.land, &column);
         if cmd.is_empty() {
-            if [&tree_side, &base_side].iter().any(|side| matches!(side.source(&ctx.land, &column), Ok(spira_config::gate_source::GateSource::Nothing { declares_tiers: true }))) {
+            if [&tree_side, &base_side].iter().any(|side| {
+                matches!(
+                    side.source(&ctx.land, &column),
+                    Ok(spira_config::gate_source::GateSource::Nothing {
+                        declares_tiers: true
+                    })
+                )
+            }) {
                 return v(NOVERDICT, spira_config::gate_source::CERTIFIES_NOTHING, format!(
                     "gate: {name} declares test tiers in {} and its gate runs none of them; a syntax-only pass would certify nothing.\ngate: declare `ci_entry` on a queue.local repository, or add {} — until then {br} stays SUBMITTED.", own::DECL, def::PATH));
             }
@@ -851,7 +1051,14 @@ impl<'w, W: World> Trial<'w, W> {
         // FENCES MODE (gate_mode = fences): the definition loses its suites step and every
         // `bin` only that step read, so the key, the tools phase, the trial and the fence
         // check all see the string that runs. SPIRA_GATE_ALL=1 still runs it whole.
-        let fences_only = testenv.is_none() && compose::fences_only(mode, &Forces { gate_all: ctx.var("SPIRA_GATE_ALL") == "1", ..Forces::default() });
+        let fences_only = testenv.is_none()
+            && compose::fences_only(
+                mode,
+                &Forces {
+                    gate_all: ctx.var("SPIRA_GATE_ALL") == "1",
+                    ..Forces::default()
+                },
+            );
         let (cmd, tree_def) = match (fences_only, tree_def) {
             (false, d) => (cmd, d),
             (true, Some(d)) => {
@@ -862,7 +1069,10 @@ impl<'w, W: World> Trial<'w, W> {
         };
         // A unit-mode PASS is not a suites-mode PASS: the mode is part of what was judged.
         // Suites mode hashes the command alone, so today's keys are unchanged.
-        let cmd_text = tree_def.as_ref().map(def::Def::key_text).unwrap_or_else(|| cmd.clone());
+        let cmd_text = tree_def
+            .as_ref()
+            .map(def::Def::key_text)
+            .unwrap_or_else(|| cmd.clone());
         let key_cmd = match mode {
             _ if testenv.is_some() => cmd_text,
             GateMode::Unit => format!("{cmd_text}\n# gate_mode=unit"),
@@ -881,7 +1091,11 @@ impl<'w, W: World> Trial<'w, W> {
         };
 
         self.s.deny_judged = deny.judged_id(&self.s.bead);
-        w.eprint(&format!("{}{}", spira_config::unit_tier::JUDGED_LINE, self.s.deny_judged));
+        w.eprint(&format!(
+            "{}{}",
+            spira_config::unit_tier::JUDGED_LINE,
+            self.s.deny_judged
+        ));
 
         // THE VERDICT CACHE.
         let verdict_dir = self.s.verdict_dir.clone();
@@ -960,14 +1174,20 @@ impl<'w, W: World> Trial<'w, W> {
             for slot in 1..=par {
                 if w.admission_try(&dir, slot, &br) {
                     if said.is_some() {
-                        w.eprint(&format!("gate: admitted to a gate slot after {}s", w.now().saturating_sub(t0)));
+                        w.eprint(&format!(
+                            "gate: admitted to a gate slot after {}s",
+                            w.now().saturating_sub(t0)
+                        ));
                     }
                     break 'wait;
                 }
             }
             // Visible, never silent (sp-f4ig1): who holds the pool, first and every 60s.
             if said.is_none_or(|t| w.now().saturating_sub(t) >= 60) {
-                w.eprint(&format!("gate: {}", w.admission_wait_line(&self.s.run, par)));
+                w.eprint(&format!(
+                    "gate: {}",
+                    w.admission_wait_line(&self.s.run, par)
+                ));
                 said = Some(w.now());
             }
             if w.signalled() {
@@ -1052,7 +1272,10 @@ impl<'w, W: World> Trial<'w, W> {
             return v(
                 NOVERDICT,
                 "tmpdir-unusable",
-                format!("gate: cannot reset the trial's TMPDIR at {}: {why}", tmpdir.display()),
+                format!(
+                    "gate: cannot reset the trial's TMPDIR at {}: {why}",
+                    tmpdir.display()
+                ),
             );
         }
         let tree_waited = w.now() - t0;
@@ -1063,7 +1286,10 @@ impl<'w, W: World> Trial<'w, W> {
             w.lc_gate_start(&self.s.bead);
         }
         if tree_waited > 0 {
-            w.eprint(&format!("gate: waited {tree_waited}s for {}", tree.display()));
+            w.eprint(&format!(
+                "gate: waited {tree_waited}s for {}",
+                tree.display()
+            ));
         }
         w.write_holder(&PathBuf::from(format!("{}.lock.holder", tree.display())));
 
@@ -1074,7 +1300,11 @@ impl<'w, W: World> Trial<'w, W> {
             w.eprint(&e);
             return v(NOVERDICT, "tree-unidentified", "");
         }
-        mv!(self, GateState::Rebased, &format!("{br} merged onto {base}; the merge is checked out in the gate tree"));
+        mv!(
+            self,
+            GateState::Rebased,
+            &format!("{br} merged onto {base}; the merge is checked out in the gate tree")
+        );
 
         self.s.jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
         // A cached PASS keeps its verdict, but --release-bins still needs the judged tree's binaries.
@@ -1094,7 +1324,12 @@ impl<'w, W: World> Trial<'w, W> {
         } else {
             status_list.trim_end_matches('\n').to_string()
         };
-        self.s.changed = list.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+        self.s.changed = list
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect();
         self.s.filelist = w.temp_file(&format!("{list}\n"));
         self.s.steps_file = w.temp_file("");
         self.s.tiers_file = w.temp_file("");
@@ -1105,7 +1340,13 @@ impl<'w, W: World> Trial<'w, W> {
         };
 
         // THE COMPOSITION: what the branch touches decides what runs.
-        let comp = if testenv.is_some() { Composition::Suites { why: "testenv".into() } } else { self.composition(mode, &ctx, &repo, &base_rev, &rev, &tree) };
+        let comp = if testenv.is_some() {
+            Composition::Suites {
+                why: "testenv".into(),
+            }
+        } else {
+            self.composition(mode, &ctx, &repo, &base_rev, &rev, &tree)
+        };
         let build_phase: Option<bool> = match &testenv {
             Some((_, build_tier)) => Some(*build_tier),
             None => (!comp.suites_off() && w.declares_build_tier(&tree)).then_some(true),
@@ -1124,7 +1365,10 @@ impl<'w, W: World> Trial<'w, W> {
                 // Set outright from SPIRA_RELEASE (sp-31gtu): the release's bin/ and spira/, the
                 // system dirs, then cargo for the tree builds. Never the inherited PATH.
                 e("PATH", &self.s.path),
-                e(spira_config::RELEASE_ENV, ctx.var(spira_config::RELEASE_ENV)),
+                e(
+                    spira_config::RELEASE_ENV,
+                    ctx.var(spira_config::RELEASE_ENV),
+                ),
                 // The one source of config: testenv and every tool a step runs refuse without
                 // it (2026-10-06: every suites composition was a harness fault, settings-refused).
                 e("SPIRA_TOML", ctx.var("SPIRA_TOML")),
@@ -1151,11 +1395,21 @@ impl<'w, W: World> Trial<'w, W> {
                 ),
                 e(
                     "SPIRA_GATE_STEPS",
-                    &self.s.steps_file.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                    &self
+                        .s
+                        .steps_file
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                 ),
                 e(
                     tier::EVENTS_ENV,
-                    &self.s.tiers_file.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                    &self
+                        .s
+                        .tiers_file
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                 ),
                 e("SPIRA_GATE_ALL", ctx.var_or("SPIRA_GATE_ALL", "0")),
                 e("SPIRA_BATCH_MAXPAR", ctx.var("SPIRA_BATCH_MAXPAR")),
@@ -1170,10 +1424,19 @@ impl<'w, W: World> Trial<'w, W> {
                 ),
                 // The runner's budget split and warm path (testenv DESIGN.md §11): the
                 // operator's knobs reach the trial they tune; unset = the runner's defaults.
-                e("SPIRA_TESTENV_SETUP_SHARE", ctx.var("SPIRA_TESTENV_SETUP_SHARE")),
-                e("SPIRA_TESTENV_WARM_SLOTS", ctx.var("SPIRA_TESTENV_WARM_SLOTS")),
+                e(
+                    "SPIRA_TESTENV_SETUP_SHARE",
+                    ctx.var("SPIRA_TESTENV_SETUP_SHARE"),
+                ),
+                e(
+                    "SPIRA_TESTENV_WARM_SLOTS",
+                    ctx.var("SPIRA_TESTENV_WARM_SLOTS"),
+                ),
                 // The build cache's switch reaches testenv, which resolves its own wrapper.
-                e(spira_config::build::CACHE_ENV, ctx.var(spira_config::build::CACHE_ENV)),
+                e(
+                    spira_config::build::CACHE_ENV,
+                    ctx.var(spira_config::build::CACHE_ENV),
+                ),
             ]
             .into_iter()
             .chain(self.s.build_env.iter().cloned())
@@ -1185,7 +1448,9 @@ impl<'w, W: World> Trial<'w, W> {
         // on tmpfs.
         let builds = tree_def.as_ref().is_some_and(|d| !d.bins.is_empty())
             || matches!(comp, Composition::Unit { .. })
-            || matches!(comp, Composition::Suites { ref why } if why == "mode") && w.exists(&tree.join("Cargo.toml")) && build_phase.is_none()
+            || matches!(comp, Composition::Suites { ref why } if why == "mode")
+                && w.exists(&tree.join("Cargo.toml"))
+                && build_phase.is_none()
             || self.a.release_bins;
         if builds {
             match self.prepare_build_tree(&ctx, &tree, matches!(comp, Composition::Unit { .. })) {
@@ -1198,10 +1463,23 @@ impl<'w, W: World> Trial<'w, W> {
         }
         // THE TOOLS ARE THE TREE'S, PROVABLY (sp-g9f3t): keyed by the tree id the gate tree
         // holds, which must be the merge's.
-        let want_tree = w.rev_parse(&repo, &format!("{rev}^{{tree}}")).unwrap_or_default();
-        let touched: Option<Vec<String>> = w.diff_raw(&repo, &base_rev, &rev).ok().map(|c| c.into_iter().map(|c| c.path).collect());
+        let want_tree = w
+            .rev_parse(&repo, &format!("{rev}^{{tree}}"))
+            .unwrap_or_default();
+        let touched: Option<Vec<String>> = w
+            .diff_raw(&repo, &base_rev, &rev)
+            .ok()
+            .map(|c| c.into_iter().map(|c| c.path).collect());
         let release = self.release_tools(&ctx, &tree, tree_def.as_ref(), touched.as_deref());
-        let tools = match tools_for(w, &tree, &want_tree, tree_def.as_ref(), &comp, jobs, release.as_deref()) {
+        let tools = match tools_for(
+            w,
+            &tree,
+            &want_tree,
+            tree_def.as_ref(),
+            &comp,
+            jobs,
+            release.as_deref(),
+        ) {
             Ok(t) => t,
             Err(e) => {
                 return v(NOVERDICT, "tools-unattributed", format!("{e}\ngate: no trial of {br} ran — refusing to judge with tools it cannot attribute."));
@@ -1226,24 +1504,50 @@ impl<'w, W: World> Trial<'w, W> {
             return v(NOVERDICT, "config", "gate: SPIRA_INTEGRATION_TEST_DEADLINE_SECS and SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS must be positive numbers — refusing to run the tests/ targets with no per-test deadline.");
         };
         self.s.deny_label = format!("{at}/{}", &key::sha256_hex(deny_text.as_bytes())[..12]);
-        w.eprint(&format!("gate: deny list {} ({} rows)", self.s.deny_label, deny.render().lines().count()));
-        let limits = Limits { deadline, budget, stall, unit_deadline: (secs, periods), integration_deadline: (test_secs, test_periods), deny, deny_text, test_bin_files: self.s.test_bin_files.clone() };
+        w.eprint(&format!(
+            "gate: deny list {} ({} rows)",
+            self.s.deny_label,
+            deny.render().lines().count()
+        ));
+        let limits = Limits {
+            deadline,
+            budget,
+            stall,
+            unit_deadline: (secs, periods),
+            integration_deadline: (test_secs, test_periods),
+            deny,
+            deny_text,
+            test_bin_files: self.s.test_bin_files.clone(),
+        };
         let by_deadline = key::digits(&timeout).is_none_or(|t| deadline <= t);
         let eff = |spent: u64| {
             let rem = deadline.saturating_sub(spent).max(1);
-            key::digits(&timeout).map_or(rem, |t| t.min(rem)).to_string()
+            key::digits(&timeout)
+                .map_or(rem, |t| t.min(rem))
+                .to_string()
         };
         let fkey = self.fences_key(&want_tree, &limits.deny);
         let mut mark_err: Option<String> = None;
         let tiers_file = self.s.tiers_file.clone();
-        self.s.ran_testenv = build_phase.is_some() || compose::gate_string(&comp, &cmd).0.contains("testenv");
+        self.s.ran_testenv =
+            build_phase.is_some() || compose::gate_string(&comp, &cmd).0.contains("testenv");
         let mut test_steps: Vec<(String, Option<f64>)> = Vec::new();
         let (rc, out, ph, tiers) = {
-            let (run_dir, machine, op_marks) = (Path::new(&self.s.run), &mut self.s.machine, &mut self.s.op_marks);
+            let (run_dir, machine, op_marks) = (
+                Path::new(&self.s.run),
+                &mut self.s.machine,
+                &mut self.s.op_marks,
+            );
             let mut mark = |to: GateState, why: &str| {
                 op_marks.phase_started(w, why);
                 let Some(r) = machine.as_mut() else { return };
-                let moved = r.enter(to, why, w.now()).and_then(|m| if m { w.machine_save(run_dir, r) } else { Ok(()) });
+                let moved = r.enter(to, why, w.now()).and_then(|m| {
+                    if m {
+                        w.machine_save(run_dir, r)
+                    } else {
+                        Ok(())
+                    }
+                });
                 if let Err(e) = moved {
                     mark_err.get_or_insert(e);
                 }
@@ -1282,9 +1586,17 @@ impl<'w, W: World> Trial<'w, W> {
             let first_env = env(&label, ctx.var("SPIRA_VERDICT_REPEAT_CONSIDERED"));
             let first = run(first_env.clone());
             let first_tiers = take_tiers(w, tiers_file.as_deref());
-            if cache_in_force(&first_env) && first.0 != 0 && parse::cache_transport_failure(&first.1) {
+            if cache_in_force(&first_env)
+                && first.0 != 0
+                && parse::cache_transport_failure(&first.1)
+            {
                 w.eprint("gate: the build's sccache server was lost mid-build — retrying the trial once without the compiler cache");
-                if let Some((dir, name)) = self.s.steps_file.as_deref().and_then(|f| Some((f.parent()?, f.file_name()?.to_str()?))) {
+                if let Some((dir, name)) = self
+                    .s
+                    .steps_file
+                    .as_deref()
+                    .and_then(|f| Some((f.parent()?, f.file_name()?.to_str()?)))
+                {
                     w.write_atomic(dir, name, "");
                 }
                 let (rc, out, ph) = run(without_cache(first_env));
@@ -1297,15 +1609,31 @@ impl<'w, W: World> Trial<'w, W> {
         self.s.op_marks.end = w.cgroup_mark();
         let phase_end = w.now();
         if let Composition::Unit { targets, .. } = &comp {
-            let judged = crate::testevents::Judged { repo_name: &self.s.repo_name, bead: &self.s.bead, gate: &self.s.key, tree: &merged_tree };
+            let judged = crate::testevents::Judged {
+                repo_name: &self.s.repo_name,
+                bead: &self.s.bead,
+                gate: &self.s.key,
+                tree: &merged_tree,
+            };
             for (step, load1) in &test_steps {
-                crate::testevents::emit(w, &repo, &self.s.members, *targets, &judged, step, *load1, &mut self.s.test_events);
+                crate::testevents::emit(
+                    w,
+                    &repo,
+                    &self.s.members,
+                    *targets,
+                    &judged,
+                    step,
+                    *load1,
+                    &mut self.s.test_events,
+                );
             }
         }
         if let Some(text) = self.s.steps_file.as_ref().and_then(|f| w.read(f)) {
             let (steps, skipped) = parse::step_secs(&text, phase_end);
             if skipped > 0 {
-                w.eprint(&format!("gate: {skipped} unreadable line(s) in SPIRA_GATE_STEPS skipped"));
+                w.eprint(&format!(
+                    "gate: {skipped} unreadable line(s) in SPIRA_GATE_STEPS skipped"
+                ));
             }
             self.s.slowest_step = parse::longest(steps);
         }
@@ -1434,7 +1762,14 @@ impl<'w, W: World> Trial<'w, W> {
                 parse::tail_bytes(&out, 4000)));
         }
         if rc == 124 && by_deadline && last_phase_charged(&self.s.phases) {
-            return killed_verdict(&self.s.phases, budget, deadline, self.s.test_secs, &cmd, &out);
+            return killed_verdict(
+                &self.s.phases,
+                budget,
+                deadline,
+                self.s.test_secs,
+                &cmd,
+                &out,
+            );
         }
         if rc == 124 {
             return v(NOVERDICT, "timeout", format!(
@@ -1450,7 +1785,9 @@ impl<'w, W: World> Trial<'w, W> {
                     parse::queue_secs(&out),
                     ctx.var("SPIRA_GATE_BUDGET")));
             }
-            if let Some(r) = parse::testenv_fault_reason(&out).filter(|r| r.starts_with("deadline-")) {
+            if let Some(r) =
+                parse::testenv_fault_reason(&out).filter(|r| r.starts_with("deadline-"))
+            {
                 let phase = &r["deadline-".len()..];
                 return v(NOVERDICT, "budget", format!(
                     "gate: {name}'s suites trial did not fit its budget — phase `{phase}` was cut at its share of SPIRA_GATE_BUDGET={}s; it judged nothing.\ngate: command: {cmd}\n{out}",
@@ -1466,15 +1803,49 @@ impl<'w, W: World> Trial<'w, W> {
 
         // THE RERUN comes before the checkout of the base: it runs on the tree the first run ran on.
         let rerun_env = {
-            let mut rerun_env = compose::test_phase_env(&with_bins(env(&label, ctx.var("SPIRA_VERDICT_REPEAT_CONSIDERED")), tree_def.as_ref(), tools.as_ref()), jobs);
+            let mut rerun_env = compose::test_phase_env(
+                &with_bins(
+                    env(&label, ctx.var("SPIRA_VERDICT_REPEAT_CONSIDERED")),
+                    tree_def.as_ref(),
+                    tools.as_ref(),
+                ),
+                jobs,
+            );
             rerun_env.retain(|(k, _)| k != spira_config::unit_tier::DENY_LIST_ENV);
-            rerun_env.push((spira_config::unit_tier::DENY_LIST_ENV.to_string(), tree.join(compose::DENY_LIST).to_string_lossy().into_owned()));
+            rerun_env.push((
+                spira_config::unit_tier::DENY_LIST_ENV.to_string(),
+                tree.join(compose::DENY_LIST).to_string_lossy().into_owned(),
+            ));
             rerun_env
         };
         let rerun = {
             let timeout_left = eff(self.s.test_secs);
-            let tree_id = if self.s.branch_tree.is_empty() { want_tree.clone() } else { self.s.branch_tree.clone() };
-            let attempt = RerunScope { comp: &comp, out: &out, tiers: &tiers, env: rerun_env.clone(), tree: &tree, tree_id: &tree_id, timeout: &timeout_left, deadline, by_deadline, repo: &self.s.repo_name, bead: &self.s.bead, test_secs: &mut self.s.test_secs, phases: &mut self.s.phases, reruns: &mut self.s.reruns, repo_path: &repo, rev: &rev, want: &want, base_rev: &base_rev, judge_deadline: judge_deadline(ctx.var(JUDGE_DEADLINE_KEY)) };
+            let tree_id = if self.s.branch_tree.is_empty() {
+                want_tree.clone()
+            } else {
+                self.s.branch_tree.clone()
+            };
+            let attempt = RerunScope {
+                comp: &comp,
+                out: &out,
+                tiers: &tiers,
+                env: rerun_env.clone(),
+                tree: &tree,
+                tree_id: &tree_id,
+                timeout: &timeout_left,
+                deadline,
+                by_deadline,
+                repo: &self.s.repo_name,
+                bead: &self.s.bead,
+                test_secs: &mut self.s.test_secs,
+                phases: &mut self.s.phases,
+                reruns: &mut self.s.reruns,
+                repo_path: &repo,
+                rev: &rev,
+                want: &want,
+                base_rev: &base_rev,
+                judge_deadline: judge_deadline(ctx.var(JUDGE_DEADLINE_KEY)),
+            };
             match rerun_red_tests(w, attempt, &name, &cmd) {
                 Ok(note) => note,
                 Err(verdict) => return verdict,
@@ -1490,25 +1861,34 @@ impl<'w, W: World> Trial<'w, W> {
         // gate.steps, or its column when it never adopted one. A base definition that does
         // not read leaves the base untested — whose fault the red is stays unestablished.
         // Under fences mode the base runs the same mode: its definition without its suites step.
-        let base_gate = if testenv.is_some() { None } else { match &base_def {
-            Ok(Resolved::Tree(d)) if fences_only => {
-                let f = d.fences_only();
-                Some((f.command(), Some(f)))
+        let base_gate = if testenv.is_some() {
+            None
+        } else {
+            match &base_def {
+                Ok(Resolved::Tree(d)) if fences_only => {
+                    let f = d.fences_only();
+                    Some((f.command(), Some(f)))
+                }
+                Ok(Resolved::Tree(d)) => Some((d.command(), Some(d.clone()))),
+                Ok(Resolved::Column(c)) if fences_only => Some((compose::without_suites(c), None)),
+                Ok(Resolved::Column(c)) => Some((c.clone(), None)),
+                Ok(Resolved::Refused { .. } | Resolved::Testenv { .. }) => None,
+                Err(e) => {
+                    w.eprint(&format!(
+                        "gate: {base}'s own {} does not read — no base trial: {e}",
+                        def::PATH
+                    ));
+                    None
+                }
             }
-            Ok(Resolved::Tree(d)) => Some((d.command(), Some(d.clone()))),
-            Ok(Resolved::Column(c)) if fences_only => Some((compose::without_suites(c), None)),
-            Ok(Resolved::Column(c)) => Some((c.clone(), None)),
-            Ok(Resolved::Refused { .. } | Resolved::Testenv { .. }) => None,
-            Err(e) => {
-                w.eprint(&format!("gate: {base}'s own {} does not read — no base trial: {e}", def::PATH));
-                None
-            }
-        } };
+        };
         // THE BASE'S TOOLS ARE THE BASE'S, PROVABLY (sp-g9f3t): after the checkout, the gate
         // tree must hold the base's tree id, and the tools the steps read are keyed by it —
         // never the branch trial's build left in target/debug, never another tree's. One that
         // cannot be attributed leaves the base untested (BaseUntestable), never judged.
-        let base_tree = w.rev_parse(&repo, &format!("{base_rev}^{{tree}}")).unwrap_or_default();
+        let base_tree = w
+            .rev_parse(&repo, &format!("{base_rev}^{{tree}}"))
+            .unwrap_or_default();
         let base_tools = base_gate.as_ref().and_then(|(_, bdef)| {
             if let Err(e) = self.gate_at(&repo, &tree, &base_rev, &base_rev) {
                 w.eprint(&e);
@@ -1535,12 +1915,17 @@ impl<'w, W: World> Trial<'w, W> {
             match self.gate_at(&repo, &tree, &base_rev, &base_rev) {
                 Err(e) => w.eprint(&e),
                 Ok(()) => {
-                    let base_comp = Composition::Suites { why: "testenv".into() };
+                    let base_comp = Composition::Suites {
+                        why: "testenv".into(),
+                    };
                     let (r, o, ph) = run_composed(
                         w,
                         &tree,
                         &base_comp,
-                        &env(&base_rev, "base trial — confirming whether base is independently red"),
+                        &env(
+                            &base_rev,
+                            "base trial — confirming whether base is independently red",
+                        ),
                         &timeout,
                         &limits,
                         &mut self.s.test_secs,
@@ -1564,7 +1949,14 @@ impl<'w, W: World> Trial<'w, W> {
                         return stall_verdict(&self.s.phases, &o);
                     }
                     if r == 124 && by_deadline && last_phase_charged(&self.s.phases) {
-                        return killed_verdict(&self.s.phases, budget, deadline, self.s.test_secs, &cmd, &o);
+                        return killed_verdict(
+                            &self.s.phases,
+                            budget,
+                            deadline,
+                            self.s.test_secs,
+                            &cmd,
+                            &o,
+                        );
                     }
                     base_rc = r;
                     base_out = o;
@@ -1572,7 +1964,9 @@ impl<'w, W: World> Trial<'w, W> {
                 }
             }
         }
-        if let (Some((base_cmd, bdef)), Some(base_tools)) = (base_gate.as_ref(), base_tools.as_ref()) {
+        if let (Some((base_cmd, bdef)), Some(base_tools)) =
+            (base_gate.as_ref(), base_tools.as_ref())
+        {
             // A branch red before its suites step ran (a fence, the selector) is judged on the
             // base's fences only: the base's suites answer no question this red asks, and they
             // were most of every such base trial's wall (sp-govet: base-gate 164-501 s behind
@@ -1621,13 +2015,23 @@ impl<'w, W: World> Trial<'w, W> {
                 &mut |_| {},
             );
             base_tiers = take_tiers(w, tiers_file.as_deref());
-            let before_tests = r != 0 && ph.last().is_some_and(|(n, _)| n == "base-tools" || n == "base-build");
+            let before_tests = r != 0
+                && ph
+                    .last()
+                    .is_some_and(|(n, _)| n == "base-tools" || n == "base-build");
             self.s.phases.extend(ph);
             if stall::is_stall(r, &o) {
                 return stall_verdict(&self.s.phases, &o);
             }
             if r == 124 && by_deadline && last_phase_charged(&self.s.phases) {
-                return killed_verdict(&self.s.phases, budget, deadline, self.s.test_secs, base_cmd, &o);
+                return killed_verdict(
+                    &self.s.phases,
+                    budget,
+                    deadline,
+                    self.s.test_secs,
+                    base_cmd,
+                    &o,
+                );
             }
             base_rc = r;
             base_out = o;
@@ -1643,12 +2047,18 @@ impl<'w, W: World> Trial<'w, W> {
         // A branch red the base does not carry is the branch's own.
         let mut absent: Vec<String> = Vec::new();
         if let Some(declared) = &base_testenv {
-            absent = parse::red_units(&out, &tiers).into_iter().filter(|u| !declared.contains(u)).collect();
+            absent = parse::red_units(&out, &tiers)
+                .into_iter()
+                .filter(|u| !declared.contains(u))
+                .collect();
         } else if base_ran {
             let base_ran_set = parse::ran_suites(&base_out, &base_tiers);
             absent = parse::red_suites(&out, &tiers)
                 .into_iter()
-                .filter(|s| !base_ran_set.contains(s) && !w.ls_tree_has(&repo, &base_rev, &format!("spira/{s}")))
+                .filter(|s| {
+                    !base_ran_set.contains(s)
+                        && !w.ls_tree_has(&repo, &base_rev, &format!("spira/{s}"))
+                })
                 .collect();
         }
         if spira_config::scratch::is_exhaustion(&base_out) {
@@ -1674,30 +2084,61 @@ impl<'w, W: World> Trial<'w, W> {
             Attribution::BranchRed("phase:test".into())
         } else if testenv.is_some() && base_testenv.is_none() {
             if matches!(base_def, Ok(Resolved::Column(_))) {
-                Attribution::BranchRed(parse::red_units(&out, &tiers).into_iter().next().unwrap_or_else(|| "-".into()))
+                Attribution::BranchRed(
+                    parse::red_units(&out, &tiers)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| "-".into()),
+                )
             } else {
                 Attribution::BaseUntestable
             }
         } else {
-            parse::attribute((&out, &tiers), base_ran, base_rc, (&base_out, &base_tiers), &absent)
+            parse::attribute(
+                (&out, &tiers),
+                base_ran,
+                base_rc,
+                (&base_out, &base_tiers),
+                &absent,
+            )
         };
         match attribution {
             Attribution::BranchRed(s) => {
                 self.s.suite = s;
                 if base_ran && base_rc != 0 {
                     let base_reds = parse::red_units(&base_out, &base_tiers);
-                    let (own, inherited): (Vec<String>, Vec<String>) = parse::red_units(&out, &tiers).into_iter().partition(|x| !base_reds.contains(x));
-                    let own: Vec<String> = if matches!(comp, Composition::Unit { .. }) && own.iter().any(|u| u == "phase:test") {
+                    let (own, inherited): (Vec<String>, Vec<String>) =
+                        parse::red_units(&out, &tiers)
+                            .into_iter()
+                            .partition(|x| !base_reds.contains(x));
+                    let own: Vec<String> = if matches!(comp, Composition::Unit { .. })
+                        && own.iter().any(|u| u == "phase:test")
+                    {
                         let failed = parse::failed_tests(&out);
                         own.into_iter()
-                            .flat_map(|u| if u == "phase:test" { failed.clone() } else { vec![u] })
-                            .map(|u| if parse::red_kind(&out, &u) == "timeout" { format!("{u} (timed out)") } else { u })
+                            .flat_map(|u| {
+                                if u == "phase:test" {
+                                    failed.clone()
+                                } else {
+                                    vec![u]
+                                }
+                            })
+                            .map(|u| {
+                                if parse::red_kind(&out, &u) == "timeout" {
+                                    format!("{u} (timed out)")
+                                } else {
+                                    u
+                                }
+                            })
                             .collect()
                     } else {
                         own
                     };
                     let own = if rerun.charged {
-                        format!("charged to this branch without a base comparison: {}", spaced(&own))
+                        format!(
+                            "charged to this branch without a base comparison: {}",
+                            spaced(&own)
+                        )
                     } else {
                         format!("red on this branch and not on {base}: {}", spaced(&own))
                     };
@@ -1706,7 +2147,10 @@ impl<'w, W: World> Trial<'w, W> {
                         spaced(&inherited), spaced(&base_reds), rerun.text));
                 }
                 let mut judged_note = String::new();
-                if let Some(shared) = (!rerun.charged).then(|| self.shared_unit_red(&out, &tiers)).flatten() {
+                if let Some(shared) = (!rerun.charged)
+                    .then(|| self.shared_unit_red(&out, &tiers))
+                    .flatten()
+                {
                     let rerun_cmd = red_rerun_command(&comp, &out);
                     let rerun_timeout = eff(self.s.test_secs);
                     let base_result = if base_out.trim().is_empty() {
@@ -1714,9 +2158,14 @@ impl<'w, W: World> Trial<'w, W> {
                     } else {
                         format!("{base}'s fences were run, not its tests (unit mode tries the base's fences only):\n{}", parse::tail_bytes(&base_out, 4000))
                     };
-                    let (judge_secs, moved) = (std::cell::Cell::new(0u64), std::cell::Cell::new(false));
+                    let (judge_secs, moved) =
+                        (std::cell::Cell::new(0u64), std::cell::Cell::new(false));
                     let rerun_on = |side: Side| -> String {
-                        let rev_of = if side == Side::Branch { (&rev, &want) } else { (&base_rev, &base_rev) };
+                        let rev_of = if side == Side::Branch {
+                            (&rev, &want)
+                        } else {
+                            (&base_rev, &base_rev)
+                        };
                         if rerun_cmd.is_empty() {
                             return "no rerun command can be built for this red".into();
                         }
@@ -1729,9 +2178,19 @@ impl<'w, W: World> Trial<'w, W> {
                         judge_secs.set(judge_secs.get() + w.now().saturating_sub(t));
                         format!("exit {rc}\n{}", parse::tail_bytes(&o, 8000))
                     };
-                    let asked = judge_deadline(ctx.var(JUDGE_DEADLINE_KEY)).and_then(|deadline_secs| {
-                        w.gate_judge(&JudgeAsk { bead: &self.s.bead, tip: &self.s.branch_tip, repo: &repo, output: &out, others: &shared.others, base_result: &base_result, deadline_secs, rerun: &rerun_on })
-                    });
+                    let asked =
+                        judge_deadline(ctx.var(JUDGE_DEADLINE_KEY)).and_then(|deadline_secs| {
+                            w.gate_judge(&JudgeAsk {
+                                bead: &self.s.bead,
+                                tip: &self.s.branch_tip,
+                                repo: &repo,
+                                output: &out,
+                                others: &shared.others,
+                                base_result: &base_result,
+                                deadline_secs,
+                                rerun: &rerun_on,
+                            })
+                        });
                     self.s.test_secs += judge_secs.get();
                     if moved.get() {
                         if let Err(e) = w.checkout(&repo, &tree, &rev, &want) {
@@ -1753,7 +2212,14 @@ impl<'w, W: World> Trial<'w, W> {
                 }
                 let failed = parse::failed_tests(&out);
                 let closing = if !base_ran && rerun.charged {
-                    let said = if base_out.trim().is_empty() { String::new() } else { format!("\n--- {base}'s own attempt ---\n{}", parse::tail_bytes(&base_out, 4000)) };
+                    let said = if base_out.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "\n--- {base}'s own attempt ---\n{}",
+                            parse::tail_bytes(&base_out, 4000)
+                        )
+                    };
                     format!("gate: {base} gave no verdict; a held or judged test is charged to this branch without it.{said}")
                 } else if matches!(comp, Composition::Unit { .. }) && failed.is_empty() {
                     format!("gate: {base}'s fences pass, so the red is charged to this branch.")
@@ -1762,18 +2228,36 @@ impl<'w, W: World> Trial<'w, W> {
                 } else {
                     format!("gate: the same command passes against {base}, so this is the branch's own.")
                 };
-                v(FAIL, "branch-red", format!("gate: {name}'s own gate failed: {cmd}\n{out}\n{closing}{}{judged_note}", rerun.text))
+                v(
+                    FAIL,
+                    "branch-red",
+                    format!(
+                        "gate: {name}'s own gate failed: {cmd}\n{out}\n{closing}{}{judged_note}",
+                        rerun.text
+                    ),
+                )
             }
             Attribution::BaseTimeout(s) => {
                 self.s.suite = s;
-                let t: String = parse::timed_out_suites(&base_out).iter().fold(String::new(), |acc, x| acc + x + " ");
+                let t: String = parse::timed_out_suites(&base_out)
+                    .iter()
+                    .fold(String::new(), |acc, x| acc + x + " ");
                 v(NOVERDICT, "base-timeout", format!(
                     "gate: {name}'s base trial timed out on {t}— no verdict for {br}.\ngate: a killed suite cannot prove the base is broken; retry when the box is quieter."))
             }
-            Attribution::BaseRed(_) if testenv.is_none() && !parse::red_units(&out, &tiers).is_empty() => {
+            Attribution::BaseRed(_)
+                if testenv.is_none() && !parse::red_units(&out, &tiers).is_empty() =>
+            {
                 let reds = parse::red_units(&out, &tiers);
-                let green: Vec<String> = parse::ran_suites(&out, &tiers).into_iter().filter(|x| !reds.contains(x)).collect();
-                self.s.pass_suites = if green.is_empty() { "-".into() } else { green.join(",") };
+                let green: Vec<String> = parse::ran_suites(&out, &tiers)
+                    .into_iter()
+                    .filter(|x| !reds.contains(x))
+                    .collect();
+                self.s.pass_suites = if green.is_empty() {
+                    "-".into()
+                } else {
+                    green.join(",")
+                };
                 let checked = fence::summary(&fences, &out);
                 v(PASS, "pass", format!(
                     "{}gate: gate PASS covered suites: {}\ngate: inherited, not judged (red on {base} too, so not this branch's): {}\ngate: {base} is red on: {}\n--- {base}'s own output ---\n{}",
@@ -1792,7 +2276,11 @@ impl<'w, W: World> Trial<'w, W> {
                 };
                 self.s.suite = s;
                 let reds = parse::red_units(&base_out, &base_tiers).join("\n");
-                let reds = if reds.is_empty() { "(no suite named; read the output)".to_string() } else { reds };
+                let reds = if reds.is_empty() {
+                    "(no suite named; read the output)".to_string()
+                } else {
+                    reds
+                };
                 v(BASEFAIL, "base-red", format!(
                     "gate: {name}'s own gate fails against {base} — this branch did not cause it.\ngate: command: {cmd}\ngate: red on {base}: {reds}\n--- {base}'s own output ---\n{}\n--- this branch's output ---\n{}\ngate: fix the repository, or clear that command from {map}.",
                     parse::tail_bytes(&base_out, 8000), parse::tail_bytes(&out, 4000)))
@@ -1808,7 +2296,10 @@ impl<'w, W: World> Trial<'w, W> {
                 let why = if base_out.trim().is_empty() {
                     "gate: the base side produced no output at all — see gate.log's phases for whether it ran.".to_string()
                 } else {
-                    format!("--- {base}'s own attempt ---\n{}", parse::tail_bytes(&base_out, 4000))
+                    format!(
+                        "--- {base}'s own attempt ---\n{}",
+                        parse::tail_bytes(&base_out, 4000)
+                    )
                 };
                 v(NOVERDICT, "base-untestable", format!(
                     "gate: {name}'s own gate failed: {cmd}\n{out}\ngate: and the same command could not be tried against {base}, so whose fault this is\ngate: cannot be established — refusing to charge it to the branch on a guess.\n{why}"))
@@ -1831,9 +2322,15 @@ impl<'w, W: World> Trial<'w, W> {
         if mode == GateMode::Suites {
             return Composition::Suites { why: "mode".into() };
         }
-        let Some(unit_cap) = key::digits(ctx.var("SPIRA_GATE_UNIT_MAX_CRATES")).filter(|n| *n > 0) else {
-            self.w.eprint(&format!("gate: SPIRA_GATE_UNIT_MAX_CRATES={:?} is not a positive crate count", ctx.var("SPIRA_GATE_UNIT_MAX_CRATES")));
-            return Composition::Suites { why: "unit-cap-config".into() };
+        let Some(unit_cap) = key::digits(ctx.var("SPIRA_GATE_UNIT_MAX_CRATES")).filter(|n| *n > 0)
+        else {
+            self.w.eprint(&format!(
+                "gate: SPIRA_GATE_UNIT_MAX_CRATES={:?} is not a positive crate count",
+                ctx.var("SPIRA_GATE_UNIT_MAX_CRATES")
+            ));
+            return Composition::Suites {
+                why: "unit-cap-config".into(),
+            };
         };
         let forces = Forces {
             gate_all: ctx.var("SPIRA_GATE_ALL") == "1",
@@ -1853,7 +2350,9 @@ impl<'w, W: World> Trial<'w, W> {
         let members = self.members(ctx, tree);
         match &members {
             Ok(m) => self.s.members = m.clone(),
-            Err(e) => self.w.eprint(&format!("gate: cargo metadata failed in the gate tree: {e}")),
+            Err(e) => self.w.eprint(&format!(
+                "gate: cargo metadata failed in the gate tree: {e}"
+            )),
         }
         let comp = compose::compose(
             mode,
@@ -1871,7 +2370,10 @@ impl<'w, W: World> Trial<'w, W> {
     /// in `cache_refusal` for whatever builds to refuse on.
     fn resolve_build(&mut self, ctx: &Ctx) -> Result<(), String> {
         let w = self.w;
-        match spira_config::release_path_from_env_with_tail(Some(ctx.var(spira_config::RELEASE_ENV)), ctx.var("SPIRA_PATH")) {
+        match spira_config::release_path_from_env_with_tail(
+            Some(ctx.var(spira_config::RELEASE_ENV)),
+            ctx.var("SPIRA_PATH"),
+        ) {
             Ok(p) => self.s.path = p,
             Err(e) => return Err(e.to_string()),
         }
@@ -1899,7 +2401,10 @@ impl<'w, W: World> Trial<'w, W> {
                     (!v.is_empty()).then(|| v.to_string())
                 });
                 self.s.build_env.extend(wr.env(store.as_ref()));
-                self.s.build_env.push((spira_config::admission::INHERIT_ENV.to_string(), "gate".to_string()));
+                self.s.build_env.push((
+                    spira_config::admission::INHERIT_ENV.to_string(),
+                    "gate".to_string(),
+                ));
             }
             Err(e) => self.s.cache_refusal = Some(e),
         }
@@ -1909,10 +2414,17 @@ impl<'w, W: World> Trial<'w, W> {
     /// The active release's `bin`, when this run's tools are the release's: the definition
     /// builds tools, the tree's dependency closure of them is readable, and none of `changed`
     /// is in it. Anything unreadable builds from the tree instead, never guesses.
-    fn release_tools(&self, ctx: &Ctx, tree: &Path, d: Option<&def::Def>, changed: Option<&[String]>) -> Option<PathBuf> {
+    fn release_tools(
+        &self,
+        ctx: &Ctx,
+        tree: &Path,
+        d: Option<&def::Def>,
+        changed: Option<&[String]>,
+    ) -> Option<PathBuf> {
         let d = d.filter(|d| !d.bins.is_empty())?;
         let Some(changed) = changed else {
-            self.w.eprint("gate: tools built from the tree (the touched set cannot be read)");
+            self.w
+                .eprint("gate: tools built from the tree (the touched set cannot be read)");
             return None;
         };
         let release = ctx.var(spira_config::RELEASE_ENV);
@@ -1922,20 +2434,26 @@ impl<'w, W: World> Trial<'w, W> {
         let members = match self.members(ctx, tree) {
             Ok(m) => m,
             Err(e) => {
-                self.w.eprint(&format!("gate: tools built from the tree (cargo metadata: {})", e.trim()));
+                self.w.eprint(&format!(
+                    "gate: tools built from the tree (cargo metadata: {})",
+                    e.trim()
+                ));
                 return None;
             }
         };
         let closure = match toolkey::closure(&members, &d.packages()) {
             Ok(c) => c,
             Err(e) => {
-                self.w.eprint(&format!("gate: tools built from the tree ({e})"));
+                self.w
+                    .eprint(&format!("gate: tools built from the tree ({e})"));
                 return None;
             }
         };
         let dirs: Vec<String> = closure.iter().map(|m| m.dir.clone()).collect();
         if let Some(c) = toolkey::first_touched(changed, &dirs) {
-            self.w.eprint(&format!("gate: tools built from the tree ({c} is in their source closure)"));
+            self.w.eprint(&format!(
+                "gate: tools built from the tree ({c} is in their source closure)"
+            ));
             return None;
         }
         Some(Path::new(release).join("bin"))
@@ -1947,10 +2465,19 @@ impl<'w, W: World> Trial<'w, W> {
             .and_then(|j| compose::parse_metadata(&j))
     }
 
-    fn fences_key(&self, tree: &str, deny: &spira_config::unit_tier::DenyList) -> Option<crate::fencecache::Key> {
+    fn fences_key(
+        &self,
+        tree: &str,
+        deny: &spira_config::unit_tier::DenyList,
+    ) -> Option<crate::fencecache::Key> {
         let deny = crate::fencecache::deny_id(deny, &self.s.bead);
-        crate::fencecache::path(&self.s.verdict_dir, &self.s.repo_name, tree)
-            .map(|path| crate::fencecache::Key { path, harness: self.s.harness_h.clone(), deny })
+        crate::fencecache::path(&self.s.verdict_dir, &self.s.repo_name, tree).map(|path| {
+            crate::fencecache::Key {
+                path,
+                harness: self.s.harness_h.clone(),
+                deny,
+            }
+        })
     }
 
     /// `gate_at`: through the port, which proves HEAD == want.
@@ -1965,7 +2492,15 @@ impl<'w, W: World> Trial<'w, W> {
     }
 
     /// Each test `out` shows red that carries a test id, once.
-    fn red_tests(&self, out: &str, ctx: &Ctx, repo: &Path, base: &str, rev: &str, tree: &Path) -> Vec<crate::publish::RedTest> {
+    fn red_tests(
+        &self,
+        out: &str,
+        ctx: &Ctx,
+        repo: &Path,
+        base: &str,
+        rev: &str,
+        tree: &Path,
+    ) -> Vec<crate::publish::RedTest> {
         let failed = parse::failed_test_packages(out);
         if failed.is_empty() {
             return Vec::new();
@@ -1975,15 +2510,21 @@ impl<'w, W: World> Trial<'w, W> {
         let members = crate::telemetry::members(w, ctx, tree).ok();
         let mut reds: Vec<crate::publish::RedTest> = Vec::new();
         for (test, package) in failed {
-            let Some(id) = crate::ports::flip_test_id(&test).and_then(|i| i.strip_prefix("test:").map(String::from)) else {
-                w.eprint(&format!("gate: red test {test} carries no test id; no test/ topic for it"));
+            let Some(id) = crate::ports::flip_test_id(&test)
+                .and_then(|i| i.strip_prefix("test:").map(String::from))
+            else {
+                w.eprint(&format!(
+                    "gate: red test {test} carries no test id; no test/ topic for it"
+                ));
                 continue;
             };
             if reds.iter().any(|r| r.id == id) {
                 continue;
             }
             let touches_crate = package.and_then(|p| {
-                let members = members.as_deref().filter(|m| m.iter().any(|m| m.name == p))?;
+                let members = members
+                    .as_deref()
+                    .filter(|m| m.iter().any(|m| m.name == p))?;
                 Some(crate::publish::touches(changed.as_deref()?, members, &p))
             });
             reds.push(crate::publish::RedTest { id, touches_crate });
@@ -1993,7 +2534,11 @@ impl<'w, W: World> Trial<'w, W> {
 
     /// `self.s.changed` entries are `<status>\t<path>`; the ejection record keys on paths alone.
     fn changed_paths(&self) -> Vec<String> {
-        self.s.changed.iter().map(|e| e.rsplit('\t').next().unwrap_or(e).to_string()).collect()
+        self.s
+            .changed
+            .iter()
+            .map(|e| e.rsplit('\t').next().unwrap_or(e).to_string())
+            .collect()
     }
 
     /// The failing tests of `out` when the unit test phase is its only red and every failing test
@@ -2001,18 +2546,39 @@ impl<'w, W: World> Trial<'w, W> {
     /// leaving the red the branch's. It only decides whether the gate judge is asked.
     fn shared_unit_red(&self, out: &str, tiers: &[Tier]) -> Option<Shared> {
         let tip = self.s.branch_tip.as_str();
-        if self.s.bead.is_empty() || tip.is_empty() || tip == "-" || parse::red_units(out, tiers) != ["phase:test"] || parse::failed_tests(out).is_empty() || parse::red_fence(out) {
+        if self.s.bead.is_empty()
+            || tip.is_empty()
+            || tip == "-"
+            || parse::red_units(out, tiers) != ["phase:test"]
+            || parse::failed_tests(out).is_empty()
+            || parse::red_fence(out)
+        {
             return None;
         }
         let digest = ejection::digest(tip, &self.changed_paths(), out);
-        let prior = self.w.lc_prior_failures(self.w.now() as i64 - ejection::LOOKBACK_SECS).ok()?;
+        let prior = self
+            .w
+            .lc_prior_failures(self.w.now() as i64 - ejection::LOOKBACK_SECS)
+            .ok()?;
         let flips = ejection::flipped(&self.s.bead, &digest, &prior)?;
         let others = ejection::shared_reds(&self.s.bead, &digest, &prior)
             .into_iter()
             .map(|(bead, tests)| {
-                let digests: Vec<&str> = prior.iter().filter(|(b, _)| *b == bead).map(|(_, d)| d.as_str()).collect();
-                let paths = digests.iter().flat_map(|d| ejection::parse(d).files).collect();
-                OtherRed { bead, tests, digest: digests.join("\n"), paths }
+                let digests: Vec<&str> = prior
+                    .iter()
+                    .filter(|(b, _)| *b == bead)
+                    .map(|(_, d)| d.as_str())
+                    .collect();
+                let paths = digests
+                    .iter()
+                    .flat_map(|d| ejection::parse(d).files)
+                    .collect();
+                OtherRed {
+                    bead,
+                    tests,
+                    digest: digests.join("\n"),
+                    paths,
+                }
             })
             .collect();
         Some(Shared { flips, others })
@@ -2020,21 +2586,36 @@ impl<'w, W: World> Trial<'w, W> {
 
     /// The judge ruled the red the base's: one incident for each of the first [`MAX_GATE_FLIPS`]
     /// tests, the rest named as held back. A filing, failed or held, never changes the verdict.
-    fn pass_judged_base(&self, flips: &[(String, Vec<String>)], out: &str, name: &str, cmd: &str, evidence: &str) -> Verdict {
+    fn pass_judged_base(
+        &self,
+        flips: &[(String, Vec<String>)],
+        out: &str,
+        name: &str,
+        cmd: &str,
+        evidence: &str,
+    ) -> Verdict {
         let failures = ejection::failures(out);
         let (filed, held) = flips.split_at(flips.len().min(MAX_GATE_FLIPS));
         for (test, beads) in filed {
-            let at = failures.iter().find(|f| &f.test == test).and_then(|f| f.location.clone()).unwrap_or_else(|| "an unknown location".into());
+            let at = failures
+                .iter()
+                .find(|f| &f.test == test)
+                .and_then(|f| f.location.clone())
+                .unwrap_or_else(|| "an unknown location".into());
             let named = match crate::ports::flip_test_id(test) {
                 Some(id) => format!("{test} [{id}]"),
                 None => test.clone(),
             };
-            let title = format!("test {named} is red on the base: it failed on {} beads with disjoint diffs", beads.len() + 1);
+            let title = format!(
+                "test {named} is red on the base: it failed on {} beads with disjoint diffs",
+                beads.len() + 1
+            );
             let body = format!(
                 "{named} fails at {at} on {} (tip {}) and on {}, on diffs sharing no file; the gate judge ruled it red on the base, not in any of those branches.\n\nThe judge's evidence:\n{evidence}\n",
                 self.s.bead, self.s.branch_tip, beads.join(", "));
             if let Err(e) = self.w.file_base_red(&self.s.repo_name, test, &title, &body) {
-                self.w.eprint(&format!("gate: could not file the base red of {test}: {e}"));
+                self.w
+                    .eprint(&format!("gate: could not file the base red of {test}: {e}"));
             }
         }
         let mut text = format!("gate: {name}'s own gate failed: {cmd}\n{out}\ngate: the gate judge ruled the red the base's, not this branch's: {evidence}\n");
@@ -2052,28 +2633,72 @@ impl<'w, W: World> Trial<'w, W> {
     /// The judge ruled the red flaky: each of the first [`MAX_GATE_FLIPS`] tests is disabled as a
     /// gate flip is, the rest named as held back. A test with no id cannot be disabled, so the red stays
     /// the branch's.
-    fn pass_judged_flaky(&self, flips: &[(String, Vec<String>)], out: &str, name: &str, cmd: &str, evidence: &str) -> Result<Verdict, Stop> {
+    fn pass_judged_flaky(
+        &self,
+        flips: &[(String, Vec<String>)],
+        out: &str,
+        name: &str,
+        cmd: &str,
+        evidence: &str,
+    ) -> Result<Verdict, Stop> {
         let (disable, held) = flips.split_at(flips.len().min(MAX_GATE_FLIPS));
-        let ids: Vec<(String, String)> = disable.iter().filter_map(|(t, _)| crate::ports::flip_test_id(t).map(|id| (t.clone(), id))).collect();
+        let ids: Vec<(String, String)> = disable
+            .iter()
+            .filter_map(|(t, _)| crate::ports::flip_test_id(t).map(|id| (t.clone(), id)))
+            .collect();
         if ids.len() != disable.len() {
-            let unnamed: Vec<&str> = disable.iter().map(|(t, _)| t.as_str()).filter(|t| crate::ports::flip_test_id(t).is_none()).collect();
-            return Err(Stop::Branch(format!("{} carries no test id, so no registry row can hold it", unnamed.join(" "))));
+            let unnamed: Vec<&str> = disable
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .filter(|t| crate::ports::flip_test_id(t).is_none())
+                .collect();
+            return Err(Stop::Branch(format!(
+                "{} carries no test id, so no registry row can hold it",
+                unnamed.join(" ")
+            )));
         }
         let (repo, bead) = (self.s.repo_name.as_str(), self.s.bead.as_str());
-        let seen = format!("red in this gate and ruled flaky by the gate judge on {} beads' evidence", flips.first().map_or(0, |(_, b)| b.len() + 1));
+        let seen = format!(
+            "red in this gate and ruled flaky by the gate judge on {} beads' evidence",
+            flips.first().map_or(0, |(_, b)| b.len() + 1)
+        );
         let mut text = format!("gate: {name}'s own gate failed: {cmd}\n{out}\ngate: the gate judge ruled the red flaky, not this branch's: {evidence}\n");
         for (t, id) in &ids {
-            let beads = flips.iter().find(|(f, _)| f == t).map(|(_, b)| b.join(", ")).unwrap_or_default();
+            let beads = flips
+                .iter()
+                .find(|(f, _)| f == t)
+                .map(|(_, b)| b.join(", "))
+                .unwrap_or_default();
             let title = format!("{repo}: {t} was ruled flaky by the gate judge in the gate of {bead} and was disabled — fix it or replace it with a deterministic test");
             let body = format!(
                 "{t} was red in the gate of {bead} and on {beads}, on diffs sharing no file. The gate judge ruled it flaky, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nThe judge's evidence:\n{evidence}\n\nDeliverable: find the nondeterminism, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n");
             let reason = format!("{id} ruled flaky by the gate judge in the gate of {bead}");
-            let line = disable_test(self.w, &DisableScope { repo, name, bead, seen: &seen }, t, id, &title, &body, &reason).map_err(Stop::Verdict)?;
+            let line = disable_test(
+                self.w,
+                &DisableScope {
+                    repo,
+                    name,
+                    bead,
+                    seen: &seen,
+                },
+                t,
+                id,
+                &title,
+                &body,
+                &reason,
+            )
+            .map_err(Stop::Verdict)?;
             text.push_str(&line);
             text.push('\n');
         }
         if !held.is_empty() {
-            let line = format!("gate: held back by the flip cap ({MAX_GATE_FLIPS}): {} — no row, no bead", held.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" "));
+            let line = format!(
+                "gate: held back by the flip cap ({MAX_GATE_FLIPS}): {} — no row, no bead",
+                held.iter()
+                    .map(|(t, _)| t.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
             self.w.eprint(&line);
             text.push_str(&format!("{line}\n"));
         }
@@ -2087,14 +2712,21 @@ impl<'w, W: World> Trial<'w, W> {
     /// `gate cancel` found at the boundary, is the NO_VERDICT that ends the run.
     fn mv(&mut self, to: GateState, reason: &str) -> Result<(), Verdict> {
         let w = self.w;
-        let Some(r) = self.s.machine.as_mut() else { return Ok(()) };
+        let Some(r) = self.s.machine.as_mut() else {
+            return Ok(());
+        };
         let run = Path::new(&self.s.run);
-        r.enter(to, reason, w.now()).map_err(|e| v(NOVERDICT, "machine-fault", e))?;
+        r.enter(to, reason, w.now())
+            .map_err(|e| v(NOVERDICT, "machine-fault", e))?;
         w.machine_save(run, r).map_err(|e| {
             v(NOVERDICT, "machine-fault", format!("gate: cannot record the gate's move to {}: {e} — refusing to judge what it cannot record", to.as_str()))
         })?;
         if w.machine_cancelled(run, &r.id) {
-            return Err(v(NOVERDICT, "cancelled", "gate: cancelled by `gate cancel`"));
+            return Err(v(
+                NOVERDICT,
+                "cancelled",
+                "gate: cancelled by `gate cancel`",
+            ));
         }
         Ok(())
     }
@@ -2102,11 +2734,18 @@ impl<'w, W: World> Trial<'w, W> {
     /// The run's last move: its verdict. A record that cannot be written is said, not hidden.
     fn conclude(&mut self, vd: &Verdict) {
         let w = self.w;
-        let Some(r) = self.s.machine.as_mut() else { return };
+        let Some(r) = self.s.machine.as_mut() else {
+            return;
+        };
         let run = Path::new(&self.s.run);
         let why = format!("{} {}", outcome(vd.status), vd.reason);
-        if let Err(e) = r.enter(GateState::Verdict, &why, w.now()).and_then(|_| w.machine_save(run, r)) {
-            w.eprint(&format!("gate: the verdict could not be recorded for `gate status`: {e}"));
+        if let Err(e) = r
+            .enter(GateState::Verdict, &why, w.now())
+            .and_then(|_| w.machine_save(run, r))
+        {
+            w.eprint(&format!(
+                "gate: the verdict could not be recorded for `gate status`: {e}"
+            ));
         }
         w.machine_clear_cancel(run, &r.id);
     }
@@ -2116,7 +2755,11 @@ impl<'w, W: World> Trial<'w, W> {
             return String::new();
         }
         let run = ctx.var("SPIRA_RUN");
-        let run = if run.is_empty() { system_paths::NONEXISTENT } else { run };
+        let run = if run.is_empty() {
+            system_paths::NONEXISTENT
+        } else {
+            run
+        };
         let ej = PathBuf::from(format!("{run}/ejected/{}", self.s.bead));
         self.w
             .read(&ej)
@@ -2146,10 +2789,27 @@ impl<'w, W: World> Trial<'w, W> {
     /// `(repo, tree)` only; a PASS that never reached the merge certifies nothing.
     fn record_red(&self, vd: &Verdict) {
         let w = self.w;
-        let Some(p) = crate::redcache::path(&self.s.verdict_dir, &self.s.key) else { return };
-        let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else { return };
+        let Some(p) = crate::redcache::path(&self.s.verdict_dir, &self.s.key) else {
+            return;
+        };
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
+            return;
+        };
         w.mkdir_p(dir);
-        w.write_atomic(dir, name, &crate::redcache::render(vd.status, &vd.reason, &self.s.suite, &w.utc(), w.stamp(), &self.s.caller, &self.s.branch_tip, &vd.msg));
+        w.write_atomic(
+            dir,
+            name,
+            &crate::redcache::render(
+                vd.status,
+                &vd.reason,
+                &self.s.suite,
+                &w.utc(),
+                w.stamp(),
+                &self.s.caller,
+                &self.s.branch_tip,
+                &vd.msg,
+            ),
+        );
     }
 
     fn certify(&self) {
@@ -2186,7 +2846,10 @@ impl<'w, W: World> Trial<'w, W> {
         } else {
             "the filesystem ran out of space"
         };
-        format!("gate: {what}\n{}", self.w.target_room(&self.s.target_root, &self.s.run))
+        format!(
+            "gate: {what}\n{}",
+            self.w.target_room(&self.s.target_root, &self.s.run)
+        )
     }
 
     fn target_limits(ctx: &Ctx) -> Result<crate::target::Limits, String> {
@@ -2203,22 +2866,56 @@ impl<'w, W: World> Trial<'w, W> {
             return None;
         }
         let (tip, dir) = self.w.lc_build_dir(&self.s.bead)?;
-        Some(crate::ports::Builder { bead: self.s.bead.clone(), tip, dir, wait: std::time::Duration::from_secs(wait), path: self.s.path.clone() })
+        Some(crate::ports::Builder {
+            bead: self.s.bead.clone(),
+            tip,
+            dir,
+            wait: std::time::Duration::from_secs(wait),
+            path: self.s.path.clone(),
+        })
     }
 
     /// The refusals a tree build meets before it starts: no build cache, a target that cannot be prepared.
-    fn prepare_build_tree(&self, ctx: &Ctx, tree: &Path, in_builders_dir: bool) -> Result<crate::telemetry::BuildDir, Verdict> {
+    fn prepare_build_tree(
+        &self,
+        ctx: &Ctx,
+        tree: &Path,
+        in_builders_dir: bool,
+    ) -> Result<crate::telemetry::BuildDir, Verdict> {
         let w = self.w;
         if let Some(e) = &self.s.cache_refusal {
-            return Err(v(NOVERDICT, "no-build-cache", format!("gate: {e} — refusing to judge")));
+            return Err(v(
+                NOVERDICT,
+                "no-build-cache",
+                format!("gate: {e} — refusing to judge"),
+            ));
         }
         let lim = match Self::target_limits(ctx) {
             Ok(l) => l,
-            Err(e) => return Err(v(NOVERDICT, "target-cap-unset", format!("gate: {e} — refusing to judge"))),
+            Err(e) => {
+                return Err(v(
+                    NOVERDICT,
+                    "target-cap-unset",
+                    format!("gate: {e} — refusing to judge"),
+                ))
+            }
         };
-        let short = |e: String| Err(v(NOVERDICT, "scratch-short", format!("{e}\ngate: the scratch target could not be prepared on the host, not a fault in the branch.")));
-        let builder = if in_builders_dir { self.builders_dir(ctx) } else { None };
-        match w.target_on_tmpfs(tree, ctx.var("SPIRA_GATE_TARGET_ROOT"), &self.s.run, &lim, builder.as_ref(), &self.s.repo_name) {
+        let short = |e: String| {
+            Err(v(NOVERDICT, "scratch-short", format!("{e}\ngate: the scratch target could not be prepared on the host, not a fault in the branch.")))
+        };
+        let builder = if in_builders_dir {
+            self.builders_dir(ctx)
+        } else {
+            None
+        };
+        match w.target_on_tmpfs(
+            tree,
+            ctx.var("SPIRA_GATE_TARGET_ROOT"),
+            &self.s.run,
+            &lim,
+            builder.as_ref(),
+            &self.s.repo_name,
+        ) {
             Ok(out) => {
                 w.eprint(&out.line);
                 Ok(out.build_dir)
@@ -2236,7 +2933,9 @@ impl<'w, W: World> Trial<'w, W> {
     /// tree; the binaries are the landing's.
     fn release_bins(&mut self) {
         let w = self.w;
-        let Some(tree) = self.s.tree.clone() else { return };
+        let Some(tree) = self.s.tree.clone() else {
+            return;
+        };
         let e = |k: &str, v: &str| (k.to_string(), v.to_string());
         let mut env = vec![
             e("PATH", &self.s.path),
@@ -2251,10 +2950,17 @@ impl<'w, W: World> Trial<'w, W> {
         let cmd = release_bins_command(self.s.jobs.max(1));
         let t0 = w.now();
         let (rc, out) = w.run_gate(&tree, &env, &self.s.timeout, &cmd);
-        self.s.phases.push(("release-bins".into(), w.now().saturating_sub(t0)));
+        self.s
+            .phases
+            .push(("release-bins".into(), w.now().saturating_sub(t0)));
         let full = spira_config::room::is_space_failure(&out);
         if full && rc == 0 {
-            w.run_gate(&tree, &env, &self.s.timeout, "find target/release -mindepth 1 -delete 2>/dev/null; true");
+            w.run_gate(
+                &tree,
+                &env,
+                &self.s.timeout,
+                "find target/release -mindepth 1 -delete 2>/dev/null; true",
+            );
         }
         if rc == 0 && !full {
             w.eprint(&format!(
@@ -2280,7 +2986,11 @@ impl<'w, W: World> Trial<'w, W> {
         let op = |phase: Option<&str>, start: u64, secs: u64, cost, tests| spira_otel::ops::Op {
             operation: "gate".into(),
             phase: phase.map(String::from),
-            subject: if run.bead.is_empty() { run.branch.clone() } else { run.bead.clone() },
+            subject: if run.bead.is_empty() {
+                run.branch.clone()
+            } else {
+                run.bead.clone()
+            },
             repo: Some(run.repo.clone()).filter(|r| !r.is_empty()),
             start: at(start),
             duration: std::time::Duration::from_secs(secs),
@@ -2289,13 +2999,28 @@ impl<'w, W: World> Trial<'w, W> {
             tests,
             place: None,
         };
-        let between = |a: Option<&spira_otel::cgroup::Mark>, b: Option<&spira_otel::cgroup::Mark>| Some(b?.cost_since(a?));
+        let between = |a: Option<&spira_otel::cgroup::Mark>,
+                       b: Option<&spira_otel::cgroup::Mark>| {
+            Some(b?.cost_since(a?))
+        };
         match (&marks.build, &marks.test, &self.s.unit_timings) {
             (build, Some(test), Some(t)) => {
                 if let Some(b) = build {
-                    w.emit_op(&op(Some("build"), b.0, run.unit_build_secs, between(b.1.as_ref(), test.1.as_ref()), None));
+                    w.emit_op(&op(
+                        Some("build"),
+                        b.0,
+                        run.unit_build_secs,
+                        between(b.1.as_ref(), test.1.as_ref()),
+                        None,
+                    ));
                 }
-                w.emit_op(&op(Some("tests"), test.0, run.unit_run_secs, between(test.1.as_ref(), marks.end.as_ref()), Some(t.tests)));
+                w.emit_op(&op(
+                    Some("tests"),
+                    test.0,
+                    run.unit_run_secs,
+                    between(test.1.as_ref(), marks.end.as_ref()),
+                    Some(t.tests),
+                ));
             }
             _ => w.emit_op(&op(None, self.s.start, run.ran_secs, None, None)),
         }
@@ -2304,19 +3029,34 @@ impl<'w, W: World> Trial<'w, W> {
     /// Wall seconds of a phase of the branch trial, when a unit test phase ran.
     fn unit_phase_secs(&self, name: &str) -> u64 {
         match self.s.unit_timings {
-            Some(_) => self.s.phases.iter().filter(|(n, _)| n == name || (name == "test" && n.starts_with("test-") && n != "test-rerun")).map(|p| p.1).sum(),
+            Some(_) => self
+                .s
+                .phases
+                .iter()
+                .filter(|(n, _)| {
+                    n == name || (name == "test" && n.starts_with("test-") && n != "test-rerun")
+                })
+                .map(|p| p.1)
+                .sum(),
             None => 0,
         }
     }
 
     fn unit_slowest(&self) -> String {
-        self.s.unit_timings.as_ref().map_or(String::new(), |t| t.slowest_record())
+        self.s
+            .unit_timings
+            .as_ref()
+            .map_or(String::new(), |t| t.slowest_record())
     }
 
     /// ` unit_build_secs=… unit_run_secs=… unit_tests=… unit_slowest=…` after a unit test phase; empty without one.
     fn unit_suffix(&self) -> String {
-        let Some(t) = &self.s.unit_timings else { return String::new() };
-        let recompiled = parse::recompiled_secs(self.s.phases.iter().map(|(n, s)| (n.as_str(), *s))).map_or(String::new(), |_| " test_recompiled=1".into());
+        let Some(t) = &self.s.unit_timings else {
+            return String::new();
+        };
+        let recompiled =
+            parse::recompiled_secs(self.s.phases.iter().map(|(n, s)| (n.as_str(), *s)))
+                .map_or(String::new(), |_| " test_recompiled=1".into());
         format!(
             " unit_build_secs={} unit_run_secs={} unit_tests={} unit_slowest={}{recompiled}",
             self.unit_phase_secs("build"),
@@ -2397,7 +3137,13 @@ impl<'w, W: World> Trial<'w, W> {
             w.remove(&f);
         }
         if let Some(t) = &self.s.tree {
-            w.release_target(t, vd.status == PASS && self.a.release_bins, hands_on_build(&vd), self.s.target_cap_mib, &self.s.repo_name);
+            w.release_target(
+                t,
+                vd.status == PASS && self.a.release_bins,
+                hands_on_build(&vd),
+                self.s.target_cap_mib,
+                &self.s.repo_name,
+            );
             w.remove(&PathBuf::from(format!("{}.lock.holder", t.display())));
             if self.s.held_lock && vd.status != PASS && w.exists(&t.join(".git")) {
                 w.remove_worktree(&self.s.repo, t);
@@ -2411,7 +3157,13 @@ impl<'w, W: World> Trial<'w, W> {
             } else {
                 crate::telemetry::keep_gate_out(w, &self.s.run, &ts, &self.s.gate_out)
             };
-            let slowest_step = self.s.slowest_step.as_ref().map_or(String::new(), |(n, s)| format!("{}:{s}", n.replace(' ', "_")));
+            let slowest_step = self
+                .s
+                .slowest_step
+                .as_ref()
+                .map_or(String::new(), |(n, s)| {
+                    format!("{}:{s}", n.replace(' ', "_"))
+                });
             w.append(
                 &self.s.gate_log,
                 &format!(
@@ -2424,21 +3176,44 @@ impl<'w, W: World> Trial<'w, W> {
                     vd.status,
                     vd.reason,
                     meter_suffix(&self.s.compose, &self.s.phases, self.s.queue_secs),
-                    self.s.build_timing.as_ref().map_or(String::new(), |(b, _)| b.suffix()),
+                    self.s
+                        .build_timing
+                        .as_ref()
+                        .map_or(String::new(), |(b, _)| b.suffix()),
                     self.unit_suffix(),
                     self.deny_suffix(),
                     tools_field(&self.s.tools_from, &self.s.phases),
-                    if slowest_step.is_empty() { String::new() } else { format!(" slowest_step={slowest_step}") },
+                    if slowest_step.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" slowest_step={slowest_step}")
+                    },
                     self.s.replay_note,
-                    if self.s.waited_ms > 0 { format!(" waited_ms={}", self.s.waited_ms) } else { String::new() },
-                    if self.s.build_dir.is_empty() { String::new() } else { crate::telemetry::build_dir_meter(&self.s.build_dir) },
-                    crate::telemetry::GateRun::default().with_compile(&self.s.compile).compile_suffix(),
+                    if self.s.waited_ms > 0 {
+                        format!(" waited_ms={}", self.s.waited_ms)
+                    } else {
+                        String::new()
+                    },
+                    if self.s.build_dir.is_empty() {
+                        String::new()
+                    } else {
+                        crate::telemetry::build_dir_meter(&self.s.build_dir)
+                    },
+                    crate::telemetry::GateRun::default()
+                        .with_compile(&self.s.compile)
+                        .compile_suffix(),
                     self.s.test_secs,
-                    kept.as_ref().map_or(String::new(), |p| format!(" out={}", p.display())),
-                    if self.s.reruns.is_empty() { String::new() } else { format!(" reruns={}", self.s.reruns.join(",")) },
+                    kept.as_ref()
+                        .map_or(String::new(), |p| format!(" out={}", p.display())),
+                    if self.s.reruns.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" reruns={}", self.s.reruns.join(","))
+                    },
                 ),
             );
-            let (red_unit, red_line) = if outcome(vd.status) == "FAIL" && vd.reason == "branch-red" {
+            let (red_unit, red_line) = if outcome(vd.status) == "FAIL" && vd.reason == "branch-red"
+            {
                 let (u, l) = spira_config::red_at::red_at(&self.s.suite, &vd.msg);
                 (if u.is_empty() { "-".to_string() } else { u }, l)
             } else {
@@ -2464,7 +3239,11 @@ impl<'w, W: World> Trial<'w, W> {
                     .unwrap_or_default(),
                 compiled: self.s.build_timing.as_ref().map_or(0, |(b, _)| b.compiled),
                 fresh: self.s.build_timing.as_ref().map_or(0, |(b, _)| b.fresh),
-                slowest: self.s.build_timing.as_ref().map_or(String::new(), |(b, _)| b.slowest_field()),
+                slowest: self
+                    .s
+                    .build_timing
+                    .as_ref()
+                    .map_or(String::new(), |(b, _)| b.slowest_field()),
                 build_dir: self.s.build_dir.clone(),
                 cold_reason: self.s.cold_reason.clone(),
                 unit_build_secs: self.unit_phase_secs("build"),
@@ -2484,8 +3263,20 @@ impl<'w, W: World> Trial<'w, W> {
             }
             crate::telemetry::append(w, &self.s.run, &ts, &run);
             // The branch's own run names its sender ahead of a later base run's.
-            let killed_by = self.s.ran_testenv.then(|| Stopped::in_verdict(&self.s.gate_out).or_else(|| Stopped::in_verdict(&vd.msg))).flatten();
-            w.publish(&crate::publish::messages(&run, killed_by.as_ref(), &self.s.branch_tree, &self.s.red_tests, w.stamp()));
+            let killed_by = self
+                .s
+                .ran_testenv
+                .then(|| {
+                    Stopped::in_verdict(&self.s.gate_out).or_else(|| Stopped::in_verdict(&vd.msg))
+                })
+                .flatten();
+            w.publish(&crate::publish::messages(
+                &run,
+                killed_by.as_ref(),
+                &self.s.branch_tree,
+                &self.s.red_tests,
+                w.stamp(),
+            ));
             w.push_metrics(&run);
             self.emit_ops(&run);
             if let Some(y) = w.which("yield.sh") {
@@ -2530,12 +3321,32 @@ impl<'w, W: World> Trial<'w, W> {
                 NOVERDICT | BASEFAIL => ("infra", vd.reason.clone()),
                 _ => ("red", vd.reason.clone()),
             };
-            w.keep_logs(&[self.s.bead.as_str()], &[("trial.out".to_string(), vd.msg.clone().into_bytes())]);
+            w.keep_logs(
+                &[self.s.bead.as_str()],
+                &[("trial.out".to_string(), vd.msg.clone().into_bytes())],
+            );
             if o == "red" {
-                w.lc_failure(&self.s.bead, &self.s.branch_tip, &self.changed_paths(), &vd.msg);
+                w.lc_failure(
+                    &self.s.bead,
+                    &self.s.branch_tip,
+                    &self.changed_paths(),
+                    &vd.msg,
+                );
             }
-            let (step, message) = if o == "red" { spira_config::red_at::red_at(&self.s.suite, &vd.msg) } else { Default::default() };
-            let refused = w.lc_certify(&self.s.bead, &self.s.branch_tip, o, &d, &step, &message, if o == "red" { &self.s.deny_judged } else { "" });
+            let (step, message) = if o == "red" {
+                spira_config::red_at::red_at(&self.s.suite, &vd.msg)
+            } else {
+                Default::default()
+            };
+            let refused = w.lc_certify(
+                &self.s.bead,
+                &self.s.branch_tip,
+                o,
+                &d,
+                &step,
+                &message,
+                if o == "red" { &self.s.deny_judged } else { "" },
+            );
             if refused.contains("tip mismatch") && self.s.armed {
                 w.append(
                     &self.s.gate_log,
@@ -2589,7 +3400,10 @@ pub fn meter_suffix(compose: &str, phases: &[(String, u64)], queue_secs: u64) ->
 pub fn tools_field(from: &str, phases: &[(String, u64)]) -> String {
     match from {
         "" => String::new(),
-        "tree" => format!(" tools=tree:{}", phases.iter().find(|(n, _)| n == "tools").map_or(0, |p| p.1)),
+        "tree" => format!(
+            " tools=tree:{}",
+            phases.iter().find(|(n, _)| n == "tools").map_or(0, |p| p.1)
+        ),
         f => format!(" tools={f}"),
     }
 }
@@ -2622,7 +3436,10 @@ pub fn describe(c: &Composition, unit_cap: &str) -> String {
 /// Whether a phase's wall counts against SPIRA_GATE_DEADLINE (`base-` prefix ignored).
 /// Compilation is never charged: a build is ended for stalling, not for taking long.
 pub fn charged(name: &str) -> bool {
-    !matches!(name.strip_prefix("base-").unwrap_or(name), "tools" | "fences" | "build" | "publish")
+    !matches!(
+        name.strip_prefix("base-").unwrap_or(name),
+        "tools" | "fences" | "build" | "publish"
+    )
 }
 
 pub fn last_phase_charged(phases: &[(String, u64)]) -> bool {
@@ -2678,7 +3495,14 @@ pub fn phase_cap_verdict(phase: &str, ran: u64, cap: u64, cmd: &str, out: &str) 
 
 /// The verdict for a gate command killed (rc 124) under the deadline: the phase cap when
 /// the last phase reached its own, else the whole-gate deadline.
-pub fn killed_verdict(phases: &[(String, u64)], budget: u64, deadline: u64, ran: u64, cmd: &str, out: &str) -> Verdict {
+pub fn killed_verdict(
+    phases: &[(String, u64)],
+    budget: u64,
+    deadline: u64,
+    ran: u64,
+    cmd: &str,
+    out: &str,
+) -> Verdict {
     match phase_cap_hit(phases, budget) {
         Some((p, r, c)) if ran < deadline => phase_cap_verdict(p, r, c, cmd, out),
         _ => deadline_verdict(
@@ -2704,13 +3528,19 @@ pub fn deadline_verdict(deadline: u64, phase: &str, ran: u64, cmd: &str, out: &s
 fn testenv_cmd(suites: Option<&str>, share: Option<(&str, bool)>, deadline: Option<u64>) -> String {
     let deadline = deadline.map_or(String::new(), |d| format!("--deadline {d} "));
     let suites = suites.map_or(String::new(), |l| format!("--suites {l} "));
-    let share = share.map_or(String::new(), |(k, keep)| format!("{} {k} ", if keep { "--share-keep" } else { "--share" }));
+    let share = share.map_or(String::new(), |(k, keep)| {
+        format!("{} {k} ", if keep { "--share-keep" } else { "--share" })
+    });
     testenv_call(&format!("{suites}{deadline}{share}"))
 }
 
 /// What a testenv-gated trial names itself in its key, messages and VERDICT line.
 fn testenv_text(tiers: &[String], build_tier: bool) -> String {
-    format!("testenv:{}{}", tiers.join(","), if build_tier { "+build" } else { "" })
+    format!(
+        "testenv:{}{}",
+        tiers.join(","),
+        if build_tier { "+build" } else { "" }
+    )
 }
 
 /// The call that merges a kept share into the warm cache; it runs no tier and judges nothing.
@@ -2723,7 +3553,6 @@ fn testenv_call(flags: &str) -> String {
         "_b=0; \"${{SPIRA_TESTENV_BIN:-testenv}}\" {flags}\"$SPIRA_GATE_BRANCH\" \"$SPIRA_GATE_REPO\" || _b=$?; case \"$_b\" in 2|3|127) exit 75;; *) exit \"$_b\";; esac"
     )
 }
-
 
 /// The environment with each `bin` of a tree definition pointing at the binary built from
 /// `tree` (sp-quu2w), replacing the installed one the context named.
@@ -2772,25 +3601,52 @@ pub fn tools_for<W: World>(
                 bin.display()
             ));
         }
-        return Ok(Some(Tools { build: None, tree: tree.to_path_buf(), dir: bin.to_path_buf(), id: want.to_string(), pkgs, release: true }));
+        return Ok(Some(Tools {
+            build: None,
+            tree: tree.to_path_buf(),
+            dir: bin.to_path_buf(),
+            id: want.to_string(),
+            pkgs,
+            release: true,
+        }));
     }
     let have = w.rev_parse(tree, "HEAD^{tree}").unwrap_or_default();
     if want.is_empty() || have != want {
         return Err(format!(
             "{TOOLS_UNATTRIBUTED}: {} holds tree {}, not {} — its tools would not be the tree's",
             tree.display(),
-            if have.is_empty() { "<unreadable>" } else { &have },
-            if want.is_empty() { "<unresolved>" } else { want }
+            if have.is_empty() {
+                "<unreadable>"
+            } else {
+                &have
+            },
+            if want.is_empty() {
+                "<unresolved>"
+            } else {
+                want
+            }
         ));
     }
     let dir = def::Def::tools_dir(tree, want);
-    let mut t = Tools { build: None, tree: tree.to_path_buf(), dir, id: want.to_string(), pkgs, release: false };
+    let mut t = Tools {
+        build: None,
+        tree: tree.to_path_buf(),
+        dir,
+        id: want.to_string(),
+        pkgs,
+        release: false,
+    };
     if tools_proved(w, &t.dir, want, &t.pkgs).is_ok() {
-        w.eprint(&format!("gate: tools for tree {want} reused from {} (built from this tree)", t.dir.display()));
+        w.eprint(&format!(
+            "gate: tools for tree {want} reused from {} (built from this tree)",
+            t.dir.display()
+        ));
         return Ok(Some(t));
     }
     t.build = match comp {
-        Composition::Unit { crates, test_bins, .. } => compose::unit_build_commands(crates, test_bins, &t.pkgs, jobs)
+        Composition::Unit {
+            crates, test_bins, ..
+        } => compose::unit_build_commands(crates, test_bins, &t.pkgs, jobs)
             .into_iter()
             .next()
             .map(|bins| bins + &d.tool_proofs()),
@@ -2827,7 +3683,11 @@ pub fn release_bins_command(jobs: u64) -> String {
 /// The tier statuses testenv recorded since the last call, which empties the file so the
 /// next run's record is its own.
 fn take_tiers<W: World>(w: &W, file: Option<&Path>) -> Vec<Tier> {
-    let Some((file, dir, name)) = file.and_then(|f| Some((f, f.parent()?, f.file_name()?.to_str()?))) else { return Vec::new() };
+    let Some((file, dir, name)) =
+        file.and_then(|f| Some((f, f.parent()?, f.file_name()?.to_str()?)))
+    else {
+        return Vec::new();
+    };
     let text = w.read(file).unwrap_or_default();
     if !text.is_empty() {
         w.write_atomic(dir, name, "");
@@ -2840,8 +3700,16 @@ fn take_tiers<W: World>(w: &W, file: Option<&Path>) -> Vec<Tier> {
 
 /// Adds the report cargo just left to `timing`, which holds this trial's earlier builds only
 /// when `built`. The first report is the one kept.
-fn add_timing<W: World>(w: &W, report: &Path, timing: &mut Option<(crate::buildtiming::Build, String)>, built: bool) {
-    let this = w.read(report).and_then(|h| Some((crate::buildtiming::parse(&h)?, h))).filter(|(_, h)| !h.is_empty());
+fn add_timing<W: World>(
+    w: &W,
+    report: &Path,
+    timing: &mut Option<(crate::buildtiming::Build, String)>,
+    built: bool,
+) {
+    let this = w
+        .read(report)
+        .and_then(|h| Some((crate::buildtiming::parse(&h)?, h)))
+        .filter(|(_, h)| !h.is_empty());
     *timing = match (timing.take().filter(|_| built), this) {
         (Some((a, h)), Some((b, _))) => Some((a.plus(b), h)),
         (a, b) => b.or(a),
@@ -2850,7 +3718,9 @@ fn add_timing<W: World>(w: &W, report: &Path, timing: &mut Option<(crate::buildt
 
 /// Whether the trial's builds compile through sccache.
 pub(crate) fn cache_in_force(env: &[(String, String)]) -> bool {
-    env.iter().find(|(n, _)| n == "RUSTC_WRAPPER").is_some_and(|(_, w)| !w.is_empty())
+    env.iter()
+        .find(|(n, _)| n == "RUSTC_WRAPPER")
+        .is_some_and(|(_, w)| !w.is_empty())
 }
 
 /// The trial's environment with its compiler cache switched off.
@@ -2879,7 +3749,10 @@ pub fn with_bins(
         // (sp-z61hj) — so the gate names it: the harness of the tree's testenv is the tree.
         if b.package == "testenv" {
             env.retain(|(k, _)| k != "SPIRA_TESTENV_HARNESS");
-            env.push(("SPIRA_TESTENV_HARNESS".into(), t.tree.to_string_lossy().into_owned()));
+            env.push((
+                "SPIRA_TESTENV_HARNESS".into(),
+                t.tree.to_string_lossy().into_owned(),
+            ));
         }
     }
     env
@@ -2930,7 +3803,11 @@ pub fn run_composed<W: World>(
     tested: &mut dyn FnMut(&str),
 ) -> (i32, String, Vec<(String, u64)>) {
     vanished.clear();
-    let first_state = if comp.suites_off() { GateState::Fences } else { GateState::Trial };
+    let first_state = if comp.suites_off() {
+        GateState::Fences
+    } else {
+        GateState::Trial
+    };
     let budget = key::digits(timeout);
     let start = w.now();
     let left = |name: &str, spent: u64| {
@@ -2974,7 +3851,10 @@ pub fn run_composed<W: World>(
             if timed {
                 w.remove(&report);
             }
-            let ((rc, out, wall), read) = crate::compile_meter::metered(w, metered_unit, tree, || go("tools", env, t, test_secs));
+            let ((rc, out, wall), read) =
+                crate::compile_meter::metered(w, metered_unit, tree, || {
+                    go("tools", env, t, test_secs)
+                });
             phases.push((format!("{prefix}tools"), wall));
             if metered_unit {
                 compile.add_tools(read);
@@ -2985,10 +3865,18 @@ pub fn run_composed<W: World>(
                 built_secs = wall;
             }
             if rc != 0 || w.signalled() {
-                return (rc, format!("{out}\ngate: phase 'tools' failed (exit {rc}): {t}"), phases);
+                return (
+                    rc,
+                    format!("{out}\ngate: phase 'tools' failed (exit {rc}): {t}"),
+                    phases,
+                );
             }
             if let Err(e) = w.install_tools(&tl.tree, &tl.pkgs, &tl.dir, &tl.id) {
-                return (NOVERDICT, format!("{out}\n{TOOLS_UNATTRIBUTED}: {e}"), phases);
+                return (
+                    NOVERDICT,
+                    format!("{out}\n{TOOLS_UNATTRIBUTED}: {e}"),
+                    phases,
+                );
             }
         }
         if let Err(e) = tools_proved(w, &tl.dir, &tl.id, &tl.pkgs) {
@@ -2998,72 +3886,126 @@ pub fn run_composed<W: World>(
     let deny_env;
     let env = {
         let file = tree.join(compose::DENY_LIST);
-        if let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) {
+        if let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str()))
+        {
             w.mkdir_p(dir);
             w.write_atomic(dir, name, &limits.deny_text);
         }
         let mut e = env.to_vec();
         e.retain(|(k, _)| k != spira_config::unit_tier::DENY_LIST_ENV);
-        e.push((spira_config::unit_tier::DENY_LIST_ENV.to_string(), file.to_string_lossy().into_owned()));
+        e.push((
+            spira_config::unit_tier::DENY_LIST_ENV.to_string(),
+            file.to_string_lossy().into_owned(),
+        ));
         deny_env = e;
         &deny_env[..]
     };
     let first = if comp.suites_off() { "fences" } else { "gate" };
-    mark(first_state, if comp.suites_off() { "fences" } else { "the gate command: fences and suites" });
+    mark(
+        first_state,
+        if comp.suites_off() {
+            "fences"
+        } else {
+            "the gate command: fences and suites"
+        },
+    );
     // A unit composition builds once (sp-aprxm): its build phase, not the build fence.
     let (cmd, _) = compose::gate_string(comp, cmd);
     let mut fences_rc = 0;
-    let proved = fences
-        .filter(|_| comp.suites_off())
-        .and_then(|k| w.read(&k.path).and_then(|e| crate::fencecache::fresh(&e, &k.harness, &cmd, &k.deny)));
+    let proved = fences.filter(|_| comp.suites_off()).and_then(|k| {
+        w.read(&k.path)
+            .and_then(|e| crate::fencecache::fresh(&e, &k.harness, &cmd, &k.deny))
+    });
     let declared = build_phase.is_some();
-    let share_key: String = tree
-        .file_name()
-        .map_or("gate".into(), |n| n.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect());
+    let share_key: String = tree.file_name().map_or("gate".into(), |n| {
+        n.to_string_lossy()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    });
     let cmd = if declared {
-        let repo = env.iter().find(|(k, _)| k == "SPIRA_GATE_REPO_NAME").map_or("the repository", |(_, v)| v.as_str());
+        let repo = env
+            .iter()
+            .find(|(k, _)| k == "SPIRA_GATE_REPO_NAME")
+            .map_or("the repository", |(_, v)| v.as_str());
         w.eprint(&format!("gate: {repo} declares its tiers in {}: the gate phase runs testenv's default tiers, not the repo-map gate column", own::DECL));
-        testenv_cmd(None, prefix.is_empty().then_some((share_key.as_str(), true)), Some(limits.budget))
+        testenv_cmd(
+            None,
+            prefix.is_empty().then_some((share_key.as_str(), true)),
+            Some(limits.budget),
+        )
     } else {
         cmd
     };
     let cmd = cmd.as_str();
     if prefix.is_empty() && build_phase == Some(true) {
         let build_cmd = testenv_cmd(Some("build"), Some((&share_key, true)), None);
-        let ((rc, out, wall), read) = crate::compile_meter::metered(w, metered_unit, tree, || go("build", env, &build_cmd, test_secs));
+        let ((rc, out, wall), read) = crate::compile_meter::metered(w, metered_unit, tree, || {
+            go("build", env, &build_cmd, test_secs)
+        });
         if metered_unit {
             compile.add_build(read, "");
         }
         phases.push(("build".to_string(), wall));
         if rc != 0 || w.signalled() {
-            return (rc, format!("{out}\ngate: phase 'build' failed (exit {rc}): {build_cmd}"), phases);
+            return (
+                rc,
+                format!("{out}\ngate: phase 'build' failed (exit {rc}): {build_cmd}"),
+                phases,
+            );
         }
     }
     let mut out = match proved {
         Some(o) => {
-            w.eprint(&format!("gate: fences reused from a proved run of this tree ({})", fences.map_or(String::new(), |k| k.path.display().to_string())));
+            w.eprint(&format!(
+                "gate: fences reused from a proved run of this tree ({})",
+                fences.map_or(String::new(), |k| k.path.display().to_string())
+            ));
             o
         }
         None => {
             let (rc, out, wall) = go(first, env, cmd, test_secs);
             phases.push((format!("{prefix}{first}"), wall));
-            if w.signalled() || rc == 124 || rc == NOVERDICT || stall::is_stall(rc, &out) || (rc != 0 && !matches!(comp, Composition::Unit { .. })) {
+            if w.signalled()
+                || rc == 124
+                || rc == NOVERDICT
+                || stall::is_stall(rc, &out)
+                || (rc != 0 && !matches!(comp, Composition::Unit { .. }))
+            {
                 return (rc, out, phases);
             }
             if declared && prefix.is_empty() && rc == 0 {
-                let (_, publish_out, wall) = go("publish", env, &testenv_publish_cmd(&share_key), test_secs);
+                let (_, publish_out, wall) =
+                    go("publish", env, &testenv_publish_cmd(&share_key), test_secs);
                 phases.push(("publish".to_string(), wall));
-                w.eprint(&format!("gate: warm cache publish (not a verdict) took {wall}s\n{}", parse::tail_bytes(&publish_out, 2000)));
+                w.eprint(&format!(
+                    "gate: warm cache publish (not a verdict) took {wall}s\n{}",
+                    parse::tail_bytes(&publish_out, 2000)
+                ));
                 if w.signalled() {
                     return (NOVERDICT, out, phases);
                 }
             }
             fences_rc = rc;
-            if let Some(k) = fences.filter(|k| fences_rc == 0 && comp.suites_off() && !k.harness.is_empty()) {
+            if let Some(k) =
+                fences.filter(|k| fences_rc == 0 && comp.suites_off() && !k.harness.is_empty())
+            {
                 if fence::silent(&fence::expected(cmd), &out).is_empty() {
-                    if let (Some(dir), Some(name)) = (k.path.parent(), k.path.file_name().and_then(|n| n.to_str())) {
+                    if let (Some(dir), Some(name)) =
+                        (k.path.parent(), k.path.file_name().and_then(|n| n.to_str()))
+                    {
                         w.mkdir_p(dir);
-                        w.write_atomic(dir, name, &crate::fencecache::render(&k.harness, cmd, &k.deny, &out));
+                        w.write_atomic(
+                            dir,
+                            name,
+                            &crate::fencecache::render(&k.harness, cmd, &k.deny, &out),
+                        );
                     }
                 }
             }
@@ -3071,10 +4013,20 @@ pub fn run_composed<W: World>(
         }
     };
     let mut steps: Vec<(&str, String)> = match comp {
-        Composition::Unit { crates, targets, test_bins, .. } => {
-            let [_, test] = compose::unit_commands_with(crates, test_bins, *targets, jobs, &limits.deny);
+        Composition::Unit {
+            crates,
+            targets,
+            test_bins,
+            ..
+        } => {
+            let [_, test] =
+                compose::unit_commands_with(crates, test_bins, *targets, jobs, &limits.deny);
             let tree_tools = tools.filter(|t| !t.release).map_or(&[][..], |t| &t.pkgs);
-            compose::unit_build_commands(crates, test_bins, tree_tools, jobs).into_iter().map(|c| ("build", c)).chain([test]).collect()
+            compose::unit_build_commands(crates, test_bins, tree_tools, jobs)
+                .into_iter()
+                .map(|c| ("build", c))
+                .chain([test])
+                .collect()
         }
         _ => Vec::new(),
     };
@@ -3084,12 +4036,17 @@ pub fn run_composed<W: World>(
         if out_of_time || (charged(name) && *test_secs >= limits.deadline) {
             out.push_str(&format!(
                 "\ngate: {} spent before the {name} phase",
-                if out_of_time { format!("SPIRA_GATE_TIMEOUT ({timeout}s)") } else { format!("SPIRA_GATE_DEADLINE ({}s)", limits.deadline) }
+                if out_of_time {
+                    format!("SPIRA_GATE_TIMEOUT ({timeout}s)")
+                } else {
+                    format!("SPIRA_GATE_DEADLINE ({}s)", limits.deadline)
+                }
             ));
             phases.push((format!("{prefix}{name}"), 0));
             return (124, out, phases);
         }
-        let unit_test = name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. });
+        let unit_test =
+            name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. });
         if unit_test {
             *vanished = w.absent_bins(tree, &limits.test_bin_files);
             if !vanished.is_empty() {
@@ -3099,9 +4056,20 @@ pub fn run_composed<W: World>(
         mark(GateState::Trial, name);
         if name == "test" {
             let file = tree.join(compose::NEXTEST_CONFIG);
-            if let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) {
+            if let (Some(dir), Some(name)) =
+                (file.parent(), file.file_name().and_then(|n| n.to_str()))
+            {
                 w.mkdir_p(dir);
-                w.write_atomic(dir, name, &spira_config::unit_tier::nextest_config(limits.unit_deadline, limits.integration_deadline, &limits.deny, "debug"));
+                w.write_atomic(
+                    dir,
+                    name,
+                    &spira_config::unit_tier::nextest_config(
+                        limits.unit_deadline,
+                        limits.integration_deadline,
+                        &limits.deny,
+                        "debug",
+                    ),
+                );
             }
         }
         let hermetic;
@@ -3115,24 +4083,28 @@ pub fn run_composed<W: World>(
         if timed {
             w.remove(&report);
         }
-        let (ran, read) = crate::compile_meter::metered(w, timed && metered_unit, tree, || go(name, step_env, &c, test_secs));
+        let (ran, read) = crate::compile_meter::metered(w, timed && metered_unit, tree, || {
+            go(name, step_env, &c, test_secs)
+        });
         if timed && metered_unit {
             compile.add_build(read, if c.contains("--no-run") { &ran.1 } else { "" });
         }
         let (r, o, wall) = ran;
-        let split = if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) { parse::test_split(&o, wall) } else { None };
+        let split =
+            if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) {
+                parse::test_split(&o, wall)
+            } else {
+                None
+            };
         match split {
             Some(parts) => phases.extend(parts),
             None => phases.push((format!("{prefix}{name}"), wall)),
         }
         if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) {
             let t = spira_config::unit_tier::timings(&o);
-            let ran_nextest = matches!(comp, Composition::Unit { targets, .. } if targets.lib || targets.bin);
-            *unreported = ran_nextest
-                && r != 0
-                && r != 124
-                && r != NOVERDICT
-                && !t.summarized;
+            let ran_nextest =
+                matches!(comp, Composition::Unit { targets, .. } if targets.lib || targets.bin);
+            *unreported = ran_nextest && r != 0 && r != 124 && r != NOVERDICT && !t.summarized;
             *unit = Some(t);
             tested(&o);
         }
@@ -3159,7 +4131,11 @@ pub fn run_composed<W: World>(
                 if reruns.is_empty() {
                     let failed = parse::failed_tests(&o);
                     let packages = compose::unit_packages(crates);
-                    reruns.push(if failed.is_empty() { packages } else { format!("{packages} -- {}", failed.join(" ")) });
+                    reruns.push(if failed.is_empty() {
+                        packages
+                    } else {
+                        format!("{packages} -- {}", failed.join(" "))
+                    });
                 }
                 for rerun in reruns {
                     out.push_str(&format!(
@@ -3216,13 +4192,31 @@ pub fn definition_answer<W: World>(w: &W, repo: Option<&str>) -> Result<Definiti
     let root = PathBuf::from(root);
     let blob = w.show_blob(&root, &base, def::PATH);
     let local = ctx.land == spira_config::gate_source::QUEUE_LOCAL;
-    let decl = local.then(|| w.show_blob(&root, &base, own::DECL).map(|b| String::from_utf8_lossy(&b).into_owned())).flatten();
-    let side = def::Side { steps: blob.as_deref(), declaration: decl.as_deref(), containerfile: local && w.ls_tree_has(&root, &base, own::HARNESS_IMAGE) };
-    let answer = |source, command: String, build_tier| DefinitionAnswer { land: ctx.land.clone(), source, command, build_tier };
+    let decl = local
+        .then(|| {
+            w.show_blob(&root, &base, own::DECL)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+        })
+        .flatten();
+    let side = def::Side {
+        steps: blob.as_deref(),
+        declaration: decl.as_deref(),
+        containerfile: local && w.ls_tree_has(&root, &base, own::HARNESS_IMAGE),
+    };
+    let answer = |source, command: String, build_tier| DefinitionAnswer {
+        land: ctx.land.clone(),
+        source,
+        command,
+        build_tier,
+    };
     match def::resolve_base(side, &ctx.land, &ctx.gate_cmd)? {
         Resolved::Tree(d) => Ok(answer(DefinitionSource::Tree, d.command(), false)),
         Resolved::Column(c) => Ok(answer(DefinitionSource::Column, c, false)),
-        Resolved::Testenv { build_tier, .. } => Ok(answer(DefinitionSource::Testenv, testenv_cmd(None, None, None), build_tier)),
+        Resolved::Testenv { build_tier, .. } => Ok(answer(
+            DefinitionSource::Testenv,
+            testenv_cmd(None, None, None),
+            build_tier,
+        )),
         Resolved::Refused { why, .. } => Err(why),
     }
 }

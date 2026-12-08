@@ -2,9 +2,9 @@
 //! socket's identity, and the tmux hooks that stamp a change. `layout ensure` installs the hooks,
 //! and the reconciler holds no answer about a server that lacks one.
 
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// Each hook with the `set-hook` flag naming its scope.
@@ -41,7 +41,9 @@ pub fn missing(listing: &str, run: &Path) -> Vec<(&'static str, &'static str)> {
         .filter(|(name, _)| {
             !listing.lines().any(|line| {
                 line.split_once(' ').is_some_and(|(slot, set)| {
-                    slot.strip_prefix(name).is_some_and(|index| index.starts_with('[')) && unquoted(set) == want
+                    slot.strip_prefix(name)
+                        .is_some_and(|index| index.starts_with('['))
+                        && unquoted(set) == want
                 })
             })
         })
@@ -50,7 +52,9 @@ pub fn missing(listing: &str, run: &Path) -> Vec<(&'static str, &'static str)> {
 
 /// The directory of the default tmux socket for this user.
 pub fn socket_dir() -> PathBuf {
-    let tmp = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).map_or_else(|| PathBuf::from(system_paths::TMP), PathBuf::from);
+    let tmp = std::env::var_os("TMUX_TMPDIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| PathBuf::from(system_paths::TMP), PathBuf::from);
     tmp.join(format!("tmux-{}", unsafe { libc::getuid() }))
 }
 
@@ -60,9 +64,16 @@ pub fn socket_dir() -> PathBuf {
 /// from attached to unattached and back.
 pub fn socket_identity(dir: &Path) -> Option<String> {
     let socket = dir.join("default");
-    let meta = std::fs::metadata(&socket).ok().filter(|m| m.file_type().is_socket())?;
+    let meta = std::fs::metadata(&socket)
+        .ok()
+        .filter(|m| m.file_type().is_socket())?;
     accepts(&socket).then_some(())?;
-    Some(format!("{}:{}.{}", meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    Some(format!(
+        "{}:{}.{}",
+        meta.ino(),
+        meta.ctime(),
+        meta.ctime_nsec()
+    ))
 }
 
 /// Whether a server answers a connect at `socket`: refused means none. The connect never waits,
@@ -74,13 +85,28 @@ fn accepts(socket: &Path) -> bool {
         return false;
     }
     addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
-    addr.sun_path.iter_mut().zip(bytes).for_each(|(d, s)| *d = *s as libc::c_char);
-    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0) };
+    addr.sun_path
+        .iter_mut()
+        .zip(bytes)
+        .for_each(|(d, s)| *d = *s as libc::c_char);
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
     if fd < 0 {
         return false;
     }
     let _close = unsafe { OwnedFd::from_raw_fd(fd) };
-    let rc = unsafe { libc::connect(fd, std::ptr::addr_of!(addr).cast(), std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t) };
+    let rc = unsafe {
+        libc::connect(
+            fd,
+            std::ptr::addr_of!(addr).cast(),
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        )
+    };
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN)
 }
 
@@ -101,7 +127,10 @@ mod tests {
         for hook in ["pane-exited", "pane-died", "client-detached"] {
             assert!(names.contains(&hook), "{hook}");
         }
-        let all: String = HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", command(run))).collect();
+        let all: String = HOOKS
+            .iter()
+            .map(|(h, _)| format!("{h}[0] {}\n", command(run)))
+            .collect();
         assert!(missing(&all, run).is_empty());
     }
 }

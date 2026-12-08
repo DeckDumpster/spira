@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-pub use spira_pub::report::Bus;
 use serde::{Deserialize, Serialize};
+pub use spira_pub::report::Bus;
 use spira_pub::PubError;
 
 use crate::alerts;
@@ -71,19 +71,43 @@ pub fn step(before: &Outage, reading: &Reading, row_firing: bool, now: i64) -> (
     match reading {
         Reading::Unchecked => (before.clone(), Vec::new()),
         Reading::Up => {
-            let todos = if before.raised || row_firing { vec![Todo::Clear] } else { Vec::new() };
-            (Outage { down_since: None, paged: false, raised: before.raised }, todos)
+            let todos = if before.raised || row_firing {
+                vec![Todo::Clear]
+            } else {
+                Vec::new()
+            };
+            (
+                Outage {
+                    down_since: None,
+                    paged: false,
+                    raised: before.raised,
+                },
+                todos,
+            )
         }
         Reading::Down(why) => {
             let Some(since) = before.down_since else {
-                return (Outage { down_since: Some(now), paged: false, raised: false }, Vec::new());
+                return (
+                    Outage {
+                        down_since: Some(now),
+                        paged: false,
+                        raised: false,
+                    },
+                    Vec::new(),
+                );
             };
             let mut todos = Vec::new();
             if !before.raised {
-                todos.push(Todo::Raise { since, why: why.clone() });
+                todos.push(Todo::Raise {
+                    since,
+                    why: why.clone(),
+                });
             }
             if !before.paged {
-                todos.push(Todo::Page { since, why: why.clone() });
+                todos.push(Todo::Page {
+                    since,
+                    why: why.clone(),
+                });
             }
             (before.clone(), todos)
         }
@@ -117,7 +141,12 @@ impl Outage {
 /// Sends the page: `(subject, body)`.
 pub type Pager<'a> = &'a dyn Fn(&str, String) -> Result<(), String>;
 
-pub fn perform(todos: &[Todo], ops: &dyn Conditions, pager: Pager, render_time: &dyn Fn(i64) -> String) -> Done {
+pub fn perform(
+    todos: &[Todo],
+    ops: &dyn Conditions,
+    pager: Pager,
+    render_time: &dyn Fn(i64) -> String,
+) -> Done {
     let mut done = Done::default();
     for todo in todos {
         match todo {
@@ -125,20 +154,28 @@ pub fn perform(todos: &[Todo], ops: &dyn Conditions, pager: Pager, render_time: 
                 done.since = Some(*since);
                 match alerts::alert_write(ops, KEY, TITLE, &evidence(&render_time(*since), why)) {
                     Ok(_) => done.raised = true,
-                    Err(_) => done.errors.push(format!("could not raise the alert condition for {KEY}")),
+                    Err(_) => done
+                        .errors
+                        .push(format!("could not raise the alert condition for {KEY}")),
                 }
             }
             Todo::Page { since, why } => {
                 done.since = Some(*since);
                 match pager(TITLE, mail_body(&render_time(*since), why)) {
                     Ok(()) => done.paged = true,
-                    Err(e) => done.errors.push(format!("could not mail the operator about the broker: {e}")),
+                    Err(e) => done
+                        .errors
+                        .push(format!("could not mail the operator about the broker: {e}")),
                 }
             }
-            Todo::Clear => match ops.clear(KEY, "Cleared", "The broker answered heimdall's connect.") {
-                Ok(()) => done.cleared = true,
-                Err(_) => done.errors.push(format!("could not clear the alert condition for {KEY}")),
-            },
+            Todo::Clear => {
+                match ops.clear(KEY, "Cleared", "The broker answered heimdall's connect.") {
+                    Ok(()) => done.cleared = true,
+                    Err(_) => done
+                        .errors
+                        .push(format!("could not clear the alert condition for {KEY}")),
+                }
+            }
         }
     }
     done
@@ -146,7 +183,11 @@ pub fn perform(todos: &[Todo], ops: &dyn Conditions, pager: Pager, render_time: 
 
 /// The outage as the fallback file lists it.
 pub fn firing(down_since: &str, why: &str) -> Firing {
-    Firing { key: KEY.into(), title: TITLE.into(), evidence: evidence(down_since, why) }
+    Firing {
+        key: KEY.into(),
+        title: TITLE.into(),
+        evidence: evidence(down_since, why),
+    }
 }
 
 fn evidence(down_since: &str, why: &str) -> String {
@@ -172,16 +213,39 @@ pub fn pager_env(mut env: mail::env::Env) -> mail::env::Env {
 }
 
 /// Sends the page under `env` (see [`pager_env`]), waiting no longer than [`MAIL_DEADLINE`].
-pub fn send_page(env: Result<mail::env::Env, String>, subject: &str, body: String) -> Result<(), String> {
+pub fn send_page(
+    env: Result<mail::env::Env, String>,
+    subject: &str,
+    body: String,
+) -> Result<(), String> {
     let env = env?;
     let subject = subject.to_string();
     within(MAIL_DEADLINE, move |claim| {
-        let args = mail::cmds::SendArgs { mailbox: "operator", from: Some("Heimdall <heimdall@spira>"), subject: &subject, kind: "alert", default: "", class: "", bead: "", urgent: true, digest: false, dry_run: false, requested_by: "" };
+        let args = mail::cmds::SendArgs {
+            mailbox: "operator",
+            from: Some("Heimdall <heimdall@spira>"),
+            subject: &subject,
+            kind: "alert",
+            default: "",
+            class: "",
+            bead: "",
+            urgent: true,
+            digest: false,
+            dry_run: false,
+            requested_by: "",
+        };
         let deliver = |dir: &Path, id: &str, text: &str, mute: bool| {
             claim.take()?;
             mail::cmds::deliver_to_maildir(dir, id, text, mute).inspect_err(|_| claim.give_back())
         };
-        mail::cmds::send_with(&mail::bead::BdCli { conn_retries: 1 }, &env, &args, body, &deliver).map(drop)
+        mail::cmds::send_with(
+            &mail::bead::BdCli { conn_retries: 1 },
+            &env,
+            &args,
+            body,
+            &deliver,
+        )
+        .map(drop)
     })
 }
 
@@ -192,7 +256,10 @@ struct Claim(Arc<AtomicBool>);
 
 impl Claim {
     fn take(&self) -> Result<(), String> {
-        match self.0.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst) {
+        match self
+            .0
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        {
             Ok(_) => Ok(()),
             Err(_) => Err("the send passed its deadline and delivers nothing".into()),
         }
@@ -203,7 +270,10 @@ impl Claim {
     }
 }
 
-fn within(deadline: Duration, send: impl FnOnce(&Claim) -> Result<(), String> + Send + 'static) -> Result<(), String> {
+fn within(
+    deadline: Duration,
+    send: impl FnOnce(&Claim) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
     let claim = Claim::default();
     let senders = claim.clone();
     let (tx, rx) = mpsc::channel();
@@ -236,8 +306,8 @@ mod tests {
         assert_eq!(got.get("page-program"), Some(&1));
     }
 
-        #[test_id(tocoage)]
-        #[test]
+    #[test_id(tocoage)]
+    #[test]
     fn a_send_that_outlives_its_deadline_fails_and_can_no_longer_deliver() {
         let (release, held) = mpsc::channel::<()>();
         let (said, heard) = mpsc::channel();
@@ -248,18 +318,41 @@ mod tests {
         });
         assert!(late.unwrap_err().contains("did not finish"));
         drop(release);
-        assert!(heard.recv().unwrap().is_err(), "a late send would be a second mail");
-        assert_eq!(within(Duration::from_secs(30), |claim| claim.take()), Ok(()));
+        assert!(
+            heard.recv().unwrap().is_err(),
+            "a late send would be a second mail"
+        );
+        assert_eq!(
+            within(Duration::from_secs(30), |claim| claim.take()),
+            Ok(())
+        );
     }
 
     #[test_id(taaaazg)]
     #[test]
     fn a_late_outcome_marks_only_the_outage_it_was_for() {
-        let done = Done { since: Some(10), raised: true, paged: true, ..Done::default() };
-        let mut later = Outage { down_since: Some(500), ..Outage::default() };
+        let done = Done {
+            since: Some(10),
+            raised: true,
+            paged: true,
+            ..Done::default()
+        };
+        let mut later = Outage {
+            down_since: Some(500),
+            ..Outage::default()
+        };
         later.apply(&done);
-        assert_eq!(later, Outage { down_since: Some(500), ..Outage::default() });
-        let mut same = Outage { down_since: Some(10), ..Outage::default() };
+        assert_eq!(
+            later,
+            Outage {
+                down_since: Some(500),
+                ..Outage::default()
+            }
+        );
+        let mut same = Outage {
+            down_since: Some(10),
+            ..Outage::default()
+        };
         same.apply(&done);
         assert!(same.paged && same.raised);
     }
@@ -267,9 +360,19 @@ mod tests {
     #[test_id(tsgdedp)]
     #[test]
     fn an_unchecked_pass_leaves_an_outage_standing_and_a_lost_carry_still_clears_a_firing_row() {
-        let down = Outage { down_since: Some(10), paged: true, raised: true };
-        assert_eq!(step(&down, &Reading::Unchecked, true, 99), (down.clone(), vec![]));
-        assert_eq!(step(&Outage::default(), &Reading::Up, true, 99).1, vec![Todo::Clear]);
+        let down = Outage {
+            down_since: Some(10),
+            paged: true,
+            raised: true,
+        };
+        assert_eq!(
+            step(&down, &Reading::Unchecked, true, 99),
+            (down.clone(), vec![])
+        );
+        assert_eq!(
+            step(&Outage::default(), &Reading::Up, true, 99).1,
+            vec![Todo::Clear]
+        );
         assert_eq!(step(&Outage::default(), &Reading::Up, false, 99).1, vec![]);
     }
 }

@@ -11,9 +11,9 @@ use serde_json::{json, Value};
 use state_store::{Backend, Request};
 
 use super::{cannot_tell, number, Call};
-use crate::control::store::{Carrier, Cut, Edge, Ran, RepoSet, Store, Turned};
-use crate::control::records::ClaimInputs;
 use crate::callers::NO_ROW;
+use crate::control::records::ClaimInputs;
+use crate::control::store::{Carrier, Cut, Edge, Ran, RepoSet, Store, Turned};
 use crate::{flag, CANNOT_TELL, REFUSED};
 
 /// The verbs this module answers.
@@ -225,12 +225,15 @@ fn land<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
     };
     let req = Request::new(call.request, &actor, "lc.land");
     let mut undelivered = Vec::new();
-    let ran = store.plan_land(batch_id, &ev, call.now, &req).and_then(|p| {
-        undelivered = p.undelivered().to_vec();
-        store.run_planned(p, &req, "land")
-    });
+    let ran = store
+        .plan_land(batch_id, &ev, call.now, &req)
+        .and_then(|p| {
+            undelivered = p.undelivered().to_vec();
+            store.run_planned(p, &req, "land")
+        });
     answered(ran, |applied| {
-        let mut answer = json!({ "batch_id": batch_id, "steps": applied.len(), "applied": applied });
+        let mut answer =
+            json!({ "batch_id": batch_id, "steps": applied.len(), "applied": applied });
         // A cascade that lost its compares moved no one, so it names no one.
         if !undelivered.is_empty() && applied.iter().all(|a| *a) {
             answer["undelivered"] = json!(undelivered);
@@ -468,7 +471,10 @@ fn set_repo<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32,
 }
 
 fn values(args: &[String], name: &str) -> Vec<String> {
-    args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
+    args.windows(2)
+        .filter(|w| w[0] == name)
+        .map(|w| w[1].clone())
+        .collect()
 }
 
 /// `set-claim-inputs <bead-id> [--parent P] [--block ID]... [--label L]... [--only-if-unset]`: the whole set the
@@ -478,22 +484,38 @@ fn set_claim_inputs<B: Backend>(store: &Store<B>, args: &[String], call: &Call) 
         Ok(p) => p,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: set-claim-inputs: {e}")),
     };
-    let Some(id) = args.first().filter(|id| crate::cutover::is_row_key(&prefix, id)) else {
-        return (CANNOT_TELL, "set-claim-inputs: takes <bead-id> [--parent P] [--block ID]... [--label L]...".into());
+    let Some(id) = args
+        .first()
+        .filter(|id| crate::cutover::is_row_key(&prefix, id))
+    else {
+        return (
+            CANNOT_TELL,
+            "set-claim-inputs: takes <bead-id> [--parent P] [--block ID]... [--label L]...".into(),
+        );
     };
-    let inputs = ClaimInputs { blocks: values(args, "--block"), parent: flag(args, "--parent"), labels: values(args, "--label") };
+    let inputs = ClaimInputs {
+        blocks: values(args, "--block"),
+        parent: flag(args, "--parent"),
+        labels: values(args, "--label"),
+    };
     let req = Request::new(call.request, "set-claim-inputs", "lc.set-claim-inputs");
     if args.iter().any(|a| a == "--only-if-unset") {
         return match store.set_claim_inputs_if_unset(id, inputs, &req) {
             Ok(Some(true)) => (0, String::new()),
             Ok(Some(false)) => (0, format!("kept {id}: already written")),
-            Ok(None) => (NO_ROW, format!("set-claim-inputs: {id} has no lifecycle record")),
+            Ok(None) => (
+                NO_ROW,
+                format!("set-claim-inputs: {id} has no lifecycle record"),
+            ),
             Err(e) => cannot_tell(e),
         };
     }
     match store.set_claim_inputs(id, inputs, &req) {
         Ok(true) => (0, String::new()),
-        Ok(false) => (NO_ROW, format!("set-claim-inputs: {id} has no lifecycle record")),
+        Ok(false) => (
+            NO_ROW,
+            format!("set-claim-inputs: {id} has no lifecycle record"),
+        ),
         Err(e) => cannot_tell(e),
     }
 }
@@ -510,8 +532,17 @@ fn set_carrier<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i
         Ok(p) => p,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: set-carrier: {e}")),
     };
-    if members.is_empty() || by.is_some() == clear || members.iter().any(|m| !crate::cutover::is_row_key(&prefix, m)) {
-        return (CANNOT_TELL, "set-carrier: takes <member>... (--by <integration-id> | --clear) [--only-if-unset]".into());
+    if members.is_empty()
+        || by.is_some() == clear
+        || members
+            .iter()
+            .any(|m| !crate::cutover::is_row_key(&prefix, m))
+    {
+        return (
+            CANNOT_TELL,
+            "set-carrier: takes <member>... (--by <integration-id> | --clear) [--only-if-unset]"
+                .into(),
+        );
     }
     let req = Request::new(call.request, "set-carrier", "lc.set-carrier");
     let (mut missing, mut kept) = (Vec::new(), Vec::new());
@@ -527,7 +558,15 @@ fn set_carrier<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i
     if missing.is_empty() {
         (0, kept)
     } else {
-        (NO_ROW, format!("set-carrier: no lifecycle record for {}\n{kept}", missing.join(" ")).trim_end().to_string())
+        (
+            NO_ROW,
+            format!(
+                "set-carrier: no lifecycle record for {}\n{kept}",
+                missing.join(" ")
+            )
+            .trim_end()
+            .to_string(),
+        )
     }
 }
 
@@ -565,7 +604,10 @@ fn delete_row<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i3
         Ok(p) => p,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: delete-bead-row: {e}")),
     };
-    let Some(id) = args.first().filter(|id| crate::cutover::is_row_key(&prefix, id)) else {
+    let Some(id) = args
+        .first()
+        .filter(|id| crate::cutover::is_row_key(&prefix, id))
+    else {
         return (CANNOT_TELL, "delete-bead-row: takes <bead-id>".into());
     };
     let req = Request::new(call.request, "drop-row", "lc.delete-bead-row");
@@ -594,7 +636,9 @@ pub(super) fn list_batches<B: Backend>(
     };
     let read = || -> state_store::Result<Vec<Value>> {
         let mut rounds: Vec<_> = match (&page, &only, window) {
-            (Some((after, limit)), _, _) => store.batches_page(after.as_deref(), limit.unwrap_or(usize::MAX))?,
+            (Some((after, limit)), _, _) => {
+                store.batches_page(after.as_deref(), limit.unwrap_or(usize::MAX))?
+            }
             (None, Some(id), _) => store.batch(id)?.into_iter().collect(),
             (None, None, Some(w)) => {
                 let mut rows = store.batches_opened_since(call.now - w, usize::MAX)?;
@@ -616,7 +660,9 @@ pub(super) fn list_batches<B: Backend>(
                 rounds.truncate(limit.unwrap_or(usize::MAX));
             }
             None => {
-                rounds.sort_by(|a, b| (b.opened_at, &b.row.batch_id).cmp(&(a.opened_at, &a.row.batch_id)));
+                rounds.sort_by(|a, b| {
+                    (b.opened_at, &b.row.batch_id).cmp(&(a.opened_at, &a.row.batch_id))
+                });
                 if only.is_none() && window.is_none() {
                     rounds.truncate(BATCHES_SHOWN);
                 }

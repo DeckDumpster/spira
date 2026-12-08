@@ -2,9 +2,9 @@
 //! the per-suite exec environment (DESIGN.md §4.2). Everything goes through
 //! [`ContainerRuntime`], so the orchestration is tested against a fake.
 
+use crate::container::RC_QUEUE;
 use crate::plan;
 use crate::record::Mode;
-use crate::container::RC_QUEUE;
 use crate::runtime::{ContainerRuntime, ExecOutcome, ExecRequest, RC_DEADLINE};
 use std::collections::BTreeSet;
 use std::fs;
@@ -17,7 +17,10 @@ use std::time::{Duration, Instant};
 /// container is configured with none (`CONFIGURE_DOLT_DATA=`); the image's rustc is not the
 /// reason.
 pub const SUSPENDED_UNITS: [(&str, &str); 2] = [
-    ("spira-loom", "container is configured without a Dolt data directory, so it has no backing store"),
+    (
+        "spira-loom",
+        "container is configured without a Dolt data directory, so it has no backing store",
+    ),
     (
         "spira-call",
         "polls bd ready every 15s, which a batch's bd-meter must not count",
@@ -149,7 +152,16 @@ fn tail(s: &str, n: usize) -> String {
 /// — set outright, never appended to (sp-isom7).
 pub fn image_path() -> String {
     let tools: Vec<&str> = IMAGE_TOOL_PATH.split(':').collect();
-    [tools[0], tools[1], system_paths::USR_LOCAL_BIN, tools[2], system_paths::USR_BIN, tools[3], system_paths::BIN].join(":")
+    [
+        tools[0],
+        tools[1],
+        system_paths::USR_LOCAL_BIN,
+        tools[2],
+        system_paths::USR_BIN,
+        tools[3],
+        system_paths::BIN,
+    ]
+    .join(":")
 }
 
 /// The image's tool directories outside the system ones every launcher PATH ends with: the
@@ -372,7 +384,11 @@ pub fn df_summary(df: &str) -> String {
             (f.len() >= 6).then(|| format!("{} {} free of {}", f[5], f[3], f[1]))
         })
         .collect();
-    if rows.is_empty() { "unknown".into() } else { rows.join(", ") }
+    if rows.is_empty() {
+        "unknown".into()
+    } else {
+        rows.join(", ")
+    }
 }
 
 pub struct Session<'a> {
@@ -560,7 +576,10 @@ impl<'a> Session<'a> {
         let mut env = self.user_env();
         env.extend([
             kv("CONFIGURE_OUT", self.config_toml()),
-            kv("CONFIGURE_FIXTURE", format!("{WORKSPACE}/spira/testlib/complete.toml")),
+            kv(
+                "CONFIGURE_FIXTURE",
+                format!("{WORKSPACE}/spira/testlib/complete.toml"),
+            ),
             kv("CONFIGURE_INSTANCE", &self.instance),
             kv("CONFIGURE_PROD", self.in_release("spira")),
             kv("CONFIGURE_RUN", self.batch_run()),
@@ -651,7 +670,12 @@ impl<'a> Session<'a> {
         };
         let mut steps = vec![step("stage".into(), "install", self.stage_request(), true)];
         if provision >= Provision::Configure {
-            steps.push(step("configure".into(), "install", self.configure_request(), true));
+            steps.push(step(
+                "configure".into(),
+                "install",
+                self.configure_request(),
+                true,
+            ));
         }
         if provision == Provision::Install {
             for (unit, reason) in SUSPENDED_UNITS {
@@ -662,7 +686,12 @@ impl<'a> Session<'a> {
                     true,
                 ));
             }
-            steps.push(step("install".into(), "install", self.install_request(), true));
+            steps.push(step(
+                "install".into(),
+                "install",
+                self.install_request(),
+                true,
+            ));
         }
         let mut seen = BTreeSet::new();
         for t in tokens {
@@ -690,7 +719,13 @@ impl<'a> Session<'a> {
         let mut env = vec![kv("XDG_RUNTIME_DIR", USER_RUNTIME)];
         env.extend(self.release_env());
         self.setup_as_user(
-            &["bash", "-c", "command -v \"$1\" >/dev/null 2>&1", "_", token],
+            &[
+                "bash",
+                "-c",
+                "command -v \"$1\" >/dev/null 2>&1",
+                "_",
+                token,
+            ],
             env,
         )
     }
@@ -713,7 +748,8 @@ impl<'a> Session<'a> {
             steps: self.setup_steps(provision, tokens),
         };
         let json = serde_json::to_string(&plan).unwrap_or_default();
-        let mut req = ExecRequest::new(&self.name, &[runner, plan::PLAN_ARG, &json]).user(SPIRA_USER);
+        let mut req =
+            ExecRequest::new(&self.name, &[runner, plan::PLAN_ARG, &json]).user(SPIRA_USER);
         req.deadline = self.setup_deadline;
         let t0 = Instant::now();
         let out = self.rt.exec(&req);
@@ -730,7 +766,11 @@ impl<'a> Session<'a> {
             }
             return Err(match r.name.as_str() {
                 "stage" => {
-                    log(&format!("stage rc={} output tail:\n{}", r.rc, tail(&r.output, 40)));
+                    log(&format!(
+                        "stage rc={} output tail:\n{}",
+                        r.rc,
+                        tail(&r.output, 40)
+                    ));
                     fault(
                         Fault::Install(format!(
                             "staging the release layout at {} failed — harness fault",
@@ -740,19 +780,37 @@ impl<'a> Session<'a> {
                     )
                 }
                 "configure" => {
-                    log(&format!("configure rc={} output tail:\n{}", r.rc, tail(&r.output, 40)));
-                    fault(Fault::Install("configure failed — harness fault".into()), "install")
+                    log(&format!(
+                        "configure rc={} output tail:\n{}",
+                        r.rc,
+                        tail(&r.output, 40)
+                    ));
+                    fault(
+                        Fault::Install("configure failed — harness fault".into()),
+                        "install",
+                    )
                 }
                 "install" => {
-                    log(&format!("install rc={} output tail:\n{}", r.rc, tail(&r.output, 40)));
-                    fault(Fault::Install("install failed — harness fault".into()), "install")
+                    log(&format!(
+                        "install rc={} output tail:\n{}",
+                        r.rc,
+                        tail(&r.output, 40)
+                    ));
+                    fault(
+                        Fault::Install("install failed — harness fault".into()),
+                        "install",
+                    )
                 }
                 other => {
                     // The other three branches dump their step's own output tail before
                     // faulting; this one (every "suspend:<unit>" step) did not, which is
                     // why sp-6onps's "ctrl suspend failed" fault carried no evidence at
                     // all — this was the one branch that left an operator guessing.
-                    log(&format!("{other} rc={} output tail:\n{}", r.rc, tail(&r.output, 40)));
+                    log(&format!(
+                        "{other} rc={} output tail:\n{}",
+                        r.rc,
+                        tail(&r.output, 40)
+                    ));
                     fault(
                         Fault::Install(format!(
                             "ctrl suspend failed for {} — harness fault",
@@ -864,9 +922,7 @@ impl<'a> Session<'a> {
     }
 
     pub fn baseline_request(&self) -> ExecRequest {
-        let mut env = vec![
-            kv("XDG_RUNTIME_DIR", USER_RUNTIME),
-        ];
+        let mut env = vec![kv("XDG_RUNTIME_DIR", USER_RUNTIME)];
         env.extend(self.release_env());
         self.setup_as_user(&["bash", "-c", BASELINE_SCRIPT], env)
     }
@@ -906,16 +962,31 @@ impl<'a> Session<'a> {
             crate::testdb::Origin::Root => return None,
             crate::testdb::Origin::Cache => {
                 crate::testdb::touch_template(cache, &r.key);
-                format!("testdb template {} copied from the host cache {} — no build", r.key, cache.display())
+                format!(
+                    "testdb template {} copied from the host cache {} — no build",
+                    r.key,
+                    cache.display()
+                )
             }
             crate::testdb::Origin::Built => match crate::testdb::cache_template(
                 cache,
                 &r.key,
                 crate::testdb::TEMPLATE_CACHE_KEYS,
-                |dst| self.rt.copy_out(&self.name, &r.path, dst, Some(self.store_deadline(Instant::now()))),
+                |dst| {
+                    self.rt.copy_out(
+                        &self.name,
+                        &r.path,
+                        dst,
+                        Some(self.store_deadline(Instant::now())),
+                    )
+                },
             ) {
                 Ok(gone) if gone.is_empty() => {
-                    format!("testdb template {} built and stored in the host cache {}", r.key, cache.display())
+                    format!(
+                        "testdb template {} built and stored in the host cache {}",
+                        r.key,
+                        cache.display()
+                    )
                 }
                 Ok(gone) => format!(
                     "testdb template {} built and stored in the host cache {} (evicted {})",
@@ -923,7 +994,10 @@ impl<'a> Session<'a> {
                     cache.display(),
                     gone.join(", ")
                 ),
-                Err(e) => format!("testdb template {} built; storing it in the host cache failed: {e}", r.key),
+                Err(e) => format!(
+                    "testdb template {} built; storing it in the host cache failed: {e}",
+                    r.key
+                ),
             },
         })
     }
@@ -1045,7 +1119,9 @@ impl<'a> Session<'a> {
             "_",
         ];
         argv.extend(paths.iter().map(String::as_str));
-        let out = self.rt.exec(&self.as_user(&argv, vec![kv("XDG_RUNTIME_DIR", USER_RUNTIME)]));
+        let out = self
+            .rt
+            .exec(&self.as_user(&argv, vec![kv("XDG_RUNTIME_DIR", USER_RUNTIME)]));
         let mut logs: Vec<String> = if out.ok() {
             out.output
                 .split("\n@@END@@\n")
@@ -1116,7 +1192,11 @@ impl<'a> Session<'a> {
     /// Peak memory of the container's cgroup in MiB, if readable.
     pub fn cgroup_peak_mib(&self) -> Option<u64> {
         let cg = self.rt.inspect(&self.name, "{{.State.CgroupPath}}")?;
-        let p = format!("{}/{}/memory.peak", system_paths::SYS_FS_CGROUP, cg.trim_start_matches('/'));
+        let p = format!(
+            "{}/{}/memory.peak",
+            system_paths::SYS_FS_CGROUP,
+            cg.trim_start_matches('/')
+        );
         let bytes: u64 = std::fs::read_to_string(p).ok()?.trim().parse().ok()?;
         (bytes > 0).then_some(bytes / 1_048_576)
     }
@@ -1125,7 +1205,11 @@ impl<'a> Session<'a> {
     /// kernel exposes them.
     pub fn pids_peak_line(&self) -> Option<String> {
         let cg = self.rt.inspect(&self.name, "{{.State.CgroupPath}}")?;
-        let dir = format!("{}/{}", system_paths::SYS_FS_CGROUP, cg.trim_start_matches('/'));
+        let dir = format!(
+            "{}/{}",
+            system_paths::SYS_FS_CGROUP,
+            cg.trim_start_matches('/')
+        );
         let read = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).ok();
         pids_peak_line(&read("pids.peak")?, &read("pids.max")?)
     }
@@ -1298,7 +1382,10 @@ pub mod fake {
             ans: impl Fn(&ExecRequest) -> ExecOutcome + Send + Sync + 'static,
         ) {
             let path = format!("{WORKSPACE}/spira/{suite}");
-            self.on(move |r| r.argv.get(1).map(String::as_str) == Some(path.as_str()), ans);
+            self.on(
+                move |r| r.argv.get(1).map(String::as_str) == Some(path.as_str()),
+                ans,
+            );
         }
         /// Successive answers to `{{.State.Running}}`; when exhausted, "true".
         pub fn running_answers(&self, answers: &[Option<&str>]) {
@@ -1369,11 +1456,23 @@ pub mod fake {
                 sr.deadline = req.deadline;
                 let o = self.exec_one(&sr);
                 if o.rc == RC_DEADLINE {
-                    return Some(ExecOutcome { rc: RC_DEADLINE, output: out });
+                    return Some(ExecOutcome {
+                        rc: RC_DEADLINE,
+                        output: out,
+                    });
                 }
-                out.push_str(&crate::plan::frame_end(&plan.nonce, &step.name, o.rc, 0, &o.output));
+                out.push_str(&crate::plan::frame_end(
+                    &plan.nonce,
+                    &step.name,
+                    o.rc,
+                    0,
+                    &o.output,
+                ));
                 if step.must && o.rc != 0 {
-                    return Some(ExecOutcome { rc: o.rc, output: out });
+                    return Some(ExecOutcome {
+                        rc: o.rc,
+                        output: out,
+                    });
                 }
             }
             Some(ExecOutcome { rc: 0, output: out })
@@ -1394,10 +1493,16 @@ pub mod fake {
 
     impl crate::tierhost::TierHost for NoHost {
         fn missing(&self, needs: &[String]) -> Vec<(String, String)> {
-            needs.iter().map(|n| (n.clone(), "this host provides nothing".to_string())).collect()
+            needs
+                .iter()
+                .map(|n| (n.clone(), "this host provides nothing".to_string()))
+                .collect()
         }
         fn run_once(&self, _: &crate::runtime::RunRequest, _: &str) -> ExecOutcome {
-            ExecOutcome { rc: crate::foreign::RC_PODMAN, output: String::new() }
+            ExecOutcome {
+                rc: crate::foreign::RC_PODMAN,
+                output: String::new(),
+            }
         }
     }
 
@@ -1411,11 +1516,21 @@ pub mod fake {
 
     impl crate::tierhost::TierHost for FakeHost {
         fn missing(&self, needs: &[String]) -> Vec<(String, String)> {
-            needs.iter().filter(|n| !self.provides.contains(n)).map(|n| (n.clone(), "the fixture's host lacks it".to_string())).collect()
+            needs
+                .iter()
+                .filter(|n| !self.provides.contains(n))
+                .map(|n| (n.clone(), "the fixture's host lacks it".to_string()))
+                .collect()
         }
         fn run_once(&self, req: &crate::runtime::RunRequest, repo: &str) -> ExecOutcome {
-            self.calls.lock().unwrap().push((req.clone(), repo.to_string()));
-            ExecOutcome { rc: self.rc, output: String::new() }
+            self.calls
+                .lock()
+                .unwrap()
+                .push((req.clone(), repo.to_string()));
+            ExecOutcome {
+                rc: self.rc,
+                output: String::new(),
+            }
         }
     }
 
@@ -1434,11 +1549,23 @@ pub mod fake {
                     // clock-safe: the fake hangs until cap::tripped_anywhere (the signal) or a 20s cap; the sleep only paces that poll
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                return ExecOutcome { rc: crate::runtime::RC_CANCELLED, output: String::new() };
+                return ExecOutcome {
+                    rc: crate::runtime::RC_CANCELLED,
+                    output: String::new(),
+                };
             }
-            let rc = self.once_rc.lock().unwrap().get(&tier).copied().unwrap_or(0);
+            let rc = self
+                .once_rc
+                .lock()
+                .unwrap()
+                .get(&tier)
+                .copied()
+                .unwrap_or(0);
             let _ = std::fs::write(&req.output, format!("fake tier {tier} rc={rc}\n"));
-            ExecOutcome { rc, output: String::new() }
+            ExecOutcome {
+                rc,
+                output: String::new(),
+            }
         }
         fn exec(&self, req: &ExecRequest) -> ExecOutcome {
             if let Some(o) = self.exec_plan(req) {
@@ -1491,10 +1618,17 @@ pub mod fake {
         fn testenv_detached(&self, args: &[String]) {
             self.testenv_calls.lock().unwrap().push(args.to_vec());
             self.detached.lock().unwrap().push(args.to_vec());
-            if args.first().map(String::as_str) != Some("down") || *self.detached_fails.lock().unwrap() {
+            if args.first().map(String::as_str) != Some("down")
+                || *self.detached_fails.lock().unwrap()
+            {
                 return;
             }
-            let Some(name) = args.iter().position(|a| a == "--name").and_then(|i| args.get(i + 1)).cloned() else {
+            let Some(name) = args
+                .iter()
+                .position(|a| a == "--name")
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+            else {
                 return;
             };
             match self.detached_hold.lock().unwrap().take() {
@@ -1559,10 +1693,22 @@ pub mod fake {
                 },
             }
         }
-        fn copy_out(&self, name: &str, from: &str, to: &Path, _deadline: Option<Instant>) -> Result<(), String> {
+        fn copy_out(
+            &self,
+            name: &str,
+            from: &str,
+            to: &Path,
+            _deadline: Option<Instant>,
+        ) -> Result<(), String> {
             self.copies.lock().unwrap().push((name.into(), from.into()));
-            let root = self.container_fs.lock().unwrap().clone().ok_or("no such container path")?;
-            crate::testdb::copy_tree(&root.join(from.trim_start_matches('/')), to).map_err(|e| e.to_string())
+            let root = self
+                .container_fs
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or("no such container path")?;
+            crate::testdb::copy_tree(&root.join(from.trim_start_matches('/')), to)
+                .map_err(|e| e.to_string())
         }
     }
 }
@@ -1580,10 +1726,15 @@ mod tests {
         assert_eq!(volume_base(&reap), "spira-warm-0-17-42-0");
         assert_eq!(volume_base("spira-batch-abc123"), "spira-batch-abc123");
         assert_eq!(volume_base("spira-batch-x-reap-"), "spira-batch-x-reap-");
-        assert_eq!(volume_base("spira-batch-x-reap-1a"), "spira-batch-x-reap-1a");
+        assert_eq!(
+            volume_base("spira-batch-x-reap-1a"),
+            "spira-batch-x-reap-1a"
+        );
     }
 
-    fn timed_out_setup(settled: bool) -> (Teardown, Vec<String>, usize, std::sync::mpsc::Sender<()>) {
+    fn timed_out_setup(
+        settled: bool,
+    ) -> (Teardown, Vec<String>, usize, std::sync::mpsc::Sender<()>) {
         let rt = FakeRuntime::new();
         let s = Session::new(&rt, "capped", "debug");
         rt.containers.lock().unwrap().push(s.name.clone());
@@ -1592,11 +1743,20 @@ mod tests {
         let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         crate::runtime::LOCAL_CANCEL.with(|l| *l.borrow_mut() = Some(cut.clone()));
         let trip = cut.clone();
-        rt.on(|_| true, move |_| {
-            trip.store(true, std::sync::atomic::Ordering::SeqCst);
-            ExecOutcome { rc: crate::runtime::RC_CANCELLED, output: String::new() }
-        });
-        let runner = rt.exec(&ExecRequest::new(&s.name, &[&format!("{WORKSPACE}/runner")]));
+        rt.on(
+            |_| true,
+            move |_| {
+                trip.store(true, std::sync::atomic::Ordering::SeqCst);
+                ExecOutcome {
+                    rc: crate::runtime::RC_CANCELLED,
+                    output: String::new(),
+                }
+            },
+        );
+        let runner = rt.exec(&ExecRequest::new(
+            &s.name,
+            &[&format!("{WORKSPACE}/runner")],
+        ));
         assert_eq!(runner.rc, crate::runtime::RC_CANCELLED);
         if settled {
             cut.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1613,7 +1773,10 @@ mod tests {
     fn a_timed_out_setup_runner_has_its_container_removed_before_the_verdict() {
         let (t, left, detached, _hold) = timed_out_setup(false);
         assert_eq!(t, Teardown::Removed);
-        assert!(left.is_empty(), "still running after teardown returned: {left:?}");
+        assert!(
+            left.is_empty(),
+            "still running after teardown returned: {left:?}"
+        );
         assert_eq!(detached, 0, "a fault's removal is never left in flight");
     }
 
@@ -1622,15 +1785,25 @@ mod tests {
     fn only_a_settled_uncancelled_run_leaves_its_removal_in_flight() {
         let (t, left, detached, _hold) = timed_out_setup(true);
         assert!(matches!(t, Teardown::Detached(_)), "{t:?}");
-        assert_eq!(left.len(), 1, "the held detached removal is still in flight");
+        assert_eq!(
+            left.len(),
+            1,
+            "the held detached removal is still in flight"
+        );
         assert_eq!(detached, 1);
     }
 
     #[test_id(tokmbdh)]
     #[test]
     fn the_summary_line_parses_a_cgroup_peak() {
-        assert_eq!(pids_peak_line("21345\n", "32768\n").as_deref(), Some("peak tasks 21345 of 32768"));
-        assert_eq!(pids_peak_line("7\n", "max\n").as_deref(), Some("peak tasks 7 of max"));
+        assert_eq!(
+            pids_peak_line("21345\n", "32768\n").as_deref(),
+            Some("peak tasks 21345 of 32768")
+        );
+        assert_eq!(
+            pids_peak_line("7\n", "max\n").as_deref(),
+            Some("peak tasks 7 of max")
+        );
         assert_eq!(pids_peak_line("", "32768"), None);
         assert_eq!(pids_peak_line("12", "lots"), None);
     }
@@ -1639,7 +1812,10 @@ mod tests {
     #[test]
     fn suspension_reasons_do_not_blame_the_image_rustc() {
         for (unit, reason) in SUSPENDED_UNITS {
-            assert!(!reason.contains("rustc") && !reason.contains("lockfile"), "{unit}: {reason}");
+            assert!(
+                !reason.contains("rustc") && !reason.contains("lockfile"),
+                "{unit}: {reason}"
+            );
         }
     }
 
@@ -1664,7 +1840,11 @@ mod tests {
         let s = session(&rt);
         s.make_home(3);
         let argv = rt.exec_argv();
-        assert_eq!(argv.len(), 1, "one exec when the meter is in the artifact set");
+        assert_eq!(
+            argv.len(),
+            1,
+            "one exec when the meter is in the artifact set"
+        );
         assert_eq!(
             argv[0],
             vec![
@@ -1676,7 +1856,10 @@ mod tests {
         let rt = FakeRuntime::new();
         rt.on(
             |r| r.argv[0].ends_with("/bd-meter"),
-            |_| ExecOutcome { rc: 127, output: "not found".into() },
+            |_| ExecOutcome {
+                rc: 127,
+                output: "not found".into(),
+            },
         );
         let s = session(&rt);
         s.make_home(1);
@@ -1684,7 +1867,11 @@ mod tests {
         assert_eq!(argv.len(), 2);
         assert_eq!(
             argv[1],
-            vec!["mkdir".to_string(), "-p".into(), format!("{}/.config/systemd/user", s.suite_home(1))]
+            vec![
+                "mkdir".to_string(),
+                "-p".into(),
+                format!("{}/.config/systemd/user", s.suite_home(1))
+            ]
         );
     }
 
@@ -1695,7 +1882,10 @@ mod tests {
         let s = session(&rt);
         let r = s.testdb_template_request();
         assert_eq!(r.argv[0], format!("{}/bin/testenv", rel()));
-        assert_eq!(r.argv[1..], ["testdb", "template", "--bd", "bd", "--dolt", "dolt"]);
+        assert_eq!(
+            r.argv[1..],
+            ["testdb", "template", "--bd", "bd", "--dolt", "dolt"]
+        );
         assert_eq!(r.user.as_deref(), Some(SPIRA_USER));
         assert_eq!(r.env_value("SPIRA_RELEASE"), Some(rel().as_str()));
     }
@@ -1721,7 +1911,14 @@ mod tests {
         assert_eq!(argv[0], vec!["bash", "-c", CONFIGURE_SCRIPT]);
         assert_eq!(
             argv[1][..6],
-            ["bash", "-c", "exec \"$0\" \"$@\"", &format!("{}/bin/ctrl", rel()), "suspend", "spira-loom"]
+            [
+                "bash",
+                "-c",
+                "exec \"$0\" \"$@\"",
+                &format!("{}/bin/ctrl", rel()),
+                "suspend",
+                "spira-loom"
+            ]
         );
         assert_eq!(argv[2][5], "spira-call");
         assert_eq!(
@@ -1751,10 +1948,7 @@ mod tests {
         );
         assert_eq!(execs[0].env_value("CONFIGURE_DOLT_DATA"), Some(""));
         assert_eq!(execs[3].env_value("SPIRA_INSTALL_FORCE"), Some("1"));
-        assert_eq!(
-            execs[3].env_value("SPIRA_RUN"),
-            Some(run().as_str())
-        );
+        assert_eq!(execs[3].env_value("SPIRA_RUN"), Some(run().as_str()));
     }
 
     #[test_id(tq4pmiv)]
@@ -1763,14 +1957,22 @@ mod tests {
         let rt = FakeRuntime::new();
         let s = session(&rt);
         let lines = std::sync::Mutex::new(Vec::<String>::new());
-        s.setup(RUNNER, Provision::Configure, ["jq"], &|m| lines.lock().unwrap().push(m.into()))
-            .unwrap();
+        s.setup(RUNNER, Provision::Configure, ["jq"], &|m| {
+            lines.lock().unwrap().push(m.into())
+        })
+        .unwrap();
         let argv = rt.exec_argv();
-        assert_eq!(argv.len(), 4, "stage, configure, the jq check, the template: {argv:?}");
+        assert_eq!(
+            argv.len(),
+            4,
+            "stage, configure, the jq check, the template: {argv:?}"
+        );
         assert_eq!(argv[0][..3], ["bash", "-c", STAGE_SCRIPT]);
         assert_eq!(argv[1], vec!["bash", "-c", CONFIGURE_SCRIPT]);
         assert_eq!(argv[3][1..3], ["testdb", "template"]);
-        assert!(!argv.iter().any(|a| a.iter().any(|w| w == "suspend" || w.ends_with("bin/units-install"))));
+        assert!(!argv.iter().any(|a| a
+            .iter()
+            .any(|w| w == "suspend" || w.ends_with("bin/units-install"))));
         let execs = rt.execs.lock().unwrap();
         assert_eq!(
             execs[1].env_value("CONFIGURE_OUT").map(str::to_string),
@@ -1778,7 +1980,12 @@ mod tests {
             "configure writes the file every suite is handed as SPIRA_TOML"
         );
         let lines = lines.lock().unwrap();
-        assert!(lines.iter().any(|l| l.contains("no install") && l.contains("# requires: testenv")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("no install") && l.contains("# requires: testenv")),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tbuctne)]
@@ -1802,15 +2009,29 @@ mod tests {
         assert_eq!(argv[0][..3], ["bash", "-c", STAGE_SCRIPT]);
         assert_eq!(
             argv[0][3..],
-            ["_", &rel(), &format!("{WORKSPACE}/target/debug"), WORKSPACE, "spira-config", "testenv"]
+            [
+                "_",
+                &rel(),
+                &format!("{WORKSPACE}/target/debug"),
+                WORKSPACE,
+                "spira-config",
+                "testenv"
+            ]
         );
         let rt = FakeRuntime::new();
-        rt.on(|r| r.argv.get(2).map(String::as_str) == Some(STAGE_SCRIPT), |_| ExecOutcome {
-            rc: 1,
-            output: "testenv: stage: testenv was not built into /workspace/target/debug".into(),
-        });
+        rt.on(
+            |r| r.argv.get(2).map(String::as_str) == Some(STAGE_SCRIPT),
+            |_| ExecOutcome {
+                rc: 1,
+                output: "testenv: stage: testenv was not built into /workspace/target/debug".into(),
+            },
+        );
         let e = run_setup(&session(&rt), Provision::Install, &[]).unwrap_err();
-        assert_eq!(e.fault.rc(), 3, "a release that cannot be staged is a harness fault");
+        assert_eq!(
+            e.fault.rc(),
+            3,
+            "a release that cannot be staged is a harness fault"
+        );
         assert_eq!(e.reason, "stage");
         assert_eq!(rt.exec_argv().len(), 1, "nothing runs after a failed stage");
     }
@@ -1830,7 +2051,11 @@ mod tests {
         assert_eq!(e.fault.rc(), 3);
         assert_eq!(e.reason, "install");
         assert!(e.fault.message().contains("spira-loom"));
-        assert_eq!(rt.exec_argv().len(), 3, "stage, configure, the failed suspend — then nothing");
+        assert_eq!(
+            rt.exec_argv().len(),
+            3,
+            "stage, configure, the failed suspend — then nothing"
+        );
     }
 
     #[test_id(tlu7600)]
@@ -1841,8 +2066,16 @@ mod tests {
         let cut = Instant::now() + Duration::from_secs(60);
         s.setup_deadline = Some(cut);
         let got = run_setup(&s, Provision::Install, &["jq", "dolt"]).unwrap();
-        assert_eq!(*rt.plans.lock().unwrap(), 1, "one podman exec for every setup step");
-        assert_eq!(rt.exec_argv().len(), 8, "stage, configure, 2 suspends, install, 2 checks, template");
+        assert_eq!(
+            *rt.plans.lock().unwrap(),
+            1,
+            "one podman exec for every setup step"
+        );
+        assert_eq!(
+            rt.exec_argv().len(),
+            8,
+            "stage, configure, 2 suspends, install, 2 checks, template"
+        );
         for r in rt.execs.lock().unwrap().iter() {
             assert_eq!(r.user.as_deref(), Some(SPIRA_USER));
             assert_eq!(r.deadline, Some(cut));
@@ -1859,8 +2092,15 @@ mod tests {
     fn a_setup_cut_during_install_is_a_deadline_fault_named_install() {
         let rt = FakeRuntime::new();
         rt.on(
-            |r| r.argv.first().is_some_and(|a| a.ends_with("bin/units-install")),
-            |_| ExecOutcome { rc: RC_DEADLINE, output: String::new() },
+            |r| {
+                r.argv
+                    .first()
+                    .is_some_and(|a| a.ends_with("bin/units-install"))
+            },
+            |_| ExecOutcome {
+                rc: RC_DEADLINE,
+                output: String::new(),
+            },
         );
         let e = run_setup(&session(&rt), Provision::Install, &["jq"]).unwrap_err();
         assert_eq!(e.fault, Fault::Deadline("install"));
@@ -1872,7 +2112,10 @@ mod tests {
         let rt = FakeRuntime::new();
         rt.on(
             |r| r.argv.get(1).map(String::as_str) == Some("testdb"),
-            |_| ExecOutcome { rc: RC_DEADLINE, output: String::new() },
+            |_| ExecOutcome {
+                rc: RC_DEADLINE,
+                output: String::new(),
+            },
         );
         let e = run_setup(&session(&rt), Provision::Install, &[]).unwrap_err();
         assert_eq!(e.fault, Fault::Deadline("testdb"));
@@ -1884,7 +2127,10 @@ mod tests {
         let rt = FakeRuntime::new();
         rt.on(
             |r| r.argv.get(1).map(String::as_str) == Some("testdb"),
-            |_| ExecOutcome { rc: 1, output: "bd init (server) failed".into() },
+            |_| ExecOutcome {
+                rc: 1,
+                output: "bd init (server) failed".into(),
+            },
         );
         let got = run_setup(&session(&rt), Provision::Install, &[]).unwrap();
         assert_eq!(got.template.rc, 1);
@@ -1902,7 +2148,10 @@ mod tests {
         let e = run_setup(&session(&rt), Provision::Install, &[]).unwrap_err();
         assert_eq!((e.fault.rc(), e.reason), (3, "stage"));
         // and one cut before it said anything is a deadline in its first phase
-        *rt.plan_answer.lock().unwrap() = Some(ExecOutcome { rc: RC_DEADLINE, output: String::new() });
+        *rt.plan_answer.lock().unwrap() = Some(ExecOutcome {
+            rc: RC_DEADLINE,
+            output: String::new(),
+        });
         let e = run_setup(&session(&rt), Provision::Install, &[]).unwrap_err();
         assert_eq!(e.fault, Fault::Deadline("install"));
     }
@@ -1930,7 +2179,14 @@ mod tests {
         let calls = rt.testenv_calls.lock().unwrap().clone();
         assert_eq!(
             calls[0],
-            vec!["up", "--name", "spira-batch-abc123", "--checkout", &wt.path().display().to_string(), "--no-build"]
+            vec![
+                "up",
+                "--name",
+                "spira-batch-abc123",
+                "--checkout",
+                &wt.path().display().to_string(),
+                "--no-build"
+            ]
         );
         assert_eq!(calls[1], vec!["probe", "--name", "spira-batch-abc123"]);
         let rt = FakeRuntime::new();
@@ -1947,7 +2203,9 @@ mod tests {
         s.cargo_target_volume = Some("vol-x".into());
         s.up(wt.path()).unwrap();
         let calls = rt.testenv_calls.lock().unwrap().clone();
-        assert!(calls[0].windows(2).any(|w| w == ["--cargo-target-volume", "vol-x"]));
+        assert!(calls[0]
+            .windows(2)
+            .any(|w| w == ["--cargo-target-volume", "vol-x"]));
     }
 
     #[test_id(tw197xm)]
@@ -1957,23 +2215,35 @@ mod tests {
         let tpl = testkit::TempDir::new("testenv-tpl-cache");
         let rt = FakeRuntime::new();
         let s = session(&rt);
-        assert!(!s.testdb_template_request().env.iter().any(|(k, _)| k == TESTDB_TEMPLATE_CACHE_ENV));
+        assert!(!s
+            .testdb_template_request()
+            .env
+            .iter()
+            .any(|(k, _)| k == TESTDB_TEMPLATE_CACHE_ENV));
         s.up(wt.path()).unwrap();
-        assert!(!rt.testenv_calls.lock().unwrap()[0].iter().any(|a| a == "--testdb-cache"));
+        assert!(!rt.testenv_calls.lock().unwrap()[0]
+            .iter()
+            .any(|a| a == "--testdb-cache"));
 
         let rt = FakeRuntime::new();
         let mut s = session(&rt);
         s.testdb_cache = Some(tpl.path().join("tpl-cache"));
         let r = s.testdb_template_request();
-        assert!(r
-            .env
-            .contains(&(TESTDB_TEMPLATE_CACHE_ENV.to_string(), CONTAINER_TESTDB_CACHE.to_string())));
+        assert!(r.env.contains(&(
+            TESTDB_TEMPLATE_CACHE_ENV.to_string(),
+            CONTAINER_TESTDB_CACHE.to_string()
+        )));
         // A tree under test from before the cache rejects an unknown flag: argv stays as it was.
-        assert_eq!(r.argv[1..], ["testdb", "template", "--bd", "bd", "--dolt", "dolt"]);
+        assert_eq!(
+            r.argv[1..],
+            ["testdb", "template", "--bd", "bd", "--dolt", "dolt"]
+        );
         s.up(wt.path()).unwrap();
-        assert!(rt.testenv_calls.lock().unwrap()[0]
-            .windows(2)
-            .any(|w| w == ["--testdb-cache", &tpl.path().join("tpl-cache").display().to_string()]));
+        assert!(rt.testenv_calls.lock().unwrap()[0].windows(2).any(|w| w
+            == [
+                "--testdb-cache",
+                &tpl.path().join("tpl-cache").display().to_string()
+            ]));
     }
 
     fn template_out(origin: crate::testdb::Origin) -> ExecOutcome {
@@ -1993,11 +2263,23 @@ mod tests {
         let mut s = session(&rt);
         s.setup_deadline = None;
         let t0 = s.store_deadline(Instant::now()) - TEMPLATE_STORE_TIMEOUT;
-        assert_eq!(s.store_deadline(t0), t0 + TEMPLATE_STORE_TIMEOUT, "no cutoff: the cap");
+        assert_eq!(
+            s.store_deadline(t0),
+            t0 + TEMPLATE_STORE_TIMEOUT,
+            "no cutoff: the cap"
+        );
         s.setup_deadline = Some(t0 + Duration::from_secs(5));
-        assert_eq!(s.store_deadline(t0), t0 + Duration::from_secs(5), "an earlier cutoff wins");
+        assert_eq!(
+            s.store_deadline(t0),
+            t0 + Duration::from_secs(5),
+            "an earlier cutoff wins"
+        );
         s.setup_deadline = Some(t0 + Duration::from_secs(600));
-        assert_eq!(s.store_deadline(t0), t0 + TEMPLATE_STORE_TIMEOUT, "a later cutoff: the cap");
+        assert_eq!(
+            s.store_deadline(t0),
+            t0 + TEMPLATE_STORE_TIMEOUT,
+            "a later cutoff: the cap"
+        );
     }
 
     #[test_id(tx9nouz)]
@@ -2013,23 +2295,47 @@ mod tests {
         let mut s = session(&rt);
         s.testdb_cache = Some(d.join("cache"));
 
-        let m = s.keep_template(&template_out(crate::testdb::Origin::Built)).unwrap();
+        let m = s
+            .keep_template(&template_out(crate::testdb::Origin::Built))
+            .unwrap();
         assert!(m.contains("stored in the host cache"), "{m}");
         assert_eq!(
             rt.copies.lock().unwrap().clone(),
-            [("spira-batch-abc123".to_string(), format!("{CONTAINER_TESTDB_ROOT}/template-k1"))]
+            [(
+                "spira-batch-abc123".to_string(),
+                format!("{CONTAINER_TESTDB_ROOT}/template-k1")
+            )]
         );
         assert!(d.join("cache/template-k1/READY").is_file());
         assert!(d.join("cache/template-k1/ws/.beads").is_dir());
 
-        let m = s.keep_template(&template_out(crate::testdb::Origin::Cache)).unwrap();
+        let m = s
+            .keep_template(&template_out(crate::testdb::Origin::Cache))
+            .unwrap();
         assert!(m.contains("no build"), "{m}");
-        assert_eq!(rt.copies.lock().unwrap().len(), 1, "a cache hit copies nothing out");
-        assert_eq!(s.keep_template(&template_out(crate::testdb::Origin::Root)), None);
-        let failed = ExecOutcome { rc: 1, ..template_out(crate::testdb::Origin::Built) };
-        assert_eq!(s.keep_template(&failed), None, "a failed step stores nothing");
+        assert_eq!(
+            rt.copies.lock().unwrap().len(),
+            1,
+            "a cache hit copies nothing out"
+        );
+        assert_eq!(
+            s.keep_template(&template_out(crate::testdb::Origin::Root)),
+            None
+        );
+        let failed = ExecOutcome {
+            rc: 1,
+            ..template_out(crate::testdb::Origin::Built)
+        };
+        assert_eq!(
+            s.keep_template(&failed),
+            None,
+            "a failed step stores nothing"
+        );
         s.testdb_cache = None;
-        assert_eq!(s.keep_template(&template_out(crate::testdb::Origin::Built)), None);
+        assert_eq!(
+            s.keep_template(&template_out(crate::testdb::Origin::Built)),
+            None
+        );
     }
 
     #[test_id(tnljfjh)]
@@ -2043,14 +2349,22 @@ mod tests {
                 output: String::new(),
             },
         );
-        let got = run_setup(&session(&rt), Provision::Stage, &["jq", "dolt", "jq", "testenv"]).unwrap();
+        let got = run_setup(
+            &session(&rt),
+            Provision::Stage,
+            &["jq", "dolt", "jq", "testenv"],
+        )
+        .unwrap();
         assert_eq!(got.unmet.into_iter().collect::<Vec<_>>(), vec!["dolt"]);
         let checks = rt
             .exec_argv()
             .into_iter()
             .filter(|a| a.get(2).is_some_and(|c| c.starts_with("command -v")))
             .count();
-        assert_eq!(checks, 2, "once per distinct token; testenv is never checked");
+        assert_eq!(
+            checks, 2,
+            "once per distinct token; testenv is never checked"
+        );
     }
 
     #[test_id(t7tk0qq)]
@@ -2072,7 +2386,10 @@ mod tests {
         }
         let fx = Fixtures::PerSuite;
         let suite = s.suite_request(Mode::Parallel, 1, "test-a.sh", &fx);
-        assert_eq!(suite.deadline, None, "a suite is bounded by the suite phase, not setup");
+        assert_eq!(
+            suite.deadline, None,
+            "a suite is bounded by the suite phase, not setup"
+        );
     }
 
     #[test_id(tfdra1m)]
@@ -2187,13 +2504,16 @@ mod tests {
         let rt = FakeRuntime::new();
         let s = session(&rt);
         let r = s.suite_request(Mode::Parallel, 3, "test-a.sh", &Fixtures::PerSuite);
-        assert_eq!(r.argv, vec!["bash".to_string(), format!("{WORKSPACE}/spira/test-a.sh")]);
         assert_eq!(
-            r.env[0],
-            ("HOME".into(), format!("{}-3/home", run()))
+            r.argv,
+            vec!["bash".to_string(), format!("{WORKSPACE}/spira/test-a.sh")]
         );
+        assert_eq!(r.env[0], ("HOME".into(), format!("{}-3/home", run())));
         assert_eq!(r.env_value("SPIRA_INSTANCE"), Some("abc123-3"));
-        assert_eq!(r.env_value("SPIRA_RUN"), Some(format!("{}-3", run()).as_str()));
+        assert_eq!(
+            r.env_value("SPIRA_RUN"),
+            Some(format!("{}-3", run()).as_str())
+        );
         assert_eq!(
             r.env_value("SPIRA_BD_LOG"),
             Some(format!("{}-3/bd-calls.log", run()).as_str())
@@ -2229,7 +2549,10 @@ mod tests {
                 output: "12 0 list\n30 0 show\n\n@@END@@\n\n@@END@@\n7 0 list\n\n@@END@@\n".into(),
             },
         );
-        let paths: Vec<String> = ["a", "b", "c"].iter().map(|s| format!("{}/{s}.log", system_paths::TMP)).collect();
+        let paths: Vec<String> = ["a", "b", "c"]
+            .iter()
+            .map(|s| format!("{}/{s}.log", system_paths::TMP))
+            .collect();
         let logs = session(&rt).read_files(&paths);
         assert_eq!(logs.len(), 3);
         assert_eq!(crate::timing::bd_totals(&logs[0]), (2, 42));
@@ -2251,8 +2574,9 @@ mod tests {
         assert_eq!(
             session(&rt).liveness(),
             Liveness::Dead {
-                detail: "container=spira-batch-abc123 ExitCode=inspect-failed OOMKilled=inspect-failed"
-                    .into()
+                detail:
+                    "container=spira-batch-abc123 ExitCode=inspect-failed OOMKilled=inspect-failed"
+                        .into()
             }
         );
         let rt = FakeRuntime::new();
@@ -2305,7 +2629,9 @@ mod tests {
     #[test_id(tqgu8iq)]
     #[test]
     fn df_summary_names_each_mount_and_its_free_space() {
-        let df = &format!("Filesystem Size Used Avail Use% Mounted on\ntmpfs 2.0G 2.0G 0 100% {WORKSPACE}\n");
+        let df = &format!(
+            "Filesystem Size Used Avail Use% Mounted on\ntmpfs 2.0G 2.0G 0 100% {WORKSPACE}\n"
+        );
         assert_eq!(df_summary(df), format!("{WORKSPACE} 0 free of 2.0G"));
         assert_eq!(df_summary("df: error"), "unknown");
     }

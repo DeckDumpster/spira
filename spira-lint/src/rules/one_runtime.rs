@@ -36,8 +36,13 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("php", "php"),
 ];
 
-const SHEBANGS: &[(&str, &str)] =
-    &[("python", "python"), ("node", "node"), ("ruby", "ruby"), ("perl", "perl"), ("php", "php")];
+const SHEBANGS: &[(&str, &str)] = &[
+    ("python", "python"),
+    ("node", "node"),
+    ("ruby", "ruby"),
+    ("perl", "perl"),
+    ("php", "php"),
+];
 
 /// The runtime a file's name or shebang puts it in; `None` for shell, data and prose.
 pub fn runtime_of(path: &str, content: &[u8]) -> Option<&'static str> {
@@ -51,7 +56,10 @@ pub fn runtime_of(path: &str, content: &[u8]) -> Option<&'static str> {
     let first = content.split(|b| *b == b'\n').next().unwrap_or(&[]);
     let first = String::from_utf8_lossy(first);
     let first = first.strip_prefix("#!")?;
-    SHEBANGS.iter().find(|(k, _)| first.contains(k)).map(|(_, r)| *r)
+    SHEBANGS
+        .iter()
+        .find(|(k, _)| first.contains(k))
+        .map(|(_, r)| *r)
 }
 
 struct Declared {
@@ -60,12 +68,23 @@ struct Declared {
 }
 
 fn declared(tree: &Tree) -> Result<Option<Declared>, LintError> {
-    let Some(e) = tree.entries.iter().find(|e| e.path == DECL) else { return Ok(None) };
-    let Some(content) = tree.content(e) else { return Ok(None) };
-    let bad = |reason: String| LintError::BadAllow { file: DECL.into(), line: 0, reason };
-    let v: toml::Value =
-        String::from_utf8_lossy(content).parse().map_err(|e: toml::de::Error| bad(e.to_string()))?;
-    let Some(rt) = v.get("runtime") else { return Ok(None) };
+    let Some(e) = tree.entries.iter().find(|e| e.path == DECL) else {
+        return Ok(None);
+    };
+    let Some(content) = tree.content(e) else {
+        return Ok(None);
+    };
+    let bad = |reason: String| LintError::BadAllow {
+        file: DECL.into(),
+        line: 0,
+        reason,
+    };
+    let v: toml::Value = String::from_utf8_lossy(content)
+        .parse()
+        .map_err(|e: toml::de::Error| bad(e.to_string()))?;
+    let Some(rt) = v.get("runtime") else {
+        return Ok(None);
+    };
     let runtime = rt
         .as_str()
         .map(|s| s.trim().to_ascii_lowercase())
@@ -73,9 +92,13 @@ fn declared(tree: &Tree) -> Result<Option<Declared>, LintError> {
         .ok_or_else(|| bad("runtime must be a non-empty string".into()))?;
     let mut allowed = BTreeSet::from([runtime.clone()]);
     if let Some(b) = v.get("build_tools") {
-        let arr = b.as_array().ok_or_else(|| bad("build_tools must be an array of strings".into()))?;
+        let arr = b
+            .as_array()
+            .ok_or_else(|| bad("build_tools must be an array of strings".into()))?;
         for t in arr {
-            let t = t.as_str().ok_or_else(|| bad("build_tools must be an array of strings".into()))?;
+            let t = t
+                .as_str()
+                .ok_or_else(|| bad("build_tools must be an array of strings".into()))?;
             allowed.insert(t.trim().to_ascii_lowercase());
         }
     }
@@ -92,17 +115,26 @@ impl Rule for OneRuntime {
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        let Some(d) = declared(tree)? else { return Ok(Vec::new()) };
+        let Some(d) = declared(tree)? else {
+            return Ok(Vec::new());
+        };
         let mut out = Vec::new();
         for e in tree.entries.iter().filter(|e| e.path != DECL) {
-            let Some(content) = tree.content(e) else { continue };
-            let Some(found) = runtime_of(&e.path, content) else { continue };
+            let Some(content) = tree.content(e) else {
+                continue;
+            };
+            let Some(found) = runtime_of(&e.path, content) else {
+                continue;
+            };
             if !d.allowed.contains(found) {
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: None,
-                    message: format!("{found} file in a repository declaring runtime {:?}", d.runtime),
+                    message: format!(
+                        "{found} file in a repository declaring runtime {:?}",
+                        d.runtime
+                    ),
                 });
             }
         }

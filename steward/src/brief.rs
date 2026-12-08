@@ -3,7 +3,14 @@
 use std::fmt;
 use std::path::Path;
 
-pub const SECTIONS: [&str; 6] = ["Purpose", "Surfaces", "Conventions", "How to run it", "Rulings", "Known departures"];
+pub const SECTIONS: [&str; 6] = [
+    "Purpose",
+    "Surfaces",
+    "Conventions",
+    "How to run it",
+    "Rulings",
+    "Known departures",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fault {
@@ -36,16 +43,26 @@ fn parse(text: &str) -> Vec<Section> {
     let mut open = false;
     for line in text.lines() {
         if let Some(title) = line.strip_prefix("## ") {
-            let known = SECTIONS.iter().find(|s| s.eq_ignore_ascii_case(title.trim()));
+            let known = SECTIONS
+                .iter()
+                .find(|s| s.eq_ignore_ascii_case(title.trim()));
             open = known.is_some();
             if let Some(&title) = known {
-                out.push(Section { title, prose: String::new(), entries: Vec::new() });
+                out.push(Section {
+                    title,
+                    prose: String::new(),
+                    entries: Vec::new(),
+                });
             }
             continue;
         }
-        let Some(section) = out.last_mut().filter(|_| open) else { continue };
+        let Some(section) = out.last_mut().filter(|_| open) else {
+            continue;
+        };
         if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            section.entries.push(Entry { text: item.trim().to_string() });
+            section.entries.push(Entry {
+                text: item.trim().to_string(),
+            });
         } else if !line.trim().is_empty() {
             match section.entries.last_mut() {
                 Some(e) if line.starts_with(' ') || line.starts_with('\t') => {
@@ -67,7 +84,13 @@ fn backticked(text: &str) -> Vec<&str> {
 }
 
 fn is_path(span: &str) -> bool {
-    if span.is_empty() || span.contains(char::is_whitespace) || span.contains('*') || span.contains("://") || span.starts_with('-') || span.starts_with('/') {
+    if span.is_empty()
+        || span.contains(char::is_whitespace)
+        || span.contains('*')
+        || span.contains("://")
+        || span.starts_with('-')
+        || span.starts_with('/')
+    {
         return false;
     }
     if span.contains('/') {
@@ -85,11 +108,17 @@ fn is_path(span: &str) -> bool {
 }
 
 fn paths(text: &str) -> Vec<&str> {
-    backticked(text).into_iter().filter(|s| is_path(s)).collect()
+    backticked(text)
+        .into_iter()
+        .filter(|s| is_path(s))
+        .collect()
 }
 
 fn pages(text: &str) -> Vec<&str> {
-    backticked(text).into_iter().filter(|s| s.starts_with('/') && !s.contains(char::is_whitespace)).collect()
+    backticked(text)
+        .into_iter()
+        .filter(|s| s.starts_with('/') && !s.contains(char::is_whitespace))
+        .collect()
 }
 
 /// A screen the Surfaces section names: the entry's label (its text before the first `:`) and
@@ -105,37 +134,62 @@ pub fn screens(text: &str) -> Vec<Screen> {
         .iter()
         .filter(|s| s.title == "Surfaces")
         .flat_map(|s| &s.entries)
-        .map(|e| Screen { name: e.text.split(':').next().unwrap_or("").trim().to_string(), page: pages(&e.text).first().map(|p| p.to_string()) })
+        .map(|e| Screen {
+            name: e.text.split(':').next().unwrap_or("").trim().to_string(),
+            page: pages(&e.text).first().map(|p| p.to_string()),
+        })
         .collect()
 }
 
 fn is_item_id(token: &str) -> bool {
-    let Some((prefix, rest)) = token.split_once('-') else { return false };
+    let Some((prefix, rest)) = token.split_once('-') else {
+        return false;
+    };
     !prefix.is_empty()
         && prefix.chars().all(|c| c.is_ascii_lowercase())
         && (4..=8).contains(&rest.len())
-        && rest.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && rest.chars().any(|c| c.is_ascii_digit())
 }
 
 fn has_item_id(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(is_item_id)
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .any(is_item_id)
 }
 
 fn has_date(text: &str) -> bool {
     let b = text.as_bytes();
-    b.windows(10).any(|w| w.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() }))
+    b.windows(10).any(|w| {
+        w.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+    })
 }
 
 fn has_quote(text: &str) -> bool {
-    let straight = text.split('"').skip(1).step_by(2).any(|q| !q.trim().is_empty());
-    let curly = text.split_once('\u{201c}').and_then(|(_, r)| r.split_once('\u{201d}')).is_some_and(|(q, _)| !q.trim().is_empty());
+    let straight = text
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .any(|q| !q.trim().is_empty());
+    let curly = text
+        .split_once('\u{201c}')
+        .and_then(|(_, r)| r.split_once('\u{201d}'))
+        .is_some_and(|(q, _)| !q.trim().is_empty());
     straight || curly
 }
 
 fn accepted_because(text: &str) -> bool {
     let lower = text.to_lowercase();
-    lower.split_once("accepted, because").is_some_and(|(_, why)| !why.trim().is_empty())
+    lower
+        .split_once("accepted, because")
+        .is_some_and(|(_, why)| !why.trim().is_empty())
 }
 
 fn label_of(text: &str) -> String {
@@ -150,12 +204,24 @@ fn label_of(text: &str) -> String {
 /// The text of `label:` up to the next of `labels`, or `None` when it is absent.
 fn labelled<'a>(lower: &str, text: &'a str, label: &str, labels: &[&str]) -> Option<&'a str> {
     let start = lower.find(label)?;
-    let end = labels.iter().filter_map(|l| lower[start + label.len()..].find(l).map(|i| i + start + label.len())).min().unwrap_or(text.len());
+    let end = labels
+        .iter()
+        .filter_map(|l| {
+            lower[start + label.len()..]
+                .find(l)
+                .map(|i| i + start + label.len())
+        })
+        .min()
+        .unwrap_or(text.len());
     Some(&text[start + label.len()..end])
 }
 
 fn judge(section: &Section, faults: &mut Vec<Fault>) {
-    let fault = |entry: Option<&Entry>, what: String| Fault { section: section.title.into(), entry: entry.map(|e| label_of(&e.text)), what };
+    let fault = |entry: Option<&Entry>, what: String| Fault {
+        section: section.title.into(),
+        entry: entry.map(|e| label_of(&e.text)),
+        what,
+    };
     match section.title {
         "Purpose" | "How to run it" => {
             if section.prose.trim().is_empty() && section.entries.is_empty() {
@@ -165,21 +231,45 @@ fn judge(section: &Section, faults: &mut Vec<Fault>) {
         title => {
             let none = section.prose.trim().eq_ignore_ascii_case("none");
             if !section.prose.trim().is_empty() && !none {
-                faults.push(fault(None, "text outside an entry; each entry is a `- ` item".into()));
+                faults.push(fault(
+                    None,
+                    "text outside an entry; each entry is a `- ` item".into(),
+                ));
             }
             for e in &section.entries {
                 let lower = e.text.to_lowercase();
                 match title {
-                    "Surfaces" if paths(&e.text).is_empty() => faults.push(fault(Some(e), "names no path that serves the surface".into())),
+                    "Surfaces" if paths(&e.text).is_empty() => faults.push(fault(
+                        Some(e),
+                        "names no path that serves the surface".into(),
+                    )),
                     "Conventions" => {
                         let labels = ["example:", "code:"];
-                        let rule = lower.find("example:").into_iter().chain(lower.find("code:")).min().map_or(e.text.as_str(), |i| &e.text[..i]);
-                        if rule.trim_matches(|c: char| c.is_whitespace() || "-:;,.\u{2014}".contains(c)).is_empty() {
+                        let rule = lower
+                            .find("example:")
+                            .into_iter()
+                            .chain(lower.find("code:"))
+                            .min()
+                            .map_or(e.text.as_str(), |i| &e.text[..i]);
+                        if rule
+                            .trim_matches(|c: char| {
+                                c.is_whitespace() || "-:;,.\u{2014}".contains(c)
+                            })
+                            .is_empty()
+                        {
                             faults.push(fault(Some(e), "names no rule".into()));
                         }
-                        for (label, what) in [("example:", "canonical example path"), ("code:", "shared code path")] {
-                            if !labelled(&lower, &e.text, label, &labels).is_some_and(|s| !paths(s).is_empty()) {
-                                faults.push(fault(Some(e), format!("names no {what} (write `{label} `path``)")));
+                        for (label, what) in [
+                            ("example:", "canonical example path"),
+                            ("code:", "shared code path"),
+                        ] {
+                            if !labelled(&lower, &e.text, label, &labels)
+                                .is_some_and(|s| !paths(s).is_empty())
+                            {
+                                faults.push(fault(
+                                    Some(e),
+                                    format!("names no {what} (write `{label} `path``)"),
+                                ));
                             }
                         }
                     }
@@ -188,11 +278,17 @@ fn judge(section: &Section, faults: &mut Vec<Fault>) {
                             faults.push(fault(Some(e), "carries no date (YYYY-MM-DD)".into()));
                         }
                         if !has_quote(&e.text) {
-                            faults.push(fault(Some(e), "carries no quoted words of the operator".into()));
+                            faults.push(fault(
+                                Some(e),
+                                "carries no quoted words of the operator".into(),
+                            ));
                         }
                     }
                     "Known departures" if !has_item_id(&e.text) && !accepted_because(&e.text) => {
-                        faults.push(fault(Some(e), "names neither an item id nor \"accepted, because ...\"".into()));
+                        faults.push(fault(
+                            Some(e),
+                            "names neither an item id nor \"accepted, because ...\"".into(),
+                        ));
                     }
                     _ => {}
                 }
@@ -207,17 +303,28 @@ pub fn check(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Fault> {
     let mut faults = Vec::new();
     for title in SECTIONS {
         match sections.iter().find(|s| s.title == title) {
-            None => faults.push(Fault { section: title.into(), entry: None, what: "the section is missing".into() }),
+            None => faults.push(Fault {
+                section: title.into(),
+                entry: None,
+                what: "the section is missing".into(),
+            }),
             Some(s) => judge(s, &mut faults),
         }
     }
     let mut seen = Vec::new();
     for s in &sections {
-        for p in paths(&s.prose).into_iter().chain(s.entries.iter().flat_map(|e| paths(&e.text))) {
+        for p in paths(&s.prose)
+            .into_iter()
+            .chain(s.entries.iter().flat_map(|e| paths(&e.text)))
+        {
             let rel = p.strip_prefix("./").unwrap_or(p);
             if !seen.contains(&(s.title, rel)) && !exists(rel) {
                 seen.push((s.title, rel));
-                faults.push(Fault { section: s.title.into(), entry: None, what: format!("points at {rel}, which is not in the tree") });
+                faults.push(Fault {
+                    section: s.title.into(),
+                    entry: None,
+                    what: format!("points at {rel}, which is not in the tree"),
+                });
             }
         }
     }
@@ -229,7 +336,11 @@ pub fn check_tree(root: &Path) -> Vec<Fault> {
     let file = root.join(crate::BRIEF_PATH);
     match std::fs::read_to_string(&file) {
         Ok(text) => check(&text, &|p| root.join(p).exists()),
-        Err(e) => vec![Fault { section: "brief".into(), entry: None, what: format!("cannot read {}: {e}", crate::BRIEF_PATH) }],
+        Err(e) => vec![Fault {
+            section: "brief".into(),
+            entry: None,
+            what: format!("cannot read {}: {e}", crate::BRIEF_PATH),
+        }],
     }
 }
 
@@ -244,7 +355,10 @@ mod tests {
     }
 
     fn faults(text: &str) -> Vec<String> {
-        check(text, &present).iter().map(|f| f.to_string()).collect()
+        check(text, &present)
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(tb39qta)]
@@ -257,7 +371,13 @@ mod tests {
     #[test]
     fn a_brief_missing_a_section_fails_naming_that_section() {
         for s in SECTIONS {
-            let cut: String = GOOD.split("\n## ").enumerate().filter(|(i, part)| *i == 0 || !part.starts_with(s)).map(|(_, p)| p).collect::<Vec<_>>().join("\n## ");
+            let cut: String = GOOD
+                .split("\n## ")
+                .enumerate()
+                .filter(|(i, part)| *i == 0 || !part.starts_with(s))
+                .map(|(_, p)| p)
+                .collect::<Vec<_>>()
+                .join("\n## ");
             let got = faults(&cut);
             assert_eq!(got, vec![format!("{s}: the section is missing")], "{s}");
         }
@@ -269,14 +389,21 @@ mod tests {
         let bad = GOOD.replace("example: `web/cards.rs`; ", "");
         let got = faults(&bad);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("Conventions: ids are opaque") && got[0].contains("canonical example"), "{got:?}");
+        assert!(
+            got[0].starts_with("Conventions: ids are opaque")
+                && got[0].contains("canonical example"),
+            "{got:?}"
+        );
     }
 
     #[test_id(temywjr)]
     #[test]
     fn a_pointer_to_a_path_absent_from_the_tree_fails_naming_the_path() {
         let got = faults(&GOOD.replace("web/decks.rs", "web/gone.rs"));
-        assert_eq!(got, vec!["Surfaces: points at web/gone.rs, which is not in the tree"]);
+        assert_eq!(
+            got,
+            vec!["Surfaces: points at web/gone.rs, which is not in the tree"]
+        );
     }
 
     #[test_id(tslembz)]
@@ -284,29 +411,50 @@ mod tests {
     fn a_departure_with_neither_an_item_id_nor_an_acceptance_fails() {
         let got = faults(&GOOD.replace("accepted, because nobody uses it", "we live with it"));
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("Known departures: the export") && got[0].contains("neither an item id"), "{got:?}");
-        assert!(faults(&GOOD.replace("accepted, because nobody uses it", "accepted, because")).len() == 1, "a bare acceptance gives no reason");
+        assert!(
+            got[0].starts_with("Known departures: the export")
+                && got[0].contains("neither an item id"),
+            "{got:?}"
+        );
+        assert!(
+            faults(&GOOD.replace("accepted, because nobody uses it", "accepted, because")).len()
+                == 1,
+            "a bare acceptance gives no reason"
+        );
     }
 
     #[test_id(t863673)]
     #[test]
     fn a_ruling_without_a_date_or_the_operators_words_fails_each() {
-        let got = faults(&GOOD.replace("2026-12-05: \"take your defaults. approved.\"", "he agreed"));
+        let got =
+            faults(&GOOD.replace("2026-12-05: \"take your defaults. approved.\"", "he agreed"));
         assert_eq!(got.len(), 2, "{got:?}");
     }
 
     #[test_id(tbrfsu1)]
     #[test]
     fn a_url_path_in_a_surface_is_a_page_and_no_file_pointer() {
-        let text = GOOD.replace("served by `web/cards.rs`; siblings: `web/decks.rs`", "at `/cards/1`, served by `web/cards.rs`");
+        let text = GOOD.replace(
+            "served by `web/cards.rs`; siblings: `web/decks.rs`",
+            "at `/cards/1`, served by `web/cards.rs`",
+        );
         assert_eq!(faults(&text), Vec::<String>::new());
-        assert_eq!(screens(&text), vec![Screen { name: "cards".into(), page: Some("/cards/1".into()) }]); // not a path: a page URL
+        assert_eq!(
+            screens(&text),
+            vec![Screen {
+                name: "cards".into(),
+                page: Some("/cards/1".into())
+            }]
+        ); // not a path: a page URL
     }
 
     #[test_id(tprcjwd)]
     #[test]
     fn a_surface_naming_no_path_fails() {
-        let got = faults(&GOOD.replace("served by `web/cards.rs`; siblings: `web/decks.rs`", "served somewhere"));
+        let got = faults(&GOOD.replace(
+            "served by `web/cards.rs`; siblings: `web/decks.rs`",
+            "served somewhere",
+        ));
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("no path that serves"), "{got:?}");
     }
@@ -318,7 +466,11 @@ mod tests {
         assert_eq!(check_tree(d.path()).len(), 1);
         std::fs::create_dir_all(d.path().join(".spira")).unwrap();
         std::fs::write(d.path().join(crate::BRIEF_PATH), GOOD).unwrap();
-        assert_eq!(check_tree(d.path()).len(), 4, "none of the pointed-at files exists here");
+        assert_eq!(
+            check_tree(d.path()).len(),
+            4,
+            "none of the pointed-at files exists here"
+        );
         for p in ["web/cards.rs", "web/decks.rs", "lib/id.rs"] {
             std::fs::create_dir_all(d.path().join(p).parent().unwrap()).unwrap();
             std::fs::write(d.path().join(p), "").unwrap();

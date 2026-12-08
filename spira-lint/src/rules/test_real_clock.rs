@@ -24,7 +24,9 @@ fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
 }
 
 fn applies(path: &str) -> bool {
-    path.ends_with(".rs") && !path.starts_with("target/") && !path.split('/').any(|c| c == "perf-checks" || c == "target")
+    path.ends_with(".rs")
+        && !path.starts_with("target/")
+        && !path.split('/').any(|c| c == "perf-checks" || c == "target")
 }
 
 type Hit = (usize, &'static str);
@@ -53,9 +55,23 @@ fn matching(code: &[u8], open: usize) -> Option<usize> {
 /// Whether a `{` after `head` can only open a block that is an operand of the header it sits in.
 fn opens_an_operand(head: &[u8]) -> bool {
     let head = head.trim_ascii_end();
-    let word = head.rsplit(|b| !(b.is_ascii_alphanumeric() || *b == b'_')).next().unwrap_or_default();
+    let word = head
+        .rsplit(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+        .next()
+        .unwrap_or_default();
     head.last().is_none_or(|b| b"!&|=<>+-*/%^:".contains(b))
-        || matches!(word, b"in" | b"if" | b"match" | b"else" | b"unsafe" | b"async" | b"move" | b"const" | b"loop")
+        || matches!(
+            word,
+            b"in"
+                | b"if"
+                | b"match"
+                | b"else"
+                | b"unsafe"
+                | b"async"
+                | b"move"
+                | b"const"
+                | b"loop"
+        )
 }
 
 /// The `{` opening the body of the loop whose `keyword` ends at `from`, past every brace the
@@ -79,7 +95,10 @@ fn loop_body(code: &[u8], kept: &[u8], keyword: &[u8], from: usize) -> Option<us
                 let close = matching(code, i)?;
                 if in_pattern {
                     let after = code[close + 1..].trim_ascii_start();
-                    if keyword == b"for" && !in_let && !(after.starts_with(b"in") || after.starts_with(b"|")) {
+                    if keyword == b"for"
+                        && !in_let
+                        && !(after.starts_with(b"in") || after.starts_with(b"|"))
+                    {
                         return None;
                     }
                 } else if !opens_an_operand(&kept[from..i]) {
@@ -94,7 +113,10 @@ fn loop_body(code: &[u8], kept: &[u8], keyword: &[u8], from: usize) -> Option<us
             // The `=` of `..=` belongs to the pattern; the other one ends it.
             b'=' if in_let && code[i - 1] != b'.' => (in_pattern, in_let) = (false, false),
             b if word_byte(b) => {
-                let end = i + code[i..].iter().position(|b| !word_byte(*b)).unwrap_or(code.len() - i);
+                let end = i + code[i..]
+                    .iter()
+                    .position(|b| !word_byte(*b))
+                    .unwrap_or(code.len() - i);
                 match &code[i..end] {
                     b"in" => in_pattern = false,
                     b"let" => (in_pattern, in_let) = (true, true),
@@ -113,15 +135,27 @@ fn loop_body(code: &[u8], kept: &[u8], keyword: &[u8], from: usize) -> Option<us
 /// The innermost `fn` whose body holds `at`: where its attributes begin, and its body's span.
 fn enclosing_fn(code: &[u8], at: usize) -> Option<(usize, usize, usize)> {
     static FN: OnceLock<Regex> = OnceLock::new();
-    let fns: Vec<_> = re(&FN, r"\bfn\s+[A-Za-z_]\w*").find_iter(code).take_while(|m| m.start() < at).collect();
+    let fns: Vec<_> = re(&FN, r"\bfn\s+[A-Za-z_]\w*")
+        .find_iter(code)
+        .take_while(|m| m.start() < at)
+        .collect();
     for m in fns.iter().rev() {
-        let Some(open) = code[m.end()..].iter().position(|b| *b == b'{' || *b == b';').map(|p| m.end() + p) else { continue };
+        let Some(open) = code[m.end()..]
+            .iter()
+            .position(|b| *b == b'{' || *b == b';')
+            .map(|p| m.end() + p)
+        else {
+            continue;
+        };
         if code[open] != b'{' {
             continue;
         }
         if let Some(close) = matching(code, open) {
             if close > at {
-                let attrs = code[..m.start()].iter().rposition(|b| matches!(*b, b'}' | b';')).map_or(0, |p| p + 1);
+                let attrs = code[..m.start()]
+                    .iter()
+                    .rposition(|b| matches!(*b, b'}' | b';'))
+                    .map_or(0, |p| p + 1);
                 return Some((attrs, open, close));
             }
         }
@@ -141,12 +175,18 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     static NOW: OnceLock<Regex> = OnceLock::new();
     static SINCE: OnceLock<Regex> = OnceLock::new();
     static LOOP: OnceLock<Regex> = OnceLock::new();
-    let clock = re(&CLOCK, r"Instant::now\(\)|SystemTime::now\(\)|\.elapsed\(\)");
+    let clock = re(
+        &CLOCK,
+        r"Instant::now\(\)|SystemTime::now\(\)|\.elapsed\(\)",
+    );
     let now = re(&NOW, r"Instant::now\(\)|SystemTime::now\(\)");
     let since = re(&SINCE, r"\b(?:saturating_|checked_)?duration_since\s*\(");
     let looped = re(&LOOP, r"\b(?:while|loop|for)\b");
     let cmp = re(&CMP, r"[^-=<>]\s*(?:<=?|>=?)\s*[^=<>]");
-    let bind = re(&BIND, r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]*)?=([^;]*);");
+    let bind = re(
+        &BIND,
+        r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]*)?=([^;]*);",
+    );
     let assert = re(&ASSERT, r"\bassert\w*!\s*\(");
     let paused = re(&PAUSED, r"start_paused\s*=\s*true");
     let pause_call = re(&PAUSE_CALL, r"\btime::pause\s*\(\s*\)");
@@ -155,24 +195,45 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
     let kept = cl.without_comments();
     let in_test = |at: usize| whole || regions.iter().any(|(a, b)| *a <= at && at < *b);
     let structure = Shape::new(&cl);
-    let covered = Covered::new(&cl, |c| c.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()));
+    let covered = Covered::new(&cl, |c| {
+        c.windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+    });
     let line_marked = |at: usize| {
-        let ls = src[..at].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-        let prev = src[..ls.saturating_sub(1)].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-        let end = src[at..].iter().position(|b| *b == b'\n').map_or(src.len(), |p| at + p);
-        src[prev..end].windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+        let ls = src[..at]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |p| p + 1);
+        let prev = src[..ls.saturating_sub(1)]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |p| p + 1);
+        let end = src[at..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(src.len(), |p| at + p);
+        src[prev..end]
+            .windows(MARKER.len())
+            .any(|w| w == MARKER.as_bytes())
     };
     // The line rule is also read where the statement starts, so wrapping it moves nothing.
-    let marked = |at: usize| covered.has(at) || line_marked(at) || line_marked(structure.first_code(structure.statement(at).0));
+    let marked = |at: usize| {
+        covered.has(at)
+            || line_marked(at)
+            || line_marked(structure.first_code(structure.statement(at).0))
+    };
     let paused_fn = |at: usize| {
-        enclosing_fn(&code, at)
-            .is_some_and(|(attrs, open, close)| paused.is_match(&code[attrs..open]) || pause_call.is_match(&code[open..close]))
+        enclosing_fn(&code, at).is_some_and(|(attrs, open, close)| {
+            paused.is_match(&code[attrs..open]) || pause_call.is_match(&code[open..close])
+        })
     };
     let in_poll_loop = |at: usize| {
-        let Some((_, open, close)) = enclosing_fn(&code, at) else { return false };
+        let Some((_, open, close)) = enclosing_fn(&code, at) else {
+            return false;
+        };
         looped.find_iter(&code[open..close]).any(|l| {
-            loop_body(&code, &kept, l.as_bytes(), open + l.end())
-                .is_some_and(|brace| brace < at && matching(&code, brace).is_some_and(|end| end > at))
+            loop_body(&code, &kept, l.as_bytes(), open + l.end()).is_some_and(|brace| {
+                brace < at && matching(&code, brace).is_some_and(|end| end > at)
+            })
         })
     };
     let asserts = |at: usize| {
@@ -212,7 +273,8 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
         let end = fn_span.map_or(code.len(), |(_, _, close)| close);
         let rhs = &caps[2];
         let reads_clock = clock.is_match(rhs)
-            || (since.is_match(rhs) && fn_span.is_some_and(|(_, open, close)| now.is_match(&code[open..close])));
+            || (since.is_match(rhs)
+                && fn_span.is_some_and(|(_, open, close)| now.is_match(&code[open..close])));
         if !reads_clock {
             continue;
         }
@@ -220,10 +282,19 @@ fn hits(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Vec<Hit> {
         let word = Regex::new(&format!(r"\b{}\b", regex::escape(&ident))).expect("ident regex");
         for a in assert.find_iter(&code[whole_m.end()..end]) {
             let open = whole_m.end() + a.end() - 1;
-            let Some(close) = matching(&code, open) else { continue };
+            let Some(close) = matching(&code, open) else {
+                continue;
+            };
             let args = &code[open..close];
             if word.is_match(args) && cmp.is_match(args) {
-                out.push((cl.line_of(open), if marked(open) { MARKED_COMPARE } else { COMPARE }));
+                out.push((
+                    cl.line_of(open),
+                    if marked(open) {
+                        MARKED_COMPARE
+                    } else {
+                        COMPARE
+                    },
+                ));
             }
         }
     }
@@ -247,14 +318,21 @@ impl Rule for TestRealClock {
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, crate::rust_test::Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, crate::rust_test::Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
         let mut out = Vec::new();
         for (e, s) in &shapes {
             let Some(src) = tree.content(e) else { continue };
             for (line, msg) in hits(src, &s.regions, whole.contains(&e.path)) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: msg.to_string() });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: msg.to_string(),
+                });
             }
         }
         Ok(out)
@@ -281,7 +359,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        TestRealClock.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        TestRealClock
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tzxyo60)]
@@ -294,7 +374,10 @@ mod tests {
         );
         assert_eq!(
             run(&t, &["a/src/lib.rs"]).unwrap(),
-            vec![format!("test-real-clock: a/src/lib.rs:6: {SLEEP}"), format!("test-real-clock: a/src/lib.rs:8: {COMPARE}")]
+            vec![
+                format!("test-real-clock: a/src/lib.rs:6: {SLEEP}"),
+                format!("test-real-clock: a/src/lib.rs:8: {COMPARE}")
+            ]
         );
     }
 
@@ -307,12 +390,18 @@ mod tests {
             "pub fn f() { std::thread::sleep(D); }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        while !marker() {\n            // clock-safe: polls a marker file under a cap\n            std::thread::sleep(D);\n        }\n        let t0 = Instant::now();\n        use_it(t0);\n    }\n}\n",
         );
         t.write("a/perf-checks/p.rs", "fn t() { sleep(D); }\n");
-        assert_eq!(run(&t, &["a/src/lib.rs", "a/perf-checks/p.rs"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["a/src/lib.rs", "a/perf-checks/p.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     fn one(body: &str) -> Vec<String> {
         let t = TempDir::new("trc-one");
-        t.write("a/src/lib.rs", &format!("#[cfg(test)]\nmod tests {{\n{body}\n}}\n"));
+        t.write(
+            "a/src/lib.rs",
+            &format!("#[cfg(test)]\nmod tests {{\n{body}\n}}\n"),
+        );
         run(&t, &["a/src/lib.rs"]).unwrap()
     }
 
@@ -333,7 +422,10 @@ mod tests {
     #[test]
     fn a_retry_loop_that_sleeps_between_attempts_is_flagged() {
         let got = one("#[test]\nfn t() {\n    for _ in 0..3 { attempt(); std::thread::sleep(D); }\n    assert_eq!(calls(), 2);\n}");
-        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:5: {SLEEP}")]);
+        assert_eq!(
+            got,
+            vec![format!("test-real-clock: a/src/lib.rs:5: {SLEEP}")]
+        );
     }
 
     #[test_id(tsapy6k)]
@@ -356,7 +448,10 @@ mod tests {
         let got = one("#[tokio::test(start_paused = true)]\nasync fn t() {\n    tokio::time::sleep(D).await;\n}\n#[tokio::test]\nasync fn u() {\n    tokio::time::pause();\n    tokio::time::sleep(D).await;\n}");
         assert_eq!(got, Vec::<String>::new());
         let unpaused = one("#[tokio::test]\nasync fn t() {\n    tokio::time::sleep(D).await;\n}");
-        assert_eq!(unpaused, vec![format!("test-real-clock: a/src/lib.rs:5: {SLEEP}")]);
+        assert_eq!(
+            unpaused,
+            vec![format!("test-real-clock: a/src/lib.rs:5: {SLEEP}")]
+        );
     }
 
     #[test_id(tyn6n7t)]
@@ -369,7 +464,13 @@ mod tests {
     #[test_id(tb27d61)]
     #[test]
     fn the_message_names_the_sim_crate_and_the_virtual_clock() {
-        for m in [SLEEP, COMPARE, MARKED_SLEEP, MARKED_COMPARE, TestRealClock.hint()] {
+        for m in [
+            SLEEP,
+            COMPARE,
+            MARKED_SLEEP,
+            MARKED_COMPARE,
+            TestRealClock.hint(),
+        ] {
             assert!(m.contains("sim/") && m.contains("VirtualClock"), "{m}");
         }
     }
@@ -380,7 +481,10 @@ mod tests {
         let t = TempDir::new("trc-mod");
         t.write("a/src/lib.rs", "#[cfg(test)]\nmod t;\n");
         t.write("a/src/t.rs", "fn f() {\n    std::thread::sleep(D);\n}\n");
-        assert_eq!(run(&t, &["a/src/lib.rs", "a/src/t.rs"]).unwrap(), vec![format!("test-real-clock: a/src/t.rs:2: {SLEEP}")]);
+        assert_eq!(
+            run(&t, &["a/src/lib.rs", "a/src/t.rs"]).unwrap(),
+            vec![format!("test-real-clock: a/src/t.rs:2: {SLEEP}")]
+        );
     }
 
     #[test_id(tgrdijh)]
@@ -394,21 +498,30 @@ mod tests {
     #[test]
     fn a_clock_safe_sleep_whose_span_reaches_an_assertion_is_flagged() {
         let got = one("#[test]\nfn t() {\n    let waited = run();\n    std::thread::sleep(D); // clock-safe: held for a span the wait must cover\n    assert!(waited >= 50);\n}");
-        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]);
+        assert_eq!(
+            got,
+            vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]
+        );
     }
 
     #[test_id(t5w1nr2)]
     #[test]
     fn a_clock_safe_marker_does_not_admit_an_assert_on_a_bound_clock_read() {
         let got = one("#[test]\nfn t() {\n    let took = Instant::now().elapsed();\n    // clock-safe: cap on the wait for the marker\n    assert!(took < CAP);\n}");
-        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:7: {MARKED_COMPARE}")]);
+        assert_eq!(
+            got,
+            vec![format!("test-real-clock: a/src/lib.rs:7: {MARKED_COMPARE}")]
+        );
     }
 
     #[test_id(tq8d4hy)]
     #[test]
     fn an_instant_compared_through_saturating_duration_since_in_a_closure_is_flagged() {
         let got = one("#[test]\nfn t() {\n    let seen = Arc::new(Mutex::new(None));\n    let note = seen.clone();\n    let out = run(move || { *note.lock().unwrap() = Some(Instant::now()); });\n    let at_least = |s: Instant| out.saturating_duration_since(s).as_secs_f64();\n    assert!(gauge() >= at_least(seen.lock().unwrap().unwrap()));\n}");
-        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:9: {COMPARE}")]);
+        assert_eq!(
+            got,
+            vec![format!("test-real-clock: a/src/lib.rs:9: {COMPARE}")]
+        );
     }
 
     #[test_id(t2m7c9v)]
@@ -427,7 +540,11 @@ mod tests {
             "while !lines().any(|l| l == 1 && l == 2)",
             "while !lines().any(|l| {\n        l == 1 && l == 2\n    })",
         ] {
-            assert_eq!(one(&format!("#[test]\nfn t() {{\n    {header} {{{POLL}}}\n}}")), Vec::<String>::new(), "{header}");
+            assert_eq!(
+                one(&format!("#[test]\nfn t() {{\n    {header} {{{POLL}}}\n}}")),
+                Vec::<String>::new(),
+                "{header}"
+            );
         }
     }
 
@@ -435,9 +552,15 @@ mod tests {
     #[test]
     fn a_braced_closure_in_the_condition_is_not_the_loop_body() {
         let after = one("#[test]\nfn t() {\n    while !any(|l| { l }) { step(); }\n    std::thread::sleep(D); // clock-safe: polls\n}");
-        assert_eq!(after, vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]);
+        assert_eq!(
+            after,
+            vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]
+        );
         let inside = one("#[test]\nfn t() {\n    while !any(|l| {\n        std::thread::sleep(D); // clock-safe: polls\n        l\n    }) { step(); }\n}");
-        assert_eq!(inside, vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]);
+        assert_eq!(
+            inside,
+            vec![format!("test-real-clock: a/src/lib.rs:6: {MARKED_SLEEP}")]
+        );
     }
 
     #[test_id(tczp6kw)]
@@ -465,7 +588,9 @@ mod tests {
         ] {
             let inside = one(&format!("#[test]\nfn t() {{\n    {header} {{{POLL}}}\n}}"));
             assert_eq!(inside, Vec::<String>::new(), "{header}");
-            let after = one(&format!("#[test]\nfn t() {{\n    {header} {{ step(); }}\n    if x {{{POLL}}}\n}}"));
+            let after = one(&format!(
+                "#[test]\nfn t() {{\n    {header} {{ step(); }}\n    if x {{{POLL}}}\n}}"
+            ));
             assert_eq!(after.len(), 1, "{header}: {after:?}");
             assert!(after[0].ends_with(MARKED_SLEEP), "{header}: {after:?}");
         }
@@ -475,7 +600,10 @@ mod tests {
     #[test]
     fn the_for_of_a_trait_impl_opens_no_poll_loop() {
         let got = one("#[test]\nfn t() {\n    impl Drop for G {\n        fn drop(&mut self) {}\n    }\n    impl Run for H { const D: () = { std::thread::sleep(D) /* clock-safe: polls */ }; }\n}");
-        assert_eq!(got, vec![format!("test-real-clock: a/src/lib.rs:8: {MARKED_SLEEP}")]);
+        assert_eq!(
+            got,
+            vec![format!("test-real-clock: a/src/lib.rs:8: {MARKED_SLEEP}")]
+        );
     }
 
     #[test_id(t1ari26)]

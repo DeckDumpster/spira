@@ -28,7 +28,10 @@ pub fn gate_lock_wait(w: &World, label: &str, c: &Ctx) -> Option<String> {
         w.err(format!("queue {label}: SPIRA_GATE_TIMEOUT does not resolve from this release's config registry — refusing"));
         return None;
     };
-    Some(landing_pass::budget::gate_lock_wait(t as i64, c.s.gate_lock_wait.as_deref()))
+    Some(landing_pass::budget::gate_lock_wait(
+        t as i64,
+        c.s.gate_lock_wait.as_deref(),
+    ))
 }
 
 pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
@@ -106,9 +109,19 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
         LandMode::Queue | LandMode::QueueLocal => {
             if mode == LandMode::QueueLocal {
                 let landref = c.r.landref.clone().unwrap_or_default();
-                if let Some(tag) = super::round::absent_image_tag(w, &path, &landref, &id, &tip, "queue submit", "certifying; the pass refuses an absent image") {
+                if let Some(tag) = super::round::absent_image_tag(
+                    w,
+                    &path,
+                    &landref,
+                    &id,
+                    &tip,
+                    "queue submit",
+                    "certifying; the pass refuses an absent image",
+                ) {
                     if let Err((rc, e)) = w.lc.submit_only(&id, &tip, &super::actor(w)) {
-                        w.err(format!("queue submit: spira-lc submit refused for {id} (rc={rc}): {e}"));
+                        w.err(format!(
+                            "queue submit: spira-lc submit refused for {id} (rc={rc}): {e}"
+                        ));
                         return FAIL;
                     }
                     w.out(format!(
@@ -275,7 +288,8 @@ fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str)
 /// Certify a text-only tip by the lint that already passed on it, never by the gate: the
 /// certificate first, then the row.
 fn certify_by_lint(w: &World, c: &Ctx, tree: String, id: &str, tip: &str) -> bool {
-    let cert = gate::cert::Cert::lint_only(&c.r.name, tree, tip, id, super::actor(w), w.clock.now());
+    let cert =
+        gate::cert::Cert::lint_only(&c.r.name, tree, tip, id, super::actor(w), w.clock.now());
     if let Err(e) = gate::cert::write(&super::land::verdicts_dir(w, &c.s), &cert) {
         w.err(format!(
             "queue submit: cannot record the lint-only certificate: {e} — refused"
@@ -286,7 +300,13 @@ fn certify_by_lint(w: &World, c: &Ctx, tree: String, id: &str, tip: &str) -> boo
 }
 
 /// queue.forge: a text-only tip is CERTIFIED and waits for its batch PR; it never lands here.
-fn certify_for_batch_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str) -> Option<i32> {
+fn certify_for_batch_by_lint(
+    w: &World,
+    c: &Ctx,
+    path: &std::path::Path,
+    id: &str,
+    tip: &str,
+) -> Option<i32> {
     let base = c.r.landref.as_deref()?;
     if !diff_is_text_only(w, &c.s, path, base, tip) {
         return None;
@@ -334,7 +354,9 @@ fn checks_proven(
     let mut failed = Vec::new();
     let mut unverified = Vec::new();
     for check in proof::unproven(run, id, tip) {
-        if (spira_config::round_step::is_step(&check) && check != "unit-tests") || check.starts_with("fence-") {
+        if (spira_config::round_step::is_step(&check) && check != "unit-tests")
+            || check.starts_with("fence-")
+        {
             notes.push(format!(
                 "queue {verb}: {check} passes only in the round that carries {tip}"
             ));
@@ -346,22 +368,36 @@ fn checks_proven(
         let deny = match w.scripts.deny_list(w.clock.now()) {
             Ok(d) => d,
             Err(e) => {
-                w.err(format!("queue {verb}: the deny list could not be resolved: {e} — refused"));
+                w.err(format!(
+                    "queue {verb}: the deny list could not be resolved: {e} — refused"
+                ));
                 return None;
             }
         };
         if !ids.is_empty() {
             let disabled = disabled_rows(&deny);
-            let (off, active): (Vec<&String>, Vec<&String>) = ids.iter().partition(|i| disabled.iter().any(|(d, _)| d == *i));
+            let (off, active): (Vec<&String>, Vec<&String>) = ids
+                .iter()
+                .partition(|i| disabled.iter().any(|(d, _)| d == *i));
             if active.is_empty() {
                 let named: Vec<String> = off
                     .iter()
-                    .map(|i| format!("{i} (disabled on {})", disabled.iter().find(|(d, _)| d == *i).map_or("?", |(_, b)| b)))
+                    .map(|i| {
+                        format!(
+                            "{i} (disabled on {})",
+                            disabled
+                                .iter()
+                                .find(|(d, _)| d == *i)
+                                .map_or("?", |(_, b)| b)
+                        )
+                    })
                     .collect();
                 let cause = format!("{check} at {tip} not run: every test the ejection named is disabled in the test registry now: {}", named.join("; "));
                 w.out(format!("queue {verb}: {cause}"));
                 if let Err((rc, e)) = w.lc.fact(id, fact_kind::CHECK_WAIVED_DISABLED, by, &cause) {
-                    w.err(format!("queue {verb}: cannot record the waiver of {check}: rc={rc}: {e} — refused"));
+                    w.err(format!(
+                        "queue {verb}: cannot record the waiver of {check}: rc={rc}: {e} — refused"
+                    ));
                     return None;
                 }
                 if let Err(e) = proof::drop_disabled_checks(run, id, std::slice::from_ref(&check)) {
@@ -371,7 +407,9 @@ fn checks_proven(
                 continue;
             }
             for i in active {
-                let name = i.strip_prefix("test:").map_or(i.to_string(), |id| format!("::{id}"));
+                let name = i
+                    .strip_prefix("test:")
+                    .map_or(i.to_string(), |id| format!("::{id}"));
                 if !names.contains(&name) {
                     names.push(name);
                 }
@@ -380,13 +418,23 @@ fn checks_proven(
         let deny_path = match proof::record_deny_list(run, id, tip, &check, &deny) {
             Ok(p) => p,
             Err(e) => {
-                w.err(format!("queue {verb}: cannot record the deny list for {check}: {e} — refused"));
+                w.err(format!(
+                    "queue {verb}: cannot record the deny list for {check}: {e} — refused"
+                ));
                 return None;
             }
         };
-        let via = if names.is_empty() { String::new() } else { format!(" --tests {}", names.join(",")) };
-        w.out(format!("queue {verb}: running {check} at {tip} via testenv{via}"));
-        let (rc, out) = w.scripts.suite_run(&check, tip, repo, first_check, &names, &deny_path);
+        let via = if names.is_empty() {
+            String::new()
+        } else {
+            format!(" --tests {}", names.join(","))
+        };
+        w.out(format!(
+            "queue {verb}: running {check} at {tip} via testenv{via}"
+        ));
+        let (rc, out) = w
+            .scripts
+            .suite_run(&check, tip, repo, first_check, &names, &deny_path);
         if let Err(e) = proof::record_run(run, id, tip, &check, rc, &out) {
             w.err(format!(
                 "queue {verb}: cannot record the run of {check}: {e} — refused"
@@ -400,7 +448,11 @@ fn checks_proven(
                 .map(str::trim)
                 .find(|l| !l.is_empty())
                 .unwrap_or("no output");
-            let last = match out.lines().map(str::trim).find(|l| l.starts_with("over-cap:")) {
+            let last = match out
+                .lines()
+                .map(str::trim)
+                .find(|l| l.starts_with("over-cap:"))
+            {
                 Some(cause) => format!("{cause}\n  {verdict}"),
                 None => verdict.to_string(),
             };
@@ -408,15 +460,25 @@ fn checks_proven(
             if let Ok(path) = proof::run_output_path(run, id, tip, &check) {
                 detail.push_str(&format!("\n  output: {}", path.display()));
             }
-            if let Some(at) = out.lines().position(|l| l.trim_start().starts_with("unit-tests:") && l.contains("failing test(s):")) {
-                for l in out.lines().skip(at).enumerate().take_while(|(i, l)| *i == 0 || l.starts_with(' ')).map(|(_, l)| l) {
+            if let Some(at) = out.lines().position(|l| {
+                l.trim_start().starts_with("unit-tests:") && l.contains("failing test(s):")
+            }) {
+                for l in out
+                    .lines()
+                    .skip(at)
+                    .enumerate()
+                    .take_while(|(i, l)| *i == 0 || l.starts_with(' '))
+                    .map(|(_, l)| l)
+                {
                     detail.push_str(&format!("\n  {}", l.trim_end()));
                 }
             }
             if out.lines().any(|l| l.starts_with("VERDICT RED ")) {
                 failed.push(format!("{check} failed at {tip} (rc={rc}): {last}{detail}"));
             } else {
-                unverified.push(format!("{check} not verified at {tip} (rc={rc}): {last}{detail}"));
+                unverified.push(format!(
+                    "{check} not verified at {tip} (rc={rc}): {last}{detail}"
+                ));
             }
         }
     }
@@ -454,12 +516,16 @@ fn disabled_rows(text: &str) -> Vec<(String, String)> {
 /// A suite the landing ref no longer contains cannot be run, so an ejection for it is not a
 /// failed verification: each is recorded as a fact on the bead and dropped from its requirement.
 fn drop_deleted_suites(w: &World, c: &Ctx, id: &str, by: &str) -> bool {
-    let (Some(root), Some(landref)) = (c.r.path.as_deref().and_then(|p| p.to_str()), c.r.landref.as_deref()) else {
+    let (Some(root), Some(landref)) = (
+        c.r.path.as_deref().and_then(|p| p.to_str()),
+        c.r.landref.as_deref(),
+    ) else {
         return true;
     };
     let record = |cause: &str| {
         w.out(format!("queue resubmit: {cause}"));
-        w.lc.fact(id, fact_kind::SUITE_DROPPED, by, cause).map_err(|(rc, e)| format!("rc={rc}: {e}"))
+        w.lc.fact(id, fact_kind::SUITE_DROPPED, by, cause)
+            .map_err(|(rc, e)| format!("rc={rc}: {e}"))
     };
     match spira_config::proof::drop_deleted_suites(&c.s.run, id, root, landref, &record) {
         Ok(_) => true,
@@ -505,7 +571,10 @@ pub fn protect(w: &World, repo: Option<&str>) -> i32 {
     if idents(w, "protect", &[("branch", &base_branch)]).is_err() {
         return FAIL;
     }
-    if !w.forge.branch_protect(&c.s.forge, &path, &base_branch, &["gate"]) {
+    if !w
+        .forge
+        .branch_protect(&c.s.forge, &path, &base_branch, &["gate"])
+    {
         w.err("queue protect: forge branch-protect failed");
         return FAIL;
     }
@@ -521,9 +590,7 @@ pub fn protect(w: &World, repo: Option<&str>) -> i32 {
     w.out("queue protect: attribution note: suite-level attribution requires CI to emit");
     w.out("queue protect:   failure annotations whose path matches spira/test-*.sh,");
     w.out("queue protect:   or a check annotation titled \"red-twice suite\".");
-    w.out(
-        "queue protect:   Without them a red batch PR is left for the batcher persona to judge.",
-    );
+    w.out("queue protect:   Without them a red batch PR is left for the batcher persona to judge.");
     OK
 }
 
@@ -651,9 +718,7 @@ pub fn step_all(w: &World) -> i32 {
     let names = match w.lib.repos() {
         Ok(n) => n,
         Err(e) => {
-            w.err(format!(
-                "queue step --all: cannot list repositories: {e}"
-            ));
+            w.err(format!("queue step --all: cannot list repositories: {e}"));
             return FAIL;
         }
     };
@@ -878,7 +943,10 @@ pub fn resubmit(
                 .unwrap_or_else(|| "origin".to_string());
         let fetched = w.git.fetch(&path, &remote, &branch);
         if fetched.is_err() || !w.git.commit_exists(&path, tip) {
-            let why = fetched.err().map(|why| format!(": {why}")).unwrap_or_default();
+            let why = fetched
+                .err()
+                .map(|why| format!(": {why}"))
+                .unwrap_or_default();
             w.err(format!("queue resubmit: --tip {tip}: no such commit in {} (fetching {branch} from {remote} did not bring it{why}) — refused", c.r.name));
             return FAIL;
         }
@@ -889,7 +957,8 @@ pub fn resubmit(
     if !drop_deleted_suites(w, &c, id, by) {
         return FAIL;
     }
-    let Some(round_only_notes) = checks_proven(w, "resubmit", &c.s.run, &c.r.name, id, tip, by) else {
+    let Some(round_only_notes) = checks_proven(w, "resubmit", &c.s.run, &c.r.name, id, tip, by)
+    else {
         return FAIL;
     };
     if super::require_lc(w, "resubmit").is_err() {
@@ -900,9 +969,7 @@ pub fn resubmit(
         Err(rc) => return rc,
     };
     let Some(row) = w.lc.bead_row(id) else {
-        w.err(format!(
-            "queue resubmit: {id}: no lifecycle row — refused"
-        ));
+        w.err(format!("queue resubmit: {id}: no lifecycle row — refused"));
         return FAIL;
     };
     match row.state.as_str() {
@@ -987,7 +1054,10 @@ pub fn resubmit(
 /// round or the open batch.
 fn refuse_open_round_member(w: &World, c: &Ctx, verb: &str, id: &str) -> Result<(), String> {
     let rounds = super::round::live_records(w, c).map_err(|e| {
-        format!("queue {verb}: cannot tell which rounds are open for {}: {e} — refused", c.r.name)
+        format!(
+            "queue {verb}: cannot tell which rounds are open for {}: {e} — refused",
+            c.r.name
+        )
     })?;
     let files = ["open", super::stage::STAGED]
         .into_iter()
@@ -1066,9 +1136,7 @@ pub fn rework(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
         return FAIL;
     }
     let Some(tip) = row.tip.filter(|t| !t.is_empty()) else {
-        w.err(format!(
-            "queue rework: {id} has no recorded tip — refused"
-        ));
+        w.err(format!("queue rework: {id} has no recorded tip — refused"));
         return FAIL;
     };
     let Some((state, version)) = w.lc.bead_state(id) else {
@@ -1082,7 +1150,12 @@ pub fn rework(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
         ));
         return FAIL;
     }
-    if let Err((rc, e)) = w.lc.fact(id, fact_kind::SEND_BACK, by, &spira_config::send_back::encode(&tip, &reason)) {
+    if let Err((rc, e)) = w.lc.fact(
+        id,
+        fact_kind::SEND_BACK,
+        by,
+        &spira_config::send_back::encode(&tip, &reason),
+    ) {
         w.err(format!("queue rework: {id} is sent back, but its send-back fact was not recorded (rc={rc}): {e}"));
     }
     w.lib.comment(
@@ -1105,13 +1178,7 @@ pub fn rework(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
 
 /// The exit for a SUBMITTED or CERTIFIED row whose recorded tip is already on the landing ref:
 /// the verb checks the ancestry itself, and a tip that is not an ancestor is refused naming both shas.
-pub fn settle_landed(
-    w: &World,
-    id: &str,
-    repo: Option<&str>,
-    by: &str,
-    evidence_tip: &str,
-) -> i32 {
+pub fn settle_landed(w: &World, id: &str, repo: Option<&str>, by: &str, evidence_tip: &str) -> i32 {
     let Ok(c) = resolve(w, "settle-landed", repo) else {
         return FAIL;
     };
@@ -1121,14 +1188,22 @@ pub fn settle_landed(
     if idents(
         w,
         "settle-landed",
-        &[("bead id", id), ("repo", &c.r.name), ("by", by), ("evidence tip", evidence_tip)],
+        &[
+            ("bead id", id),
+            ("repo", &c.r.name),
+            ("by", by),
+            ("evidence tip", evidence_tip),
+        ],
     )
     .is_err()
     {
         return FAIL;
     }
     let Some(base) = c.r.landref.clone() else {
-        w.err(format!("queue settle-landed: cannot resolve landing ref for {}", c.r.name));
+        w.err(format!(
+            "queue settle-landed: cannot resolve landing ref for {}",
+            c.r.name
+        ));
         return FAIL;
     };
     if super::require_lc(w, "settle-landed").is_err() {
@@ -1142,13 +1217,20 @@ pub fn settle_landed(
         Ok(tip) => {
             landing_log(
                 &c.s.run,
-                &format!("QUEUE SETTLE-LANDED {} branch={id} tip={tip} by={by} base={base}", w.clock.now()),
+                &format!(
+                    "QUEUE SETTLE-LANDED {} branch={id} tip={tip} by={by} base={base}",
+                    w.clock.now()
+                ),
             );
-            w.out(format!("queue settle-landed: {id} -> LANDED; its tip {tip} is an ancestor of {base}"));
+            w.out(format!(
+                "queue settle-landed: {id} -> LANDED; its tip {tip} is an ancestor of {base}"
+            ));
             OK
         }
         Err(why) => {
-            w.err(format!("queue settle-landed: {id}: {why} — refused, nothing changed"));
+            w.err(format!(
+                "queue settle-landed: {id}: {why} — refused, nothing changed"
+            ));
             FAIL
         }
     }
@@ -1186,9 +1268,7 @@ pub fn forced_suites(
             return USAGE;
         }
         Err(e) => {
-            w.err(format!(
-                "queue forced-suites: cannot read the reason: {e}"
-            ));
+            w.err(format!("queue forced-suites: cannot read the reason: {e}"));
             return USAGE;
         }
     };
@@ -1268,7 +1348,9 @@ pub fn regate(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
     };
     files.clear_backoff(&branch);
     if files.backoff(&branch).is_some() {
-        w.err(format!("queue regate: cannot remove {id}'s gate back-off — it still holds"));
+        w.err(format!(
+            "queue regate: cannot remove {id}'s gate back-off — it still holds"
+        ));
         return FAIL;
     }
     w.lib.comment(
@@ -1291,7 +1373,9 @@ pub fn regate(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
         &format!("{id}: gate back-off cleared by {by}"),
         &format!("by {by} at tip {tip}: {reason}"),
     );
-    w.out(format!("queue regate: cleared {id}'s gate back-off at {tip}; the next landing walk gates it"));
+    w.out(format!(
+        "queue regate: cleared {id}'s gate back-off at {tip}; the next landing walk gates it"
+    ));
     OK
 }
 
@@ -1309,7 +1393,8 @@ fn withdraw_red(
     queue.forget_done(&c.r.name, &format!("spira/{id}"), tip);
     gate::redcache::forget_tip(&super::land::verdicts_dir(w, &c.s), tip);
     super::round::forget_batch_red(c, id, tip).map_err(|e| e.to_string())?;
-    spira_config::red_tip_record::forget(&c.s.run, &c.r.name, id, tip).map_err(|e| e.to_string())?;
+    spira_config::red_tip_record::forget(&c.s.run, &c.r.name, id, tip)
+        .map_err(|e| e.to_string())?;
     w.lib.comment(
         id,
         &format!("Red at {tip} absolved by {by}.\n\n{reason}\n\nEvidence:\n{evidence}"),
@@ -1381,15 +1466,11 @@ pub fn absolve(
         Err(rc) => return rc,
     };
     let Some(row) = w.lc.bead_row(id) else {
-        w.err(format!(
-            "queue absolve: {id}: no lifecycle row — refused"
-        ));
+        w.err(format!("queue absolve: {id}: no lifecycle row — refused"));
         return FAIL;
     };
     let Some(tip) = row.tip.clone().filter(|t| !t.is_empty()) else {
-        w.err(format!(
-            "queue absolve: {id} has no recorded tip — refused"
-        ));
+        w.err(format!("queue absolve: {id} has no recorded tip — refused"));
         return FAIL;
     };
     if evidence_tip != tip {

@@ -2,19 +2,19 @@
 //! unit fails to come up, the hotfix supersede rule, and prune. Nothing here touches the
 //! host's systemd or runs cargo: `FakeGit`, `FakeCargo` and `FakeSystemctl` stand in.
 
-use runtime::ports::{Clock as _, VirtualClock};
 use crate::activate;
 use crate::config::{Config, Env, Flags, Registered};
 use crate::config_delta;
 use crate::fsutil;
 use crate::git::Git;
 use crate::install::{self, InstallOpts, Unpack};
-use crate::spira_env;
-use runtime::units::{ScriptedUnits, UnitHandle, UnitProps, UnitSpec, Units};
 use crate::manifest::{Entry, Manifest};
+use crate::spira_env;
 use crate::systemctl::{Systemctl, UnitState};
 use crate::units;
 use crate::verify::{self};
+use runtime::ports::{Clock as _, VirtualClock};
+use runtime::units::{ScriptedUnits, UnitHandle, UnitProps, UnitSpec, Units};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -27,7 +27,9 @@ const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 /// The activation of a box with no broker, which is every activation here that is not about
 /// what it publishes.
 fn no_broker() -> Result<spira_pub::Publisher, spira_pub::PubError> {
-    Err(spira_pub::PubError::Config("this test has no broker".into()))
+    Err(spira_pub::PubError::Config(
+        "this test has no broker".into(),
+    ))
 }
 
 /// A scratch root whose read-only releases are made writable before `TempDir` removes it.
@@ -79,8 +81,7 @@ struct FakeGit {
     ancestors: RefCell<BTreeSet<(String, String)>>,
 }
 
-impl FakeGit {
-}
+impl FakeGit {}
 
 impl Git for FakeGit {
     fn resolve(&self, _repo: &Path, rev: &str) -> Result<String, String> {
@@ -97,15 +98,27 @@ impl Git for FakeGit {
             (false, false) => "[\"tool\"]",
         };
         if self.unit_ensure {
-            file(&into.join("unit-ensure/Cargo.toml"), "[package]\nname = \"unit-ensure\"\nversion = \"0.0.0\"\n");
+            file(
+                &into.join("unit-ensure/Cargo.toml"),
+                "[package]\nname = \"unit-ensure\"\nversion = \"0.0.0\"\n",
+            );
             file(&into.join("unit-ensure/src/main.rs"), "fn main() {}\n");
         }
-        file(&into.join("Cargo.toml"), &format!("[workspace]\nmembers = {members}\n"));
+        file(
+            &into.join("Cargo.toml"),
+            &format!("[workspace]\nmembers = {members}\n"),
+        );
         if self.validator {
-            file(&into.join("spira-config/Cargo.toml"), "[package]\nname = \"spira-config\"\nversion = \"0.0.0\"\n");
+            file(
+                &into.join("spira-config/Cargo.toml"),
+                "[package]\nname = \"spira-config\"\nversion = \"0.0.0\"\n",
+            );
             file(&into.join("spira-config/src/main.rs"), "fn main() {}\n");
         }
-        file(&into.join("tool/Cargo.toml"), "[package]\nname = \"tool\"\nversion = \"0.0.0\"\n");
+        file(
+            &into.join("tool/Cargo.toml"),
+            "[package]\nname = \"tool\"\nversion = \"0.0.0\"\n",
+        );
         file(&into.join("tool/src/main.rs"), "fn main() {}\n");
         file(&into.join("systemd/spira-tool.service"), SVC);
         file(&into.join("systemd/spira-job.service"), JOB);
@@ -137,7 +150,11 @@ impl Git for FakeGit {
         Ok(())
     }
     fn is_ancestor(&self, _repo: &Path, ancestor: &str, of: &str) -> Result<bool, String> {
-        Ok(ancestor == of || self.ancestors.borrow().contains(&(ancestor.into(), of.into())))
+        Ok(ancestor == of
+            || self
+                .ancestors
+                .borrow()
+                .contains(&(ancestor.into(), of.into())))
     }
 }
 struct World {
@@ -158,13 +175,30 @@ impl World {
         let sb = Sandbox::new();
         let mut env = Env::new();
         env.insert("HOME".into(), sb.p().join("home").display().to_string());
-        env.insert("SPIRA_UNIT_DIR".into(), sb.p().join("units").display().to_string());
-        env.insert("SPIRA_TOML".into(), sb.p().join("cfg.toml").display().to_string());
-        let reg = Registered { instance: "prod".into(), ..reg };
-        let flags = Flags { releases: Some(sb.p().join("rel")), run: Some(sb.p().join("run")), keep: Some(2) };
+        env.insert(
+            "SPIRA_UNIT_DIR".into(),
+            sb.p().join("units").display().to_string(),
+        );
+        env.insert(
+            "SPIRA_TOML".into(),
+            sb.p().join("cfg.toml").display().to_string(),
+        );
+        let reg = Registered {
+            instance: "prod".into(),
+            ..reg
+        };
+        let flags = Flags {
+            releases: Some(sb.p().join("rel")),
+            run: Some(sb.p().join("run")),
+            keep: Some(2),
+        };
         let cfg = Config::resolve_with(&flags, &env, None, &reg).unwrap();
         fs::create_dir_all(sb.p().join("units")).unwrap();
-        World { _sb: sb, cfg, _git: git }
+        World {
+            _sb: sb,
+            cfg,
+            _git: git,
+        }
     }
 }
 
@@ -224,9 +258,16 @@ struct FakeSystemctl {
 impl FakeSystemctl {
     fn new(unit_dir: PathBuf) -> FakeSystemctl {
         let mut s = BTreeMap::new();
-        let st = |a: &str, k: &str| UnitState { active: a.into(), result: "success".into(), kind: k.into() };
+        let st = |a: &str, k: &str| UnitState {
+            active: a.into(),
+            result: "success".into(),
+            kind: k.into(),
+        };
         s.insert("spira-tool-prod.service".into(), st("active", "simple"));
-        s.insert("spira-sub-concierge-prod.service".into(), st("active", "simple"));
+        s.insert(
+            "spira-sub-concierge-prod.service".into(),
+            st("active", "simple"),
+        );
         s.insert("spira-job-prod.service".into(), st("active", "oneshot"));
         s.insert("shared.service".into(), st("inactive", "oneshot"));
         FakeSystemctl {
@@ -278,19 +319,40 @@ impl Systemctl for FakeSystemctl {
         Ok(())
     }
     fn state(&self, unit: &str) -> Result<UnitState, String> {
-        let released = self.held_until.borrow().get(unit).is_some_and(|t| std::time::Instant::now() >= *t); // clock-safe: models a unit whose start takes wall time; the activation's sleeping poll loop really waits it out
+        let released = self
+            .held_until
+            .borrow()
+            .get(unit)
+            .is_some_and(|t| std::time::Instant::now() >= *t); // clock-safe: models a unit whose start takes wall time; the activation's sleeping poll loop really waits it out
         if released {
             self.held_until.borrow_mut().remove(unit);
-            self.states.borrow_mut().entry(unit.into()).or_default().active = "active".into();
+            self.states
+                .borrow_mut()
+                .entry(unit.into())
+                .or_default()
+                .active = "active".into();
         }
         if let Some(n) = self.exits_after.borrow_mut().get_mut(unit) {
             if *n == 0 {
-                self.states.borrow_mut().entry(unit.into()).or_default().active = "inactive".into();
+                self.states
+                    .borrow_mut()
+                    .entry(unit.into())
+                    .or_default()
+                    .active = "inactive".into();
             } else {
                 *n -= 1;
             }
         }
-        let st = self.states.borrow().get(unit).cloned().unwrap_or_else(|| UnitState { active: "inactive".into(), result: "success".into(), kind: "simple".into() });
+        let st = self
+            .states
+            .borrow()
+            .get(unit)
+            .cloned()
+            .unwrap_or_else(|| UnitState {
+                active: "inactive".into(),
+                result: "success".into(),
+                kind: "simple".into(),
+            });
         if let (Some(p), "activating") = (&self.on_activating_read, st.active.as_str()) {
             self.at_activating_read.borrow_mut().push(p());
         }
@@ -341,7 +403,11 @@ impl Systemctl for FakeSystemctl {
         if let Some(took) = self.restart_takes.get(unit) {
             self.clock.advance(took.as_millis() as u64);
         }
-        let stays = self.stays_for.borrow_mut().get_mut(unit).is_some_and(|n| std::mem::replace(n, n.saturating_sub(1)) > 0);
+        let stays = self
+            .stays_for
+            .borrow_mut()
+            .get_mut(unit)
+            .is_some_and(|n| std::mem::replace(n, n.saturating_sub(1)) > 0);
         if let (Some(to), false) = (&self.restart_lands, stays || self.pinned.contains(unit)) {
             self.exes.borrow_mut().insert(unit.into(), to.clone());
         }
@@ -359,8 +425,20 @@ impl Systemctl for FakeSystemctl {
                 }
             }
         }
-        let bad = self.poison.as_ref().map(|p| units::exec_lines(&text).iter().any(|l| l.contains(p.as_str()))).unwrap_or(false);
-        let slow = self.slow_starts.borrow_mut().get_mut(unit).is_some_and(|n| std::mem::replace(n, n.saturating_sub(1)) > 0);
+        let bad = self
+            .poison
+            .as_ref()
+            .map(|p| {
+                units::exec_lines(&text)
+                    .iter()
+                    .any(|l| l.contains(p.as_str()))
+            })
+            .unwrap_or(false);
+        let slow = self
+            .slow_starts
+            .borrow_mut()
+            .get_mut(unit)
+            .is_some_and(|n| std::mem::replace(n, n.saturating_sub(1)) > 0);
         let mut s = self.states.borrow_mut();
         let e = s.entry(unit.into()).or_default();
         if slow {
@@ -370,7 +448,9 @@ impl Systemctl for FakeSystemctl {
             e.active = "failed".into();
             e.result = "exit-code".into();
         } else if let Some(hold) = self.holds.get(unit) {
-            self.held_until.borrow_mut().insert(unit.into(), std::time::Instant::now() + *hold);
+            self.held_until
+                .borrow_mut()
+                .insert(unit.into(), std::time::Instant::now() + *hold);
             e.active = "activating".into();
             e.result = "success".into();
         } else {
@@ -381,7 +461,13 @@ impl Systemctl for FakeSystemctl {
     }
     fn list_failed(&self, glob: &str) -> Result<Vec<String>, String> {
         let (pre, suf) = glob.split_once('*').unwrap_or((glob, ""));
-        Ok(self.states.borrow().iter().filter(|(n, st)| st.active == "failed" && n.starts_with(pre) && n.ends_with(suf)).map(|(n, _)| n.clone()).collect())
+        Ok(self
+            .states
+            .borrow()
+            .iter()
+            .filter(|(n, st)| st.active == "failed" && n.starts_with(pre) && n.ends_with(suf))
+            .map(|(n, _)| n.clone())
+            .collect())
     }
     fn list_active(&self, glob: &str) -> Result<Vec<String>, String> {
         // The only glob shapes install-tarball ever passes: "<prefix>*<suffix>".
@@ -390,7 +476,12 @@ impl Systemctl for FakeSystemctl {
             .states
             .borrow()
             .iter()
-            .filter(|(name, st)| st.active == "active" && name.starts_with(pre) && name.ends_with(suf) && !self.transient.contains(name.as_str()))
+            .filter(|(name, st)| {
+                st.active == "active"
+                    && name.starts_with(pre)
+                    && name.ends_with(suf)
+                    && !self.transient.contains(name.as_str())
+            })
             .map(|(name, _)| name.clone())
             .collect())
     }
@@ -401,10 +492,18 @@ impl Systemctl for FakeSystemctl {
 #[test_id(tzuugjt)]
 #[test]
 fn manifest_round_trips_and_keeps_the_self_test_line_shape() {
-    let mut m = Manifest { commit: A.into(), built: Some("2026-09-29T00:00:00Z".into()), repo: Some("spira".into()), entries: BTreeMap::new() };
-    m.entries.insert("bin/tool".into(), Entry::File("0".repeat(64)));
-    m.entries.insert("a dir/with space.txt".into(), Entry::File("1".repeat(64)));
-    m.entries.insert("AGENTS.md".into(), Entry::Link("CLAUDE.md".into()));
+    let mut m = Manifest {
+        commit: A.into(),
+        built: Some("2026-09-29T00:00:00Z".into()),
+        repo: Some("spira".into()),
+        entries: BTreeMap::new(),
+    };
+    m.entries
+        .insert("bin/tool".into(), Entry::File("0".repeat(64)));
+    m.entries
+        .insert("a dir/with space.txt".into(), Entry::File("1".repeat(64)));
+    m.entries
+        .insert("AGENTS.md".into(), Entry::Link("CLAUDE.md".into()));
     let text = m.render();
     assert!(text.starts_with(&format!("commit {A}\n")));
     // spira/self-test.sh reads `bin/<name> <sha256>`; conf.sh reads `repo <name>`.
@@ -434,19 +533,44 @@ fn pre_activate_env_builds_the_release_own_path_and_release_var() {
     let mut env = Env::new();
     env.insert("SPIRA_UNIT_DIR".into(), "units".into());
     env.insert("HOME".into(), "h".into());
-    let reg = Registered { releases: "e".into(), releases_keep: "10".into(), path: "h/.local/bin:h/.cargo/bin".into(), ..Default::default() };
+    let reg = Registered {
+        releases: "e".into(),
+        releases_keep: "10".into(),
+        path: "h/.local/bin:h/.cargo/bin".into(),
+        ..Default::default()
+    };
     let cfg = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
     let rel = PathBuf::from("e").join(A);
     let envs = verify::pre_activate_env(&cfg, &rel).unwrap();
-    assert_eq!(envs[0], (spira_config::RELEASE_ENV.to_string(), rel.display().to_string()));
-    assert_eq!(envs[1], ("SPIRA_HOME".to_string(), format!("{}/spira", rel.display())));
+    assert_eq!(
+        envs[0],
+        (
+            spira_config::RELEASE_ENV.to_string(),
+            rel.display().to_string()
+        )
+    );
+    assert_eq!(
+        envs[1],
+        ("SPIRA_HOME".to_string(), format!("{}/spira", rel.display()))
+    );
     assert_eq!(envs[2], ("PATH".to_string(), format!("{}/bin:{}/spira:h/.local/lib/spira-env/bin:/usr/local/bin:/usr/bin:/bin:h/.local/bin:h/.cargo/bin", rel.display(), rel.display())));
 
     // No tail configured: PATH ends at the system directories.
-    let reg = Registered { releases: "e".into(), releases_keep: "10".into(), ..Default::default() };
+    let reg = Registered {
+        releases: "e".into(),
+        releases_keep: "10".into(),
+        ..Default::default()
+    };
     let cfg = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
     let envs = verify::pre_activate_env(&cfg, &rel).unwrap();
-    assert_eq!(envs[2].1, format!("{}/bin:{}/spira:h/.local/lib/spira-env/bin:/usr/local/bin:/usr/bin:/bin", rel.display(), rel.display()));
+    assert_eq!(
+        envs[2].1,
+        format!(
+            "{}/bin:{}/spira:h/.local/lib/spira-env/bin:/usr/local/bin:/usr/bin:/bin",
+            rel.display(),
+            rel.display()
+        )
+    );
 }
 
 /// The same refusal `host_values` gives a tail inside a release or a checkout (sp-c7b85)
@@ -457,7 +581,12 @@ fn pre_activate_env_builds_the_release_own_path_and_release_var() {
 fn pre_activate_env_refuses_a_tail_inside_a_release_or_checkout() {
     let mut env = Env::new();
     env.insert("SPIRA_UNIT_DIR".into(), "units".into());
-    let reg = Registered { releases: "e".into(), releases_keep: "10".into(), path: "x/spira-releases/def/bin".into(), ..Default::default() };
+    let reg = Registered {
+        releases: "e".into(),
+        releases_keep: "10".into(),
+        path: "x/spira-releases/def/bin".into(),
+        ..Default::default()
+    };
     let cfg = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
     let rel = PathBuf::from("e").join(A);
     let e = verify::pre_activate_env(&cfg, &rel).unwrap_err();
@@ -476,14 +605,39 @@ fn pre_activate_env_refuses_a_tail_inside_a_release_or_checkout() {
 #[test_id(tv3ox10)]
 #[test]
 fn installed_units_map_back_to_their_templates() {
-    let t: BTreeSet<String> = ["spira-tool.service", "spira-job.timer", "shared.service", "spira-sub@.service", "spira-notify.service"].iter().map(|s| s.to_string()).collect();
+    let t: BTreeSet<String> = [
+        "spira-tool.service",
+        "spira-job.timer",
+        "shared.service",
+        "spira-sub@.service",
+        "spira-notify.service",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let m = |n: &str| units::template_for(n, &t, "prod").map(|m| (m.template, m.watcher));
-    assert_eq!(m("spira-tool-prod.service"), Some(("spira-tool.service".into(), None)));
-    assert_eq!(m("spira-job-prod.timer"), Some(("spira-job.timer".into(), None)));
+    assert_eq!(
+        m("spira-tool-prod.service"),
+        Some(("spira-tool.service".into(), None))
+    );
+    assert_eq!(
+        m("spira-job-prod.timer"),
+        Some(("spira-job.timer".into(), None))
+    );
     assert_eq!(m("shared.service"), Some(("shared.service".into(), None)));
-    assert_eq!(m("spira-notify-prod.service"), Some(("spira-notify.service".into(), None)));
-    assert_eq!(m("spira-sub-concierge-prod.service"), Some(("spira-sub@.service".into(), Some("concierge".into()))));
-    assert_eq!(m("spira-tool-test.service"), None, "another instance's unit is not ours");
+    assert_eq!(
+        m("spira-notify-prod.service"),
+        Some(("spira-notify.service".into(), None))
+    );
+    assert_eq!(
+        m("spira-sub-concierge-prod.service"),
+        Some(("spira-sub@.service".into(), Some("concierge".into())))
+    );
+    assert_eq!(
+        m("spira-tool-test.service"),
+        None,
+        "another instance's unit is not ours"
+    );
     assert_eq!(m("local-overrides.service"), None);
     assert_eq!(m("spira-suites-prod.service"), None);
 }
@@ -496,16 +650,36 @@ fn render_names_the_release_and_refuses_what_it_cannot_fill() {
     host.insert("SPIRA_RUN".to_string(), "run/x".to_string());
     host.insert("SPIRA_DB".to_string(), String::new());
     let out = units::render("spira-tool.service", SVC, &rel, &host, None, "prod").unwrap();
-    assert!(out.contains(&format!("ExecStart=r/spira-releases/{A}/bin/tool --serve")), "{out}");
+    assert!(
+        out.contains(&format!("ExecStart=r/spira-releases/{A}/bin/tool --serve")),
+        "{out}"
+    );
     assert!(out.contains("append:run/x/tool.log"));
     assert!(out.ends_with("--serve\nStandardOutput=append:run/x/tool.log\n"));
     let t = units::render("spira-job.timer", JOB_TIMER, &rel, &host, None, "prod").unwrap();
     assert!(t.contains("Unit=spira-job-prod.service"), "{t}");
-    let wt = units::render("spira-sub@.service", SUB, &rel, &host, Some("concierge"), "prod").unwrap();
+    let wt = units::render(
+        "spira-sub@.service",
+        SUB,
+        &rel,
+        &host,
+        Some("concierge"),
+        "prod",
+    )
+    .unwrap();
     assert!(wt.contains("sub.sh run concierge"));
-    let e = units::render("y.service", "ExecStart=@NOPE@\n", &rel, &host, None, "prod").unwrap_err();
+    let e =
+        units::render("y.service", "ExecStart=@NOPE@\n", &rel, &host, None, "prod").unwrap_err();
     assert!(e.contains("nothing fills: NOPE"), "{e}");
-    let e = units::render("z.service", "Environment=SPIRA_DB=@SPIRA_DB@\n", &rel, &host, None, "prod").unwrap_err();
+    let e = units::render(
+        "z.service",
+        "Environment=SPIRA_DB=@SPIRA_DB@\n",
+        &rel,
+        &host,
+        None,
+        "prod",
+    )
+    .unwrap_err();
     assert!(e.contains("uses SPIRA_DB but no value"), "{e}");
 }
 
@@ -513,13 +687,28 @@ fn render_names_the_release_and_refuses_what_it_cannot_fill() {
 #[test]
 fn gate_open_is_true_without_a_gate_and_checks_the_host_key_when_there_is_one() {
     let mut host = BTreeMap::new();
-    assert!(units::gate_open("spira-tool.service", &host), "no gate at all");
-    assert!(!units::gate_open("sccache-dav.service", &host), "gated, key absent");
+    assert!(
+        units::gate_open("spira-tool.service", &host),
+        "no gate at all"
+    );
+    assert!(
+        !units::gate_open("sccache-dav.service", &host),
+        "gated, key absent"
+    );
     host.insert("SPIRA_SCCACHE_DAV_ADDR".to_string(), "  ".to_string());
-    assert!(!units::gate_open("sccache-dav.service", &host), "gated, key blank");
-    host.insert("SPIRA_SCCACHE_DAV_ADDR".to_string(), "192.168.1.56:9431".to_string());
+    assert!(
+        !units::gate_open("sccache-dav.service", &host),
+        "gated, key blank"
+    );
+    host.insert(
+        "SPIRA_SCCACHE_DAV_ADDR".to_string(),
+        "192.168.1.56:9431".to_string(),
+    );
     assert!(units::gate_open("sccache-dav.service", &host));
-    assert_eq!(units::gate_key("sccache-dav.service"), Some(units::SCCACHE_DAV_ADDR_KEY));
+    assert_eq!(
+        units::gate_key("sccache-dav.service"),
+        Some(units::SCCACHE_DAV_ADDR_KEY)
+    );
     assert_eq!(units::gate_key("spira-tool.service"), None);
 }
 
@@ -542,12 +731,34 @@ fn world_rolling_back_to_a() -> World {
 fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx {
+        cfg: &w.cfg,
+        reads: &reads,
+        sc,
+        nix: &nix,
+        git: &w._git,
+        repo: None,
+        landed_ref: "main".into(),
+        unit_ensure: &activate::ensure_new_units,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady: Duration::from_secs(60),
+        warm_wait: Duration::from_secs(60),
+        warm_pause: Duration::from_millis(1),
+        now: &std::time::Instant::now,
+        report: &|_| {},
+        gc: None,
+        publisher: &no_broker,
+        downtime: None,
+    };
     activate::rollback(&ctx)
 }
 
 fn current_of(w: &World) -> String {
-    fs::read_link(w.cfg.releases.join("current")).unwrap().to_string_lossy().to_string()
+    fs::read_link(w.cfg.releases.join("current"))
+        .unwrap()
+        .to_string_lossy()
+        .to_string()
 }
 
 #[test_id(tnnh3mo)]
@@ -555,14 +766,35 @@ fn current_of(w: &World) -> String {
 fn a_rollback_whose_unit_is_slow_to_start_stays_on_the_target_and_names_what_is_down() {
     let w = world_rolling_back_to_a();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.slow_starts.borrow_mut().insert("spira-tool-prod.service".into(), 2);
+    sc.slow_starts
+        .borrow_mut()
+        .insert("spira-tool-prod.service".into(), 2);
     let e = rollback_with(&w, &sc).unwrap_err();
     assert_eq!(current_of(&w), A, "{e}");
-    assert!(e.starts_with(&format!("rolled back to {A}; 1 unit(s) not up")), "{e}");
-    assert!(e.contains("spira-tool-prod.service") && e.contains("activating") && e.contains("systemctl --user start spira-tool-prod.service"), "{e}");
+    assert!(
+        e.starts_with(&format!("rolled back to {A}; 1 unit(s) not up")),
+        "{e}"
+    );
+    assert!(
+        e.contains("spira-tool-prod.service")
+            && e.contains("activating")
+            && e.contains("systemctl --user start spira-tool-prod.service"),
+        "{e}"
+    );
     assert!(!e.contains("UNDO INCOMPLETE"), "{e}");
-    assert_eq!(activate::read_history(&w.cfg.state_dir().unwrap()).unwrap().iter().map(|h| h.sha.as_str()).collect::<Vec<_>>(), vec![A]);
-    assert_eq!(sc.restarts.borrow().len(), 2, "restarted once more under the target, and no more");
+    assert_eq!(
+        activate::read_history(&w.cfg.state_dir().unwrap())
+            .unwrap()
+            .iter()
+            .map(|h| h.sha.as_str())
+            .collect::<Vec<_>>(),
+        vec![A]
+    );
+    assert_eq!(
+        sc.restarts.borrow().len(),
+        2,
+        "restarted once more under the target, and no more"
+    );
 }
 
 #[test_id(tmrwgrx)]
@@ -573,7 +805,11 @@ fn a_rollback_whose_unit_cannot_be_restarted_at_all_still_stays_on_the_target_an
     sc.restart_fails.insert("spira-tool-prod.service".into());
     let e = rollback_with(&w, &sc).unwrap_err();
     assert_eq!(current_of(&w), A, "{e}");
-    assert!(e.contains("spira-tool-prod.service (restart failed") && e.contains("systemctl --user start spira-tool-prod.service"), "{e}");
+    assert!(
+        e.contains("spira-tool-prod.service (restart failed")
+            && e.contains("systemctl --user start spira-tool-prod.service"),
+        "{e}"
+    );
     assert!(!e.contains("UNDO INCOMPLETE"), "{e}");
 }
 
@@ -582,7 +818,9 @@ fn a_rollback_whose_unit_cannot_be_restarted_at_all_still_stays_on_the_target_an
 fn a_rollback_whose_slow_unit_comes_up_on_the_second_restart_succeeds() {
     let w = world_rolling_back_to_a();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.slow_starts.borrow_mut().insert("spira-tool-prod.service".into(), 1);
+    sc.slow_starts
+        .borrow_mut()
+        .insert("spira-tool-prod.service".into(), 1);
     assert_eq!(rollback_with(&w, &sc), Ok(A.to_string()));
     assert_eq!(current_of(&w), A);
 }
@@ -590,23 +828,40 @@ fn a_rollback_whose_slow_unit_comes_up_on_the_second_restart_succeeds() {
 // ---------------------------------------------------------------- broker config
 
 const BROKER: &str = "spira-broker-prod.service";
-const BROKER_UNIT: &str = "[Service]\nType=notify\nExecStart=@SPIRA_ENV_PATH@/mosquitto -c @SPIRA_RUN@/mosquitto.conf\n";
+const BROKER_UNIT: &str =
+    "[Service]\nType=notify\nExecStart=@SPIRA_ENV_PATH@/mosquitto -c @SPIRA_RUN@/mosquitto.conf\n";
 const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 /// Releases `A`, `B` and `C` ship one broker unit; `B`'s `mosquitto.conf` differs from `A`'s and
 /// `C`'s matches `B`'s. `current` is `A`, with its unit installed and its config in the run dir.
 fn world_with_a_broker_on_a(socket: &str) -> World {
-    let w = World::with_git_and_reg(FakeGit::default(), Registered { broker_socket: socket.into(), ..Default::default() });
+    let w = World::with_git_and_reg(
+        FakeGit::default(),
+        Registered {
+            broker_socket: socket.into(),
+            ..Default::default()
+        },
+    );
     for (sha, note) in [(A, "first"), (B, "second"), (C, "second")] {
         let rel = w.cfg.releases.join(sha);
         file(&rel.join("systemd/spira-broker.service"), BROKER_UNIT);
-        file(&rel.join("systemd/mosquitto.conf"), &format!("# {note}\nlistener 0 @SPIRA_BROKER_SOCKET@\n"));
-        let m = Manifest { commit: sha.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+        file(
+            &rel.join("systemd/mosquitto.conf"),
+            &format!("# {note}\nlistener 0 @SPIRA_BROKER_SOCKET@\n"),
+        );
+        let m = Manifest {
+            commit: sha.into(),
+            built: None,
+            repo: None,
+            entries: Manifest::scan(&rel).unwrap(),
+        };
         fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     }
     let run = w.cfg.run.clone().unwrap();
     let home = w.cfg.home().unwrap().display().to_string();
-    let unit = BROKER_UNIT.replace("@SPIRA_ENV_PATH@", &spira_config::spira_env_bin(&home)).replace("@SPIRA_RUN@", &run.display().to_string());
+    let unit = BROKER_UNIT
+        .replace("@SPIRA_ENV_PATH@", &spira_config::spira_env_bin(&home))
+        .replace("@SPIRA_RUN@", &run.display().to_string());
     file(&w.cfg.unit_dir.join(BROKER), &unit);
     file(&run.join("mosquitto.conf"), &broker_conf_of(&w, "first"));
     std::os::unix::fs::symlink(A, w.cfg.releases.join("current")).unwrap();
@@ -617,7 +872,10 @@ fn world_with_a_broker_on_a(socket: &str) -> World {
 }
 
 fn broker_conf_of(w: &World, note: &str) -> String {
-    format!("# {note}\nlistener 0 {}\n", w.cfg.run.as_ref().unwrap().join("sock/b.sock").display())
+    format!(
+        "# {note}\nlistener 0 {}\n",
+        w.cfg.run.as_ref().unwrap().join("sock/b.sock").display()
+    )
 }
 
 fn placed_broker_conf(w: &World) -> String {
@@ -626,14 +884,40 @@ fn placed_broker_conf(w: &World) -> String {
 
 fn broker_running(w: &World) -> FakeSystemctl {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.states.borrow_mut().insert(BROKER.into(), UnitState { active: "active".into(), result: "success".into(), kind: "notify".into() });
+    sc.states.borrow_mut().insert(
+        BROKER.into(),
+        UnitState {
+            active: "active".into(),
+            result: "success".into(),
+            kind: "notify".into(),
+        },
+    );
     sc
 }
 
 fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx {
+        cfg: &w.cfg,
+        reads: &reads,
+        sc,
+        nix: &nix,
+        git: &w._git,
+        repo: None,
+        landed_ref: "main".into(),
+        unit_ensure: &activate::ensure_new_units,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady: Duration::from_secs(60),
+        warm_wait: Duration::from_secs(60),
+        warm_pause: Duration::from_millis(1),
+        now: &std::time::Instant::now,
+        report: &|_| {},
+        gc: None,
+        publisher: &no_broker,
+        downtime: None,
+    };
     activate::activate(&ctx, sha, None)
 }
 
@@ -650,17 +934,27 @@ fn activate_and_rollback_each_place_their_releases_broker_config_and_restart_the
         let conf = w.cfg.run.clone().unwrap().join("mosquitto.conf");
         move || fs::read_to_string(&conf).unwrap()
     };
-    let sc = FakeSystemctl { on_restart: Some(Box::new(seen)), ..sc };
+    let sc = FakeSystemctl {
+        on_restart: Some(Box::new(seen)),
+        ..sc
+    };
 
     let out = activate_sha(&w, &sc, B).unwrap();
     assert_eq!(out.restarted, [BROKER], "no restart");
     assert_eq!(placed_broker_conf(&w), broker_conf_of(&w, "second"));
-    assert!(w.cfg.run.as_ref().unwrap().join("sock").is_dir(), "the socket's directory is made");
+    assert!(
+        w.cfg.run.as_ref().unwrap().join("sock").is_dir(),
+        "the socket's directory is made"
+    );
 
     rollback_with(&w, &sc).unwrap();
     assert_eq!(placed_broker_conf(&w), broker_conf_of(&w, "first"));
     assert_eq!(restarts_of_the_broker(&sc), 2);
-    assert_eq!(*sc.at_restart.borrow(), [broker_conf_of(&w, "second"), broker_conf_of(&w, "first")], "each restart finds its release's config in place");
+    assert_eq!(
+        *sc.at_restart.borrow(),
+        [broker_conf_of(&w, "second"), broker_conf_of(&w, "first")],
+        "each restart finds its release's config in place"
+    );
 }
 
 #[test_id(tixqeuj)]
@@ -671,12 +965,39 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
     // What the release's unit-ensure does to this file: the same renderer, the same values.
     let unit_ensure = |cfg: &Config, sha: &str| {
         let socket = cfg.host_values()?["SPIRA_BROKER_SOCKET"].clone();
-        crate::broker::place_conf(&cfg.releases.join(sha).join("systemd"), &socket, cfg.run.as_ref().unwrap()).map(|_| ())
+        crate::broker::place_conf(
+            &cfg.releases.join(sha).join("systemd"),
+            &socket,
+            cfg.run.as_ref().unwrap(),
+        )
+        .map(|_| ())
     };
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc: &sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &unit_ensure, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
-    assert_eq!(activate::activate(&ctx, B, None).unwrap().restarted, [BROKER]);
+    let ctx = activate::Ctx {
+        cfg: &w.cfg,
+        reads: &reads,
+        sc: &sc,
+        nix: &nix,
+        git: &w._git,
+        repo: None,
+        landed_ref: "main".into(),
+        unit_ensure: &unit_ensure,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady: Duration::from_secs(60),
+        warm_wait: Duration::from_secs(60),
+        warm_pause: Duration::from_millis(1),
+        now: &std::time::Instant::now,
+        report: &|_| {},
+        gc: None,
+        publisher: &no_broker,
+        downtime: None,
+    };
+    assert_eq!(
+        activate::activate(&ctx, B, None).unwrap().restarted,
+        [BROKER]
+    );
 }
 
 #[test_id(tko63ff)]
@@ -690,7 +1011,11 @@ fn an_undone_activation_restores_the_broker_config_before_restarting_the_broker_
     let e = activate_sha(&w, &sc, B).unwrap_err();
     assert_eq!(current_of(&w), A, "{e}");
     assert_eq!(placed_broker_conf(&w), broker_conf_of(&w, "first"), "{e}");
-    assert_eq!(*sc.at_restart.borrow(), [broker_conf_of(&w, "second"), broker_conf_of(&w, "first")], "{e}");
+    assert_eq!(
+        *sc.at_restart.borrow(),
+        [broker_conf_of(&w, "second"), broker_conf_of(&w, "first")],
+        "{e}"
+    );
 }
 
 #[test_id(tl3vtys)]
@@ -699,7 +1024,10 @@ fn a_broker_config_that_cannot_be_placed_undoes_the_activation_naming_the_key() 
     let w = world_with_a_broker_on_a("");
     let sc = broker_running(&w);
     let e = activate_sha(&w, &sc, B).unwrap_err();
-    assert!(e.contains("SPIRA_BROKER_SOCKET") && e.contains("rolled back"), "{e}");
+    assert!(
+        e.contains("SPIRA_BROKER_SOCKET") && e.contains("rolled back"),
+        "{e}"
+    );
     assert_eq!(current_of(&w), A, "{e}");
     assert!(sc.restarts.borrow().is_empty(), "{e}");
 }
@@ -708,15 +1036,32 @@ fn a_broker_config_that_cannot_be_placed_undoes_the_activation_naming_the_key() 
 #[test]
 fn a_registry_that_refuses_the_socket_key_resolves_and_the_refused_placing_says_why() {
     let w = world_with_a_broker_on_a("");
-    let reg = Registered { instance: "prod".into(), broker_socket_refusal: "fixture registry refusal".into(), ..Default::default() };
+    let reg = Registered {
+        instance: "prod".into(),
+        broker_socket_refusal: "fixture registry refusal".into(),
+        ..Default::default()
+    };
     let mut env = Env::new();
     env.insert("HOME".into(), w.cfg.home().unwrap().display().to_string());
-    env.insert("SPIRA_UNIT_DIR".into(), w.cfg.unit_dir.display().to_string());
+    env.insert(
+        "SPIRA_UNIT_DIR".into(),
+        w.cfg.unit_dir.display().to_string(),
+    );
     env.insert("SPIRA_TOML".into(), w.cfg.toml_spec().unwrap());
-    let flags = Flags { releases: Some(w.cfg.releases.clone()), run: w.cfg.run.clone(), keep: Some(2) };
-    let w = World { cfg: Config::resolve_with(&flags, &env, None, &reg).unwrap(), ..w };
+    let flags = Flags {
+        releases: Some(w.cfg.releases.clone()),
+        run: w.cfg.run.clone(),
+        keep: Some(2),
+    };
+    let w = World {
+        cfg: Config::resolve_with(&flags, &env, None, &reg).unwrap(),
+        ..w
+    };
     let e = activate_sha(&w, &broker_running(&w), B).unwrap_err();
-    assert!(e.contains("SPIRA_BROKER_SOCKET is empty") && e.contains("fixture registry refusal"), "{e}");
+    assert!(
+        e.contains("SPIRA_BROKER_SOCKET is empty") && e.contains("fixture registry refusal"),
+        "{e}"
+    );
 }
 
 #[test_id(t99geib)]
@@ -733,7 +1078,10 @@ fn a_box_without_the_broker_unit_gets_no_broker_config_from_activation() {
 #[cfg(feature = "integration")]
 fn publisher_to(socket: &Path) -> Result<spira_pub::Publisher, spira_pub::PubError> {
     let clock = std::sync::Arc::new(runtime::ports::VirtualClock::new(0));
-    spira_pub::Publisher::with("release", spira_pub::Options::new(socket, clock, Box::new(runtime::ports::SeededRng::new(1))))
+    spira_pub::Publisher::with(
+        "release",
+        spira_pub::Options::new(socket, clock, Box::new(runtime::ports::SeededRng::new(1))),
+    )
 }
 
 /// [`rollback_with`] publishing to the broker at `socket`.
@@ -742,17 +1090,60 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
+    let ctx = activate::Ctx {
+        cfg: &w.cfg,
+        reads: &reads,
+        sc,
+        nix: &nix,
+        git: &w._git,
+        repo: None,
+        landed_ref: "main".into(),
+        unit_ensure: &activate::ensure_new_units,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady: Duration::from_secs(60),
+        warm_wait: Duration::from_secs(60),
+        warm_pause: Duration::from_millis(1),
+        now: &std::time::Instant::now,
+        report: &|_| {},
+        gc: None,
+        publisher: &publisher,
+        downtime: None,
+    };
     activate::rollback(&ctx)
 }
 
 /// [`activate_sha`] publishing to the broker at `socket`.
 #[cfg(feature = "integration")]
-fn activate_publishing(w: &World, sc: &FakeSystemctl, sha: &str, socket: &Path) -> Result<activate::Switched, String> {
+fn activate_publishing(
+    w: &World,
+    sc: &FakeSystemctl,
+    sha: &str,
+    socket: &Path,
+) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
+    let ctx = activate::Ctx {
+        cfg: &w.cfg,
+        reads: &reads,
+        sc,
+        nix: &nix,
+        git: &w._git,
+        repo: None,
+        landed_ref: "main".into(),
+        unit_ensure: &activate::ensure_new_units,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady: Duration::from_secs(60),
+        warm_wait: Duration::from_secs(60),
+        warm_pause: Duration::from_millis(1),
+        now: &std::time::Instant::now,
+        report: &|_| {},
+        gc: None,
+        publisher: &publisher,
+        downtime: None,
+    };
     activate::activate(&ctx, sha, None)
 }
 
@@ -765,20 +1156,35 @@ fn a_completed_activation_publishes_release_active_with_its_sha() {
     let out = activate_publishing(&w, &broker_running(&w), B, broker.socket()).unwrap();
     let held = broker.retained("release/active");
     let said: serde_json::Value = serde_json::from_str(&held[0].1).unwrap();
-    assert_eq!((said["sha"].as_str(), &said["restarted"]), (Some(B), &serde_json::json!(out.restarted)), "{said}");
+    assert_eq!(
+        (said["sha"].as_str(), &said["restarted"]),
+        (Some(B), &serde_json::json!(out.restarted)),
+        "{said}"
+    );
     assert!(said["at"].as_u64().is_some_and(|at| at > 0), "{said}");
 }
 
 #[cfg(feature = "integration")]
 #[test_id(t5oq1uo)]
 #[test]
-fn every_retained_topic_present_before_an_activation_that_restarts_the_broker_is_present_after_with_its_current_value() {
+fn every_retained_topic_present_before_an_activation_that_restarts_the_broker_is_present_after_with_its_current_value(
+) {
     let broker = std::rc::Rc::new(std::cell::RefCell::new(testkit::broker::Broker::up()));
     let socket = broker.borrow().socket().to_path_buf();
-    let seeded: Vec<_> = [("gate/spira/main", "red"), ("incident/inc-1", "open"), ("release/active", "{\"sha\":\"old\"}")].map(|(t, v)| (t.to_string(), v.to_string())).to_vec();
+    let seeded: Vec<_> = [
+        ("gate/spira/main", "red"),
+        ("incident/inc-1", "open"),
+        ("release/active", "{\"sha\":\"old\"}"),
+    ]
+    .map(|(t, v)| (t.to_string(), v.to_string()))
+    .to_vec();
     testkit::broker::retain(&socket, &seeded);
     let listed = |b: &testkit::broker::Broker| {
-        let mut held: Vec<_> = b.retained("#").into_iter().filter(|(t, _)| !t.starts_with("publisher/")).collect();
+        let mut held: Vec<_> = b
+            .retained("#")
+            .into_iter()
+            .filter(|(t, _)| !t.starts_with("publisher/"))
+            .collect();
         held.sort();
         held
     };
@@ -793,15 +1199,30 @@ fn every_retained_topic_present_before_an_activation_that_restarts_the_broker_is
         String::new()
     }));
     let out = activate_publishing(&w, &sc, B, &socket).unwrap();
-    assert_eq!(*sc.restarts.borrow(), [BROKER], "the broker was restarted by the activation");
+    assert_eq!(
+        *sc.restarts.borrow(),
+        [BROKER],
+        "the broker was restarted by the activation"
+    );
     assert!(out.restarted.contains(&BROKER.to_string()));
 
     let after = listed(&broker.borrow());
-    let (active, others): (Vec<_>, Vec<_>) = after.into_iter().partition(|(t, _)| t == "release/active");
-    let unchanged: Vec<_> = before.into_iter().filter(|(t, _)| t != "release/active").collect();
-    assert_eq!(others, unchanged, "every other retained topic kept its value");
+    let (active, others): (Vec<_>, Vec<_>) =
+        after.into_iter().partition(|(t, _)| t == "release/active");
+    let unchanged: Vec<_> = before
+        .into_iter()
+        .filter(|(t, _)| t != "release/active")
+        .collect();
+    assert_eq!(
+        others, unchanged,
+        "every other retained topic kept its value"
+    );
     let said: serde_json::Value = serde_json::from_str(&active[0].1).unwrap();
-    assert_eq!(said["sha"].as_str(), Some(B), "release/active is the activation's own, published after the broker came back");
+    assert_eq!(
+        said["sha"].as_str(),
+        Some(B),
+        "release/active is the activation's own, published after the broker came back"
+    );
 }
 
 #[cfg(feature = "integration")]
@@ -822,7 +1243,10 @@ fn with_the_broker_stopped_an_activation_succeeds_as_before() {
     broker.stop();
     let w = world_with_a_broker_on_a("sock/b.sock");
     let out = activate_publishing(&w, &broker_running(&w), B, broker.socket()).unwrap();
-    assert_eq!((out.restarted, current_of(&w)), (vec![BROKER.to_string()], B.to_string()));
+    assert_eq!(
+        (out.restarted, current_of(&w)),
+        (vec![BROKER.to_string()], B.to_string())
+    );
 }
 
 #[cfg(feature = "integration")]
@@ -833,10 +1257,17 @@ fn a_rollback_republishes_release_active_with_the_restored_sha() {
     let w = world_with_a_broker_on_a("sock/b.sock");
     activate_publishing(&w, &broker_running(&w), B, broker.socket()).unwrap();
     let sc = broker_running(&w);
-    assert_eq!(rollback_publishing(&w, &sc, broker.socket()), Ok(A.to_string()));
+    assert_eq!(
+        rollback_publishing(&w, &sc, broker.socket()),
+        Ok(A.to_string())
+    );
     let held = broker.retained("release/active");
     let said: serde_json::Value = serde_json::from_str(&held[0].1).unwrap();
-    assert_eq!((said["sha"].as_str(), &said["restarted"]), (Some(A), &serde_json::json!([BROKER])), "{said}");
+    assert_eq!(
+        (said["sha"].as_str(), &said["restarted"]),
+        (Some(A), &serde_json::json!([BROKER])),
+        "{said}"
+    );
 }
 
 #[cfg(feature = "integration")]
@@ -846,11 +1277,17 @@ fn a_rollback_with_a_unit_not_up_still_publishes_the_restored_sha() {
     let broker = testkit::broker::Broker::up();
     let w = world_rolling_back_to_a();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.slow_starts.borrow_mut().insert("spira-tool-prod.service".into(), 2);
+    sc.slow_starts
+        .borrow_mut()
+        .insert("spira-tool-prod.service".into(), 2);
     let e = rollback_publishing(&w, &sc, broker.socket()).unwrap_err();
-    assert!(e.starts_with(&format!("rolled back to {A}; 1 unit(s) not up")), "{e}");
+    assert!(
+        e.starts_with(&format!("rolled back to {A}; 1 unit(s) not up")),
+        "{e}"
+    );
     let held = broker.retained("release/active");
-    let said: serde_json::Value = serde_json::from_str(&held.first().expect("release/active is not retained").1).unwrap();
+    let said: serde_json::Value =
+        serde_json::from_str(&held.first().expect("release/active is not retained").1).unwrap();
     assert_eq!(said["sha"].as_str(), Some(A), "{said}");
 }
 
@@ -864,7 +1301,10 @@ fn a_rollback_that_cannot_switch_leaves_release_active_as_it_was() {
     let before = broker.retained("release/active");
     fs::remove_dir_all(w.cfg.releases.join(A)).unwrap();
     rollback_publishing(&w, &broker_running(&w), broker.socket()).unwrap_err();
-    assert_eq!((current_of(&w), broker.retained("release/active")), (B.to_string(), before));
+    assert_eq!(
+        (current_of(&w), broker.retained("release/active")),
+        (B.to_string(), before)
+    );
 }
 
 // ---------------------------------------------------------------- hotfix
@@ -874,7 +1314,10 @@ const STANDING_HOTFIX: &str = "sha cccccccccccccccccccccccccccccccccccccccc\nrea
 fn world_activating_over_a_landed_hotfix() -> World {
     let w = world_activating_a_changed_unit();
     let h = "c".repeat(40);
-    w._git.ancestors.borrow_mut().extend([(h.clone(), A.to_string()), (h, "main".to_string())]);
+    w._git
+        .ancestors
+        .borrow_mut()
+        .extend([(h.clone(), A.to_string()), (h, "main".to_string())]);
     let state = w.cfg.state_dir().unwrap();
     fs::create_dir_all(&state).unwrap();
     fs::write(state.join("hotfix"), STANDING_HOTFIX).unwrap();
@@ -884,7 +1327,26 @@ fn world_activating_over_a_landed_hotfix() -> World {
 fn activate_as_the_batcher(w: &World, sc: &FakeSystemctl) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: Some(w.cfg.releases.clone()), landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx {
+        cfg: &w.cfg,
+        reads: &reads,
+        sc,
+        nix: &nix,
+        git: &w._git,
+        repo: Some(w.cfg.releases.clone()),
+        landed_ref: "main".into(),
+        unit_ensure: &activate::ensure_new_units,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady: Duration::from_secs(60),
+        warm_wait: Duration::from_secs(60),
+        warm_pause: Duration::from_millis(5),
+        now: &std::time::Instant::now,
+        report: &|_| {},
+        gc: None,
+        publisher: &no_broker,
+        downtime: None,
+    };
     activate::activate(&ctx, A, None)
 }
 
@@ -907,7 +1369,10 @@ fn a_failed_restart_puts_the_superseded_hotfix_record_back() {
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.restart_fails.insert("spira-tool-prod.service".into());
     activate_as_the_batcher(&w, &sc).unwrap_err();
-    assert_eq!(fs::read_to_string(w.cfg.state_dir().unwrap().join("hotfix")).unwrap(), STANDING_HOTFIX);
+    assert_eq!(
+        fs::read_to_string(w.cfg.state_dir().unwrap().join("hotfix")).unwrap(),
+        STANDING_HOTFIX
+    );
 }
 
 // ---------------------------------------------------------------- build
@@ -929,8 +1394,18 @@ impl crate::build::Cargo for FakeCargo {
     }
 }
 
-fn build_a(w: &World, cargo: &FakeCargo, bin_dir: Option<PathBuf>) -> Result<crate::build::Built, String> {
-    let o = crate::build::BuildOpts { repo: Path::new("repo"), commit: A, target_dir: None, system_dirs: Vec::new(), bin_dir };
+fn build_a(
+    w: &World,
+    cargo: &FakeCargo,
+    bin_dir: Option<PathBuf>,
+) -> Result<crate::build::Built, String> {
+    let o = crate::build::BuildOpts {
+        repo: Path::new("repo"),
+        commit: A,
+        target_dir: None,
+        system_dirs: Vec::new(),
+        bin_dir,
+    };
     crate::build::build(&w.cfg, &w._git, cargo, &o)
 }
 
@@ -938,17 +1413,29 @@ fn build_a(w: &World, cargo: &FakeCargo, bin_dir: Option<PathBuf>) -> Result<cra
 #[test]
 fn a_build_without_a_bin_dir_releases_what_cargo_built_in_the_run_target() {
     let w = World::with_git(FakeGit::default());
-    let cargo = FakeCargo { targets: RefCell::default(), fails: false };
+    let cargo = FakeCargo {
+        targets: RefCell::default(),
+        fails: false,
+    };
     let built = build_a(&w, &cargo, None).unwrap();
-    assert_eq!(*cargo.targets.borrow(), [w.cfg.run.as_ref().unwrap().join("release/target")]);
-    assert_eq!(fs::read_to_string(built.dir.join("bin/tool")).unwrap(), "#!/bin/sh\n# cargo's\n");
+    assert_eq!(
+        *cargo.targets.borrow(),
+        [w.cfg.run.as_ref().unwrap().join("release/target")]
+    );
+    assert_eq!(
+        fs::read_to_string(built.dir.join("bin/tool")).unwrap(),
+        "#!/bin/sh\n# cargo's\n"
+    );
 }
 
 #[test_id(t1nfx76)]
 #[test]
 fn a_failed_cargo_build_is_returned_and_leaves_no_release() {
     let w = World::with_git(FakeGit::default());
-    let cargo = FakeCargo { targets: RefCell::default(), fails: true };
+    let cargo = FakeCargo {
+        targets: RefCell::default(),
+        fails: true,
+    };
     assert_eq!(build_a(&w, &cargo, None).unwrap_err(), "cargo said no");
     assert_eq!(fs::read_dir(&w.cfg.releases).unwrap().count(), 0);
 }
@@ -959,10 +1446,16 @@ fn a_build_with_a_bin_dir_releases_those_binaries_and_runs_no_cargo() {
     let w = World::with_git(FakeGit::default());
     let tested = w._sb.p().join("tested");
     exe(&tested.join("tool"), "#!/bin/sh\n# tested\n");
-    let cargo = FakeCargo { targets: RefCell::default(), fails: true };
+    let cargo = FakeCargo {
+        targets: RefCell::default(),
+        fails: true,
+    };
     let built = build_a(&w, &cargo, Some(tested)).unwrap();
     assert!(cargo.targets.borrow().is_empty());
-    assert_eq!(fs::read_to_string(built.dir.join("bin/tool")).unwrap(), "#!/bin/sh\n# tested\n");
+    assert_eq!(
+        fs::read_to_string(built.dir.join("bin/tool")).unwrap(),
+        "#!/bin/sh\n# tested\n"
+    );
 }
 
 // ---------------------------------------------------------------- prune
@@ -974,17 +1467,49 @@ fn a_build_with_a_bin_dir_releases_those_binaries_and_runs_no_cargo() {
 fn config_resolves_roots_from_flags_then_config_and_refuses_when_nothing_does() {
     let mut env = Env::new();
     env.insert("HOME".into(), "h".into());
-    assert!(Config::resolve_with(&Flags::default(), &env, None, &Registered::default()).unwrap_err().contains("no releases directory"));
+    assert!(
+        Config::resolve_with(&Flags::default(), &env, None, &Registered::default())
+            .unwrap_err()
+            .contains("no releases directory")
+    );
     // `reg.releases` is already fully resolved here (as `cfg("SPIRA_RELEASES")` would hand
     // it — the `workspaces`-derived default is `spira_config`'s own job, not this crate's).
-    let reg = Registered { releases: "w/spira-releases".into(), run: "r".into(), releases_keep: "7".into(), ..Default::default() };
+    let reg = Registered {
+        releases: "w/spira-releases".into(),
+        run: "r".into(),
+        releases_keep: "7".into(),
+        ..Default::default()
+    };
     let c = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
-    assert_eq!((c.releases.clone(), c.run.clone(), c.keep), (PathBuf::from("w/spira-releases"), Some(PathBuf::from("r")), 7));
+    assert_eq!(
+        (c.releases.clone(), c.run.clone(), c.keep),
+        (
+            PathBuf::from("w/spira-releases"),
+            Some(PathBuf::from("r")),
+            7
+        )
+    );
     assert_eq!(c.unit_dir, PathBuf::from("h/.config/systemd/user"));
-    let reg2 = Registered { releases: "e".into(), ..reg.clone() };
-    assert_eq!(Config::resolve_with(&Flags::default(), &env, None, &reg2).unwrap().releases, PathBuf::from("e"));
-    let f = Flags { releases: Some("f".into()), ..Default::default() };
-    assert_eq!(Config::resolve_with(&f, &env, None, &reg2).unwrap().releases, PathBuf::from("f"));
+    let reg2 = Registered {
+        releases: "e".into(),
+        ..reg.clone()
+    };
+    assert_eq!(
+        Config::resolve_with(&Flags::default(), &env, None, &reg2)
+            .unwrap()
+            .releases,
+        PathBuf::from("e")
+    );
+    let f = Flags {
+        releases: Some("f".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        Config::resolve_with(&f, &env, None, &reg2)
+            .unwrap()
+            .releases,
+        PathBuf::from("f")
+    );
 }
 
 #[test_id(tpesolv)]
@@ -993,15 +1518,41 @@ fn host_values_carries_the_configured_path_tail_and_refuses_a_bad_one() {
     let mut env = Env::new();
     env.insert("HOME".into(), "h".into());
     // Nothing configured: the tail is empty, not an error.
-    let reg = Registered { releases: "e".into(), releases_keep: "10".into(), ..Default::default() };
+    let reg = Registered {
+        releases: "e".into(),
+        releases_keep: "10".into(),
+        ..Default::default()
+    };
     let c = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
-    assert_eq!(c.host_values().unwrap().get("SPIRA_PATH_TAIL").map(String::as_str), Some(""));
+    assert_eq!(
+        c.host_values()
+            .unwrap()
+            .get("SPIRA_PATH_TAIL")
+            .map(String::as_str),
+        Some("")
+    );
     // The configured key.
-    let reg = Registered { releases: "e".into(), releases_keep: "10".into(), path: "h/.local/bin:h/.cargo/bin".into(), ..Default::default() };
+    let reg = Registered {
+        releases: "e".into(),
+        releases_keep: "10".into(),
+        path: "h/.local/bin:h/.cargo/bin".into(),
+        ..Default::default()
+    };
     let c = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
-    assert_eq!(c.host_values().unwrap().get("SPIRA_PATH_TAIL").map(String::as_str), Some(":h/.local/bin:h/.cargo/bin"));
+    assert_eq!(
+        c.host_values()
+            .unwrap()
+            .get("SPIRA_PATH_TAIL")
+            .map(String::as_str),
+        Some(":h/.local/bin:h/.cargo/bin")
+    );
     // A tail entry inside a release is refused, naming it.
-    let bad = Registered { releases: "e".into(), releases_keep: "10".into(), path: "x/spira-releases/def/bin".into(), ..Default::default() };
+    let bad = Registered {
+        releases: "e".into(),
+        releases_keep: "10".into(),
+        path: "x/spira-releases/def/bin".into(),
+        ..Default::default()
+    };
     let c = Config::resolve_with(&Flags::default(), &env, None, &bad).unwrap();
     let e = c.host_values().unwrap_err();
     assert!(e.contains("spira-releases"), "{e}");
@@ -1014,15 +1565,57 @@ fn host_values_carries_the_cache_store_root_the_sccache_dav_unit_renders() {
     // ("placeholders nothing fills") while this map lacked it.
     let mut env = Env::new();
     env.insert("HOME".into(), "h".into());
-    let reg = Registered { releases: "e".into(), run: "h/run".into(), releases_keep: "10".into(), ..Default::default() };
+    let reg = Registered {
+        releases: "e".into(),
+        run: "h/run".into(),
+        releases_keep: "10".into(),
+        ..Default::default()
+    };
     let c = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
-    assert_eq!(c.host_values().unwrap().get("SPIRA_SCCACHE_DAV_ROOT").map(String::as_str), Some("h/run/sccache-dav"), "empty means the run directory's store");
-    let reg = Registered { releases: "e".into(), run: "h/run".into(), releases_keep: "10".into(), sccache_dav_root: "mnt/other/store".into(), ..Default::default() };
+    assert_eq!(
+        c.host_values()
+            .unwrap()
+            .get("SPIRA_SCCACHE_DAV_ROOT")
+            .map(String::as_str),
+        Some("h/run/sccache-dav"),
+        "empty means the run directory's store"
+    );
+    let reg = Registered {
+        releases: "e".into(),
+        run: "h/run".into(),
+        releases_keep: "10".into(),
+        sccache_dav_root: "mnt/other/store".into(),
+        ..Default::default()
+    };
     let c = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
-    assert_eq!(c.host_values().unwrap().get("SPIRA_SCCACHE_DAV_ROOT").map(String::as_str), Some("mnt/other/store"));
-    let unit = std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/sccache-dav.service")).unwrap();
-    let rendered = units::render("sccache-dav.service", &unit, std::path::Path::new("e/0123"), &c.host_values().unwrap(), None, "");
-    assert!(!rendered.as_ref().err().is_some_and(|e| e.contains("SPIRA_SCCACHE_DAV_ROOT")), "{rendered:?}");
+    assert_eq!(
+        c.host_values()
+            .unwrap()
+            .get("SPIRA_SCCACHE_DAV_ROOT")
+            .map(String::as_str),
+        Some("mnt/other/store")
+    );
+    let unit = std::fs::read_to_string(
+        spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd/sccache-dav.service"),
+    )
+    .unwrap();
+    let rendered = units::render(
+        "sccache-dav.service",
+        &unit,
+        std::path::Path::new("e/0123"),
+        &c.host_values().unwrap(),
+        None,
+        "",
+    );
+    assert!(
+        !rendered
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.contains("SPIRA_SCCACHE_DAV_ROOT")),
+        "{rendered:?}"
+    );
 }
 
 #[test_id(tp5onbz)]
@@ -1039,10 +1632,29 @@ fn activation_renders_the_store_server_unit_conditioned_on_the_configured_contro
         lc_store_path: "s/control.db".into(),
         ..Default::default()
     };
-    let host = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap().host_values().unwrap();
-    assert_eq!(host.get("SPIRA_LC_STORE_PATH").map(String::as_str), Some("s/control.db"));
-    let rendered = units::render("lc-serve.service", &shipped_unit("lc-serve.service"), Path::new("e/0123"), &host, None, "prod").unwrap();
-    assert!(rendered.lines().any(|l| l == "ConditionPathExists=s/control.db"), "{rendered}");
+    let host = Config::resolve_with(&Flags::default(), &env, None, &reg)
+        .unwrap()
+        .host_values()
+        .unwrap();
+    assert_eq!(
+        host.get("SPIRA_LC_STORE_PATH").map(String::as_str),
+        Some("s/control.db")
+    );
+    let rendered = units::render(
+        "lc-serve.service",
+        &shipped_unit("lc-serve.service"),
+        Path::new("e/0123"),
+        &host,
+        None,
+        "prod",
+    )
+    .unwrap();
+    assert!(
+        rendered
+            .lines()
+            .any(|l| l == "ConditionPathExists=s/control.db"),
+        "{rendered}"
+    );
 }
 
 #[test_id(t6bnbe0)]
@@ -1055,7 +1667,19 @@ fn rfc3339_is_correct() {
 #[test_id(tyltge5)]
 #[test]
 fn parse_rfc3339_round_trips_through_rfc3339() {
-    for secs in [0u64, 1, 59, 60, 3599, 3600, 86_399, 86_400, 1_790_640_000, 4_102_444_799, 253_402_300_799] {
+    for secs in [
+        0u64,
+        1,
+        59,
+        60,
+        3599,
+        3600,
+        86_399,
+        86_400,
+        1_790_640_000,
+        4_102_444_799,
+        253_402_300_799,
+    ] {
         let s = fsutil::rfc3339(secs);
         assert_eq!(fsutil::parse_rfc3339(&s), Some(secs), "round-trip of {s:?}");
     }
@@ -1064,7 +1688,15 @@ fn parse_rfc3339_round_trips_through_rfc3339() {
 #[test_id(thmpqcy)]
 #[test]
 fn parse_rfc3339_refuses_anything_it_did_not_write() {
-    for bad in ["", "not a date", "2026-09-29T00:00:00", "2026-09-29 00:00:00Z", "2026-13-01T00:00:00Z", "2026-09-29T24:00:00Z", "2026-09-29T00:00:00Zx"] {
+    for bad in [
+        "",
+        "not a date",
+        "2026-09-29T00:00:00",
+        "2026-09-29 00:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "2026-09-29T24:00:00Z",
+        "2026-09-29T00:00:00Zx",
+    ] {
         assert_eq!(fsutil::parse_rfc3339(bad), None, "{bad:?} must not parse");
     }
 }
@@ -1108,9 +1740,19 @@ fn tarball_bins() -> Vec<(&'static str, &'static str, bool)> {
 fn install_world() -> (Sandbox, Config) {
     let sb = Sandbox::new();
     let mut env = Env::new();
-    env.insert("SPIRA_UNIT_DIR".into(), sb.p().join("units").display().to_string());
-    let flags = Flags { releases: Some(sb.p().join("rel")), run: None, keep: Some(2) };
-    let reg = Registered { instance: "prod".into(), ..Default::default() };
+    env.insert(
+        "SPIRA_UNIT_DIR".into(),
+        sb.p().join("units").display().to_string(),
+    );
+    let flags = Flags {
+        releases: Some(sb.p().join("rel")),
+        run: None,
+        keep: Some(2),
+    };
+    let reg = Registered {
+        instance: "prod".into(),
+        ..Default::default()
+    };
     let cfg = Config::resolve_with(&flags, &env, None, &reg).unwrap();
     fs::create_dir_all(sb.p().join("units")).unwrap();
     (sb, cfg)
@@ -1125,8 +1767,14 @@ fn touch_tarball(sb: &Sandbox, name: &str) -> PathBuf {
 #[test_id(tuu1v1x)]
 #[test]
 fn release_name_from_tarball_accepts_the_naming_convention_and_refuses_the_rest() {
-    assert_eq!(install::release_name_from_tarball(Path::new("spira-20260101T000000Z.tar.gz")).unwrap(), "spira-20260101T000000Z");
-    assert_eq!(install::release_name_from_tarball(Path::new("tmp/x/spira-1.tgz")).unwrap(), "spira-1");
+    assert_eq!(
+        install::release_name_from_tarball(Path::new("spira-20260101T000000Z.tar.gz")).unwrap(),
+        "spira-20260101T000000Z"
+    );
+    assert_eq!(
+        install::release_name_from_tarball(Path::new("tmp/x/spira-1.tgz")).unwrap(),
+        "spira-1"
+    );
     assert!(install::release_name_from_tarball(Path::new("spira-1.zip")).is_err());
     assert!(install::release_name_from_tarball(Path::new("release.tar.gz")).is_err());
     assert!(install::release_name_from_tarball(Path::new("spira-.tar.gz")).is_err());
@@ -1141,11 +1789,31 @@ fn install_tarball_is_idempotent_when_the_release_already_exists() {
     let tb = touch_tarball(&sb, "spira-20260101T000000Z");
     // Extraction must never be attempted for an already-present release (releases are
     // immutable); this Unpack always errors, so a call would fail the install.
-    let un = FakeUnpack { name: "spira-20260101T000000Z", files: vec![], fails: true };
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: vec![],
+        fails: true,
+    };
 
-    let r = install::install(&cfg, &sc, &un, &tb, &InstallOpts { dry_run: false, settle: Duration::ZERO, skip_restart: false }).unwrap();
+    let r = install::install(
+        &cfg,
+        &sc,
+        &un,
+        &tb,
+        &InstallOpts {
+            dry_run: false,
+            settle: Duration::ZERO,
+            skip_restart: false,
+        },
+    )
+    .unwrap();
     assert!(!r.fresh);
-    assert_eq!(fs::read_link(cfg.releases.join("current")).unwrap().to_string_lossy(), "spira-20260101T000000Z");
+    assert_eq!(
+        fs::read_link(cfg.releases.join("current"))
+            .unwrap()
+            .to_string_lossy(),
+        "spira-20260101T000000Z"
+    );
 }
 
 // covers: UC-instance-lifecycle-15
@@ -1157,16 +1825,40 @@ fn install_tarball_makes_the_just_unpacked_release_live_over_a_stale_one_and_lea
     let stale = cfg.releases.join("spira-20200101T000000Z");
     file(&stale.join("bin/loom"), "stale-marker");
     std::os::unix::fs::symlink("spira-20200101T000000Z", cfg.releases.join("current")).unwrap();
-    assert_eq!(fs::read_to_string(cfg.releases.join("current/bin/loom")).unwrap(), "stale-marker");
+    assert_eq!(
+        fs::read_to_string(cfg.releases.join("current/bin/loom")).unwrap(),
+        "stale-marker"
+    );
 
     let tb = touch_tarball(&sb, "spira-20260925T000000Z");
-    let un = FakeUnpack { name: "spira-20260925T000000Z", files: vec![("bin/loom", "sp-x.fixed", true)], fails: false };
-    let r = install::install(&cfg, &sc, &un, &tb, &InstallOpts { dry_run: false, settle: Duration::ZERO, skip_restart: true }).unwrap();
+    let un = FakeUnpack {
+        name: "spira-20260925T000000Z",
+        files: vec![("bin/loom", "sp-x.fixed", true)],
+        fails: false,
+    };
+    let r = install::install(
+        &cfg,
+        &sc,
+        &un,
+        &tb,
+        &InstallOpts {
+            dry_run: false,
+            settle: Duration::ZERO,
+            skip_restart: true,
+        },
+    )
+    .unwrap();
 
     assert!(r.fresh);
-    assert_eq!(fs::read_to_string(cfg.releases.join("current/bin/loom")).unwrap(), "sp-x.fixed");
+    assert_eq!(
+        fs::read_to_string(cfg.releases.join("current/bin/loom")).unwrap(),
+        "sp-x.fixed"
+    );
     let meta = fs::metadata(cfg.releases.join("spira-20260925T000000Z/bin/loom")).unwrap();
-    assert!(meta.permissions().readonly(), "an installed release is a read-only tree");
+    assert!(
+        meta.permissions().readonly(),
+        "an installed release is a read-only tree"
+    );
 }
 
 #[test_id(tic9jq2)]
@@ -1176,10 +1868,28 @@ fn install_tarball_refuses_when_the_archive_does_not_produce_the_promised_direct
     let sc = FakeSystemctl::new(cfg.unit_dir.clone());
     let tb = touch_tarball(&sb, "spira-20260101T000000Z");
     // The archive unpacks to a DIFFERENT top-level name than the tarball promised.
-    let un = FakeUnpack { name: "spira-99999999T999999Z", files: vec![("MANIFEST", "commit a\n", false)], fails: false };
+    let un = FakeUnpack {
+        name: "spira-99999999T999999Z",
+        files: vec![("MANIFEST", "commit a\n", false)],
+        fails: false,
+    };
 
-    let err = install::install(&cfg, &sc, &un, &tb, &InstallOpts { dry_run: false, settle: Duration::ZERO, skip_restart: false }).unwrap_err();
-    assert!(err.contains("did not unpack to the expected directory"), "{err}");
+    let err = install::install(
+        &cfg,
+        &sc,
+        &un,
+        &tb,
+        &InstallOpts {
+            dry_run: false,
+            settle: Duration::ZERO,
+            skip_restart: false,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("did not unpack to the expected directory"),
+        "{err}"
+    );
     assert!(!cfg.releases.join("current").exists());
     assert!(!cfg.releases.join("spira-20260101T000000Z").exists());
 }
@@ -1189,7 +1899,11 @@ fn install_tarball_refuses_when_the_archive_does_not_produce_the_promised_direct
 fn install_tarball_refuses_a_missing_file_or_a_bad_name_before_touching_anything() {
     let (sb, cfg) = install_world();
     let sc = FakeSystemctl::new(cfg.unit_dir.clone());
-    let un = FakeUnpack { name: "x", files: vec![], fails: true };
+    let un = FakeUnpack {
+        name: "x",
+        files: vec![],
+        fails: true,
+    };
 
     let missing = sb.p().join("spira-1.tar.gz");
     let e1 = install::install(&cfg, &sc, &un, &missing, &InstallOpts::default()).unwrap_err();
@@ -1207,9 +1921,24 @@ fn install_tarball_dry_run_reports_intent_and_changes_nothing() {
     let (sb, cfg) = install_world();
     let sc = FakeSystemctl::new(cfg.unit_dir.clone());
     let tb = touch_tarball(&sb, "spira-20260101T000000Z");
-    let un = FakeUnpack { name: "spira-20260101T000000Z", files: tarball_bins(), fails: true };
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: tarball_bins(),
+        fails: true,
+    };
 
-    let r = install::install(&cfg, &sc, &un, &tb, &InstallOpts { dry_run: true, settle: Duration::ZERO, skip_restart: false }).unwrap();
+    let r = install::install(
+        &cfg,
+        &sc,
+        &un,
+        &tb,
+        &InstallOpts {
+            dry_run: true,
+            settle: Duration::ZERO,
+            skip_restart: false,
+        },
+    )
+    .unwrap();
     assert_eq!(r.name, "spira-20260101T000000Z");
     assert!(!cfg.releases.join("spira-20260101T000000Z").exists());
     assert!(!cfg.releases.join("current").exists());
@@ -1220,21 +1949,36 @@ fn install_tarball_dry_run_reports_intent_and_changes_nothing() {
 // ---------------------------------------------------------------- config delta
 
 fn delta_git(delta: &str) -> FakeGit {
-    FakeGit { validator: true, delta_for: Some((B.to_string(), delta.to_string())), ..Default::default() }
+    FakeGit {
+        validator: true,
+        delta_for: Some((B.to_string(), delta.to_string())),
+        ..Default::default()
+    }
 }
 
 #[test_id(thscx9w)]
 #[test]
 fn a_staged_config_refusal_names_every_undeclared_key() {
     let w = World::with_git(delta_git(""));
-    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\n");
+    file(
+        Path::new(&w.cfg.toml_spec().unwrap()),
+        "[spira]\nid_prefix = \"sp\"\n",
+    );
     let rel = w.cfg.releases.join("new");
     fs::create_dir_all(rel.join("bin")).unwrap();
-    testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nfor k in 1 2 3 4 5 6 7; do echo \"K$k is not declared\" >&2; done\nexit 1\n");
+    testkit::write_exe(
+        rel.join("bin/spira-config"),
+        "#!/bin/sh\nfor k in 1 2 3 4 5 6 7; do echo \"K$k is not declared\" >&2; done\nexit 1\n",
+    );
     tree_declaring(&rel, &["SPIRA_OTHER_SECS"]);
     let delta = config_delta::Delta::parse("[spira]\nother_secs = 1\n").unwrap();
-    let e = config_delta::prepare(&w.cfg, &rel, &delta, true).map(|_| ()).unwrap_err();
-    assert!((1..=7).all(|k| e.contains(&format!("K{k} is not declared"))), "{e}");
+    let e = config_delta::prepare(&w.cfg, &rel, &delta, true)
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        (1..=7).all(|k| e.contains(&format!("K{k} is not declared"))),
+        "{e}"
+    );
 }
 
 const DELTA_BOTH: &str = "removed = [\"spira.old_key\"]\n[spira]\nnew_key = 300\n";
@@ -1253,16 +1997,32 @@ fn a_rename_mixing_a_persona_and_a_config_key_is_refused() {
 fn config_for_a_tree_has_its_delta_applied_and_a_key_without_an_entry_stays_absent() {
     let w = World::with_git(delta_git(DELTA_BOTH));
     let spec = w.cfg.toml_spec().unwrap();
-    file(Path::new(&spec), "[spira]\nid_prefix = \"sp\"\nold_key = 1\n");
+    file(
+        Path::new(&spec),
+        "[spira]\nid_prefix = \"sp\"\nold_key = 1\n",
+    );
     let tree = w.cfg.releases.join("head-tree");
-    file(&tree.join(config_delta::DELTA_PATH), "[spira]\nnew_key = 7\n");
-    let (dir, staged) = config_delta::staged_for_tree(&spec, &tree).unwrap().expect("the tree has a delta");
+    file(
+        &tree.join(config_delta::DELTA_PATH),
+        "[spira]\nnew_key = 7\n",
+    );
+    let (dir, staged) = config_delta::staged_for_tree(&spec, &tree)
+        .unwrap()
+        .expect("the tree has a delta");
     let text = fs::read_to_string(&staged).unwrap();
-    assert!(text.contains("new_key = 7") && !text.contains("other_key"), "{text}");
+    assert!(
+        text.contains("new_key = 7") && !text.contains("other_key"),
+        "{text}"
+    );
     let _ = fs::remove_dir_all(dir);
     let bare = w.cfg.releases.join("bare-tree");
     fs::create_dir_all(&bare).unwrap();
-    assert!(config_delta::staged_for_tree(&spec, &bare).unwrap().is_none(), "no delta, nothing staged");
+    assert!(
+        config_delta::staged_for_tree(&spec, &bare)
+            .unwrap()
+            .is_none(),
+        "no delta, nothing staged"
+    );
 }
 
 #[test_id(tfxagql)]
@@ -1270,16 +2030,27 @@ fn config_for_a_tree_has_its_delta_applied_and_a_key_without_an_entry_stays_abse
 fn a_key_the_delta_removes_still_resolves_under_the_registry_that_requires_it() {
     let w = World::with_git(delta_git(""));
     let spec = w.cfg.toml_spec().unwrap();
-    file(Path::new(&spec), "[spira]\nid_prefix = \"sp\"\nunit_test_slow_secs = 9\n");
+    file(
+        Path::new(&spec),
+        "[spira]\nid_prefix = \"sp\"\nunit_test_slow_secs = 9\n",
+    );
     let tree = w.cfg.releases.join("head-tree");
-    file(&tree.join(config_delta::DELTA_PATH), "removed = [\"spira.unit_test_slow_secs\"]\n");
-    let (dir, staged) = config_delta::staged_for_tree(&spec, &tree).unwrap().expect("the tree has a delta");
+    file(
+        &tree.join(config_delta::DELTA_PATH),
+        "removed = [\"spira.unit_test_slow_secs\"]\n",
+    );
+    let (dir, staged) = config_delta::staged_for_tree(&spec, &tree)
+        .unwrap()
+        .expect("the tree has a delta");
     let text = fs::read_to_string(&staged).unwrap();
     let predecessor = tree_declaring(&w.cfg.releases.join("old"), &["SPIRA_UNIT_TEST_SLOW_SECS"]);
     fs::create_dir_all(predecessor.join("spira/conf.toml.d")).unwrap();
     let reg = spira_config::registry::Registry::from_dirs(&predecessor.join("spira")).unwrap();
     let (doc, _) = spira_config::validate_with(&text, &reg).unwrap();
-    assert!(doc.spira.unwrap().0.contains_key("unit_test_slow_secs"), "the predecessor's registry requires it, so the resolver must still see it: {text}");
+    assert!(
+        doc.spira.unwrap().0.contains_key("unit_test_slow_secs"),
+        "the predecessor's registry requires it, so the resolver must still see it: {text}"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -1287,12 +2058,18 @@ fn a_key_the_delta_removes_still_resolves_under_the_registry_that_requires_it() 
 #[test]
 fn activation_holds_a_retired_key_the_release_being_replaced_still_declares() {
     let w = World::with_git(delta_git(""));
-    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\nround_vm_disk_need_gib = 0\n");
+    file(
+        Path::new(&w.cfg.toml_spec().unwrap()),
+        "[spira]\nid_prefix = \"sp\"\nround_vm_disk_need_gib = 0\n",
+    );
     let rel = w.cfg.releases.join("new");
     fs::create_dir_all(rel.join("bin")).unwrap();
     testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
     tree_declaring(&rel, &["SPIRA_OTHER_SECS"]);
-    let old = tree_declaring(&w.cfg.releases.join("old"), &["SPIRA_ROUND_VM_DISK_NEED_GIB"]);
+    let old = tree_declaring(
+        &w.cfg.releases.join("old"),
+        &["SPIRA_ROUND_VM_DISK_NEED_GIB"],
+    );
     std::os::unix::fs::symlink(&old, w.cfg.releases.join("current")).unwrap();
     let state = w.cfg.state_dir().unwrap();
     fs::create_dir_all(&state).unwrap();
@@ -1301,15 +2078,25 @@ fn activation_holds_a_retired_key_the_release_being_replaced_still_declares() {
     let scratch = w.cfg.releases.join("scratch");
     fs::create_dir_all(&scratch).unwrap();
     let staged = fs::read_to_string(txn.stage(&scratch).unwrap()).unwrap();
-    assert!(staged.contains("round_vm_disk_need_gib = 0"), "the replaced release's registry still requires it: {staged}");
-    assert_eq!(txn.deferred, vec!["spira.round_vm_disk_need_gib".to_string()], "held for the activation after this one");
+    assert!(
+        staged.contains("round_vm_disk_need_gib = 0"),
+        "the replaced release's registry still requires it: {staged}"
+    );
+    assert_eq!(
+        txn.deferred,
+        vec!["spira.round_vm_disk_need_gib".to_string()],
+        "held for the activation after this one"
+    );
 
     fs::remove_file(w.cfg.releases.join("current")).unwrap();
     let old = tree_declaring(&w.cfg.releases.join("old2"), &["SPIRA_OTHER_SECS"]);
     std::os::unix::fs::symlink(&old, w.cfg.releases.join("current")).unwrap();
     let txn = config_delta::prepare(&w.cfg, &rel, &config_delta::Delta::default(), true).unwrap();
     let staged = fs::read_to_string(txn.stage(&scratch).unwrap()).unwrap();
-    assert!(!staged.contains("round_vm_disk_need_gib"), "control: a registry that no longer declares it lets the retired key go: {staged}");
+    assert!(
+        !staged.contains("round_vm_disk_need_gib"),
+        "control: a registry that no longer declares it lets the retired key go: {staged}"
+    );
     assert!(txn.deferred.is_empty());
 }
 
@@ -1317,7 +2104,10 @@ fn activation_holds_a_retired_key_the_release_being_replaced_still_declares() {
 #[test]
 fn activation_keeps_a_retired_key_the_release_being_activated_declares_again() {
     let w = World::with_git(delta_git(""));
-    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\nround_vm_disk_need_gib = 7\n");
+    file(
+        Path::new(&w.cfg.toml_spec().unwrap()),
+        "[spira]\nid_prefix = \"sp\"\nround_vm_disk_need_gib = 7\n",
+    );
     let rel = w.cfg.releases.join("new");
     fs::create_dir_all(rel.join("bin")).unwrap();
     testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
@@ -1325,7 +2115,9 @@ fn activation_keeps_a_retired_key_the_release_being_activated_declares_again() {
     fs::create_dir_all(&state).unwrap();
     let scratch = w.cfg.releases.join("scratch");
     fs::create_dir_all(&scratch).unwrap();
-    let retire = || config_delta::save_retired(&state, &["spira.round_vm_disk_need_gib".to_string()]).unwrap();
+    let retire = || {
+        config_delta::save_retired(&state, &["spira.round_vm_disk_need_gib".to_string()]).unwrap()
+    };
     let activate = |delta: &config_delta::Delta| {
         retire();
         let txn = config_delta::prepare(&w.cfg, &rel, delta, true).unwrap();
@@ -1334,20 +2126,42 @@ fn activation_keeps_a_retired_key_the_release_being_activated_declares_again() {
     };
     for old_declares in [false, true] {
         let _ = fs::remove_file(w.cfg.releases.join("current"));
-        let old = tree_declaring(&w.cfg.releases.join(format!("old-{old_declares}")), if old_declares { &["SPIRA_ROUND_VM_DISK_NEED_GIB"] } else { &["SPIRA_OTHER_SECS"] });
+        let old = tree_declaring(
+            &w.cfg.releases.join(format!("old-{old_declares}")),
+            if old_declares {
+                &["SPIRA_ROUND_VM_DISK_NEED_GIB"]
+            } else {
+                &["SPIRA_OTHER_SECS"]
+            },
+        );
         std::os::unix::fs::symlink(&old, w.cfg.releases.join("current")).unwrap();
 
         let declares = config_delta::Delta::parse("[spira]\nround_vm_disk_need_gib = 0\n").unwrap();
         let (staged, txn) = activate(&declares);
-        assert!(staged.contains("round_vm_disk_need_gib = 7"), "the delta declares it again: {staged}");
-        assert!(txn.deferred.is_empty() && txn.undo.is_empty(), "{:?} {:?}", txn.deferred, txn.undo);
+        assert!(
+            staged.contains("round_vm_disk_need_gib = 7"),
+            "the delta declares it again: {staged}"
+        );
+        assert!(
+            txn.deferred.is_empty() && txn.undo.is_empty(),
+            "{:?} {:?}",
+            txn.deferred,
+            txn.undo
+        );
     }
 
     tree_declaring(&rel, &["SPIRA_ROUND_VM_DISK_NEED_GIB"]);
     fs::remove_file(w.cfg.releases.join("current")).unwrap();
-    std::os::unix::fs::symlink(w.cfg.releases.join("old-false"), w.cfg.releases.join("current")).unwrap();
+    std::os::unix::fs::symlink(
+        w.cfg.releases.join("old-false"),
+        w.cfg.releases.join("current"),
+    )
+    .unwrap();
     let (staged, txn) = activate(&config_delta::Delta::default());
-    assert!(staged.contains("round_vm_disk_need_gib = 7"), "the new release's registry declares it again: {staged}");
+    assert!(
+        staged.contains("round_vm_disk_need_gib = 7"),
+        "the new release's registry declares it again: {staged}"
+    );
     assert!(txn.deferred.is_empty(), "{:?}", txn.deferred);
 }
 
@@ -1355,10 +2169,20 @@ fn activation_keeps_a_retired_key_the_release_being_activated_declares_again() {
 #[test]
 fn a_release_whose_fragment_revives_a_removed_key_declares_it_added() {
     let d = testkit::TempDir::new("release-delta-revive");
-    file(&d.path().join(config_delta::DELTA_PATH), "removed = [\"spira.k\"]\n");
-    file(&d.path().join("spira/config-delta.d/sp-a.toml"), "[spira]\nk = \"v\"\n");
+    file(
+        &d.path().join(config_delta::DELTA_PATH),
+        "removed = [\"spira.k\"]\n",
+    );
+    file(
+        &d.path().join("spira/config-delta.d/sp-a.toml"),
+        "[spira]\nk = \"v\"\n",
+    );
     let delta = config_delta::load(d.path()).unwrap().unwrap();
-    assert_eq!(delta.added.get("spira.k").and_then(|v| v.as_str()), Some("v"), "{delta:?}");
+    assert_eq!(
+        delta.added.get("spira.k").and_then(|v| v.as_str()),
+        Some("v"),
+        "{delta:?}"
+    );
     assert!(delta.removed.is_empty(), "{delta:?}");
 }
 
@@ -1371,7 +2195,10 @@ fn systemd_timespans_parse_into_a_start_budget() {
     assert_eq!(parse_timespan("1min 30s"), Some(Duration::from_secs(90)));
     assert_eq!(parse_timespan("100ms"), Some(Duration::from_millis(100)));
     assert_eq!(parse_timespan("infinity"), None);
-    assert_eq!(crate::systemctl::budget_from_show("RestartUSec=5s\nTimeoutStartUSec=15min\n"), Some(Duration::from_secs(905)));
+    assert_eq!(
+        crate::systemctl::budget_from_show("RestartUSec=5s\nTimeoutStartUSec=15min\n"),
+        Some(Duration::from_secs(905))
+    );
 }
 
 #[test_id(tme1593)]
@@ -1379,13 +2206,42 @@ fn systemd_timespans_parse_into_a_start_budget() {
 fn a_documentation_line_names_current_so_two_releases_render_one_unit() {
     let text = "[Unit]\nDocumentation=file://@SPIRA_HOME@/README.md\n[Service]\nExecStart=@SPIRA_RELEASE@/bin/x\n";
     let host = BTreeMap::new();
-    let a = units::render("x.service", text, Path::new("r/spira-releases/aaa"), &host, None, "prod").unwrap();
-    let b = units::render("x.service", text, Path::new("r/spira-releases/bbb"), &host, None, "prod").unwrap();
-    assert!(a.contains("Documentation=file://r/spira-releases/current/spira/README.md\n"), "{a}");
-    assert!(a.contains("ExecStart=r/spira-releases/aaa/bin/x"), "Exec lines still name the sha: {a}");
-    assert_eq!(units::without_documentation(&a).replace("aaa", "R"), units::without_documentation(&b).replace("bbb", "R"));
+    let a = units::render(
+        "x.service",
+        text,
+        Path::new("r/spira-releases/aaa"),
+        &host,
+        None,
+        "prod",
+    )
+    .unwrap();
+    let b = units::render(
+        "x.service",
+        text,
+        Path::new("r/spira-releases/bbb"),
+        &host,
+        None,
+        "prod",
+    )
+    .unwrap();
+    assert!(
+        a.contains("Documentation=file://r/spira-releases/current/spira/README.md\n"),
+        "{a}"
+    );
+    assert!(
+        a.contains("ExecStart=r/spira-releases/aaa/bin/x"),
+        "Exec lines still name the sha: {a}"
+    );
+    assert_eq!(
+        units::without_documentation(&a).replace("aaa", "R"),
+        units::without_documentation(&b).replace("bbb", "R")
+    );
     let stale = a.replace("current", "0ldsha");
-    assert_eq!(units::without_documentation(&stale), units::without_documentation(&a), "a Documentation-only difference is not a change");
+    assert_eq!(
+        units::without_documentation(&stale),
+        units::without_documentation(&a),
+        "a Documentation-only difference is not a change"
+    );
 }
 
 // ---------------------------------------------------------------- restart budget
@@ -1398,16 +2254,34 @@ fn a_delta_naming_a_placeholder_path_is_refused_and_the_shipped_one_is_clean() {
     assert!(err.contains("placeholder path"), "{err}");
     let ok = config_delta::Delta::parse("[spira]\nbatch_ledger = \"/srv/run/batch-timing.tsv\"\ngroom_gate_label = \"placeholder-gate\"\n");
     assert!(ok.is_ok(), "{ok:?}");
-    let shipped = std::fs::read_to_string(spira_config::resolve::locate_home_for_process().unwrap().join("config-delta.toml")).unwrap();
+    let shipped = std::fs::read_to_string(
+        spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("config-delta.toml"),
+    )
+    .unwrap();
     let d = config_delta::Delta::parse(&shipped).unwrap();
-    assert!(!d.added.contains_key("spira.batch_ledger"), "the ledger path derives from the install's run dir");
+    assert!(
+        !d.added.contains_key("spira.batch_ledger"),
+        "the ledger path derives from the install's run dir"
+    );
 }
 #[test_id(tjs59o8)]
 #[test]
 fn the_shipped_delta_declares_the_deleted_watch_tasks_removed() {
-    let d = config_delta::load(&spira_config::resolve::checkout_root_for_process().unwrap()).unwrap().expect("the tree ships a delta");
-    for t in ["watch.perf_happy", "watch.spill_key", "watch.statute_audit", "sweep.repo_contract"] {
-        assert!(d.removed_tasks.iter().any(|r| r == t), "{t} missing from removed_tasks");
+    let d = config_delta::load(&spira_config::resolve::checkout_root_for_process().unwrap())
+        .unwrap()
+        .expect("the tree ships a delta");
+    for t in [
+        "watch.perf_happy",
+        "watch.spill_key",
+        "watch.statute_audit",
+        "sweep.repo_contract",
+    ] {
+        assert!(
+            d.removed_tasks.iter().any(|r| r == t),
+            "{t} missing from removed_tasks"
+        );
     }
 }
 
@@ -1417,15 +2291,35 @@ fn a_release_whose_two_changes_each_retire_a_key_in_their_own_fragment_loads_bot
     let tmp = TempDir::new("delta-fragments");
     let tree = tmp.path().to_path_buf();
     file(&tree.join(config_delta::DELTA_PATH), "[spira]\nk = 1\n");
-    file(&tree.join("spira/config-delta.d/sp-a.toml"), "removed = [\"spira.x\"]\nremoved_tasks = [\"t.a\"]\n");
-    file(&tree.join("spira/config-delta.d/sp-b.toml"), "removed = [\"spira.y\"]\nremoved_tasks = [\"t.b\"]\n");
-    let d = config_delta::load(&tree).unwrap().expect("the tree ships a delta");
+    file(
+        &tree.join("spira/config-delta.d/sp-a.toml"),
+        "removed = [\"spira.x\"]\nremoved_tasks = [\"t.a\"]\n",
+    );
+    file(
+        &tree.join("spira/config-delta.d/sp-b.toml"),
+        "removed = [\"spira.y\"]\nremoved_tasks = [\"t.b\"]\n",
+    );
+    let d = config_delta::load(&tree)
+        .unwrap()
+        .expect("the tree ships a delta");
     assert_eq!(d.removed, ["spira.x", "spira.y"]);
     assert_eq!(d.removed_tasks, ["t.a", "t.b"]);
-    file(&tree.join("spira/config-delta.d/sp-c.toml"), "[spira]\nk = 2\n");
-    let d = config_delta::load(&tree).unwrap().expect("the tree ships a delta");
-    assert_eq!(d.added["spira.k"].as_integer(), Some(2), "a fragment's value replaces the base's");
-    file(&tree.join("spira/config-delta.d/sp-d.toml"), "[spira]\nk = 3\n");
+    file(
+        &tree.join("spira/config-delta.d/sp-c.toml"),
+        "[spira]\nk = 2\n",
+    );
+    let d = config_delta::load(&tree)
+        .unwrap()
+        .expect("the tree ships a delta");
+    assert_eq!(
+        d.added["spira.k"].as_integer(),
+        Some(2),
+        "a fragment's value replaces the base's"
+    );
+    file(
+        &tree.join("spira/config-delta.d/sp-d.toml"),
+        "[spira]\nk = 3\n",
+    );
     let e = config_delta::load(&tree).unwrap_err();
     assert!(e.contains("sp-c.toml") && e.contains("sp-d.toml"), "{e}");
 }
@@ -1441,11 +2335,27 @@ fn a_delta_value_of_the_wrong_type_is_refused_at_load_naming_the_key_and_file() 
     for d in ["conf.d", "conf.toml.d", "testlib"] {
         let _ = std::os::unix::fs::symlink(shipped.join(d), spira.join(d));
     }
-    fs::write(spira.join("config-delta.toml"), "[spira]\npass_rate_window = 3600\n").unwrap();
-    assert!(config_delta::load(&rel).unwrap().is_some(), "control: the integer form loads");
-    fs::write(spira.join("config-delta.toml"), "[spira]\npass_rate_window = \"3600\"\n").unwrap();
+    fs::write(
+        spira.join("config-delta.toml"),
+        "[spira]\npass_rate_window = 3600\n",
+    )
+    .unwrap();
+    assert!(
+        config_delta::load(&rel).unwrap().is_some(),
+        "control: the integer form loads"
+    );
+    fs::write(
+        spira.join("config-delta.toml"),
+        "[spira]\npass_rate_window = \"3600\"\n",
+    )
+    .unwrap();
     let e = config_delta::load(&rel).unwrap_err();
-    assert!(e.contains("config-delta.toml") && e.contains("spira.pass_rate_window") && e.contains("u32"), "{e}");
+    assert!(
+        e.contains("config-delta.toml")
+            && e.contains("spira.pass_rate_window")
+            && e.contains("u32"),
+        "{e}"
+    );
 }
 
 /// The scheduler consolidation's production delta: activation carries every key a task pins.
@@ -1456,16 +2366,38 @@ fn a_delta_value_of_the_wrong_type_is_refused_at_load_naming_the_key_and_file() 
 #[test]
 fn the_shipped_delta_carries_every_required_key_with_every_task_in_act_on_systemd() {
     let tree = spira_config::resolve::checkout_root_for_process().unwrap();
-    let d = config_delta::load(&tree).unwrap().expect("the tree ships a delta");
+    let d = config_delta::load(&tree)
+        .unwrap()
+        .expect("the tree ships a delta");
     let nothing_known = TempDir::new("no-active-release");
-    let done = config_delta::complete(&[toml::map::Map::new()], &tree, Some(nothing_known.path()), Some(d.clone()));
-    let done = done.unwrap_or_else(|e| panic!("{e}")).expect("a completed delta");
-    assert!(!d.added.contains_key("spira.task_modes"), "a retirement never rewrites a task_modes line; the registry default carries it");
-    assert_eq!(d.added.get("spira.units"), Some(&toml::Value::String("systemd".into())));
-    let modes = done.added.get("spira.task_modes").and_then(|v| v.as_str()).expect("task_modes completes from the registry default");
+    let done = config_delta::complete(
+        &[toml::map::Map::new()],
+        &tree,
+        Some(nothing_known.path()),
+        Some(d.clone()),
+    );
+    let done = done
+        .unwrap_or_else(|e| panic!("{e}"))
+        .expect("a completed delta");
+    assert!(
+        !d.added.contains_key("spira.task_modes"),
+        "a retirement never rewrites a task_modes line; the registry default carries it"
+    );
+    assert_eq!(
+        d.added.get("spira.units"),
+        Some(&toml::Value::String("systemd".into()))
+    );
+    let modes = done
+        .added
+        .get("spira.task_modes")
+        .and_then(|v| v.as_str())
+        .expect("task_modes completes from the registry default");
     let pairs: Vec<&str> = modes.split_whitespace().collect();
     assert!(pairs.len() >= 79, "every task is named: {}", pairs.len());
-    assert!(pairs.iter().all(|p| p.ends_with("=act")), "every task runs in act: {modes}");
+    assert!(
+        pairs.iter().all(|p| p.ends_with("=act")),
+        "every task runs in act: {modes}"
+    );
 }
 
 #[test_id(txbvjzk)]
@@ -1503,19 +2435,32 @@ fn completion_adds_a_key_the_active_registry_declares_and_the_config_lacks_at_it
     let new = tree_declaring(&tmp.path().join("new"), &["SPIRA_ORPHAN_SECS"]);
     let active = tree_declaring(&tmp.path().join("old"), &["SPIRA_ORPHAN_SECS"]);
     let cfg: toml::Table = "[spira]\nid_prefix = \"sp\"\n".parse().unwrap();
-    let d = config_delta::complete(&[cfg], &new, Some(&active), None).unwrap().expect("a delta");
-    assert_eq!(d.added.get("spira.orphan_secs"), Some(&toml::Value::Integer(600)));
+    let d = config_delta::complete(&[cfg], &new, Some(&active), None)
+        .unwrap()
+        .expect("a delta");
+    assert_eq!(
+        d.added.get("spira.orphan_secs"),
+        Some(&toml::Value::Integer(600))
+    );
 }
 
 #[test_id(tuijdjm)]
 #[test]
 fn completion_leaves_a_key_the_config_already_sets() {
     let tmp = TempDir::new("complete");
-    let new = tree_declaring(&tmp.path().join("new"), &["SPIRA_ORPHAN_SECS", "SPIRA_OTHER_SECS"]);
+    let new = tree_declaring(
+        &tmp.path().join("new"),
+        &["SPIRA_ORPHAN_SECS", "SPIRA_OTHER_SECS"],
+    );
     let cfg: toml::Table = "[spira]\norphan_secs = 5\n".parse().unwrap();
-    let d = config_delta::complete(&[cfg], &new, Some(&new), None).unwrap().expect("a delta");
+    let d = config_delta::complete(&[cfg], &new, Some(&new), None)
+        .unwrap()
+        .expect("a delta");
     assert!(!d.added.contains_key("spira.orphan_secs"));
-    assert_eq!(d.added.get("spira.other_secs"), Some(&toml::Value::Integer(600)));
+    assert_eq!(
+        d.added.get("spira.other_secs"),
+        Some(&toml::Value::Integer(600))
+    );
 }
 
 /// sp-rdldh2: a release that registers a new scheduler task ships its mode in the
@@ -1535,9 +2480,16 @@ fn completion_gives_a_task_the_live_task_modes_lacks_its_release_default_mode() 
         root.to_path_buf()
     };
     let active = tree(&tmp.path().join("old"), "heartbeat=act watch.ami_stale=act");
-    let new = tree(&tmp.path().join("new"), "heartbeat=act watch.ami_stale=act watch.throughput=act");
-    let live: toml::Table = "[spira]\ntask_modes = \"heartbeat=act watch.ami_stale=observe\"\n".parse().unwrap();
-    let d = config_delta::complete(std::slice::from_ref(&live), &new, Some(&active), None).unwrap().expect("a delta that completes task_modes");
+    let new = tree(
+        &tmp.path().join("new"),
+        "heartbeat=act watch.ami_stale=act watch.throughput=act",
+    );
+    let live: toml::Table = "[spira]\ntask_modes = \"heartbeat=act watch.ami_stale=observe\"\n"
+        .parse()
+        .unwrap();
+    let d = config_delta::complete(std::slice::from_ref(&live), &new, Some(&active), None)
+        .unwrap()
+        .expect("a delta that completes task_modes");
     let (_, post, undo) = config_delta::apply(std::slice::from_ref(&live), &d, &[], true).unwrap();
     assert_eq!(
         post[0]["spira"]["task_modes"].as_str(),
@@ -1545,8 +2497,16 @@ fn completion_gives_a_task_the_live_task_modes_lacks_its_release_default_mode() 
         "the new task takes the release default; the live override stands"
     );
     let (_, back, _) = config_delta::apply(&post, &undo, &[], false).unwrap();
-    assert_eq!(back[0], live, "a rollback puts the live value back as it was");
-    assert!(config_delta::complete(&post, &new, Some(&active), None).unwrap().is_none(), "a complete value is left alone");
+    assert_eq!(
+        back[0], live,
+        "a rollback puts the live value back as it was"
+    );
+    assert!(
+        config_delta::complete(&post, &new, Some(&active), None)
+            .unwrap()
+            .is_none(),
+        "a complete value is left alone"
+    );
 }
 
 /// What verify hands pre-activate is what activation would write: a task the release registers
@@ -1566,20 +2526,47 @@ fn verify_stages_the_task_modes_activation_would_write() {
     exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
     file(&rel.join("spira/config-delta.toml"), "removed_tasks = []\n");
     let toml = Path::new(&w.cfg.toml_spec().unwrap()).to_path_buf();
-    file(&toml, "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=observe\"\n");
-    let (dir, spec) = verify::staged_config(&w.cfg, &rel).unwrap().expect("a staged config");
-    let staged: Vec<String> = spec.split(':').map(|p| fs::read_to_string(p).unwrap()).collect();
+    file(
+        &toml,
+        "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=observe\"\n",
+    );
+    let (dir, spec) = verify::staged_config(&w.cfg, &rel)
+        .unwrap()
+        .expect("a staged config");
+    let staged: Vec<String> = spec
+        .split(':')
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect();
     let _ = fs::remove_dir_all(dir);
-    let staged: toml::Table = staged.iter().map(|t| t.parse::<toml::Table>().unwrap()).find(|t| t.get("spira").is_some()).unwrap();
-    assert_eq!(staged["spira"]["task_modes"].as_str(), Some("heartbeat=observe new.task=act"));
+    let staged: toml::Table = staged
+        .iter()
+        .map(|t| t.parse::<toml::Table>().unwrap())
+        .find(|t| t.get("spira").is_some())
+        .unwrap();
+    assert_eq!(
+        staged["spira"]["task_modes"].as_str(),
+        Some("heartbeat=observe new.task=act")
+    );
 
-    file(&toml, "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=act gone.task=act\"\n");
+    file(
+        &toml,
+        "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=act gone.task=act\"\n",
+    );
     let e = verify::staged_config(&w.cfg, &rel).unwrap_err();
-    assert!(e.contains("gone.task=act") && e.contains("removed_tasks"), "{e}");
+    assert!(
+        e.contains("gone.task=act") && e.contains("removed_tasks"),
+        "{e}"
+    );
 }
 
 fn shipped_unit(name: &str) -> String {
-    std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("systemd").join(name)).unwrap()
+    std::fs::read_to_string(
+        spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd")
+            .join(name),
+    )
+    .unwrap()
 }
 
 #[test_id(tclwmck)]
@@ -1599,7 +2586,12 @@ fn world_activating_a_changed_unit() -> World {
     let rel = w.cfg.releases.join(A);
     file(&rel.join("systemd/spira-tool.service"), NEW_UNIT);
     let entries = Manifest::scan(&rel).unwrap();
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries,
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     file(&w.cfg.unit_dir.join("spira-tool-prod.service"), OLD_UNIT);
     w
@@ -1620,7 +2612,13 @@ struct FakeReads {
 
 impl FakeReads {
     fn serving() -> FakeReads {
-        FakeReads { refuses: None, asked: RefCell::new(vec![]), cold_dwells: Cell::new(0), clock: VirtualClock::default(), index_bound: Cell::new(None) }
+        FakeReads {
+            refuses: None,
+            asked: RefCell::new(vec![]),
+            cold_dwells: Cell::new(0),
+            clock: VirtualClock::default(),
+            index_bound: Cell::new(None),
+        }
     }
 }
 
@@ -1640,9 +2638,15 @@ impl activate::Reads for FakeReads {
             return Err(format!("{call} (exit status: 2): spira-lc content: cannot tell: the beads database spira does not have the layout the content reads query (missing events.issue_id, ...)"));
         }
         if call == "admin-ensure-indexes" {
-            return Ok("admin-ensure-indexes: the window indexes are present: nothing changed".into());
+            return Ok(
+                "admin-ensure-indexes: the window indexes are present: nothing changed".into(),
+            );
         }
-        Ok(if call.starts_with("list") { r#"[{"bead_id":"sp-first"},{"bead_id":"sp-second"}]"#.into() } else { "[]".into() })
+        Ok(if call.starts_with("list") {
+            r#"[{"bead_id":"sp-first"},{"bead_id":"sp-second"}]"#.into()
+        } else {
+            "[]".into()
+        })
     }
 }
 
@@ -1650,17 +2654,59 @@ fn activate_with(w: &World, sc: &FakeSystemctl) -> Result<activate::Switched, St
     activate_reading(w, sc, &FakeReads::serving())
 }
 
-fn activate_reading(w: &World, sc: &FakeSystemctl, reads: &FakeReads) -> Result<activate::Switched, String> {
-    activate_reading_within(w, sc, reads, Duration::from_secs(60), Duration::from_secs(60))
+fn activate_reading(
+    w: &World,
+    sc: &FakeSystemctl,
+    reads: &FakeReads,
+) -> Result<activate::Switched, String> {
+    activate_reading_within(
+        w,
+        sc,
+        reads,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    )
 }
 
-fn activate_reading_within(w: &World, sc: &FakeSystemctl, reads: &FakeReads, steady: Duration, warm_wait: Duration) -> Result<activate::Switched, String> {
+fn activate_reading_within(
+    w: &World,
+    sc: &FakeSystemctl,
+    reads: &FakeReads,
+    steady: Duration,
+    warm_wait: Duration,
+) -> Result<activate::Switched, String> {
     activate_reporting(w, sc, reads, steady, warm_wait, &|_| {})
 }
 
-fn activate_reporting(w: &World, sc: &FakeSystemctl, reads: &FakeReads, steady: Duration, warm_wait: Duration, report: &dyn Fn(&str)) -> Result<activate::Switched, String> {
+fn activate_reporting(
+    w: &World,
+    sc: &FakeSystemctl,
+    reads: &FakeReads,
+    steady: Duration,
+    warm_wait: Duration,
+    report: &dyn Fn(&str),
+) -> Result<activate::Switched, String> {
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady, warm_wait, warm_pause: Duration::from_millis(5), now: &std::time::Instant::now, report, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx {
+        cfg: &w.cfg,
+        reads,
+        sc,
+        nix: &nix,
+        git: &w._git,
+        repo: None,
+        landed_ref: "main".into(),
+        unit_ensure: &activate::ensure_new_units,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady,
+        warm_wait,
+        warm_pause: Duration::from_millis(5),
+        now: &std::time::Instant::now,
+        report,
+        gc: None,
+        publisher: &no_broker,
+        downtime: None,
+    };
     activate::activate(&ctx, A, None)
 }
 
@@ -1672,7 +2718,15 @@ const MARKETPLACE_FILE: &str = "spira/claude-plugins/.claude-plugin/marketplace.
 
 /// Activates `A`, shipping `files` besides a changed unit, with `answer` as what the channel
 /// plugin step returns: the activation, each sha the step was handed, and what was reported.
-fn activate_shipping(files: &[&str], answer: Result<(), &str>) -> (Result<activate::Switched, String>, Vec<String>, Vec<String>, Option<String>) {
+fn activate_shipping(
+    files: &[&str],
+    answer: Result<(), &str>,
+) -> (
+    Result<activate::Switched, String>,
+    Vec<String>,
+    Vec<String>,
+    Option<String>,
+) {
     let w = world_activating_a_changed_unit();
     release_gains(&w, A, files);
     activate_with_plugin_step(w, answer)
@@ -1680,11 +2734,21 @@ fn activate_shipping(files: &[&str], answer: Result<(), &str>) -> (Result<activa
 
 /// Activates `A` over a current `B`, each shipping the plugin tree holding its files (path
 /// under `spira/claude-plugins`, text) besides the marketplace both have.
-fn activate_over_plugin_tree(before: &[(&str, &str)], after: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+fn activate_over_plugin_tree(
+    before: &[(&str, &str)],
+    after: &[(&str, &str)],
+) -> (Vec<String>, Vec<String>) {
     let w = world_activating_a_changed_unit();
     for (sha, files) in [(B, before), (A, after)] {
         for (path, text) in files {
-            file(&w.cfg.releases.join(sha).join("spira/claude-plugins").join(path), text);
+            file(
+                &w.cfg
+                    .releases
+                    .join(sha)
+                    .join("spira/claude-plugins")
+                    .join(path),
+                text,
+            );
         }
         release_gains(&w, sha, &[MARKETPLACE_FILE]);
     }
@@ -1694,15 +2758,31 @@ fn activate_over_plugin_tree(before: &[(&str, &str)], after: &[(&str, &str)]) ->
     (asked, said)
 }
 
-fn activate_with_plugin_step(w: World, answer: Result<(), &str>) -> (Result<activate::Switched, String>, Vec<String>, Vec<String>, Option<String>) {
-    let (sc, reads, nix) = (FakeSystemctl::new(w.cfg.unit_dir.clone()), FakeReads::serving(), FakeNix::default());
+fn activate_with_plugin_step(
+    w: World,
+    answer: Result<(), &str>,
+) -> (
+    Result<activate::Switched, String>,
+    Vec<String>,
+    Vec<String>,
+    Option<String>,
+) {
+    let (sc, reads, nix) = (
+        FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        FakeReads::serving(),
+        FakeNix::default(),
+    );
     let (asked, said) = (RefCell::new(vec![]), RefCell::new(vec![]));
     let channel_plugin = |_: &Config, sha: &str| {
         asked.borrow_mut().push(sha.to_string());
         answer.map_err(str::to_string)
     };
     let report = |line: &str| said.borrow_mut().push(line.to_string());
-    let ctx = activate::Ctx { channel_plugin: &channel_plugin, report: &report, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    let ctx = activate::Ctx {
+        channel_plugin: &channel_plugin,
+        report: &report,
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
     let out = activate::activate(&ctx, A, None);
     let current = activate::current(&w.cfg);
     (out, asked.into_inner(), said.into_inner(), current)
@@ -1713,7 +2793,11 @@ fn activate_with_plugin_step(w: World, answer: Result<(), &str>) -> (Result<acti
 fn activating_a_release_that_ships_the_channel_plugin_installs_it_once() {
     let (out, asked, _, _) = activate_shipping(&[MARKETPLACE_FILE], Ok(()));
     out.unwrap();
-    assert_eq!(asked, [A], "the plugin step runs once, for the activated release");
+    assert_eq!(
+        asked,
+        [A],
+        "the plugin step runs once, for the activated release"
+    );
 }
 
 const PLUGIN_UNCHANGED: &str = "release: spira-sub channel plugin unchanged; not reinstalled";
@@ -1730,9 +2814,16 @@ fn an_unchanged_channel_plugin_is_not_reinstalled() {
 #[test_id(tjfp1bd)]
 #[test]
 fn a_changed_channel_plugin_file_reinstalls_the_plugin_and_names_the_change() {
-    let (asked, said) = activate_over_plugin_tree(&[("spira-sub/.mcp.json", "{}\n")], &[("spira-sub/.mcp.json", "{\"a\": 1}\n")]);
+    let (asked, said) = activate_over_plugin_tree(
+        &[("spira-sub/.mcp.json", "{}\n")],
+        &[("spira-sub/.mcp.json", "{\"a\": 1}\n")],
+    );
     assert_eq!(asked, [A]);
-    assert!(said.iter().any(|l| l == "release: installing the spira-sub channel plugin: spira/claude-plugins changed"), "{said:?}");
+    assert!(
+        said.iter().any(|l| l
+            == "release: installing the spira-sub channel plugin: spira/claude-plugins changed"),
+        "{said:?}"
+    );
 }
 
 #[test_id(tsyv52x)]
@@ -1756,7 +2847,11 @@ fn a_failed_plugin_step_is_warned_of_and_the_activation_stands() {
     let (out, _, said, current) = activate_shipping(&[MARKETPLACE_FILE], Err("claude exited 3"));
     out.unwrap();
     assert_eq!(current.as_deref(), Some(A));
-    assert!(said.iter().any(|l| l.starts_with("release: WARN: ") && l.contains("claude exited 3")), "{said:?}");
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("release: WARN: ") && l.contains("claude exited 3")),
+        "{said:?}"
+    );
 }
 
 // Exception to law-a-unit-test-calls-no-binary: running the new release's own binary under its
@@ -1766,25 +2861,55 @@ fn a_failed_plugin_step_is_warned_of_and_the_activation_stands() {
 fn the_real_plugin_step_runs_the_new_releases_installer_and_reports_its_failure() {
     let w = world_activating_a_changed_unit();
     let (rel, calls) = (w.cfg.releases.join(A), w.cfg.releases.join("calls"));
-    let installer = |rc: u8| exe(&rel.join("bin/spira-install"), &format!("#!/bin/sh\necho \"$* $SPIRA_RELEASE\" >> '{}'\nexit {rc}\n", calls.display()));
+    let installer = |rc: u8| {
+        exe(
+            &rel.join("bin/spira-install"),
+            &format!(
+                "#!/bin/sh\necho \"$* $SPIRA_RELEASE\" >> '{}'\nexit {rc}\n",
+                calls.display()
+            ),
+        )
+    };
     installer(0);
     assert_eq!(activate::install_channel_plugin(&w.cfg, A), Ok(()));
-    assert_eq!(fs::read_to_string(&calls).unwrap(), format!("--channel-plugin {}\n", rel.display()));
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap(),
+        format!("--channel-plugin {}\n", rel.display())
+    );
     installer(3);
     let why = activate::install_channel_plugin(&w.cfg, A).unwrap_err();
-    assert!(why.contains("spira-install --channel-plugin") && why.contains('3'), "{why}");
+    assert!(
+        why.contains("spira-install --channel-plugin") && why.contains('3'),
+        "{why}"
+    );
 }
 
 fn recorded_state(w: &World) -> Option<String> {
-    crate::machine::load(&w.cfg.state_dir().unwrap(), A).unwrap().and_then(|r| r.state()).map(|s| s.as_str().to_string())
+    crate::machine::load(&w.cfg.state_dir().unwrap(), A)
+        .unwrap()
+        .and_then(|r| r.state())
+        .map(|s| s.as_str().to_string())
 }
 
 fn published(w: &World) {
-    crate::machine::enter(&w.cfg.state_dir().unwrap(), A, crate::machine::ReleaseState::Published, "activation started").unwrap();
+    crate::machine::enter(
+        &w.cfg.state_dir().unwrap(),
+        A,
+        crate::machine::ReleaseState::Published,
+        "activation started",
+    )
+    .unwrap();
 }
 
 fn activated_entries(w: &World) -> usize {
-    crate::machine::load(&w.cfg.state_dir().unwrap(), A).unwrap().map_or(0, |r| r.events.iter().filter(|e| e.to == crate::machine::ReleaseState::Activated).count())
+    crate::machine::load(&w.cfg.state_dir().unwrap(), A)
+        .unwrap()
+        .map_or(0, |r| {
+            r.events
+                .iter()
+                .filter(|e| e.to == crate::machine::ReleaseState::Activated)
+                .count()
+        })
 }
 
 #[test_id(t9cp7f6)]
@@ -1795,14 +2920,30 @@ fn the_activation_is_recorded_only_after_the_restarted_units_are_checked_up() {
     let state = w.cfg.state_dir().unwrap();
     let seen = {
         let state = state.clone();
-        move || format!("{:?} {}", crate::machine::load(&state, A).unwrap().and_then(|r| r.state()).map(|s| s.as_str().to_string()), fs::read_to_string(state.join("history")).unwrap_or_default().trim())
+        move || {
+            format!(
+                "{:?} {}",
+                crate::machine::load(&state, A)
+                    .unwrap()
+                    .and_then(|r| r.state())
+                    .map(|s| s.as_str().to_string()),
+                fs::read_to_string(state.join("history"))
+                    .unwrap_or_default()
+                    .trim()
+            )
+        }
     };
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.on_restart = Some(Box::new(seen));
     activate_with(&w, &sc).unwrap();
-    assert_eq!(*sc.at_restart.borrow(), vec!["Some(\"published\") ".to_string()]);
+    assert_eq!(
+        *sc.at_restart.borrow(),
+        vec!["Some(\"published\") ".to_string()]
+    );
     assert_eq!(recorded_state(&w).as_deref(), Some("activated"));
-    assert!(fs::read_to_string(state.join("history")).unwrap().contains(A));
+    assert!(fs::read_to_string(state.join("history"))
+        .unwrap()
+        .contains(A));
 }
 
 #[test_id(tftory4)]
@@ -1811,32 +2952,76 @@ fn a_scheduler_that_keeps_going_back_to_activating_is_rolled_back_and_never_reco
     let w = world_activating_a_changed_unit();
     published(&w);
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.slow_starts.borrow_mut().insert("spira-tool-prod.service".into(), usize::MAX);
+    sc.slow_starts
+        .borrow_mut()
+        .insert("spira-tool-prod.service".into(), usize::MAX);
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("spira-tool-prod.service") && e.contains("did not come up") && e.contains("rolled back"), "{e}");
-    assert!(!w.cfg.releases.join("current").exists(), "current is put back");
-    assert_eq!(fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(), OLD_UNIT);
+    assert!(
+        e.contains("spira-tool-prod.service")
+            && e.contains("did not come up")
+            && e.contains("rolled back"),
+        "{e}"
+    );
+    assert!(
+        !w.cfg.releases.join("current").exists(),
+        "current is put back"
+    );
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(),
+        OLD_UNIT
+    );
     assert_eq!(recorded_state(&w).as_deref(), Some("rolled_back"));
     assert_eq!(activated_entries(&w), 0);
-    assert!(!fs::read_to_string(w.cfg.state_dir().unwrap().join("history")).unwrap_or_default().contains(A));
+    assert!(
+        !fs::read_to_string(w.cfg.state_dir().unwrap().join("history"))
+            .unwrap_or_default()
+            .contains(A)
+    );
 }
 
 #[test_id(thdq77o)]
 #[test]
-fn the_waiting_query_names_the_restarted_unit_and_sha_during_the_wait_and_answers_none_once_rolled_back() {
+fn the_waiting_query_names_the_restarted_unit_and_sha_during_the_wait_and_answers_none_once_rolled_back(
+) {
     let w = world_activating_a_changed_unit();
     published(&w);
     let state = w.cfg.state_dir().unwrap();
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.slow_starts.borrow_mut().insert("spira-tool-prod.service".into(), usize::MAX);
+    sc.slow_starts
+        .borrow_mut()
+        .insert("spira-tool-prod.service".into(), usize::MAX);
     let asked = state.clone();
-    sc.on_activating_read = Some(Box::new(move || format!("{:?}", crate::waiting::query(&asked))));
-    let e = activate_reading_within(&w, &sc, &FakeReads::serving(), Duration::from_millis(50), Duration::from_millis(50)).unwrap_err();
-    assert!(e.contains("did not come up") && e.contains("rolled back"), "{e}");
-    assert_eq!(sc.states.borrow()["spira-tool-prod.service"].active, "activating");
-    let waiting = format!("{:?}", Ok::<_, String>(Some(crate::waiting::Waiting { sha: A.into(), units: vec!["spira-tool-prod.service".into()] })));
+    sc.on_activating_read = Some(Box::new(move || {
+        format!("{:?}", crate::waiting::query(&asked))
+    }));
+    let e = activate_reading_within(
+        &w,
+        &sc,
+        &FakeReads::serving(),
+        Duration::from_millis(50),
+        Duration::from_millis(50),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("did not come up") && e.contains("rolled back"),
+        "{e}"
+    );
+    assert_eq!(
+        sc.states.borrow()["spira-tool-prod.service"].active,
+        "activating"
+    );
+    let waiting = format!(
+        "{:?}",
+        Ok::<_, String>(Some(crate::waiting::Waiting {
+            sha: A.into(),
+            units: vec!["spira-tool-prod.service".into()]
+        }))
+    );
     let during = sc.at_activating_read.borrow();
-    assert!(!during.is_empty() && during.iter().all(|d| *d == waiting), "{during:?}");
+    assert!(
+        !during.is_empty() && during.iter().all(|d| *d == waiting),
+        "{during:?}"
+    );
     assert_eq!(crate::waiting::query(&state), Ok(None));
 }
 
@@ -1845,11 +3030,21 @@ fn the_waiting_query_names_the_restarted_unit_and_sha_during_the_wait_and_answer
 fn a_record_left_by_a_dead_activation_answers_none_and_an_unreadable_held_one_is_an_error() {
     let d = TempDir::new("waiting");
     assert_eq!(crate::waiting::query(d.path()), Ok(None));
-    fs::write(d.path().join("activating"), r#"{"sha":"x","units":["u.service"]}"#).unwrap();
+    fs::write(
+        d.path().join("activating"),
+        r#"{"sha":"x","units":["u.service"]}"#,
+    )
+    .unwrap();
     assert_eq!(crate::waiting::query(d.path()), Ok(None), "nobody holds it");
     let held = crate::waiting::begin(d.path(), A, &["u.service".into()]).unwrap();
-    assert!(crate::waiting::begin(d.path(), "other", &[]).is_err(), "one activation at a time");
-    assert_eq!(crate::waiting::query(d.path()).unwrap().unwrap().units, ["u.service"]);
+    assert!(
+        crate::waiting::begin(d.path(), "other", &[]).is_err(),
+        "one activation at a time"
+    );
+    assert_eq!(
+        crate::waiting::query(d.path()).unwrap().unwrap().units,
+        ["u.service"]
+    );
     fs::write(d.path().join("activating"), "garbage").unwrap();
     assert!(crate::waiting::query(d.path()).is_err());
     drop(held);
@@ -1863,7 +3058,10 @@ fn a_rollback_records_the_span_of_its_restarts() {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     rollback_with(&w, &sc).unwrap();
     let spans = crate::waiting::spans(&w.cfg.state_dir().unwrap()).unwrap();
-    assert!(matches!(spans[..], [(from, Some(to))] if from <= to), "{spans:?}");
+    assert!(
+        matches!(spans[..], [(from, Some(to))] if from <= to),
+        "{spans:?}"
+    );
 }
 
 #[test_id(tx6y1dy)]
@@ -1871,10 +3069,20 @@ fn a_rollback_records_the_span_of_its_restarts() {
 fn a_dead_wait_gives_no_span_and_does_not_stretch_the_next_one() {
     let d = TempDir::new("waiting-spans");
     fs::write(d.path().join("activation-spans"), "start 100\n").unwrap();
-    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![]), "nobody holds it");
+    assert_eq!(
+        crate::waiting::spans(d.path()),
+        Ok(vec![]),
+        "nobody holds it"
+    );
     let at = std::rc::Rc::new(std::cell::Cell::new(500));
     let clock = at.clone();
-    let held = crate::waiting::begin_with(d.path(), A, &["u.service".into()], Box::new(move || clock.get())).unwrap();
+    let held = crate::waiting::begin_with(
+        d.path(),
+        A,
+        &["u.service".into()],
+        Box::new(move || clock.get()),
+    )
+    .unwrap();
     assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(500, None)]));
     at.set(600);
     drop(held);
@@ -1887,12 +3095,16 @@ fn a_damaged_span_line_hides_no_later_span_and_the_log_stays_bounded() {
     let d = TempDir::new("waiting-damaged");
     let path = d.path().join("activation-spans");
     fs::write(&path, "star\nstart 1\n").unwrap();
-    let wait = |at: u64| drop(crate::waiting::begin_with(d.path(), A, &[], Box::new(move || at)).unwrap());
+    let wait =
+        |at: u64| drop(crate::waiting::begin_with(d.path(), A, &[], Box::new(move || at)).unwrap());
     wait(7);
     assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(7, Some(7))]));
     (0..60).for_each(wait);
     assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 100);
-    assert_eq!(crate::waiting::spans(d.path()).unwrap().last(), Some(&(59, Some(59))));
+    assert_eq!(
+        crate::waiting::spans(d.path()).unwrap().last(),
+        Some(&(59, Some(59)))
+    );
 }
 
 #[test_id(t6t2071)]
@@ -1904,10 +3116,21 @@ fn an_activation_that_cannot_record_its_wait_restarts_nothing_and_is_rolled_back
     let _other = crate::waiting::begin(&state, "other", &["x.service".into()]).unwrap();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("cannot record that") && e.contains("nothing was restarted") && e.contains("rolled back"), "{e}");
+    assert!(
+        e.contains("cannot record that")
+            && e.contains("nothing was restarted")
+            && e.contains("rolled back"),
+        "{e}"
+    );
     assert!(sc.restarts.borrow().is_empty());
-    assert!(!w.cfg.releases.join("current").exists(), "current is put back");
-    assert_eq!(fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(), OLD_UNIT);
+    assert!(
+        !w.cfg.releases.join("current").exists(),
+        "current is put back"
+    );
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(),
+        OLD_UNIT
+    );
 }
 
 #[test_id(t8e4tar)]
@@ -1916,7 +3139,10 @@ fn a_held_record_with_nothing_written_is_an_error_not_none() {
     let d = TempDir::new("waiting-empty");
     let path = d.path().join("activating");
     let file = fs::File::create(&path).unwrap();
-    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) }, 0);
+    assert_eq!(
+        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) },
+        0
+    );
     assert!(crate::waiting::query(d.path()).is_err());
 }
 
@@ -1926,7 +3152,9 @@ fn an_activator_stopped_right_after_the_last_restart_leaves_no_activated_entry()
     let w = world_activating_a_changed_unit();
     published(&w);
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.on_restart = Some(Box::new(|| panic!("the activator is killed with the unit it restarted")));
+    sc.on_restart = Some(Box::new(|| {
+        panic!("the activator is killed with the unit it restarted")
+    }));
     let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| activate_with(&w, &sc)));
     assert!(died.is_err());
     assert_eq!(activated_entries(&w), 0);
@@ -1938,7 +3166,12 @@ fn an_activator_stopped_right_after_the_last_restart_leaves_no_activated_entry()
 fn an_activation_whose_record_cannot_be_written_after_the_units_are_up_is_undone_and_names_it() {
     let w = world_activating_a_changed_unit();
     published(&w);
-    let path = w.cfg.state_dir().unwrap().join("machine").join(format!("{A}.json"));
+    let path = w
+        .cfg
+        .state_dir()
+        .unwrap()
+        .join("machine")
+        .join(format!("{A}.json"));
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.on_restart = Some(Box::new(move || {
         if path.is_file() {
@@ -1948,9 +3181,20 @@ fn an_activation_whose_record_cannot_be_written_after_the_units_are_up_is_undone
         String::new()
     }));
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("cannot record the activation of") && e.contains("rolled back"), "{e}");
-    assert!(!w.cfg.releases.join("current").exists(), "current is put back");
-    assert!(!fs::read_to_string(w.cfg.state_dir().unwrap().join("history")).unwrap_or_default().contains(A), "history is put back");
+    assert!(
+        e.contains("cannot record the activation of") && e.contains("rolled back"),
+        "{e}"
+    );
+    assert!(
+        !w.cfg.releases.join("current").exists(),
+        "current is put back"
+    );
+    assert!(
+        !fs::read_to_string(w.cfg.state_dir().unwrap().join("history"))
+            .unwrap_or_default()
+            .contains(A),
+        "history is put back"
+    );
 }
 
 #[test_id(t88ns1j)]
@@ -1964,7 +3208,9 @@ fn an_activation_whose_restart_fails_is_undone_in_the_record_as_in_the_link() {
     let state = w.cfg.state_dir().unwrap();
     let record = crate::machine::load(&state, A).unwrap().unwrap();
     assert_eq!(record.state().map(|s| s.as_str()), Some("rolled_back"));
-    assert!(!fs::read_to_string(state.join("history")).unwrap_or_default().contains(A));
+    assert!(!fs::read_to_string(state.join("history"))
+        .unwrap_or_default()
+        .contains(A));
 }
 
 const CACHE_UNIT: &str = "[Service]\nType=simple\nEnvironment=PATH=@SPIRA_RELEASE@/bin:/usr/bin\nExecStart=@SPIRA_PROD@/sccache-dav.sh\n";
@@ -1972,13 +3218,32 @@ const CACHE_UNIT: &str = "[Service]\nType=simple\nEnvironment=PATH=@SPIRA_RELEAS
 /// Release `A` over a previous release `P` (current), each with its own `sccache-dav` binary
 /// and launcher script; the installed unit names `P`. Returns the world.
 fn world_activating_over_a_running_cache(binary_changes: bool) -> World {
-    let w = World::with_git_and_reg(FakeGit::default(), Registered { sccache_dav_addr: "192.0.2.7:9431".into(), ..Default::default() });
+    let w = World::with_git_and_reg(
+        FakeGit::default(),
+        Registered {
+            sccache_dav_addr: "192.0.2.7:9431".into(),
+            ..Default::default()
+        },
+    );
     let prev = "p".repeat(40);
-    for (name, bin) in [(prev.as_str(), "backend v1"), (A, if binary_changes { "backend v2" } else { "backend v1" })] {
+    for (name, bin) in [
+        (prev.as_str(), "backend v1"),
+        (
+            A,
+            if binary_changes {
+                "backend v2"
+            } else {
+                "backend v1"
+            },
+        ),
+    ] {
         let rel = w.cfg.releases.join(name);
         file(&rel.join("systemd/sccache-dav.service"), CACHE_UNIT);
         file(&rel.join("bin/sccache-dav"), bin);
-        file(&rel.join("spira/sccache-dav.sh"), "#!/bin/sh\nexec sccache-dav\n");
+        file(
+            &rel.join("spira/sccache-dav.sh"),
+            "#!/bin/sh\nexec sccache-dav\n",
+        );
         file(&rel.join("sccache-dav/Cargo.toml"), "[dependencies]\ndep = { path = \"../dep\" }\n\n[dev-dependencies]\ndevdep = { path = \"../devdep\" }\n");
         file(&rel.join("dep/Cargo.toml"), "[package]\nname = \"dep\"\n");
         file(&rel.join("dep/src/lib.rs"), "pub fn f() {}\n");
@@ -1986,10 +3251,23 @@ fn world_activating_over_a_running_cache(binary_changes: bool) -> World {
         file(&rel.join("Cargo.lock"), "# lock\n");
     }
     let rel = w.cfg.releases.join(A);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     std::os::unix::fs::symlink(&prev, w.cfg.releases.join("current")).unwrap();
-    let old = CACHE_UNIT.replace("@SPIRA_RELEASE@", &w.cfg.releases.join(&prev).display().to_string()).replace("@SPIRA_PROD@", &format!("{}/spira", w.cfg.releases.join(&prev).display()));
+    let old = CACHE_UNIT
+        .replace(
+            "@SPIRA_RELEASE@",
+            &w.cfg.releases.join(&prev).display().to_string(),
+        )
+        .replace(
+            "@SPIRA_PROD@",
+            &format!("{}/spira", w.cfg.releases.join(&prev).display()),
+        );
     file(&w.cfg.unit_dir.join("sccache-dav.service"), &old);
     w
 }
@@ -1997,7 +3275,14 @@ fn world_activating_over_a_running_cache(binary_changes: bool) -> World {
 /// The backend and the host's compiler-cache server both running.
 fn run_cache_units(sc: &FakeSystemctl) {
     for unit in ["sccache-dav.service", SERVER] {
-        sc.states.borrow_mut().insert(unit.into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+        sc.states.borrow_mut().insert(
+            unit.into(),
+            UnitState {
+                active: "active".into(),
+                result: "success".into(),
+                kind: "simple".into(),
+            },
+        );
     }
 }
 
@@ -2019,9 +3304,17 @@ fn an_activation_that_changes_the_cache_backends_binary_restarts_it_and_stops_th
 fn an_activation_that_changes_the_cache_backends_unit_restarts_it_and_stops_the_sccache_server() {
     let w = world_activating_over_a_running_cache(false);
     let changed = format!("{CACHE_UNIT}Environment=SCCACHE_DAV_EXTRA=1\n");
-    file(&w.cfg.releases.join(A).join("systemd/sccache-dav.service"), &changed);
+    file(
+        &w.cfg.releases.join(A).join("systemd/sccache-dav.service"),
+        &changed,
+    );
     let rel = w.cfg.releases.join(A);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     run_cache_units(&sc);
@@ -2033,9 +3326,20 @@ fn an_activation_that_changes_the_cache_backends_unit_restarts_it_and_stops_the_
 #[test]
 fn a_cache_backend_restart_leaves_an_inactive_server_unit_for_the_next_build_to_start() {
     let w = world_activating_over_a_running_cache(false);
-    change_new_release_file(&w, "spira/sccache-dav.sh", "#!/bin/sh\nexec sccache-dav --x\n");
+    change_new_release_file(
+        &w,
+        "spira/sccache-dav.sh",
+        "#!/bin/sh\nexec sccache-dav --x\n",
+    );
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.states.borrow_mut().insert("sccache-dav.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    sc.states.borrow_mut().insert(
+        "sccache-dav.service".into(),
+        UnitState {
+            active: "active".into(),
+            result: "success".into(),
+            kind: "simple".into(),
+        },
+    );
     activate_with(&w, &sc).unwrap();
     assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service"]);
 }
@@ -2044,20 +3348,38 @@ fn a_cache_backend_restart_leaves_an_inactive_server_unit_for_the_next_build_to_
 #[test]
 fn a_server_unit_that_fails_to_restart_does_not_fail_the_cache_backends_restart() {
     let w = world_activating_over_a_running_cache(false);
-    change_new_release_file(&w, "spira/sccache-dav.sh", "#!/bin/sh\nexec sccache-dav --x\n");
+    change_new_release_file(
+        &w,
+        "spira/sccache-dav.sh",
+        "#!/bin/sh\nexec sccache-dav --x\n",
+    );
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.restart_fails.insert(SERVER.into());
     run_cache_units(&sc);
     let out = activate_with(&w, &sc).unwrap();
-    assert!(out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
+    assert!(
+        out.restarted.iter().any(|u| u == "sccache-dav.service"),
+        "{:?}",
+        out.restarted
+    );
     assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
-    assert_eq!(activate::cycle_cache_server(&sc), Some(format!("release: {SERVER} did not restart: {SERVER}: simulated restart failure")));
+    assert_eq!(
+        activate::cycle_cache_server(&sc),
+        Some(format!(
+            "release: {SERVER} did not restart: {SERVER}: simulated restart failure"
+        ))
+    );
 }
 
 fn change_new_release_file(w: &World, path: &str, content: &str) {
     let rel = w.cfg.releases.join(A);
     file(&rel.join(path), content);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
 }
 
@@ -2069,22 +3391,45 @@ const LC_UNIT: &str = "[Service]\nType=simple\nExecStart=@SPIRA_PROD_ROOT@/bin/s
 fn world_with_an_lc_serve_left_on_the_previous_release() -> (World, PathBuf) {
     let w = World::with_git(FakeGit::default());
     let prev = "p".repeat(40);
-    for (name, bin) in [(prev.as_str(), "spira-lc v1"), (A, "spira-lc v2 with holds")] {
-        file(&w.cfg.releases.join(name).join("systemd/lc-serve.service"), LC_UNIT);
+    for (name, bin) in [
+        (prev.as_str(), "spira-lc v1"),
+        (A, "spira-lc v2 with holds"),
+    ] {
+        file(
+            &w.cfg.releases.join(name).join("systemd/lc-serve.service"),
+            LC_UNIT,
+        );
         exe(&w.cfg.releases.join(name).join("bin/spira-lc"), bin);
     }
     let rel = w.cfg.releases.join(A);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     std::os::unix::fs::symlink(A, w.cfg.releases.join("current")).unwrap();
-    file(&w.cfg.unit_dir.join("lc-serve.service"), &LC_UNIT.replace("@SPIRA_PROD_ROOT@", &rel.display().to_string()));
+    file(
+        &w.cfg.unit_dir.join("lc-serve.service"),
+        &LC_UNIT.replace("@SPIRA_PROD_ROOT@", &rel.display().to_string()),
+    );
     let old = w.cfg.releases.join(&prev).join("bin/spira-lc");
     (w, old)
 }
 
 fn lc_serve_running(sc: &FakeSystemctl, from: &Path) {
-    sc.states.borrow_mut().insert("lc-serve.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
-    sc.exes.borrow_mut().insert("lc-serve.service".into(), from.to_path_buf());
+    sc.states.borrow_mut().insert(
+        "lc-serve.service".into(),
+        UnitState {
+            active: "active".into(),
+            result: "success".into(),
+            kind: "simple".into(),
+        },
+    );
+    sc.exes
+        .borrow_mut()
+        .insert("lc-serve.service".into(), from.to_path_buf());
 }
 
 #[test_id(tiz99kk)]
@@ -2096,8 +3441,15 @@ fn an_activation_restarts_an_lc_serve_still_executing_the_superseded_releases_bi
     lc_serve_running(&sc, &old_bin);
     let out = activate_with(&w, &sc).unwrap();
     assert_eq!(*sc.restarts.borrow(), vec!["lc-serve.service".to_string()]);
-    assert!(out.restarted.contains(&"lc-serve.service".to_string()), "{:?}", out.restarted);
-    assert!(sc.executables("lc-serve.service").iter().all(|e| e.starts_with(w.cfg.releases.join(A))));
+    assert!(
+        out.restarted.contains(&"lc-serve.service".to_string()),
+        "{:?}",
+        out.restarted
+    );
+    assert!(sc
+        .executables("lc-serve.service")
+        .iter()
+        .all(|e| e.starts_with(w.cfg.releases.join(A))));
 }
 
 #[test_id(tfe6ako)]
@@ -2109,14 +3461,21 @@ fn an_activation_that_cannot_move_lc_serve_off_the_superseded_binary_is_rolled_b
     sc.pinned.insert("lc-serve.service".into());
     lc_serve_running(&sc, &old_bin);
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("lc-serve.service") && e.contains("rolled back"), "{e}");
+    assert!(
+        e.contains("lc-serve.service") && e.contains("rolled back"),
+        "{e}"
+    );
 }
 
 #[test_id(tl1tuqy)]
 #[test]
 fn a_running_process_is_found_executing_the_binary_it_was_started_from() {
     let seen = crate::systemctl::exes_of(&[std::process::id(), u32::MAX]);
-    assert_eq!(seen, vec![fs::canonicalize(std::env::current_exe().unwrap()).unwrap()], "a pid that is gone is left out");
+    assert_eq!(
+        seen,
+        vec![fs::canonicalize(std::env::current_exe().unwrap()).unwrap()],
+        "a pid that is gone is left out"
+    );
 }
 
 #[test_id(te1wve6)]
@@ -2126,7 +3485,16 @@ fn an_activation_reads_the_lifecycle_and_the_first_beads_content_through_the_new
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let reads = FakeReads::serving();
     activate_reading(&w, &sc, &reads).unwrap();
-    assert_eq!(*reads.asked.borrow(), vec!["list --state READY".to_string(), "content show sp-first".to_string(), "dwell".to_string(), "list --state READY".to_string(), "admin-ensure-indexes".to_string()]);
+    assert_eq!(
+        *reads.asked.borrow(),
+        vec![
+            "list --state READY".to_string(),
+            "content show sp-first".to_string(),
+            "dwell".to_string(),
+            "list --state READY".to_string(),
+            "admin-ensure-indexes".to_string()
+        ]
+    );
 }
 
 #[test_id(t7cfryh)]
@@ -2134,13 +3502,29 @@ fn an_activation_reads_the_lifecycle_and_the_first_beads_content_through_the_new
 fn a_refused_index_step_is_warned_of_with_its_words_and_the_activation_stands() {
     let w = world_activating_a_changed_unit();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    let reads = FakeReads { refuses: Some("admin-ensure-indexes"), ..FakeReads::serving() };
+    let reads = FakeReads {
+        refuses: Some("admin-ensure-indexes"),
+        ..FakeReads::serving()
+    };
     let said = RefCell::new(Vec::new());
-    activate_reporting(&w, &sc, &reads, Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    activate_reporting(
+        &w,
+        &sc,
+        &reads,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+        &|l| said.borrow_mut().push(l.to_string()),
+    )
+    .unwrap();
     assert_eq!(activate::current(&w.cfg).as_deref(), Some(A));
     let said = said.into_inner();
     let prefix = format!("release: WARN: {A} is active; the window indexes were not ensured: ");
-    assert!(said.iter().any(|l| l.starts_with(&prefix) && l.contains("admin-ensure-indexes (exit status: 2)") && l.contains("missing events.issue_id")), "{said:?}");
+    assert!(
+        said.iter().any(|l| l.starts_with(&prefix)
+            && l.contains("admin-ensure-indexes (exit status: 2)")
+            && l.contains("missing events.issue_id")),
+        "{said:?}"
+    );
 }
 
 #[test_id(tvr5i4s)]
@@ -2148,10 +3532,25 @@ fn a_refused_index_step_is_warned_of_with_its_words_and_the_activation_stands() 
 fn the_index_verbs_answer_is_reported_as_one_release_line() {
     let w = world_activating_a_changed_unit();
     let said = RefCell::new(Vec::new());
-    activate_reporting(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeReads::serving(), Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    activate_reporting(
+        &w,
+        &FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        &FakeReads::serving(),
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+        &|l| said.borrow_mut().push(l.to_string()),
+    )
+    .unwrap();
     let said = said.into_inner();
-    let about: Vec<&String> = said.iter().filter(|l| l.contains("window indexes")).collect();
-    assert_eq!(about, ["release: admin-ensure-indexes: the window indexes are present: nothing changed"], "{said:?}");
+    let about: Vec<&String> = said
+        .iter()
+        .filter(|l| l.contains("window indexes"))
+        .collect();
+    assert_eq!(
+        about,
+        ["release: admin-ensure-indexes: the window indexes are present: nothing changed"],
+        "{said:?}"
+    );
 }
 
 #[test_id(t2uyxbn)]
@@ -2166,14 +3565,34 @@ fn the_index_step_gets_the_two_minutes_install_allows_it() {
 /// Activates `A` on a box `set_up` has altered: what the new release was asked, and what was reported.
 fn activate_on_a_box(set_up: impl FnOnce(World) -> World) -> (Vec<String>, Vec<String>) {
     let w = set_up(world_activating_a_changed_unit());
-    let (sc, reads, said) = (FakeSystemctl::new(w.cfg.unit_dir.clone()), FakeReads::serving(), RefCell::new(vec![]));
-    activate_reporting(&w, &sc, &reads, Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    let (sc, reads, said) = (
+        FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        FakeReads::serving(),
+        RefCell::new(vec![]),
+    );
+    activate_reporting(
+        &w,
+        &sc,
+        &reads,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+        &|l| said.borrow_mut().push(l.to_string()),
+    )
+    .unwrap();
     (reads.asked.into_inner(), said.into_inner())
 }
 
 fn assert_index_step_skipped(asked: &[String], said: &[String], why: &str) {
-    assert!(!asked.iter().any(|a| a == "admin-ensure-indexes"), "{asked:?}");
-    assert!(said.len() == 1 && said[0].starts_with("release: window indexes not ensured: ") && said[0].contains(why), "{said:?}");
+    assert!(
+        !asked.iter().any(|a| a == "admin-ensure-indexes"),
+        "{asked:?}"
+    );
+    assert!(
+        said.len() == 1
+            && said[0].starts_with("release: window indexes not ensured: ")
+            && said[0].contains(why),
+        "{said:?}"
+    );
 }
 
 #[test_id(tc8rxqn)]
@@ -2192,12 +3611,25 @@ fn a_run_that_leaves_the_lifecycle_store_alone_skips_the_index_step_and_says_why
     let (asked, said) = activate_on_a_box(|w| {
         let mut env = Env::new();
         env.insert("HOME".into(), w.cfg.home().unwrap().display().to_string());
-        env.insert("SPIRA_UNIT_DIR".into(), w.cfg.unit_dir.display().to_string());
+        env.insert(
+            "SPIRA_UNIT_DIR".into(),
+            w.cfg.unit_dir.display().to_string(),
+        );
         env.insert("SPIRA_TOML".into(), w.cfg.toml_spec().unwrap());
         env.insert("SPIRA_INSTALL_LC_STORE_CONSIDERED".into(), "1".into());
-        let flags = Flags { releases: Some(w.cfg.releases.clone()), run: w.cfg.run.clone(), keep: Some(2) };
-        let reg = Registered { instance: "prod".into(), ..Default::default() };
-        World { cfg: Config::resolve_with(&flags, &env, None, &reg).unwrap(), ..w }
+        let flags = Flags {
+            releases: Some(w.cfg.releases.clone()),
+            run: w.cfg.run.clone(),
+            keep: Some(2),
+        };
+        let reg = Registered {
+            instance: "prod".into(),
+            ..Default::default()
+        };
+        World {
+            cfg: Config::resolve_with(&flags, &env, None, &reg).unwrap(),
+            ..w
+        }
     });
     assert_index_step_skipped(&asked, &said, "SPIRA_INSTALL_LC_STORE_CONSIDERED");
 }
@@ -2210,7 +3642,15 @@ fn a_rollback_never_asks_for_the_window_indexes() {
     let (reads, nix) = (FakeReads::serving(), FakeNix::default());
     activate::rollback(&ctx_with_nix(&w, &sc, &nix, &reads)).unwrap();
     assert_eq!(activate::current(&w.cfg).as_deref(), Some(A));
-    assert!(!reads.asked.borrow().iter().any(|a| a == "admin-ensure-indexes"), "{:?}", reads.asked.borrow());
+    assert!(
+        !reads
+            .asked
+            .borrow()
+            .iter()
+            .any(|a| a == "admin-ensure-indexes"),
+        "{:?}",
+        reads.asked.borrow()
+    );
 }
 
 #[test_id(t1r5ccu)]
@@ -2222,9 +3662,17 @@ fn an_activation_waits_for_a_cold_store_server_to_answer_a_dwell_and_a_list_befo
     reads.cold_dwells.set(3);
     activate_reading(&w, &sc, &reads).unwrap();
     let asked = reads.asked.borrow();
-    assert_eq!(asked.iter().filter(|a| a.starts_with("dwell")).count(), 4, "{asked:?}");
+    assert_eq!(
+        asked.iter().filter(|a| a.starts_with("dwell")).count(),
+        4,
+        "{asked:?}"
+    );
     let warm = asked.iter().rposition(|a| a == "dwell").unwrap();
-    assert_eq!(asked.get(warm + 1).map(String::as_str), Some("list --state READY"), "the list read follows the warm dwell: {asked:?}");
+    assert_eq!(
+        asked.get(warm + 1).map(String::as_str),
+        Some("list --state READY"),
+        "the list read follows the warm dwell: {asked:?}"
+    );
 }
 
 #[test_id(t8fsycc)]
@@ -2234,7 +3682,14 @@ fn an_activation_whose_store_server_stays_cold_is_done_and_not_rolled_back() {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let reads = FakeReads::serving();
     reads.cold_dwells.set(u32::MAX);
-    activate_reading_within(&w, &sc, &reads, Duration::from_millis(500), Duration::from_millis(200)).unwrap();
+    activate_reading_within(
+        &w,
+        &sc,
+        &reads,
+        Duration::from_millis(500),
+        Duration::from_millis(200),
+    )
+    .unwrap();
 }
 
 fn store_restart_report(reads: &FakeReads, warm_wait: Duration) -> Vec<String> {
@@ -2243,7 +3698,15 @@ fn store_restart_report(reads: &FakeReads, warm_wait: Duration) -> Vec<String> {
     sc.restart_lands = Some(w.cfg.releases.join(A).join("bin/spira-lc"));
     lc_serve_running(&sc, &old_bin);
     let said = RefCell::new(Vec::new());
-    activate_reporting(&w, &sc, reads, Duration::from_millis(500), warm_wait, &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    activate_reporting(
+        &w,
+        &sc,
+        reads,
+        Duration::from_millis(500),
+        warm_wait,
+        &|l| said.borrow_mut().push(l.to_string()),
+    )
+    .unwrap();
     said.into_inner()
 }
 
@@ -2253,7 +3716,16 @@ fn an_activation_that_restarts_the_store_states_how_long_it_took_to_answer() {
     let reads = FakeReads::serving();
     reads.cold_dwells.set(2);
     let said = store_restart_report(&reads, Duration::from_secs(60));
-    let ms: u128 = said.iter().find_map(|l| l.strip_prefix("release: the store answered ")?.split(' ').next()?.parse().ok()).unwrap_or_else(|| panic!("no store answered line: {said:?}"));
+    let ms: u128 = said
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("release: the store answered ")?
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no store answered line: {said:?}"));
     assert!(ms >= 10, "two refused asks 5 ms apart: {ms} ms");
     assert!(said.iter().any(|l| l.ends_with("(bound 60 s)")), "{said:?}");
 }
@@ -2266,7 +3738,11 @@ fn an_activation_whose_restarted_store_never_answers_warns_and_still_is_not_roll
     let mut said = store_restart_report(&reads, Duration::from_millis(200));
     said.retain(|l| l.contains("the store"));
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("release: WARN: the store did not answer inside ") && said[0].ends_with(" s of its restart"), "{said:?}");
+    assert!(
+        said[0].starts_with("release: WARN: the store did not answer inside ")
+            && said[0].ends_with(" s of its restart"),
+        "{said:?}"
+    );
 }
 
 #[test_id(t6va949)]
@@ -2274,13 +3750,35 @@ fn an_activation_whose_restarted_store_never_answers_warns_and_still_is_not_roll
 fn a_release_whose_content_read_is_refused_is_rolled_back_and_the_error_names_the_read() {
     let w = world_activating_a_changed_unit();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    let reads = FakeReads { refuses: Some("content show"), ..FakeReads::serving() };
+    let reads = FakeReads {
+        refuses: Some("content show"),
+        ..FakeReads::serving()
+    };
     let e = activate_reading(&w, &sc, &reads).unwrap_err();
-    assert!(e.contains("content read refused") && e.contains("missing events.issue_id") && e.contains("rolled back"), "{e}");
+    assert!(
+        e.contains("content read refused")
+            && e.contains("missing events.issue_id")
+            && e.contains("rolled back"),
+        "{e}"
+    );
     let state = w.cfg.state_dir().unwrap();
-    assert_eq!(crate::machine::load(&state, A).unwrap().unwrap().state().map(|s| s.as_str()), Some("rolled_back"));
-    assert_eq!(fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(), OLD_UNIT, "the unit file is put back");
-    assert!(!w.cfg.releases.join("current").exists(), "current is put back");
+    assert_eq!(
+        crate::machine::load(&state, A)
+            .unwrap()
+            .unwrap()
+            .state()
+            .map(|s| s.as_str()),
+        Some("rolled_back")
+    );
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(),
+        OLD_UNIT,
+        "the unit file is put back"
+    );
+    assert!(
+        !w.cfg.releases.join("current").exists(),
+        "current is put back"
+    );
 }
 
 /// Release `A` registering only `heartbeat`, over a host whose `spira.task_modes` also names
@@ -2294,9 +3792,17 @@ fn world_dropping_a_task(delta: &str) -> World {
     );
     exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
     file(&rel.join("spira/config-delta.toml"), delta);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=act repo-events=act\"\n");
+    file(
+        Path::new(&w.cfg.toml_spec().unwrap()),
+        "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=act repo-events=act\"\n",
+    );
     w
 }
 
@@ -2307,8 +3813,14 @@ fn a_release_that_drops_a_task_the_host_task_modes_names_activates_with_the_entr
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     activate_with(&w, &sc).unwrap();
     let cfg = fs::read_to_string(w.cfg.toml_spec().unwrap()).unwrap();
-    assert!(cfg.contains("task_modes = \"heartbeat=act\"") && !cfg.contains("repo-events"), "{cfg}");
-    assert_eq!(sc.state("spira-tool-prod.service").unwrap().active, "active");
+    assert!(
+        cfg.contains("task_modes = \"heartbeat=act\"") && !cfg.contains("repo-events"),
+        "{cfg}"
+    );
+    assert_eq!(
+        sc.state("spira-tool-prod.service").unwrap().active,
+        "active"
+    );
 }
 
 #[test_id(tfb92mu)]
@@ -2317,9 +3829,20 @@ fn a_release_that_drops_a_task_without_declaring_it_removed_is_refused_naming_th
     let w = world_dropping_a_task("");
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("repo-events") && e.contains("removed_tasks"), "{e}");
-    assert!(fs::read_to_string(w.cfg.toml_spec().unwrap()).unwrap().contains("repo-events=act"), "the host value is untouched");
-    assert!(!w.cfg.releases.join("current").exists(), "current did not move");
+    assert!(
+        e.contains("repo-events") && e.contains("removed_tasks"),
+        "{e}"
+    );
+    assert!(
+        fs::read_to_string(w.cfg.toml_spec().unwrap())
+            .unwrap()
+            .contains("repo-events=act"),
+        "the host value is untouched"
+    );
+    assert!(
+        !w.cfg.releases.join("current").exists(),
+        "current did not move"
+    );
 }
 
 #[test_id(t7lgjr4)]
@@ -2327,14 +3850,35 @@ fn a_release_that_drops_a_task_without_declaring_it_removed_is_refused_naming_th
 fn a_release_whose_restarted_scheduler_comes_up_then_exits_is_rolled_back_onto_the_previous_one() {
     let w = world_activating_a_changed_unit();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.exits_after.borrow_mut().insert("spira-tool-prod.service".into(), 2);
+    sc.exits_after
+        .borrow_mut()
+        .insert("spira-tool-prod.service".into(), 2);
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("spira-tool-prod.service") && e.contains("did not stay up") && e.contains("rolled back"), "{e}");
-    assert_eq!(*sc.restarts.borrow(), vec!["spira-tool-prod.service".to_string(); 2], "restarted again on the previous release");
-    assert_eq!(fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(), OLD_UNIT);
-    assert!(!w.cfg.releases.join("current").exists(), "current is put back");
+    assert!(
+        e.contains("spira-tool-prod.service")
+            && e.contains("did not stay up")
+            && e.contains("rolled back"),
+        "{e}"
+    );
+    assert_eq!(
+        *sc.restarts.borrow(),
+        vec!["spira-tool-prod.service".to_string(); 2],
+        "restarted again on the previous release"
+    );
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(),
+        OLD_UNIT
+    );
+    assert!(
+        !w.cfg.releases.join("current").exists(),
+        "current is put back"
+    );
     sc.exits_after.borrow_mut().clear();
-    assert_eq!(sc.state("spira-tool-prod.service").unwrap().active, "active", "the previous release's unit is running");
+    assert_eq!(
+        sc.state("spira-tool-prod.service").unwrap().active,
+        "active",
+        "the previous release's unit is running"
+    );
 }
 
 #[test_id(tiul5yx)]
@@ -2342,9 +3886,15 @@ fn a_release_whose_restarted_scheduler_comes_up_then_exits_is_rolled_back_onto_t
 fn a_release_whose_lifecycle_read_is_refused_is_rolled_back() {
     let w = world_activating_a_changed_unit();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    let reads = FakeReads { refuses: Some("list"), ..FakeReads::serving() };
+    let reads = FakeReads {
+        refuses: Some("list"),
+        ..FakeReads::serving()
+    };
     let e = activate_reading(&w, &sc, &reads).unwrap_err();
-    assert!(e.contains("lifecycle read refused") && e.contains("rolled back"), "{e}");
+    assert!(
+        e.contains("lifecycle read refused") && e.contains("rolled back"),
+        "{e}"
+    );
 }
 
 #[test_id(tdfysfz)]
@@ -2357,7 +3907,10 @@ fn the_real_reads_run_the_releases_own_spira_lc_and_carry_a_refusal_in_its_words
     let listed = activate::Reads::lc(&reads, &rel, &["list", "--state", "READY"]).unwrap();
     assert!(listed.contains("sp-q"), "{listed}");
     let e = activate::Reads::lc(&reads, &rel, &["content", "show", "sp-q"]).unwrap_err();
-    assert!(e.contains("content show sp-q") && e.contains("cannot tell: layout"), "{e}");
+    assert!(
+        e.contains("content show sp-q") && e.contains("cannot tell: layout"),
+        "{e}"
+    );
     let missing = activate::Reads::lc(&reads, &w.cfg.releases.join(B), &["list"]).unwrap_err();
     assert!(!missing.is_empty());
 }
@@ -2369,9 +3922,18 @@ fn the_real_reads_run_the_releases_own_spira_lc_and_carry_a_refusal_in_its_words
 fn the_real_reads_cut_each_call_at_the_bound_it_was_given() {
     let w = World::with_git(FakeGit::default());
     let rel = w.cfg.releases.join(A);
-    exe(&rel.join("bin/spira-lc"), "#!/bin/sh\ntr '\\0' ' ' < /proc/$PPID/cmdline\n");
+    exe(
+        &rel.join("bin/spira-lc"),
+        "#!/bin/sh\ntr '\\0' ' ' < /proc/$PPID/cmdline\n",
+    );
     let reads = activate::RealReads(&w.cfg);
-    let bounded = activate::Reads::lc_within(&reads, &rel, Duration::from_secs(120), &["admin-ensure-indexes"]).unwrap();
+    let bounded = activate::Reads::lc_within(
+        &reads,
+        &rel,
+        Duration::from_secs(120),
+        &["admin-ensure-indexes"],
+    )
+    .unwrap();
     assert!(bounded.starts_with("timeout 120 "), "{bounded}");
     let read = activate::Reads::lc(&reads, &rel, &["list"]).unwrap();
     assert!(read.starts_with("timeout 20 "), "{read}");
@@ -2385,13 +3947,27 @@ fn world_switching_lc_serve_from_the_previous_release(new_bytes: &str) -> World 
 
 fn running_lc_serve(w: &World) -> FakeSystemctl {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.states.borrow_mut().insert("lc-serve.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    sc.states.borrow_mut().insert(
+        "lc-serve.service".into(),
+        UnitState {
+            active: "active".into(),
+            result: "success".into(),
+            kind: "simple".into(),
+        },
+    );
     sc
 }
 
 fn recorded_restarts(w: &World) -> Vec<String> {
-    let r = crate::machine::load(&w.cfg.state_dir().unwrap(), A).unwrap().unwrap();
-    let e = r.events.iter().rev().find(|e| e.to == crate::machine::ReleaseState::Activated).unwrap();
+    let r = crate::machine::load(&w.cfg.state_dir().unwrap(), A)
+        .unwrap()
+        .unwrap();
+    let e = r
+        .events
+        .iter()
+        .rev()
+        .find(|e| e.to == crate::machine::ReleaseState::Activated)
+        .unwrap();
     e.restarted.clone()
 }
 
@@ -2408,20 +3984,31 @@ fn an_activation_that_changes_spira_lc_records_that_it_restarted_lc_serve() {
 /// `template`'s render against `root`, for the three keys the unchanged-unit templates use.
 fn rendered_at(template: &str, root: &Path) -> String {
     let r = root.display().to_string();
-    template.replace("@SPIRA_RELEASE@", &r).replace("@SPIRA_PROD_ROOT@", &r).replace("@SPIRA_PROD@", &format!("{r}/spira")).replace("@SPIRA_HOME@", &format!("{r}/spira"))
+    template
+        .replace("@SPIRA_RELEASE@", &r)
+        .replace("@SPIRA_PROD_ROOT@", &r)
+        .replace("@SPIRA_PROD@", &format!("{r}/spira"))
+        .replace("@SPIRA_HOME@", &format!("{r}/spira"))
 }
 
 /// A running `lc-serve.service` rendered from `template`, `current` on a previous release `P`:
 /// `P` and `A` ship identical `files` except what `incoming` overwrites in `A`. The installed
 /// unit names `installed_root`: `current`, as install writes it, or `P`.
-fn world_activating_over_unchanged(template: &str, installed_root: &str, incoming: &[(&str, &str)]) -> World {
+fn world_activating_over_unchanged(
+    template: &str,
+    installed_root: &str,
+    incoming: &[(&str, &str)],
+) -> World {
     let w = World::with_git(FakeGit::default());
     let prev = "p".repeat(40);
     for name in [prev.as_str(), A] {
         let rel = w.cfg.releases.join(name);
         file(&rel.join("systemd/lc-serve.service"), template);
         exe(&rel.join("bin/spira-lc"), "spira-lc v1");
-        file(&rel.join("spira/x.sh"), "#!/bin/sh\n. \"$(dirname \"$0\")/conf.sh\"\n");
+        file(
+            &rel.join("spira/x.sh"),
+            "#!/bin/sh\n. \"$(dirname \"$0\")/conf.sh\"\n",
+        );
         file(&rel.join("spira/conf.sh"), "A=1\n");
         file(&rel.join("spira/conf.d.index"), &format!("stamp {name}\n"));
     }
@@ -2429,13 +4016,19 @@ fn world_activating_over_unchanged(template: &str, installed_root: &str, incomin
         file(&w.cfg.releases.join(A).join(path), body);
     }
     release_gains(&w, A, &[]);
-    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\n");
+    file(
+        Path::new(&w.cfg.toml_spec().unwrap()),
+        "[spira]\nid_prefix = \"sp\"\n",
+    );
     std::os::unix::fs::symlink(&prev, w.cfg.releases.join("current")).unwrap();
     let root = match installed_root {
         "prev" => w.cfg.releases.join(&prev),
         name => w.cfg.releases.join(name),
     };
-    file(&w.cfg.unit_dir.join("lc-serve.service"), &rendered_at(template, &root));
+    file(
+        &w.cfg.unit_dir.join("lc-serve.service"),
+        &rendered_at(template, &root),
+    );
     w
 }
 
@@ -2443,10 +4036,18 @@ const DRILL_UNIT: &str = "[Unit]\nX-Spira-StartWhenChanged=spira/lc-backup.sh st
 
 /// Release `A` over a previous release `P` (current) when `with_previous`, each carrying the
 /// listed paths at the content `(script, durability)` gives it, and an unlisted file.
-fn world_activating_a_drill_unit(with_previous: bool, previous: (&str, &str), incoming: (&str, &str), unlisted_changes: bool) -> World {
+fn world_activating_a_drill_unit(
+    with_previous: bool,
+    previous: (&str, &str),
+    incoming: (&str, &str),
+    unlisted_changes: bool,
+) -> World {
     let w = World::with_git_and_reg(FakeGit::default(), Registered::default());
     let prev = "p".repeat(40);
-    for (name, (script, dur), other) in [(prev.as_str(), previous, "v1"), (A, incoming, if unlisted_changes { "v2" } else { "v1" })] {
+    for (name, (script, dur), other) in [
+        (prev.as_str(), previous, "v1"),
+        (A, incoming, if unlisted_changes { "v2" } else { "v1" }),
+    ] {
         let rel = w.cfg.releases.join(name);
         file(&rel.join("systemd/lc-backup-drill.service"), DRILL_UNIT);
         file(&rel.join("spira/lc-backup.sh"), script);
@@ -2454,7 +4055,12 @@ fn world_activating_a_drill_unit(with_previous: bool, previous: (&str, &str), in
         file(&rel.join("state-store-sqlite/src/lib.rs"), other);
     }
     let rel = w.cfg.releases.join(A);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     let old_root = w.cfg.releases.join(&prev);
     if with_previous {
@@ -2473,9 +4079,16 @@ fn an_activation_that_changes_the_backup_script_starts_the_drill_once_after_rest
     let w = world_activating_a_drill_unit(true, SAME, ("#!/bin/sh\nrun v2\n", SAME.1), false);
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let out = activate_with(&w, &sc).unwrap();
-    assert_eq!(*sc.starts.borrow(), vec!["lc-backup-drill.service".to_string()]);
+    assert_eq!(
+        *sc.starts.borrow(),
+        vec!["lc-backup-drill.service".to_string()]
+    );
     assert_eq!(out.started.len(), 1, "{:?}", out.started);
-    assert!(out.started[0].contains("spira/lc-backup.sh changed"), "{:?}", out.started);
+    assert!(
+        out.started[0].contains("spira/lc-backup.sh changed"),
+        "{:?}",
+        out.started
+    );
     let order = sc.order.borrow();
     let last_restart = order.iter().rposition(|c| c.starts_with("restart "));
     let start = order.iter().position(|c| c.starts_with("start ")).unwrap();
@@ -2488,7 +4101,10 @@ fn a_change_only_under_a_listed_directory_starts_the_drill() {
     let w = world_activating_a_drill_unit(true, SAME, (SAME.0, "ship v2\n"), false);
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     activate_with(&w, &sc).unwrap();
-    assert_eq!(*sc.starts.borrow(), vec!["lc-backup-drill.service".to_string()]);
+    assert_eq!(
+        *sc.starts.borrow(),
+        vec!["lc-backup-drill.service".to_string()]
+    );
 }
 
 #[test_id(td6fubo)]
@@ -2497,7 +4113,11 @@ fn a_change_only_in_an_unlisted_file_starts_nothing() {
     let w = world_activating_a_drill_unit(true, SAME, SAME, true);
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let out = activate_with(&w, &sc).unwrap();
-    assert!(sc.starts.borrow().is_empty() && out.started.is_empty(), "{:?}", sc.starts.borrow());
+    assert!(
+        sc.starts.borrow().is_empty() && out.started.is_empty(),
+        "{:?}",
+        sc.starts.borrow()
+    );
 }
 
 #[test_id(ts8ysbn)]
@@ -2506,7 +4126,10 @@ fn an_activation_with_no_previous_release_starts_the_drill() {
     let w = world_activating_a_drill_unit(false, SAME, SAME, false);
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     activate_with(&w, &sc).unwrap();
-    assert_eq!(*sc.starts.borrow(), vec!["lc-backup-drill.service".to_string()]);
+    assert_eq!(
+        *sc.starts.borrow(),
+        vec!["lc-backup-drill.service".to_string()]
+    );
 }
 
 #[test_id(t7osnkj)]
@@ -2518,13 +4141,20 @@ fn a_drill_that_cannot_be_started_is_reported_and_the_activation_stands() {
     let out = activate_with(&w, &sc).unwrap();
     assert!(out.started.is_empty());
     assert_eq!(sc.starts.borrow().len(), 1);
-    assert_eq!(activate::current(&w.cfg).as_deref(), Some(A), "the release stays active");
+    assert_eq!(
+        activate::current(&w.cfg).as_deref(),
+        Some(A),
+        "the release stays active"
+    );
 }
 
 #[test_id(t76q7h5)]
 #[test]
 fn start_when_changed_lists_the_paths_of_the_key_and_nothing_else() {
-    assert_eq!(units::start_when_changed(DRILL_UNIT), ["spira/lc-backup.sh", "state-store-sqlite/src/durability/"]);
+    assert_eq!(
+        units::start_when_changed(DRILL_UNIT),
+        ["spira/lc-backup.sh", "state-store-sqlite/src/durability/"]
+    );
     assert!(units::start_when_changed("[Unit]\nX-Spira-Other=x\n").is_empty());
 }
 
@@ -2533,9 +4163,24 @@ fn start_when_changed_lists_the_paths_of_the_key_and_nothing_else() {
 fn the_drill_unit_runs_after_a_fresh_backup_and_names_live_trigger_paths() {
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
     let text = fs::read_to_string(root.join("systemd/lc-backup-drill.service")).unwrap();
-    let key = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().to_string();
-    assert!(key("Wants=").split_whitespace().any(|u| u == "lc-backup.service"), "{text}");
-    assert!(key("After=").split_whitespace().any(|u| u == "lc-backup.service"), "{text}");
+    let key = |k: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(
+        key("Wants=")
+            .split_whitespace()
+            .any(|u| u == "lc-backup.service"),
+        "{text}"
+    );
+    assert!(
+        key("After=")
+            .split_whitespace()
+            .any(|u| u == "lc-backup.service"),
+        "{text}"
+    );
     let paths = units::start_when_changed(&text);
     assert!(!paths.is_empty(), "the key is absent");
     for p in paths {
@@ -2546,33 +4191,66 @@ fn the_drill_unit_runs_after_a_fresh_backup_and_names_live_trigger_paths() {
 #[test_id(t1h85k8)]
 #[test]
 fn the_trees_delta_loads_and_replaces_the_backup_age_and_database_defaults() {
-    let spira = spira_config::resolve::checkout_root_for_process().unwrap().join("spira");
-    let text = spira_config::delta::delta_text(&spira).unwrap().expect("the tree ships a delta");
+    let spira = spira_config::resolve::checkout_root_for_process()
+        .unwrap()
+        .join("spira");
+    let text = spira_config::delta::delta_text(&spira)
+        .unwrap()
+        .expect("the tree ships a delta");
     let delta = crate::config_delta::Delta::parse(&text).unwrap();
-    assert_eq!(delta.replaced.get("spira.lc_backup_max_age").and_then(|v| v.as_integer()), Some(50_400));
-    assert_eq!(delta.replaced.get("spira.lc_backup_db").and_then(|v| v.as_str()), Some("spira"));
+    assert_eq!(
+        delta
+            .replaced
+            .get("spira.lc_backup_max_age")
+            .and_then(|v| v.as_integer()),
+        Some(50_400)
+    );
+    assert_eq!(
+        delta
+            .replaced
+            .get("spira.lc_backup_db")
+            .and_then(|v| v.as_str()),
+        Some("spira")
+    );
 }
 
 #[test_id(tqqpp8f)]
 #[test]
 fn the_trees_delta_gives_the_runtime_overrides_backstop_the_registry_default() {
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    let text = spira_config::delta::delta_text(&root.join("spira")).unwrap().expect("the tree ships a delta");
+    let text = spira_config::delta::delta_text(&root.join("spira"))
+        .unwrap()
+        .expect("the tree ships a delta");
     let delta = crate::config_delta::Delta::parse(&text).unwrap();
     let reg = spira_config::registry::Registry::load(&root.join("spira")).unwrap();
-    let default = reg.by_field("runtime_overrides_secs").unwrap().default_expr().unwrap().trim().parse::<i64>().unwrap();
-    assert_eq!(delta.added["spira.runtime_overrides_secs"].as_integer(), Some(default));
+    let default = reg
+        .by_field("runtime_overrides_secs")
+        .unwrap()
+        .default_expr()
+        .unwrap()
+        .trim()
+        .parse::<i64>()
+        .unwrap();
+    assert_eq!(
+        delta.added["spira.runtime_overrides_secs"].as_integer(),
+        Some(default)
+    );
 }
 
 #[test_id(t9c70ma)]
 #[test]
 fn activation_writes_the_runtime_overrides_backstop_only_where_the_config_lacks_it() {
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    let text = spira_config::delta::delta_text(&root.join("spira")).unwrap().unwrap();
+    let text = spira_config::delta::delta_text(&root.join("spira"))
+        .unwrap()
+        .unwrap();
     let delta = crate::config_delta::Delta::parse(&text).unwrap();
     let run = |live: &str| {
         let live: toml::Table = live.parse().unwrap();
-        config_delta::apply(std::slice::from_ref(&live), &delta, &[], true).unwrap().1[0]["spira"]["runtime_overrides_secs"].as_integer()
+        config_delta::apply(std::slice::from_ref(&live), &delta, &[], true)
+            .unwrap()
+            .1[0]["spira"]["runtime_overrides_secs"]
+            .as_integer()
     };
     assert_eq!(run("[spira]\nruntime_overrides_secs = 60\n"), Some(60));
     assert_eq!(run("[spira]\n"), Some(3600));
@@ -2585,10 +4263,22 @@ fn a_release_ships_the_installed_units_its_templates_make_and_no_other() {
     let rel = w.cfg.releases.join(A);
     file(&rel.join("systemd/spira-runtime.service"), SVC);
     file(&rel.join("systemd/shared.service"), SHARED);
-    assert!(units::is_shipped_by(&rel, "prod", "spira-runtime-prod.service"));
+    assert!(units::is_shipped_by(
+        &rel,
+        "prod",
+        "spira-runtime-prod.service"
+    ));
     assert!(units::is_shipped_by(&rel, "prod", "shared.service"));
-    assert!(!units::is_shipped_by(&rel, "prod", "spira-run-sentinel_2dpass-landing.service"));
-    assert!(!units::is_shipped_by(&rel, "other", "spira-runtime-prod.service"));
+    assert!(!units::is_shipped_by(
+        &rel,
+        "prod",
+        "spira-run-sentinel_2dpass-landing.service"
+    ));
+    assert!(!units::is_shipped_by(
+        &rel,
+        "other",
+        "spira-runtime-prod.service"
+    ));
 }
 
 fn verify_symbol_problems(lc: &[u8]) -> Vec<String> {
@@ -2596,10 +4286,23 @@ fn verify_symbol_problems(lc: &[u8]) -> Vec<String> {
     let rel = w.cfg.releases.join(A);
     fs::create_dir_all(rel.join("bin")).unwrap();
     fs::write(rel.join("bin/spira-lc"), lc).unwrap();
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    let o = verify::VerifyOpts { pre_activate: false, system_dirs: vec![], nix: &FakeNix::default() };
-    verify::verify(&w.cfg, A, &o).unwrap().into_iter().filter(|p| p.starts_with("bin/spira-lc")).collect()
+    let o = verify::VerifyOpts {
+        pre_activate: false,
+        system_dirs: vec![],
+        nix: &FakeNix::default(),
+    };
+    verify::verify(&w.cfg, A, &o)
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.starts_with("bin/spira-lc"))
+        .collect()
 }
 
 #[test_id(t4nqf84)]
@@ -2614,7 +4317,10 @@ fn verify_refuses_a_spira_lc_whose_function_names_are_stripped() {
 #[test_id(tnskqvr)]
 #[test]
 fn verify_accepts_a_spira_lc_that_keeps_its_function_names() {
-    let p = verify_symbol_problems(&crate::symbols::tests::elf_image(&["_RNCNvCsiVYX3EDehpB_8spira_lc4mains0_0B3_", "sqlite3_step"], false));
+    let p = verify_symbol_problems(&crate::symbols::tests::elf_image(
+        &["_RNCNvCsiVYX3EDehpB_8spira_lc4mains0_0B3_", "sqlite3_step"],
+        false,
+    ));
     assert_eq!(p, Vec::<String>::new());
 }
 
@@ -2623,9 +4329,17 @@ fn verify_accepts_a_spira_lc_that_keeps_its_function_names() {
 fn world_activating_a_logging_unit(log: &Path) -> World {
     let w = world_activating_a_changed_unit();
     let text = format!("{NEW_UNIT}StandardError=append:{}\n", log.display());
-    file(&w.cfg.releases.join(A).join("systemd/spira-tool.service"), &text);
+    file(
+        &w.cfg.releases.join(A).join("systemd/spira-tool.service"),
+        &text,
+    );
     let entries = Manifest::scan(&w.cfg.releases.join(A)).unwrap();
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries,
+    };
     fs::write(w.cfg.releases.join(A).join("MANIFEST"), m.render()).unwrap();
     w
 }
@@ -2633,7 +4347,13 @@ fn world_activating_a_logging_unit(log: &Path) -> World {
 fn append_to(log: PathBuf, line: &'static str) -> Box<dyn Fn() -> String> {
     Box::new(move || {
         use std::io::Write;
-        fs::OpenOptions::new().create(true).append(true).open(&log).unwrap().write_all(line.as_bytes()).unwrap();
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap();
         String::new()
     })
 }
@@ -2647,10 +4367,19 @@ fn a_unit_whose_restart_fails_is_named_with_the_last_line_it_wrote_to_its_own_lo
     let w = world_activating_a_logging_unit(&log);
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.restart_fails.insert("spira-tool-prod.service".into());
-    sc.on_restart = Some(append_to(log.clone(), "boot: first\nboot: store not answering\n"));
+    sc.on_restart = Some(append_to(
+        log.clone(),
+        "boot: first\nboot: store not answering\n",
+    ));
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("simulated restart failure — its own last line: \"boot: store not answering\""), "{e}");
-    assert!(!e.contains("written before the restart") && !e.contains("boot: first"), "{e}");
+    assert!(
+        e.contains("simulated restart failure — its own last line: \"boot: store not answering\""),
+        "{e}"
+    );
+    assert!(
+        !e.contains("written before the restart") && !e.contains("boot: first"),
+        "{e}"
+    );
 }
 
 #[test_id(tzxnylj)]
@@ -2660,10 +4389,22 @@ fn a_unit_that_did_not_come_up_is_named_with_the_last_line_it_wrote_to_its_own_l
     let log = d.path().join("u.log");
     let w = world_activating_a_logging_unit(&log);
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.slow_starts.borrow_mut().insert("spira-tool-prod.service".into(), usize::MAX);
+    sc.slow_starts
+        .borrow_mut()
+        .insert("spira-tool-prod.service".into(), usize::MAX);
     sc.on_restart = Some(append_to(log, "boot: still waiting\n"));
-    let e = activate_reading_within(&w, &sc, &FakeReads::serving(), Duration::from_millis(50), Duration::from_millis(50)).unwrap_err();
-    assert!(e.contains("did not come up") && e.contains("its own last line: \"boot: still waiting\""), "{e}");
+    let e = activate_reading_within(
+        &w,
+        &sc,
+        &FakeReads::serving(),
+        Duration::from_millis(50),
+        Duration::from_millis(50),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("did not come up") && e.contains("its own last line: \"boot: still waiting\""),
+        "{e}"
+    );
 }
 
 #[test_id(t6yst8l)]
@@ -2674,9 +4415,14 @@ fn a_unit_that_did_not_stay_up_is_named_with_the_last_line_it_wrote_to_its_own_l
     let w = world_activating_a_logging_unit(&log);
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.on_restart = Some(append_to(log, "died: out of memory\n"));
-    sc.exits_after.borrow_mut().insert("spira-tool-prod.service".into(), 2);
+    sc.exits_after
+        .borrow_mut()
+        .insert("spira-tool-prod.service".into(), 2);
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("did not stay up") && e.contains("its own last line: \"died: out of memory\""), "{e}");
+    assert!(
+        e.contains("did not stay up") && e.contains("its own last line: \"died: out of memory\""),
+        "{e}"
+    );
 }
 
 #[test_id(tnolcdn)]
@@ -2687,12 +4433,28 @@ fn a_restarted_unit_whose_start_job_ends_failed_is_named_with_its_last_line_and_
     let w = world_activating_a_logging_unit(&log);
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.poison = Some("new".into());
-    sc.on_restart = Some(append_to(log, "cannot create rule: UID is longer than 40 symbols\n"));
+    sc.on_restart = Some(append_to(
+        log,
+        "cannot create rule: UID is longer than 40 symbols\n",
+    ));
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("spira-tool-prod.service") && e.contains("did not come up"), "{e}");
-    assert!(e.contains("its own last line: \"cannot create rule: UID is longer than 40 symbols\"") && e.contains("rolled back"), "{e}");
-    assert_eq!(fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(), OLD_UNIT);
-    assert!(!w.cfg.releases.join("current").exists(), "current is put back");
+    assert!(
+        e.contains("spira-tool-prod.service") && e.contains("did not come up"),
+        "{e}"
+    );
+    assert!(
+        e.contains("its own last line: \"cannot create rule: UID is longer than 40 symbols\"")
+            && e.contains("rolled back"),
+        "{e}"
+    );
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(),
+        OLD_UNIT
+    );
+    assert!(
+        !w.cfg.releases.join("current").exists(),
+        "current is put back"
+    );
 }
 
 #[test_id(t1tblnu)]
@@ -2705,7 +4467,13 @@ fn a_failed_unit_whose_log_got_nothing_after_its_restart_says_so() {
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.restart_fails.insert("spira-tool-prod.service".into());
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains(&format!("its own log {} got no line after its restart", log.display())), "{e}");
+    assert!(
+        e.contains(&format!(
+            "its own log {} got no line after its restart",
+            log.display()
+        )),
+        "{e}"
+    );
     assert!(!e.contains("old line"), "{e}");
 }
 
@@ -2716,7 +4484,10 @@ fn a_failed_unit_with_no_append_log_reports_the_line_it_always_did() {
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.restart_fails.insert("spira-tool-prod.service".into());
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("simulated restart failure") && !e.contains("its own"), "{e}");
+    assert!(
+        e.contains("simulated restart failure") && !e.contains("its own"),
+        "{e}"
+    );
 }
 
 #[test_id(t0yav2u)]
@@ -2733,7 +4504,10 @@ fn an_over_long_last_line_is_cut_to_300_characters() {
         String::new()
     }));
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains(&format!("last line: \"{}\"", "x".repeat(300))) && !e.contains(&"x".repeat(301)), "{e}");
+    assert!(
+        e.contains(&format!("last line: \"{}\"", "x".repeat(300))) && !e.contains(&"x".repeat(301)),
+        "{e}"
+    );
 }
 
 #[test_id(t0ph2e0)]
@@ -2741,7 +4515,11 @@ fn an_over_long_last_line_is_cut_to_300_characters() {
 fn a_log_truncated_after_the_mark_is_read_from_its_start() {
     let d = TempDir::new("own-log");
     let log = d.path().join("u.log");
-    fs::write(&log, "old line that is longer than what the restart writes\n".repeat(4)).unwrap();
+    fs::write(
+        &log,
+        "old line that is longer than what the restart writes\n".repeat(4),
+    )
+    .unwrap();
     let w = world_activating_a_logging_unit(&log);
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.restart_fails.insert("spira-tool-prod.service".into());
@@ -2761,9 +4539,22 @@ fn a_unit_with_only_a_standard_output_append_log_is_named_with_its_last_line() {
     let log = d.path().join("u.log");
     let w = world_activating_a_logging_unit(&log);
     let text = format!("{NEW_UNIT}StandardOutput=append:{}\n", log.display());
-    file(&w.cfg.releases.join(A).join("systemd/spira-tool.service"), &text);
+    file(
+        &w.cfg.releases.join(A).join("systemd/spira-tool.service"),
+        &text,
+    );
     let entries = Manifest::scan(&w.cfg.releases.join(A)).unwrap();
-    fs::write(w.cfg.releases.join(A).join("MANIFEST"), Manifest { commit: A.into(), built: None, repo: None, entries }.render()).unwrap();
+    fs::write(
+        w.cfg.releases.join(A).join("MANIFEST"),
+        Manifest {
+            commit: A.into(),
+            built: None,
+            repo: None,
+            entries,
+        }
+        .render(),
+    )
+    .unwrap();
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.restart_fails.insert("spira-tool-prod.service".into());
     sc.on_restart = Some(append_to(log, "out: refused\n"));
@@ -2775,20 +4566,44 @@ fn a_unit_with_only_a_standard_output_append_log_is_named_with_its_last_line() {
 fn world_activating_the_store_server_among_others() -> World {
     let w = World::with_git(FakeGit::default());
     let rel = w.cfg.releases.join(A);
-    for n in ["a-early.service", "lc-serve.service", "spira-runtime.service"] {
+    for n in [
+        "a-early.service",
+        "lc-serve.service",
+        "spira-runtime.service",
+    ] {
         file(&rel.join("systemd").join(n), NEW_UNIT);
     }
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    for n in ["a-early.service", "lc-serve.service", "spira-runtime-prod.service"] {
+    for n in [
+        "a-early.service",
+        "lc-serve.service",
+        "spira-runtime-prod.service",
+    ] {
         file(&w.cfg.unit_dir.join(n), OLD_UNIT);
     }
     w
 }
 
 fn run_the_three(sc: &FakeSystemctl) {
-    for n in ["a-early.service", "lc-serve.service", "spira-runtime-prod.service"] {
-        sc.states.borrow_mut().insert(n.into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    for n in [
+        "a-early.service",
+        "lc-serve.service",
+        "spira-runtime-prod.service",
+    ] {
+        sc.states.borrow_mut().insert(
+            n.into(),
+            UnitState {
+                active: "active".into(),
+                result: "success".into(),
+                kind: "simple".into(),
+            },
+        );
     }
 }
 
@@ -2800,8 +4615,16 @@ fn an_activation_restarts_the_store_server_before_every_other_unit() {
     run_the_three(&sc);
     activate_with(&w, &sc).unwrap();
     let restarts = sc.restarts.borrow().clone();
-    assert_eq!(restarts.first().map(String::as_str), Some("lc-serve.service"), "{restarts:?}");
-    assert!(restarts.contains(&"a-early.service".to_string()) && restarts.contains(&"spira-runtime-prod.service".to_string()), "{restarts:?}");
+    assert_eq!(
+        restarts.first().map(String::as_str),
+        Some("lc-serve.service"),
+        "{restarts:?}"
+    );
+    assert!(
+        restarts.contains(&"a-early.service".to_string())
+            && restarts.contains(&"spira-runtime-prod.service".to_string()),
+        "{restarts:?}"
+    );
 }
 
 #[test_id(tqr8s7c)]
@@ -2811,7 +4634,10 @@ fn a_store_server_restart_that_fails_names_its_start_bound_and_is_rolled_back() 
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     run_the_three(&sc);
     sc.restart_fails.insert("lc-serve.service".into());
-    sc.start_budgets.insert("lc-serve.service".into(), std::time::Duration::from_secs(600));
+    sc.start_budgets.insert(
+        "lc-serve.service".into(),
+        std::time::Duration::from_secs(600),
+    );
     let e = activate_with(&w, &sc).unwrap_err();
     assert!(e.contains("TimeoutStartSec=600s"), "{e}");
     assert!(e.contains("rolled back"), "{e}");
@@ -2825,15 +4651,24 @@ fn a_store_server_restart_that_fails_with_no_known_bound_gives_the_bare_error() 
     run_the_three(&sc);
     sc.restart_fails.insert("lc-serve.service".into());
     let e = activate_with(&w, &sc).unwrap_err();
-    assert!(e.contains("lc-serve.service: simulated restart failure") && !e.contains("TimeoutStartSec"), "{e}");
+    assert!(
+        e.contains("lc-serve.service: simulated restart failure") && !e.contains("TimeoutStartSec"),
+        "{e}"
+    );
 }
 
 #[test_id(t0pih7i)]
 #[test]
 fn the_shipped_store_server_unit_is_notify_with_a_finite_start_bound() {
     let t = shipped_unit("lc-serve.service");
-    assert!(t.lines().any(|l| l == "Type=notify") && t.lines().any(|l| l == "NotifyAccess=main"), "{t}");
-    let bound = t.lines().find_map(|l| l.strip_prefix("TimeoutStartSec=")).expect("TimeoutStartSec");
+    assert!(
+        t.lines().any(|l| l == "Type=notify") && t.lines().any(|l| l == "NotifyAccess=main"),
+        "{t}"
+    );
+    let bound = t
+        .lines()
+        .find_map(|l| l.strip_prefix("TimeoutStartSec="))
+        .expect("TimeoutStartSec");
     assert!(bound.parse::<u64>().is_ok_and(|n| n > 0), "{bound}");
 }
 
@@ -2857,37 +4692,91 @@ fn stub(path: &Path, body: &str) {
 fn verify_names_a_runtime_program_missing_from_the_release_path_as_a_deps_problem() {
     let w = World::with_git(FakeGit::default());
     let rel = w.cfg.releases.join(A);
-    file(&rel.join("spira/deps.toml"), &dep_row("spira-no-such-runtime-program", ""));
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    file(
+        &rel.join("spira/deps.toml"),
+        &dep_row("spira-no-such-runtime-program", ""),
+    );
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    let o = verify::VerifyOpts { pre_activate: true, system_dirs: vec![], nix: &FakeNix::default() };
+    let o = verify::VerifyOpts {
+        pre_activate: true,
+        system_dirs: vec![],
+        nix: &FakeNix::default(),
+    };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(p.iter().any(|p| p.starts_with("deps: spira-no-such-runtime-program:")), "{p:?}");
-    stub(&rel.join("bin/spira-no-such-runtime-program"), "#!/bin/sh\n");
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    assert!(
+        p.iter()
+            .any(|p| p.starts_with("deps: spira-no-such-runtime-program:")),
+        "{p:?}"
+    );
+    stub(
+        &rel.join("bin/spira-no-such-runtime-program"),
+        "#!/bin/sh\n",
+    );
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    let o = verify::VerifyOpts { pre_activate: true, system_dirs: vec![], nix: &FakeNix::default() };
+    let o = verify::VerifyOpts {
+        pre_activate: true,
+        system_dirs: vec![],
+        nix: &FakeNix::default(),
+    };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(!p.iter().any(|p| p.starts_with("deps:")), "a program on the release's own bin resolves: {p:?}");
-    let o = verify::VerifyOpts { pre_activate: false, system_dirs: vec![], nix: &FakeNix::default() };
+    assert!(
+        !p.iter().any(|p| p.starts_with("deps:")),
+        "a program on the release's own bin resolves: {p:?}"
+    );
+    let o = verify::VerifyOpts {
+        pre_activate: false,
+        system_dirs: vec![],
+        nix: &FakeNix::default(),
+    };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(!p.iter().any(|p| p.starts_with("deps:")), "--no-pre-activate skips the check: {p:?}");
+    assert!(
+        !p.iter().any(|p| p.starts_with("deps:")),
+        "--no-pre-activate skips the check: {p:?}"
+    );
 }
 
 #[test_id(t5aaqcy)]
 #[test]
 fn the_shipped_manifest_verifies_on_a_path_with_no_bd() {
-    let text = fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("spira/deps.toml")).unwrap();
+    let text = fs::read_to_string(
+        spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("spira/deps.toml"),
+    )
+    .unwrap();
     let d = TempDir::new("deps-no-bd");
     let bin = d.path().join("bin");
-    let runtime: Vec<_> = spira_config::deps::parse(&text).unwrap().deps.into_iter().filter(|d| d.tier == "runtime").collect();
-    assert!(runtime.iter().any(|d| d.name == "dolt"), "positive control: the shipped manifest loaded");
+    let runtime: Vec<_> = spira_config::deps::parse(&text)
+        .unwrap()
+        .deps
+        .into_iter()
+        .filter(|d| d.tier == "runtime")
+        .collect();
+    assert!(
+        runtime.iter().any(|d| d.name == "dolt"),
+        "positive control: the shipped manifest loaded"
+    );
     for dep in runtime.iter().filter(|d| !d.name.starts_with("bd")) {
         stub(&bin.join(&dep.name), "#!/bin/sh\n");
     }
     let rel = d.path().join("rel");
     file(&rel.join("spira/deps.toml"), &text);
-    assert_eq!(deps_problems(&rel, &bin.display().to_string()), Vec::<String>::new());
+    assert_eq!(
+        deps_problems(&rel, &bin.display().to_string()),
+        Vec::<String>::new()
+    );
 }
 
 const ENV_PROG: &str = "spira-no-such-env-program";
@@ -2903,27 +4792,57 @@ fn verify_a_flake_release(nix: FakeNix, installed: &[&str], more_rows: &str) -> 
     }
     let linked = fs::read_link(env_link(&w)).unwrap();
     let rel = w.cfg.releases.join(A);
-    file(&rel.join("spira/deps.toml"), &format!("{}provider = \"spira-env\"\n{more_rows}", dep_row(ENV_PROG, "")));
+    file(
+        &rel.join("spira/deps.toml"),
+        &format!(
+            "{}provider = \"spira-env\"\n{more_rows}",
+            dep_row(ENV_PROG, "")
+        ),
+    );
     release_gains(&w, A, &FLAKE);
-    let nix = FakeNix { store: w._sb.p().join("store"), ..nix };
+    let nix = FakeNix {
+        store: w._sb.p().join("store"),
+        ..nix
+    };
 
-    let o = verify::VerifyOpts { pre_activate: true, system_dirs: vec![], nix: &nix };
+    let o = verify::VerifyOpts {
+        pre_activate: true,
+        system_dirs: vec![],
+        nix: &nix,
+    };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
 
-    assert_eq!(fs::read_link(env_link(&w)).unwrap(), linked, "the installed env link moved");
+    assert_eq!(
+        fs::read_link(env_link(&w)).unwrap(),
+        linked,
+        "the installed env link moved"
+    );
     assert!(!home_of(&w).join(spira_config::SPIRA_ENV_PREV_REL).exists());
     let log = nix.log.borrow();
-    let [NixCall::Build { target, out, .. }] = &log[..] else { panic!("want one build and no root: {log:?}") };
+    let [NixCall::Build { target, out, .. }] = &log[..] else {
+        panic!("want one build and no root: {log:?}")
+    };
     assert_eq!(target, &spira_env::target(&rel));
     assert_ne!(out, &env_link(&w));
-    assert!(fs::symlink_metadata(out).is_err() && !out.parent().unwrap().exists(), "the scratch link is left: {}", out.display());
+    assert!(
+        fs::symlink_metadata(out).is_err() && !out.parent().unwrap().exists(),
+        "the scratch link is left: {}",
+        out.display()
+    );
     p.into_iter().filter(|p| p.starts_with("deps:")).collect()
 }
 
 #[test_id(t4962w5)]
 #[test]
 fn verify_finds_a_spira_env_program_only_the_releases_own_flake_ships() {
-    let p = verify_a_flake_release(FakeNix { provides: vec![ENV_PROG], ..FakeNix::default() }, &[], "");
+    let p = verify_a_flake_release(
+        FakeNix {
+            provides: vec![ENV_PROG],
+            ..FakeNix::default()
+        },
+        &[],
+        "",
+    );
     assert_eq!(p, Vec::<String>::new());
 }
 
@@ -2931,14 +4850,29 @@ fn verify_finds_a_spira_env_program_only_the_releases_own_flake_ships() {
 #[test]
 fn verify_refuses_a_spira_env_program_the_releases_flake_drops_though_the_installed_env_has_it() {
     let p = verify_a_flake_release(FakeNix::default(), &[ENV_PROG], "");
-    assert!(p.len() == 1 && p[0].starts_with(&format!("deps: {ENV_PROG}:")), "{p:?}");
+    assert!(
+        p.len() == 1 && p[0].starts_with(&format!("deps: {ENV_PROG}:")),
+        "{p:?}"
+    );
 }
 
 #[test_id(tv1gevw)]
 #[test]
 fn verify_reports_a_spira_env_that_does_not_build_as_one_problem_in_nixs_words() {
-    let p = verify_a_flake_release(FakeNix { fails: Some("attribute 'spira-env' missing"), ..FakeNix::default() }, &[], "");
-    assert_eq!(p, vec!["deps: cannot build the release's spira-env: attribute 'spira-env' missing".to_string()]);
+    let p = verify_a_flake_release(
+        FakeNix {
+            fails: Some("attribute 'spira-env' missing"),
+            ..FakeNix::default()
+        },
+        &[],
+        "",
+    );
+    assert_eq!(
+        p,
+        vec![
+            "deps: cannot build the release's spira-env: attribute 'spira-env' missing".to_string()
+        ]
+    );
 }
 
 #[test_id(ts2irlh)]
@@ -2946,11 +4880,23 @@ fn verify_reports_a_spira_env_that_does_not_build_as_one_problem_in_nixs_words()
 fn verify_judges_a_flake_releases_other_rows_on_its_path_whether_or_not_the_env_builds() {
     const HOST_PROG: &str = "spira-no-such-host-program";
     let host_row = dep_row(HOST_PROG, "");
-    let built = FakeNix { provides: vec![ENV_PROG], ..FakeNix::default() };
-    assert_eq!(verify_a_flake_release(built, &[HOST_PROG], &host_row), Vec::<String>::new());
-    let broken = FakeNix { fails: Some("boom"), ..FakeNix::default() };
+    let built = FakeNix {
+        provides: vec![ENV_PROG],
+        ..FakeNix::default()
+    };
+    assert_eq!(
+        verify_a_flake_release(built, &[HOST_PROG], &host_row),
+        Vec::<String>::new()
+    );
+    let broken = FakeNix {
+        fails: Some("boom"),
+        ..FakeNix::default()
+    };
     let p = verify_a_flake_release(broken, &[], &host_row);
-    assert!(p.len() == 2 && p[1].starts_with(&format!("deps: {HOST_PROG}: not on PATH")), "{p:?}");
+    assert!(
+        p.len() == 2 && p[1].starts_with(&format!("deps: {HOST_PROG}: not on PATH")),
+        "{p:?}"
+    );
 }
 
 #[test_id(tyq957n)]
@@ -2960,19 +4906,35 @@ fn a_spira_env_program_below_version_min_in_the_built_env_points_at_the_flake() 
     let bin = d.path().join("store/abc123-slowtool-1.4.2/bin");
     stub(&bin.join("slowtool"), "#!/bin/sh\n");
     let rel = d.path().join("rel");
-    file(&rel.join("spira/deps.toml"), &format!("{}provider = \"spira-env\"\n", dep_row("slowtool", "1.10")));
+    file(
+        &rel.join("spira/deps.toml"),
+        &format!("{}provider = \"spira-env\"\n", dep_row("slowtool", "1.10")),
+    );
     let p = crate::deps_check::problems(&rel, "", crate::deps_check::SpiraEnv::Built(&bin));
-    assert!(p.len() == 1 && p[0].contains("1.4.2") && p[0].contains("flake.lock") && !p[0].contains("spira.path"), "{p:?}");
+    assert!(
+        p.len() == 1
+            && p[0].contains("1.4.2")
+            && p[0].contains("flake.lock")
+            && !p[0].contains("spira.path"),
+        "{p:?}"
+    );
 }
 
 #[test_id(tx2oupg)]
 #[test]
 fn verify_without_pre_activate_calls_no_nix_for_a_flake_release() {
     let w = World::with_git(FakeGit::default());
-    file(&w.cfg.releases.join(A).join("spira/deps.toml"), &dep_row(ENV_PROG, ""));
+    file(
+        &w.cfg.releases.join(A).join("spira/deps.toml"),
+        &dep_row(ENV_PROG, ""),
+    );
     release_gains(&w, A, &FLAKE);
     let nix = FakeNix::default();
-    let o = verify::VerifyOpts { pre_activate: false, system_dirs: vec![], nix: &nix };
+    let o = verify::VerifyOpts {
+        pre_activate: false,
+        system_dirs: vec![],
+        nix: &nix,
+    };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
     assert!(!p.iter().any(|p| p.starts_with("deps:")), "{p:?}");
     assert_eq!(*nix.log.borrow(), Vec::<NixCall>::new());
@@ -2984,26 +4946,46 @@ fn verify_finds_a_spira_env_program_in_the_env_bin_without_a_link_or_a_tail() {
     let w = World::with_git(FakeGit::default());
     let prog = "spira-no-such-env-program";
     let rel = w.cfg.releases.join(A);
-    file(&rel.join("spira/deps.toml"), &format!("{}provider = \"spira-env\"\n", dep_row(prog, "")));
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    file(
+        &rel.join("spira/deps.toml"),
+        &format!("{}provider = \"spira-env\"\n", dep_row(prog, "")),
+    );
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     let home = w.cfg.home().unwrap();
     let in_env = PathBuf::from(spira_config::spira_env_bin(&home.display().to_string())).join(prog);
     stub(&in_env, "#!/bin/sh\n");
-    let o = verify::VerifyOpts { pre_activate: true, system_dirs: vec![], nix: &FakeNix::default() };
+    let o = verify::VerifyOpts {
+        pre_activate: true,
+        system_dirs: vec![],
+        nix: &FakeNix::default(),
+    };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
     assert!(!p.iter().any(|p| p.starts_with("deps:")), "{p:?}");
     fs::remove_file(&in_env).unwrap();
     let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(p.iter().any(|p| p.starts_with(&format!("deps: {prog}:"))), "{p:?}");
+    assert!(
+        p.iter().any(|p| p.starts_with(&format!("deps: {prog}:"))),
+        "{p:?}"
+    );
 }
 
 #[test_id(tqeytds)]
 #[test]
 fn the_shipped_pre_activate_script_starts_no_version_probe() {
-    let script = spira_config::resolve::checkout_root_for_process().unwrap().join("spira/pre-activate.sh");
+    let script = spira_config::resolve::checkout_root_for_process()
+        .unwrap()
+        .join("spira/pre-activate.sh");
     let text = fs::read_to_string(&script).unwrap();
-    assert!(text.contains("check_store"), "positive control: this is the script that runs");
+    assert!(
+        text.contains("check_store"),
+        "positive control: this is the script that runs"
+    );
     assert!(!text.contains("version_probe"), "{}", script.display());
 }
 
@@ -3013,10 +4995,16 @@ fn deps_problems_never_start_the_program_they_resolve() {
     let d = TempDir::new("deps-stub");
     let marker = d.path().join("ran");
     let bin = d.path().join("bin");
-    stub(&bin.join("slowtool"), &format!("#!/bin/sh\nsleep 30\ntouch {}\n", marker.display()));
+    stub(
+        &bin.join("slowtool"),
+        &format!("#!/bin/sh\nsleep 30\ntouch {}\n", marker.display()),
+    );
     let rel = d.path().join("rel");
     file(&rel.join("spira/deps.toml"), &dep_row("slowtool", ""));
-    assert_eq!(deps_problems(&rel, &bin.display().to_string()), Vec::<String>::new());
+    assert_eq!(
+        deps_problems(&rel, &bin.display().to_string()),
+        Vec::<String>::new()
+    );
     assert!(!marker.exists());
 }
 
@@ -3035,11 +5023,20 @@ fn deps_problems_judge_version_min_by_the_store_directory_name() {
     assert_eq!(deps_problems(&rel, &path), Vec::<String>::new());
     file(&rel.join("spira/deps.toml"), &dep_row("slowtool", "1.10"));
     let p = deps_problems(&rel, &path);
-    assert!(p.len() == 1 && p[0].starts_with("deps: slowtool:") && p[0].contains("1.4.2") && p[0].contains("spira.path"), "{p:?}");
+    assert!(
+        p.len() == 1
+            && p[0].starts_with("deps: slowtool:")
+            && p[0].contains("1.4.2")
+            && p[0].contains("spira.path"),
+        "{p:?}"
+    );
     let plain = d.path().join("plain");
     stub(&plain.join("slowtool"), "#!/bin/sh\n");
     let p = deps_problems(&rel, &plain.display().to_string());
-    assert!(p.len() == 1 && p[0].contains(&plain.join("slowtool").display().to_string()), "no recorded version names the path: {p:?}");
+    assert!(
+        p.len() == 1 && p[0].contains(&plain.join("slowtool").display().to_string()),
+        "no recorded version names the path: {p:?}"
+    );
 }
 
 #[test_id(t74h76i)]
@@ -3055,7 +5052,11 @@ fn deps_problems_refuse_a_dangling_link_and_an_unparseable_manifest() {
     assert!(p.len() == 1 && p[0].starts_with("deps: slowtool:"), "{p:?}");
     file(&rel.join("spira/deps.toml"), "[[dep\n");
     assert_eq!(deps_problems(&rel, &bin.display().to_string()).len(), 1);
-    assert_eq!(deps_problems(&d.path().join("none"), "").len(), 1, "unreadable is a problem");
+    assert_eq!(
+        deps_problems(&d.path().join("none"), "").len(),
+        1,
+        "unreadable is a problem"
+    );
 }
 
 // ---------------------------------------------------------------- spira-env
@@ -3063,8 +5064,16 @@ fn deps_problems_refuse_a_dangling_link_and_an_unparseable_manifest() {
 /// One nix call, with how the installed unit and `current` stood when it was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NixCall {
-    Build { target: String, out: PathBuf, unit: String, current: Option<String> },
-    AddRoot { root: PathBuf, store_path: PathBuf },
+    Build {
+        target: String,
+        out: PathBuf,
+        unit: String,
+        current: Option<String>,
+    },
+    AddRoot {
+        root: PathBuf,
+        store_path: PathBuf,
+    },
 }
 
 /// A nix that "builds" by linking `out` to a directory named for the target's release.
@@ -3084,7 +5093,12 @@ struct FakeNix {
 
 impl FakeNix {
     fn watching(w: &World) -> FakeNix {
-        FakeNix { store: w._sb.p().join("store"), unit: w.cfg.unit_dir.join("spira-tool-prod.service"), current: w.cfg.releases.join("current"), ..FakeNix::default() }
+        FakeNix {
+            store: w._sb.p().join("store"),
+            unit: w.cfg.unit_dir.join("spira-tool-prod.service"),
+            current: w.cfg.releases.join("current"),
+            ..FakeNix::default()
+        }
     }
     fn store_path(&self, release: &str) -> PathBuf {
         self.store.join(format!("{release}-spira-env"))
@@ -3097,12 +5111,18 @@ impl spira_env::Nix for FakeNix {
             target: target.into(),
             out: out.into(),
             unit: fs::read_to_string(&self.unit).unwrap_or_default(),
-            current: fs::read_link(&self.current).ok().map(|t| t.display().to_string()),
+            current: fs::read_link(&self.current)
+                .ok()
+                .map(|t| t.display().to_string()),
         });
         if let Some(e) = self.fails {
             return Err(e.into());
         }
-        let release = target.trim_end_matches("#spira-env").rsplit('/').next().unwrap();
+        let release = target
+            .trim_end_matches("#spira-env")
+            .rsplit('/')
+            .next()
+            .unwrap();
         let dest = self.store_path(release);
         fs::create_dir_all(&dest).unwrap();
         for prog in &self.provides {
@@ -3111,10 +5131,16 @@ impl spira_env::Nix for FakeNix {
         fsutil::atomic_symlink(out, &dest.display().to_string())
     }
     fn add_root(&self, root: &Path, store_path: &Path) -> Result<(), String> {
-        self.log.borrow_mut().push(NixCall::AddRoot { root: root.into(), store_path: store_path.into() });
+        self.log.borrow_mut().push(NixCall::AddRoot {
+            root: root.into(),
+            store_path: store_path.into(),
+        });
         if let Some(link) = &self.restore_blocked {
             // A directory where the atomic swap writes its temporary link.
-            fs::create_dir_all(link.with_file_name(format!(".spira-env.new.{}", std::process::id()))).unwrap();
+            fs::create_dir_all(
+                link.with_file_name(format!(".spira-env.new.{}", std::process::id())),
+            )
+            .unwrap();
         }
         if self.root_fails {
             return Err("no root".into());
@@ -3148,7 +5174,12 @@ fn release_gains(w: &World, sha: &str, files: &[&str]) {
     }
     let _ = fs::remove_file(rel.join("MANIFEST"));
     let entries = Manifest::scan(&rel).unwrap();
-    let m = Manifest { commit: sha.into(), built: None, repo: None, entries };
+    let m = Manifest {
+        commit: sha.into(),
+        built: None,
+        repo: None,
+        entries,
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
 }
 
@@ -3160,16 +5191,49 @@ fn world_activating_a_flake_release() -> World {
     w
 }
 
-fn ctx_with_nix<'a>(w: &'a World, sc: &'a FakeSystemctl, nix: &'a FakeNix, reads: &'a FakeReads) -> activate::Ctx<'a> {
-    activate::Ctx { cfg: &w.cfg, reads, sc, nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None }
+fn ctx_with_nix<'a>(
+    w: &'a World,
+    sc: &'a FakeSystemctl,
+    nix: &'a FakeNix,
+    reads: &'a FakeReads,
+) -> activate::Ctx<'a> {
+    activate::Ctx {
+        cfg: &w.cfg,
+        reads,
+        sc,
+        nix,
+        git: &w._git,
+        repo: None,
+        landed_ref: "main".into(),
+        unit_ensure: &activate::ensure_new_units,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady: Duration::from_secs(60),
+        warm_wait: Duration::from_secs(60),
+        warm_pause: Duration::from_millis(1),
+        now: &std::time::Instant::now,
+        report: &|_| {},
+        gc: None,
+        publisher: &no_broker,
+        downtime: None,
+    }
 }
 
-fn activate_with_nix(w: &World, sc: &FakeSystemctl, nix: &FakeNix) -> Result<activate::Switched, String> {
+fn activate_with_nix(
+    w: &World,
+    sc: &FakeSystemctl,
+    nix: &FakeNix,
+) -> Result<activate::Switched, String> {
     activate::activate(&ctx_with_nix(w, sc, nix, &FakeReads::serving()), A, None)
 }
 
 fn env_target_of(w: &World, sha: &str) -> String {
-    format!("path:{}#spira-env", fs::canonicalize(w.cfg.releases.join(sha)).unwrap().display())
+    format!(
+        "path:{}#spira-env",
+        fs::canonicalize(w.cfg.releases.join(sha))
+            .unwrap()
+            .display()
+    )
 }
 
 #[test_id(tkuvner)]
@@ -3178,7 +5242,12 @@ fn activation_builds_the_releases_env_once_before_a_unit_is_rewritten_or_current
     let w = world_activating_a_flake_release();
     let nix = FakeNix::watching(&w);
     activate_with_nix(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &nix).unwrap();
-    let want = NixCall::Build { target: env_target_of(&w, A), out: env_link(&w), unit: OLD_UNIT.into(), current: None };
+    let want = NixCall::Build {
+        target: env_target_of(&w, A),
+        out: env_link(&w),
+        unit: OLD_UNIT.into(),
+        current: None,
+    };
     assert_eq!(*nix.log.borrow(), vec![want]);
     assert_eq!(fs::read_link(env_link(&w)).unwrap(), nix.store_path(A));
     assert_eq!(current_of(&w), A);
@@ -3189,13 +5258,27 @@ fn activation_builds_the_releases_env_once_before_a_unit_is_rewritten_or_current
 fn a_failed_env_build_refuses_activation_with_nothing_changed() {
     let w = world_activating_a_flake_release();
     let before = installed_env(&w, "old-env");
-    let nix = FakeNix { fails: Some("boom"), ..FakeNix::watching(&w) };
+    let nix = FakeNix {
+        fails: Some("boom"),
+        ..FakeNix::watching(&w)
+    };
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let e = activate_with_nix(&w, &sc, &nix).unwrap_err();
-    assert!(e.contains("cannot build spira-env") && e.contains(A) && e.contains("boom") && e.contains("nothing changed"), "{e}");
+    assert!(
+        e.contains("cannot build spira-env")
+            && e.contains(A)
+            && e.contains("boom")
+            && e.contains("nothing changed"),
+        "{e}"
+    );
     assert!(!w.cfg.releases.join("current").exists());
-    assert_eq!(fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(), OLD_UNIT);
-    assert!(activate::read_history(&w.cfg.state_dir().unwrap()).unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(),
+        OLD_UNIT
+    );
+    assert!(activate::read_history(&w.cfg.state_dir().unwrap())
+        .unwrap()
+        .is_empty());
     assert_eq!(fs::canonicalize(env_link(&w)).unwrap(), before);
     assert_eq!((*sc.reloads.borrow(), sc.restarts.borrow().len()), (0, 0));
 }
@@ -3208,22 +5291,33 @@ fn an_activation_undone_at_daemon_reload_puts_the_env_back() {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.reload_fails_once.set(true);
     let e = activate_with_nix(&w, &sc, &FakeNix::watching(&w)).unwrap_err();
-    assert!(e.contains("daemon-reload failed") && !e.contains("UNDO INCOMPLETE"), "{e}");
+    assert!(
+        e.contains("daemon-reload failed") && !e.contains("UNDO INCOMPLETE"),
+        "{e}"
+    );
     assert_eq!(fs::canonicalize(env_link(&w)).unwrap(), before);
 }
 
 #[test_id(tj60x1v)]
 #[test]
-fn an_activation_undone_by_a_failed_restart_puts_the_env_back_before_restarting_on_the_old_release() {
+fn an_activation_undone_by_a_failed_restart_puts_the_env_back_before_restarting_on_the_old_release()
+{
     let w = world_activating_a_flake_release();
     let before = installed_env(&w, "old-env");
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.restart_fails.insert("spira-tool-prod.service".into());
     let link = env_link(&w);
-    sc.on_restart = Some(Box::new(move || fs::canonicalize(&link).unwrap().display().to_string()));
+    sc.on_restart = Some(Box::new(move || {
+        fs::canonicalize(&link).unwrap().display().to_string()
+    }));
     let nix = FakeNix::watching(&w);
     activate_with_nix(&w, &sc, &nix).unwrap_err();
-    assert_eq!(sc.at_restart.borrow().last(), Some(&before.display().to_string()), "{:?}", sc.at_restart.borrow());
+    assert_eq!(
+        sc.at_restart.borrow().last(),
+        Some(&before.display().to_string()),
+        "{:?}",
+        sc.at_restart.borrow()
+    );
     assert_eq!(fs::canonicalize(env_link(&w)).unwrap(), before);
 }
 
@@ -3234,12 +5328,19 @@ fn a_replaced_env_is_rooted_and_an_unchanged_one_is_not() {
     let before = installed_env(&w, "old-env");
     let nix = FakeNix::watching(&w);
     activate_with_nix(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &nix).unwrap();
-    let root = NixCall::AddRoot { root: home_of(&w).join(".local/lib/spira-env.prev"), store_path: before };
+    let root = NixCall::AddRoot {
+        root: home_of(&w).join(".local/lib/spira-env.prev"),
+        store_path: before,
+    };
     assert_eq!(nix.log.borrow()[1..], [root]);
 
     nix.log.borrow_mut().clear();
     activate_with_nix(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &nix).unwrap();
-    assert!(matches!(nix.log.borrow()[..], [NixCall::Build { .. }]), "{:?}", nix.log.borrow());
+    assert!(
+        matches!(nix.log.borrow()[..], [NixCall::Build { .. }]),
+        "{:?}",
+        nix.log.borrow()
+    );
 }
 
 #[test_id(tuvs3zl)]
@@ -3247,9 +5348,17 @@ fn a_replaced_env_is_rooted_and_an_unchanged_one_is_not() {
 fn an_env_that_cannot_be_rooted_refuses_activation_and_stays_linked() {
     let w = world_activating_a_flake_release();
     let before = installed_env(&w, "old-env");
-    let nix = FakeNix { root_fails: true, ..FakeNix::watching(&w) };
+    let nix = FakeNix {
+        root_fails: true,
+        ..FakeNix::watching(&w)
+    };
     let e = activate_with_nix(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &nix).unwrap_err();
-    assert!(e.contains("cannot root the previous spira-env") && e.contains("no root") && e.contains("nothing changed"), "{e}");
+    assert!(
+        e.contains("cannot root the previous spira-env")
+            && e.contains("no root")
+            && e.contains("nothing changed"),
+        "{e}"
+    );
     assert!(!w.cfg.releases.join("current").exists());
     assert_eq!(fs::canonicalize(env_link(&w)).unwrap(), before);
 }
@@ -3263,9 +5372,18 @@ struct WatchingUnits {
 
 impl WatchingUnits {
     fn new(w: &World) -> WatchingUnits {
-        let scripted = ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)));
-        scripted.script(spira_env::NIX_GC_UNIT_TASK, 1_000, runtime::units::Exit::Code(0));
-        WatchingUnits { scripted, current: w.cfg.releases.join("current"), current_at_start: Default::default() }
+        let scripted =
+            ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)));
+        scripted.script(
+            spira_env::NIX_GC_UNIT_TASK,
+            1_000,
+            runtime::units::Exit::Code(0),
+        );
+        WatchingUnits {
+            scripted,
+            current: w.cfg.releases.join("current"),
+            current_at_start: Default::default(),
+        }
     }
 }
 
@@ -3274,7 +5392,11 @@ impl Units for WatchingUnits {
         self.scripted.start(spec)
     }
     fn start_with(&self, spec: &UnitSpec, props: &UnitProps) -> runtime::Result<UnitHandle> {
-        self.current_at_start.lock().unwrap().push(fs::read_link(&self.current).ok().map(|t| t.display().to_string()));
+        self.current_at_start.lock().unwrap().push(
+            fs::read_link(&self.current)
+                .ok()
+                .map(|t| t.display().to_string()),
+        );
         self.scripted.start_with(spec, props)
     }
     fn stop(&self, h: &UnitHandle) -> runtime::Result<()> {
@@ -3289,20 +5411,44 @@ impl Units for WatchingUnits {
 }
 
 /// `ctx_with_nix` with a collector over `units`, finding `nix-collect-garbage` in a fake profile.
-fn ctx_collecting<'a>(w: &'a World, sc: &'a FakeSystemctl, nix: &'a FakeNix, reads: &'a FakeReads, units: &'a dyn Units) -> activate::Ctx<'a> {
+fn ctx_collecting<'a>(
+    w: &'a World,
+    sc: &'a FakeSystemctl,
+    nix: &'a FakeNix,
+    reads: &'a FakeReads,
+    units: &'a dyn Units,
+) -> activate::Ctx<'a> {
     let profile_bin = w._sb.p().join("profile/bin");
     fs::create_dir_all(&profile_bin).unwrap();
     testkit::write_exe(profile_bin.join("nix-collect-garbage"), "#!/bin/sh\n");
-    let gc = spira_env::Collector { units, profile_bin, run_dir: w._sb.p().join("run") };
-    activate::Ctx { gc: Some(gc), ..ctx_with_nix(w, sc, nix, reads) }
+    let gc = spira_env::Collector {
+        units,
+        profile_bin,
+        run_dir: w._sb.p().join("run"),
+    };
+    activate::Ctx {
+        gc: Some(gc),
+        ..ctx_with_nix(w, sc, nix, reads)
+    }
 }
 
-fn activate_collecting(w: &World, sc: &FakeSystemctl, nix: &FakeNix, units: &dyn Units) -> Result<activate::Switched, String> {
-    activate::activate(&ctx_collecting(w, sc, nix, &FakeReads::serving(), units), A, None)
+fn activate_collecting(
+    w: &World,
+    sc: &FakeSystemctl,
+    nix: &FakeNix,
+    units: &dyn Units,
+) -> Result<activate::Switched, String> {
+    activate::activate(
+        &ctx_collecting(w, sc, nix, &FakeReads::serving(), units),
+        A,
+        None,
+    )
 }
 
 fn gc_unit_for(sha: &str) -> String {
-    UnitHandle::of(spira_env::NIX_GC_UNIT_TASK, sha).unwrap().name
+    UnitHandle::of(spira_env::NIX_GC_UNIT_TASK, sha)
+        .unwrap()
+        .name
 }
 
 #[test_id(tb1b72s)]
@@ -3311,12 +5457,29 @@ fn an_activation_that_replaced_the_env_starts_one_idle_collection_once_current_h
     let w = world_activating_a_flake_release();
     installed_env(&w, "old-env");
     let units = WatchingUnits::new(&w);
-    activate_collecting(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeNix::watching(&w), &units).unwrap();
+    activate_collecting(
+        &w,
+        &FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        &FakeNix::watching(&w),
+        &units,
+    )
+    .unwrap();
     let name = gc_unit_for(A);
     assert_eq!(units.scripted.calls(), [format!("start {name}")]);
-    assert_eq!(*units.current_at_start.lock().unwrap(), [Some(A.to_string())]);
+    assert_eq!(
+        *units.current_at_start.lock().unwrap(),
+        [Some(A.to_string())]
+    );
     let p = units.scripted.props(&name);
-    assert_eq!((p.cpu_quota_pct, p.nice, p.io_class.as_deref(), p.runtime_max_ms), (Some(20), Some(10), Some("idle"), Some(1_800_000)));
+    assert_eq!(
+        (
+            p.cpu_quota_pct,
+            p.nice,
+            p.io_class.as_deref(),
+            p.runtime_max_ms
+        ),
+        (Some(20), Some(10), Some("idle"), Some(1_800_000))
+    );
     assert_eq!(p.output_append, Some(w._sb.p().join("run/nix-gc.log")));
 }
 
@@ -3328,9 +5491,19 @@ fn an_activation_that_left_the_env_as_it_was_starts_no_collection() {
     let same = nix.store_path(A);
     installed_env(&w, same.file_name().unwrap().to_str().unwrap());
     let units = WatchingUnits::new(&w);
-    activate_collecting(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &nix, &units).unwrap();
+    activate_collecting(
+        &w,
+        &FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        &nix,
+        &units,
+    )
+    .unwrap();
     assert_eq!(fs::read_link(env_link(&w)).unwrap(), same);
-    assert!(units.scripted.calls().is_empty(), "{:?}", units.scripted.calls());
+    assert!(
+        units.scripted.calls().is_empty(),
+        "{:?}",
+        units.scripted.calls()
+    );
 }
 
 #[test_id(tarbjj5)]
@@ -3343,7 +5516,11 @@ fn an_activation_undone_after_replacing_the_env_starts_no_collection() {
     let units = WatchingUnits::new(&w);
     activate_collecting(&w, &sc, &FakeNix::watching(&w), &units).unwrap_err();
     assert_eq!(fs::canonicalize(env_link(&w)).unwrap(), before);
-    assert!(units.scripted.calls().is_empty(), "{:?}", units.scripted.calls());
+    assert!(
+        units.scripted.calls().is_empty(),
+        "{:?}",
+        units.scripted.calls()
+    );
 }
 
 #[test_id(t1awlgt)]
@@ -3356,7 +5533,11 @@ fn an_activation_undone_by_a_failed_restart_starts_no_collection() {
     let units = WatchingUnits::new(&w);
     activate_collecting(&w, &sc, &FakeNix::watching(&w), &units).unwrap_err();
     assert_eq!(fs::canonicalize(env_link(&w)).unwrap(), before);
-    assert!(units.scripted.calls().is_empty(), "{:?}", units.scripted.calls());
+    assert!(
+        units.scripted.calls().is_empty(),
+        "{:?}",
+        units.scripted.calls()
+    );
 }
 
 #[test_id(t665nic)]
@@ -3365,8 +5546,18 @@ fn a_release_with_no_flake_starts_no_collection() {
     let w = world_activating_a_changed_unit();
     installed_env(&w, "old-env");
     let units = WatchingUnits::new(&w);
-    activate_collecting(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeNix::watching(&w), &units).unwrap();
-    assert!(units.scripted.calls().is_empty(), "{:?}", units.scripted.calls());
+    activate_collecting(
+        &w,
+        &FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        &FakeNix::watching(&w),
+        &units,
+    )
+    .unwrap();
+    assert!(
+        units.scripted.calls().is_empty(),
+        "{:?}",
+        units.scripted.calls()
+    );
 }
 
 #[test_id(tr57upk)]
@@ -3374,9 +5565,22 @@ fn a_release_with_no_flake_starts_no_collection() {
 fn a_collection_that_cannot_start_leaves_the_activation_succeeding() {
     let w = world_activating_a_flake_release();
     installed_env(&w, "old-env");
-    let units = WatchingUnits { scripted: ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))), ..WatchingUnits::new(&w) };
-    activate_collecting(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeNix::watching(&w), &units).unwrap();
-    assert_eq!(units.current_at_start.lock().unwrap().len(), 1, "the start was attempted");
+    let units = WatchingUnits {
+        scripted: ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))),
+        ..WatchingUnits::new(&w)
+    };
+    activate_collecting(
+        &w,
+        &FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        &FakeNix::watching(&w),
+        &units,
+    )
+    .unwrap();
+    assert_eq!(
+        units.current_at_start.lock().unwrap().len(),
+        1,
+        "the start was attempted"
+    );
     assert!(units.scripted.calls().is_empty());
     assert_eq!(current_of(&w), A);
 }
@@ -3390,8 +5594,18 @@ fn a_rollback_that_replaced_the_env_collects_under_the_release_it_returns_to() {
     let units = WatchingUnits::new(&w);
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let nix = FakeNix::watching(&w);
-    activate::rollback(&ctx_collecting(&w, &sc, &nix, &FakeReads::serving(), &units)).unwrap();
-    assert_eq!(units.scripted.calls(), [format!("start {}", gc_unit_for(A))]);
+    activate::rollback(&ctx_collecting(
+        &w,
+        &sc,
+        &nix,
+        &FakeReads::serving(),
+        &units,
+    ))
+    .unwrap();
+    assert_eq!(
+        units.scripted.calls(),
+        [format!("start {}", gc_unit_for(A))]
+    );
 }
 
 #[test_id(trczhfq)]
@@ -3402,7 +5616,12 @@ fn rollback_builds_the_env_of_the_release_it_returns_to() {
     let nix = FakeNix::watching(&w);
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     activate::rollback(&ctx_with_nix(&w, &sc, &nix, &FakeReads::serving())).unwrap();
-    let want = NixCall::Build { target: env_target_of(&w, A), out: env_link(&w), unit: OLD_UNIT.into(), current: Some(B.into()) };
+    let want = NixCall::Build {
+        target: env_target_of(&w, A),
+        out: env_link(&w),
+        unit: OLD_UNIT.into(),
+        current: Some(B.into()),
+    };
     assert_eq!(*nix.log.borrow(), vec![want]);
 }
 
@@ -3424,7 +5643,10 @@ fn spira_env_target_names_the_release_directory_not_the_symlink_to_it() {
     let real = td.path().join("spira-daily");
     fs::create_dir_all(&real).unwrap();
     std::os::unix::fs::symlink("spira-daily", td.path().join("current")).unwrap();
-    let want = format!("path:{}#spira-env", fs::canonicalize(&real).unwrap().display());
+    let want = format!(
+        "path:{}#spira-env",
+        fs::canonicalize(&real).unwrap().display()
+    );
     assert_eq!(spira_env::target(&td.path().join("current")), want);
 }
 
@@ -3435,7 +5657,14 @@ fn stamping(t: &TempDir) -> (PathBuf, PathBuf, FakeNix) {
     let (rel, home) = (t.path().join("spira-rel"), t.path().join("home"));
     file(&rel.join("flake.nix"), "{ }\n");
     file(&rel.join("flake.lock"), "{\"v\":1}\n");
-    (rel, home, FakeNix { store: t.path().join("store"), ..FakeNix::default() })
+    (
+        rel,
+        home,
+        FakeNix {
+            store: t.path().join("store"),
+            ..FakeNix::default()
+        },
+    )
 }
 
 #[test_id(t9zupbj)]
@@ -3445,7 +5674,10 @@ fn a_built_env_is_stamped_with_the_digest_of_the_releases_flake() {
     let (rel, home, nix) = stamping(&t);
     spira_env::build(&nix, &rel, &home).unwrap();
     let want = spira_env::flake_digest(&rel).unwrap();
-    assert_eq!(fs::read_to_string(home.join(STAMP)).unwrap(), format!("{want}\n"));
+    assert_eq!(
+        fs::read_to_string(home.join(STAMP)).unwrap(),
+        format!("{want}\n")
+    );
 }
 
 #[test_id(tyjuert)]
@@ -3454,7 +5686,10 @@ fn the_flake_digest_is_the_sha256_of_flake_nix_followed_by_flake_lock() {
     let t = TempDir::new("env-digest");
     file(&t.path().join("flake.nix"), "a");
     file(&t.path().join("flake.lock"), "bc");
-    assert_eq!(spira_env::flake_digest(t.path()).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(
+        spira_env::flake_digest(t.path()).unwrap(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
 }
 
 #[test_id(t2fuix8)]
@@ -3462,7 +5697,10 @@ fn the_flake_digest_is_the_sha256_of_flake_nix_followed_by_flake_lock() {
 fn a_failed_env_build_writes_no_stamp() {
     let t = TempDir::new("env-stamp-fail");
     let (rel, home, nix) = stamping(&t);
-    let nix = FakeNix { fails: Some("boom"), ..nix };
+    let nix = FakeNix {
+        fails: Some("boom"),
+        ..nix
+    };
     spira_env::build(&nix, &rel, &home).unwrap_err();
     assert!(!home.join(STAMP).exists());
 }
@@ -3473,8 +5711,16 @@ fn an_env_that_cannot_be_stamped_fails_the_build_and_stays_linked() {
     let w = world_activating_a_flake_release();
     let before = installed_env(&w, "old-env");
     fs::create_dir_all(home_of(&w).join(format!("{STAMP}.new"))).unwrap();
-    let e = activate_with_nix(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeNix::watching(&w)).unwrap_err();
-    assert!(e.contains("spira-env.source") && e.contains("nothing changed"), "{e}");
+    let e = activate_with_nix(
+        &w,
+        &FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        &FakeNix::watching(&w),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("spira-env.source") && e.contains("nothing changed"),
+        "{e}"
+    );
     assert_eq!(fs::canonicalize(env_link(&w)).unwrap(), before);
 }
 
@@ -3488,7 +5734,10 @@ fn an_undone_activation_puts_the_env_stamp_back_even_when_the_env_did_not_change
     sc.reload_fails_once.set(true);
     let e = activate_with_nix(&w, &sc, &FakeNix::watching(&w)).unwrap_err();
     assert!(!e.contains("UNDO INCOMPLETE"), "{e}");
-    assert_eq!(fs::read_to_string(home_of(&w).join(STAMP)).unwrap(), "earlier\n");
+    assert_eq!(
+        fs::read_to_string(home_of(&w).join(STAMP)).unwrap(),
+        "earlier\n"
+    );
 }
 
 #[test_id(t26u51w)]
@@ -3508,10 +5757,17 @@ fn an_env_link_that_cannot_be_put_back_is_stamped_for_the_env_it_still_names() {
     let w = world_activating_a_flake_release();
     installed_env(&w, "old-env");
     file(&home_of(&w).join(STAMP), "earlier\n");
-    let nix = FakeNix { root_fails: true, restore_blocked: Some(env_link(&w)), ..FakeNix::watching(&w) };
+    let nix = FakeNix {
+        root_fails: true,
+        restore_blocked: Some(env_link(&w)),
+        ..FakeNix::watching(&w)
+    };
     activate_with_nix(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &nix).unwrap_err();
     let new = spira_env::flake_digest(&w.cfg.releases.join(A)).unwrap();
-    assert_eq!(fs::read_to_string(home_of(&w).join(STAMP)).unwrap(), format!("{new}\n"));
+    assert_eq!(
+        fs::read_to_string(home_of(&w).join(STAMP)).unwrap(),
+        format!("{new}\n")
+    );
 }
 
 #[test_id(t9smsl6)]
@@ -3523,7 +5779,10 @@ fn an_undone_first_env_build_keeps_the_stamp_of_the_env_it_leaves_linked() {
     activate_with_nix(&w, &sc, &FakeNix::watching(&w)).unwrap_err();
     let new = spira_env::flake_digest(&w.cfg.releases.join(A)).unwrap();
     assert!(env_link(&w).exists());
-    assert_eq!(fs::read_to_string(home_of(&w).join(STAMP)).unwrap(), format!("{new}\n"));
+    assert_eq!(
+        fs::read_to_string(home_of(&w).join(STAMP)).unwrap(),
+        format!("{new}\n")
+    );
 }
 
 #[test_id(tdabs9l)]
@@ -3532,10 +5791,21 @@ fn an_activation_that_cannot_move_current_puts_the_env_back() {
     let w = world_activating_a_flake_release();
     let before = installed_env(&w, "old-env");
     fs::create_dir_all(w.cfg.releases.join("current/occupied")).unwrap();
-    let e = activate_with_nix(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeNix::watching(&w)).unwrap_err();
-    assert!(e.contains("cannot swap") && !e.contains("UNDO INCOMPLETE"), "{e}");
+    let e = activate_with_nix(
+        &w,
+        &FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        &FakeNix::watching(&w),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("cannot swap") && !e.contains("UNDO INCOMPLETE"),
+        "{e}"
+    );
     assert_eq!(fs::canonicalize(env_link(&w)).unwrap(), before);
-    assert_eq!(fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(), OLD_UNIT);
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join("spira-tool-prod.service")).unwrap(),
+        OLD_UNIT
+    );
 }
 
 #[test_id(tdhmlwl)]
@@ -3543,9 +5813,16 @@ fn an_activation_that_cannot_move_current_puts_the_env_back() {
 fn a_refusal_whose_env_link_could_not_be_put_back_does_not_say_nothing_changed() {
     let w = world_activating_a_flake_release();
     installed_env(&w, "old-env");
-    let nix = FakeNix { root_fails: true, restore_blocked: Some(env_link(&w)), ..FakeNix::watching(&w) };
+    let nix = FakeNix {
+        root_fails: true,
+        restore_blocked: Some(env_link(&w)),
+        ..FakeNix::watching(&w)
+    };
     let e = activate_with_nix(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &nix).unwrap_err();
-    assert!(e.contains("the env link still names") && !e.contains("nothing changed"), "{e}");
+    assert!(
+        e.contains("the env link still names") && !e.contains("nothing changed"),
+        "{e}"
+    );
     assert_eq!(fs::read_link(env_link(&w)).unwrap(), nix.store_path(A));
 }
 
@@ -3555,8 +5832,16 @@ fn an_activation_that_cannot_write_a_unit_puts_the_env_back() {
     let w = world_activating_a_flake_release();
     let before = installed_env(&w, "old-env");
     fs::create_dir_all(w.cfg.unit_dir.join("spira-tool-prod.service.new")).unwrap();
-    let e = activate_with_nix(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeNix::watching(&w)).unwrap_err();
-    assert!(e.contains("cannot write") && !e.contains("UNDO INCOMPLETE"), "{e}");
+    let e = activate_with_nix(
+        &w,
+        &FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        &FakeNix::watching(&w),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("cannot write") && !e.contains("UNDO INCOMPLETE"),
+        "{e}"
+    );
     assert_eq!(fs::canonicalize(env_link(&w)).unwrap(), before);
     assert!(!w.cfg.releases.join("current").exists());
 }
@@ -3566,26 +5851,38 @@ fn an_activation_that_cannot_write_a_unit_puts_the_env_back() {
 fn the_nix_commands_build_to_the_link_and_root_the_old_env_indirectly() {
     let calls = RefCell::new(Vec::new());
     let run = |prog: &str, args: &[&str]| {
-        calls.borrow_mut().push(format!("{prog} {}", args.join(" ")));
+        calls
+            .borrow_mut()
+            .push(format!("{prog} {}", args.join(" ")));
         Ok(())
     };
     let nix = spira_env::Argv(&run);
     spira_env::Nix::build(&nix, "path:r#spira-env", Path::new("h/env")).unwrap();
     spira_env::Nix::add_root(&nix, Path::new("h/env.prev"), Path::new("store/old")).unwrap();
-    assert_eq!(*calls.borrow(), [
-        "nix --extra-experimental-features nix-command flakes build path:r#spira-env -o h/env",
-        "nix-store --add-root h/env.prev --indirect --realise store/old",
-    ]);
+    assert_eq!(
+        *calls.borrow(),
+        [
+            "nix --extra-experimental-features nix-command flakes build path:r#spira-env -o h/env",
+            "nix-store --add-root h/env.prev --indirect --realise store/old",
+        ]
+    );
 }
 
 #[test_id(tvkix2p)]
 #[test]
 fn a_failed_nix_run_reports_what_nix_wrote_to_stderr() {
     use std::os::unix::process::ExitStatusExt;
-    let said = |code: i32| std::process::Output { status: std::process::ExitStatus::from_raw(code << 8), stdout: vec![], stderr: b"error: attribute 'spira-env' missing\n".to_vec() };
+    let said = |code: i32| std::process::Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: vec![],
+        stderr: b"error: attribute 'spira-env' missing\n".to_vec(),
+    };
     assert_eq!(spira_env::verdict(Path::new("p/nix"), &said(0)), Ok(()));
     let e = spira_env::verdict(Path::new("p/nix"), &said(1)).unwrap_err();
-    assert!(e.contains("p/nix failed") && e.contains("attribute 'spira-env' missing"), "{e}");
+    assert!(
+        e.contains("p/nix failed") && e.contains("attribute 'spira-env' missing"),
+        "{e}"
+    );
 }
 
 fn required_key_world(layer: &str) -> (World, PathBuf) {
@@ -3593,7 +5890,10 @@ fn required_key_world(layer: &str) -> (World, PathBuf) {
     file(Path::new(&w.cfg.toml_spec().unwrap()), layer);
     let rel = w.cfg.releases.join("new");
     fs::create_dir_all(rel.join("bin")).unwrap();
-    testkit::write_exe(rel.join("bin/spira-config"), &format!("#!/bin/sh\ntouch {}\nexit 0\n", rel.join("ran").display()));
+    testkit::write_exe(
+        rel.join("bin/spira-config"),
+        &format!("#!/bin/sh\ntouch {}\nexit 0\n", rel.join("ran").display()),
+    );
     file(
         &rel.join("spira/conf.d/SPIRA_METRICS_PODMAN_ROOT"),
         "TYPE=string\nGROUP=metrics\nDOC=podman store dir\nSCHEMA=REQUIRED: Absolute directory of the podman store. No default.\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    # NO DEFAULT. Resolves to an empty string unless the environment or the config sets it.\nSPIRA_CONF_DEFAULT_EOF\n",
@@ -3606,13 +5906,25 @@ fn required_key_world(layer: &str) -> (World, PathBuf) {
 fn activation_refuses_a_delta_that_leaves_a_required_key_empty() {
     let (w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\n");
     let empty = config_delta::Delta::parse("[spira]\nmetrics_podman_root = \"\"\n").unwrap();
-    let err = config_delta::prepare(&w.cfg, &rel, &empty, true).err().expect("refused");
-    assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT") && err.contains("spira.metrics_podman_root"), "{err}");
-    assert!(!rel.join("ran").exists(), "no binary runs before the refusal");
+    let err = config_delta::prepare(&w.cfg, &rel, &empty, true)
+        .err()
+        .expect("refused");
+    assert!(
+        err.contains("SPIRA_METRICS_PODMAN_ROOT") && err.contains("spira.metrics_podman_root"),
+        "{err}"
+    );
+    assert!(
+        !rel.join("ran").exists(),
+        "no binary runs before the refusal"
+    );
     let blank = config_delta::Delta::parse("[spira]\nmetrics_podman_root = \"  \"\n").unwrap();
-    assert!(config_delta::prepare(&w.cfg, &rel, &blank, true).is_err(), "whitespace only is empty");
+    assert!(
+        config_delta::prepare(&w.cfg, &rel, &blank, true).is_err(),
+        "whitespace only is empty"
+    );
     config_delta::prepare(&w.cfg, &rel, &empty, false).expect("rollback does not run the check");
-    let set = config_delta::Delta::parse("[spira]\nmetrics_podman_root = \"/srv/x/storage\"\n").unwrap();
+    let set =
+        config_delta::Delta::parse("[spira]\nmetrics_podman_root = \"/srv/x/storage\"\n").unwrap();
     config_delta::prepare(&w.cfg, &rel, &set, true).expect("a non-empty value is accepted");
 }
 
@@ -3620,7 +5932,9 @@ fn activation_refuses_a_delta_that_leaves_a_required_key_empty() {
 #[test]
 fn activation_refuses_a_required_key_a_layer_already_sets_empty() {
     let (w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\nmetrics_podman_root = \"\"\n");
-    let err = config_delta::prepare(&w.cfg, &rel, &config_delta::Delta::default(), true).err().expect("refused");
+    let err = config_delta::prepare(&w.cfg, &rel, &config_delta::Delta::default(), true)
+        .err()
+        .expect("refused");
     assert!(err.contains("spira.metrics_podman_root"), "{err}");
 }
 
@@ -3629,20 +5943,41 @@ fn activation_refuses_a_required_key_a_layer_already_sets_empty() {
 use spira_otel::metrics::fixture::{Capture, Sample};
 
 fn downtime_to(addr: &str, bounds: Option<crate::downtime::Bounds>) -> crate::downtime::Downtime {
-    crate::downtime::Downtime { sink: spira_otel::metrics::MetricsSink::new(Some(addr), "spira-release", Duration::from_millis(200)), bounds }
+    crate::downtime::Downtime {
+        sink: spira_otel::metrics::MetricsSink::new(
+            Some(addr),
+            "spira-release",
+            Duration::from_millis(200),
+        ),
+        bounds,
+    }
 }
 
 fn gauge(samples: &[Sample], name: &str, unit: &str) -> Option<f64> {
-    samples.iter().find(|s| s.name == name && s.label("unit") == Some(unit)).map(|s| s.value)
+    samples
+        .iter()
+        .find(|s| s.name == name && s.label("unit") == Some(unit))
+        .map(|s| s.value)
 }
 
-fn activate_pushing(w: &World, sc: &FakeSystemctl, d: &crate::downtime::Downtime) -> Result<activate::Switched, String> {
+fn activate_pushing(
+    w: &World,
+    sc: &FakeSystemctl,
+    d: &crate::downtime::Downtime,
+) -> Result<activate::Switched, String> {
     let (nix, reads) = (FakeNix::default(), FakeReads::serving());
-    let ctx = activate::Ctx { downtime: Some(d), ..ctx_with_nix(w, sc, &nix, &reads) };
+    let ctx = activate::Ctx {
+        downtime: Some(d),
+        ..ctx_with_nix(w, sc, &nix, &reads)
+    };
     activate::activate(&ctx, A, None)
 }
 
-const THREE: [&str; 3] = ["a-early.service", "lc-serve.service", "spira-runtime-prod.service"];
+const THREE: [&str; 3] = [
+    "a-early.service",
+    "lc-serve.service",
+    "spira-runtime-prod.service",
+];
 
 #[test_id(t5r65kr)]
 #[test]
@@ -3650,18 +5985,42 @@ fn an_activation_pushes_each_restarted_units_downtime_labelled_by_unit_and_waits
     let w = world_activating_the_store_server_among_others();
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     run_the_three(&sc);
-    sc.holds.insert("spira-runtime-prod.service".into(), Duration::from_millis(60));
-    sc.start_budgets.insert("spira-runtime-prod.service".into(), Duration::from_secs(5));
+    sc.holds.insert(
+        "spira-runtime-prod.service".into(),
+        Duration::from_millis(60),
+    );
+    sc.start_budgets
+        .insert("spira-runtime-prod.service".into(), Duration::from_secs(5));
     let cap = Capture::start();
     let bounds = crate::downtime::Bounds::parse("60", "a-early.service=7").unwrap();
     activate_pushing(&w, &sc, &downtime_to(&cap.addr, Some(bounds))).unwrap();
     let got = cap.settled();
     for u in THREE {
-        assert!(gauge(&got, crate::downtime::DOWNTIME, u).is_some(), "no downtime point for {u}: {got:?}");
+        assert!(
+            gauge(&got, crate::downtime::DOWNTIME, u).is_some(),
+            "no downtime point for {u}: {got:?}"
+        );
     }
-    assert!(gauge(&got, crate::downtime::DOWNTIME, "spira-runtime-prod.service").unwrap() >= 0.06, "{got:?}");
-    assert_eq!(gauge(&got, crate::downtime::BOUND, "a-early.service"), Some(7.0), "{got:?}");
-    assert_eq!(gauge(&got, crate::downtime::BOUND, "lc-serve.service"), Some(60.0), "{got:?}");
+    assert!(
+        gauge(
+            &got,
+            crate::downtime::DOWNTIME,
+            "spira-runtime-prod.service"
+        )
+        .unwrap()
+            >= 0.06,
+        "{got:?}"
+    );
+    assert_eq!(
+        gauge(&got, crate::downtime::BOUND, "a-early.service"),
+        Some(7.0),
+        "{got:?}"
+    );
+    assert_eq!(
+        gauge(&got, crate::downtime::BOUND, "lc-serve.service"),
+        Some(60.0),
+        "{got:?}"
+    );
 }
 
 #[test_id(tidfuwe)]
@@ -3669,15 +6028,23 @@ fn an_activation_pushes_each_restarted_units_downtime_labelled_by_unit_and_waits
 fn a_rollback_pushes_the_downtime_of_the_unit_it_restarted() {
     let w = world_rolling_back_to_a();
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.holds.insert("spira-tool-prod.service".into(), Duration::from_millis(60));
-    sc.start_budgets.insert("spira-tool-prod.service".into(), Duration::from_secs(5));
+    sc.holds
+        .insert("spira-tool-prod.service".into(), Duration::from_millis(60));
+    sc.start_budgets
+        .insert("spira-tool-prod.service".into(), Duration::from_secs(5));
     let (nix, reads) = (FakeNix::default(), FakeReads::serving());
     let cap = Capture::start();
     let d = downtime_to(&cap.addr, None);
-    let ctx = activate::Ctx { downtime: Some(&d), ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    let ctx = activate::Ctx {
+        downtime: Some(&d),
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
     activate::rollback(&ctx).unwrap();
     let got = cap.settled();
-    assert!(gauge(&got, crate::downtime::DOWNTIME, "spira-tool-prod.service").unwrap() >= 0.06, "{got:?}");
+    assert!(
+        gauge(&got, crate::downtime::DOWNTIME, "spira-tool-prod.service").unwrap() >= 0.06,
+        "{got:?}"
+    );
 }
 
 #[test_id(tkl6xy2)]
@@ -3685,12 +6052,17 @@ fn a_rollback_pushes_the_downtime_of_the_unit_it_restarted() {
 fn a_unit_that_never_comes_up_is_pushed_with_the_time_it_was_waited_for() {
     let w = world_activating_a_changed_unit();
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.holds.insert("spira-tool-prod.service".into(), Duration::from_secs(600));
-    sc.start_budgets.insert("spira-tool-prod.service".into(), Duration::from_millis(80));
+    sc.holds
+        .insert("spira-tool-prod.service".into(), Duration::from_secs(600));
+    sc.start_budgets
+        .insert("spira-tool-prod.service".into(), Duration::from_millis(80));
     let cap = Capture::start();
     assert!(activate_pushing(&w, &sc, &downtime_to(&cap.addr, None)).is_err());
     let got = cap.settled();
-    assert!(gauge(&got, crate::downtime::DOWNTIME, "spira-tool-prod.service").unwrap() >= 0.08, "{got:?}");
+    assert!(
+        gauge(&got, crate::downtime::DOWNTIME, "spira-tool-prod.service").unwrap() >= 0.08,
+        "{got:?}"
+    );
 }
 
 #[test_id(tbh42ip)]
@@ -3702,18 +6074,48 @@ fn an_activation_whose_metrics_endpoint_never_answers_still_restarts_and_records
     let addr = silent.local_addr().unwrap().to_string();
     let out = activate_pushing(&w, &sc, &downtime_to(&addr, None)).unwrap();
     assert_eq!(out.restarted, vec!["spira-tool-prod.service".to_string()]);
-    assert_eq!(*sc.restarts.borrow(), vec!["spira-tool-prod.service".to_string()]);
-    assert_eq!(activate::read_history(&w.cfg.state_dir().unwrap()).unwrap().last().map(|h| h.sha.as_str()), Some(A));
+    assert_eq!(
+        *sc.restarts.borrow(),
+        vec!["spira-tool-prod.service".to_string()]
+    );
+    assert_eq!(
+        activate::read_history(&w.cfg.state_dir().unwrap())
+            .unwrap()
+            .last()
+            .map(|h| h.sha.as_str()),
+        Some(A)
+    );
 }
 
 #[test_id(tpxaeu9)]
 #[test]
 fn the_restart_downtime_dashboard_panel_queries_the_pushed_metric_and_bound_by_unit() {
-    let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/restart-downtime.json")).unwrap();
-    let exprs: Vec<&str> = board["panels"].as_array().unwrap().iter().flat_map(|p| p["targets"].as_array().unwrap()).filter_map(|t| t["expr"].as_str()).collect();
-    for (series, legend) in [(crate::downtime::DOWNTIME, "{{unit}}"), (crate::downtime::BOUND, "bound {{unit}}")] {
-        let target = board["panels"].as_array().unwrap().iter().flat_map(|p| p["targets"].as_array().unwrap()).find(|t| t["expr"].as_str().is_some_and(|e| e.contains(series))).unwrap_or_else(|| panic!("no query of {series}: {exprs:?}"));
-        assert!(target["expr"].as_str().unwrap().contains("by (unit)"), "{target}");
+    let board: serde_json::Value = serde_json::from_str(include_str!(
+        "../../spira/metrics/grafana/dashboards/restart-downtime.json"
+    ))
+    .unwrap();
+    let exprs: Vec<&str> = board["panels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|p| p["targets"].as_array().unwrap())
+        .filter_map(|t| t["expr"].as_str())
+        .collect();
+    for (series, legend) in [
+        (crate::downtime::DOWNTIME, "{{unit}}"),
+        (crate::downtime::BOUND, "bound {{unit}}"),
+    ] {
+        let target = board["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p["targets"].as_array().unwrap())
+            .find(|t| t["expr"].as_str().is_some_and(|e| e.contains(series)))
+            .unwrap_or_else(|| panic!("no query of {series}: {exprs:?}"));
+        assert!(
+            target["expr"].as_str().unwrap().contains("by (unit)"),
+            "{target}"
+        );
         assert_eq!(target["legendFormat"], legend);
     }
 }
@@ -3721,91 +6123,260 @@ fn the_restart_downtime_dashboard_panel_queries_the_pushed_metric_and_bound_by_u
 #[test_id(tcq4npr)]
 #[test]
 fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it() {
-    let text = include_str!("../../spira/metrics/grafana/provisioning/alerting/restart-downtime.yaml");
-    let rule = text.split("      - uid: ").nth(1).expect("the over-bound rule");
-    let line = |prefix: &str| rule.lines().filter_map(|l| l.trim().strip_prefix(prefix)).map(str::trim).collect::<Vec<_>>();
+    let text =
+        include_str!("../../spira/metrics/grafana/provisioning/alerting/restart-downtime.yaml");
+    let rule = text
+        .split("      - uid: ")
+        .nth(1)
+        .expect("the over-bound rule");
+    let line = |prefix: &str| {
+        rule.lines()
+            .filter_map(|l| l.trim().strip_prefix(prefix))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(line("receiver:"), ["spira-page"]);
     let expr = *line("expr:").first().expect("a query");
-    let [left, right] = expr.split(" - on (unit) ").collect::<Vec<_>>()[..] else { panic!("downtime minus bound on unit: {expr}") };
-    let reading = |side: &str| side.split("last_over_time(").nth(1).and_then(|r| r.split('[').next()).unwrap_or_default().to_string();
+    let [left, right] = expr.split(" - on (unit) ").collect::<Vec<_>>()[..] else {
+        panic!("downtime minus bound on unit: {expr}")
+    };
+    let reading = |side: &str| {
+        side.split("last_over_time(")
+            .nth(1)
+            .and_then(|r| r.split('[').next())
+            .unwrap_or_default()
+            .to_string()
+    };
     let (downtime_series, bound_series) = (reading(left), reading(right));
-    assert_eq!((downtime_series.as_str(), bound_series.as_str()), (crate::downtime::DOWNTIME, crate::downtime::BOUND));
-    let threshold: f64 = rule.split("evaluator: { type: gt, params: [").nth(1).and_then(|r| r.split(']').next()).expect("a gt threshold").parse().unwrap();
+    assert_eq!(
+        (downtime_series.as_str(), bound_series.as_str()),
+        (crate::downtime::DOWNTIME, crate::downtime::BOUND)
+    );
+    let threshold: f64 = rule
+        .split("evaluator: { type: gt, params: [")
+        .nth(1)
+        .and_then(|r| r.split(']').next())
+        .expect("a gt threshold")
+        .parse()
+        .unwrap();
     let pages = |downtime: f64, bound: f64| downtime - bound > threshold;
     assert!(pages(90.0, 60.0), "over its bound");
     assert!(!pages(30.0, 60.0), "under its bound");
     assert!(!pages(60.0, 60.0), "at its bound");
-    assert!(rule.contains("{{ $labels.unit }}") && rule.contains("$values.B.Value") && rule.contains("$values.A.Value"), "the page names the unit, its reading and its excess: {rule}");
-    let unbounded = text.split("      - uid: ").nth(2).expect("the rule for a unit pushed without a bound");
-    assert!(unbounded.contains("receiver: spira-page") && unbounded.contains(" unless on (unit) ") && unbounded.contains("{{ $labels.unit }}"), "{unbounded}");
+    assert!(
+        rule.contains("{{ $labels.unit }}")
+            && rule.contains("$values.B.Value")
+            && rule.contains("$values.A.Value"),
+        "the page names the unit, its reading and its excess: {rule}"
+    );
+    let unbounded = text
+        .split("      - uid: ")
+        .nth(2)
+        .expect("the rule for a unit pushed without a bound");
+    assert!(
+        unbounded.contains("receiver: spira-page")
+            && unbounded.contains(" unless on (unit) ")
+            && unbounded.contains("{{ $labels.unit }}"),
+        "{unbounded}"
+    );
 }
 
 #[test_id(teaednh)]
 #[test]
-fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire_over_ten_seconds() {
-    let contact = include_str!("../../spira/metrics/grafana/provisioning/alerting/contact-points.yaml");
+fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire_over_ten_seconds()
+{
+    let contact =
+        include_str!("../../spira/metrics/grafana/provisioning/alerting/contact-points.yaml");
     let text = include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml");
     let rules: Vec<&str> = text.split("      - uid: ").skip(1).collect();
-    assert_eq!(rules.len(), 3, "calls without a cause, issue latency, check latency");
+    assert_eq!(
+        rules.len(),
+        3,
+        "calls without a cause, issue latency, check latency"
+    );
     for rule in &rules {
-        let receiver = rule.lines().filter_map(|l| l.trim().strip_prefix("receiver:")).map(str::trim).next().expect("a receiver");
-        assert!(contact.contains(&format!("name: {receiver}")), "{receiver} is a provisioned contact point");
-        assert!(rule.contains("noDataState: OK") && rule.contains("spira_page: \"true\""), "{rule}");
+        let receiver = rule
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("receiver:"))
+            .map(str::trim)
+            .next()
+            .expect("a receiver");
+        assert!(
+            contact.contains(&format!("name: {receiver}")),
+            "{receiver} is a provisioned contact point"
+        );
+        assert!(
+            rule.contains("noDataState: OK") && rule.contains("spira_page: \"true\""),
+            "{rule}"
+        );
     }
     for rule in &rules[1..] {
-        assert!(rule.contains("evaluator: { type: gt, params: [10] }") && rule.contains("max_over_time(spira_runtime_forge_delivery_to_act_seconds"), "{rule}");
+        assert!(
+            rule.contains("evaluator: { type: gt, params: [10] }")
+                && rule.contains("max_over_time(spira_runtime_forge_delivery_to_act_seconds"),
+            "{rule}"
+        );
     }
-    let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
-    let pushed = ["spira_gh_api_calls", "spira_forge_changed_received", "spira_forge_changed_refused", "spira_forge_changed_dropped", "spira_forge_changed_caught_up", "spira_runtime_forge_delivery_to_act_seconds", "spira_runtime_task_runs_total", "spira_archive_bytes_written"];
+    let board: serde_json::Value = serde_json::from_str(include_str!(
+        "../../spira/metrics/grafana/dashboards/harness-cost.json"
+    ))
+    .unwrap();
+    let pushed = [
+        "spira_gh_api_calls",
+        "spira_forge_changed_received",
+        "spira_forge_changed_refused",
+        "spira_forge_changed_dropped",
+        "spira_forge_changed_caught_up",
+        "spira_runtime_forge_delivery_to_act_seconds",
+        "spira_runtime_task_runs_total",
+        "spira_archive_bytes_written",
+    ];
     let strangers = |exprs: &str| -> Vec<String> {
         let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        exprs.match_indices("spira_").filter(|(i, _)| !exprs[..*i].ends_with(ident)).map(|(i, _)| exprs[i..].chars().take_while(|c| ident(*c)).collect::<String>()).filter(|n| !pushed.contains(&n.as_str())).collect()
+        exprs
+            .match_indices("spira_")
+            .filter(|(i, _)| !exprs[..*i].ends_with(ident))
+            .map(|(i, _)| {
+                exprs[i..]
+                    .chars()
+                    .take_while(|c| ident(*c))
+                    .collect::<String>()
+            })
+            .filter(|n| !pushed.contains(&n.as_str()))
+            .collect()
     };
-    assert_eq!(strangers("sum(rate(spira_planted_series_nothing_pushes[5m]))"), ["spira_planted_series_nothing_pushes"], "the matcher finds a series nothing pushes");
+    assert_eq!(
+        strangers("sum(rate(spira_planted_series_nothing_pushes[5m]))"),
+        ["spira_planted_series_nothing_pushes"],
+        "the matcher finds a series nothing pushes"
+    );
     let alert_exprs: String = text.lines().filter(|l| l.contains("expr:")).collect();
-    let panel_exprs: String = board["panels"].as_array().unwrap().iter().filter(|p| p["id"].as_u64() >= Some(8)).flat_map(|p| p["targets"].as_array().unwrap()).filter_map(|t| t["expr"].as_str()).collect();
-    assert!(panel_exprs.contains("spira_forge_changed_received"), "the new panels were found");
-    assert_eq!((strangers(&alert_exprs), strangers(&panel_exprs)), (Vec::<String>::new(), Vec::<String>::new()));
-    let ids: Vec<u64> = board["panels"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect();
-    assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
+    let panel_exprs: String = board["panels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["id"].as_u64() >= Some(8))
+        .flat_map(|p| p["targets"].as_array().unwrap())
+        .filter_map(|t| t["expr"].as_str())
+        .collect();
+    assert!(
+        panel_exprs.contains("spira_forge_changed_received"),
+        "the new panels were found"
+    );
+    assert_eq!(
+        (strangers(&alert_exprs), strangers(&panel_exprs)),
+        (Vec::<String>::new(), Vec::<String>::new())
+    );
+    let ids: Vec<u64> = board["panels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        ids.len(),
+        "panel ids are unique"
+    );
 }
 
 #[test_id(th0ujl3)]
 #[test]
 fn the_calls_panel_counts_cached_calls_and_the_no_cause_alarm_excuses_only_forge_and_timer_runs() {
     let text = include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml");
-    let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
-    let outcome_filters = |expr: &str| -> Vec<String> { expr.match_indices("outcome").map(|(i, _)| expr[i..].chars().take_while(|c| *c != '}').collect()).collect() };
-    assert_eq!(outcome_filters("spira_gh_api_calls{outcome=~\"fresh|failed\"}"), ["outcome=~\"fresh|failed\""], "the matcher finds an outcome filter");
-    let panel = board["panels"].as_array().unwrap().iter().find(|p| p["title"] == "GitHub API calls per hour by forge task").expect("the calls panel");
-    let exprs: Vec<&str> = panel["targets"].as_array().unwrap().iter().filter_map(|t| t["expr"].as_str()).collect();
+    let board: serde_json::Value = serde_json::from_str(include_str!(
+        "../../spira/metrics/grafana/dashboards/harness-cost.json"
+    ))
+    .unwrap();
+    let outcome_filters = |expr: &str| -> Vec<String> {
+        expr.match_indices("outcome")
+            .map(|(i, _)| expr[i..].chars().take_while(|c| *c != '}').collect())
+            .collect()
+    };
+    assert_eq!(
+        outcome_filters("spira_gh_api_calls{outcome=~\"fresh|failed\"}"),
+        ["outcome=~\"fresh|failed\""],
+        "the matcher finds an outcome filter"
+    );
+    let panel = board["panels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["title"] == "GitHub API calls per hour by forge task")
+        .expect("the calls panel");
+    let exprs: Vec<&str> = panel["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["expr"].as_str())
+        .collect();
     assert!(exprs.iter().any(|e| e.contains("spira_gh_api_calls")));
-    let tasks = ["intake.gh", "batcher.forge", "queue.step", "landing", "hel.sweep", "publish", "deploy.verdict"];
-    let keeps_cached = |f: &str| !f.starts_with("outcome!") && (f.starts_with("outcome=\"") || f.contains("cached"));
-    assert!(!keeps_cached("outcome!~\"cached\"") && !keeps_cached("outcome=~\"fresh|failed\"") && keeps_cached("outcome=~\"fresh|failed|cached\""), "the matcher tells filters apart");
+    let tasks = [
+        "intake.gh",
+        "batcher.forge",
+        "queue.step",
+        "landing",
+        "hel.sweep",
+        "publish",
+        "deploy.verdict",
+    ];
+    let keeps_cached = |f: &str| {
+        !f.starts_with("outcome!") && (f.starts_with("outcome=\"") || f.contains("cached"))
+    };
+    assert!(
+        !keeps_cached("outcome!~\"cached\"")
+            && !keeps_cached("outcome=~\"fresh|failed\"")
+            && keeps_cached("outcome=~\"fresh|failed|cached\""),
+        "the matcher tells filters apart"
+    );
     for e in &exprs {
-        assert!(tasks.iter().all(|t| e.contains(t)), "every forge task is charted: {e}");
+        assert!(
+            tasks.iter().all(|t| e.contains(t)),
+            "every forge task is charted: {e}"
+        );
         for f in outcome_filters(e) {
             assert!(keeps_cached(&f), "the panel drops cached calls: {f}");
         }
     }
-    let rule = text.split("      - uid: ").find(|r| r.starts_with("spira-forge-calls-without-a-cause")).expect("the rule");
+    let rule = text
+        .split("      - uid: ")
+        .find(|r| r.starts_with("spira-forge-calls-without-a-cause"))
+        .expect("the rule");
     let expr = rule.lines().find(|l| l.contains("expr:")).unwrap();
     let excuses_only_forge_and_timer = |expr: &str| -> bool {
-        let Some((_, subtracted)) = expr.split_once(" unless ") else { return false };
-        subtracted.contains("spira_runtime_task_runs_total") && subtracted.contains("cause=~\"forge|timer\"") && !subtracted.contains("cause!~") && tasks.iter().all(|t| subtracted.contains(t))
+        let Some((_, subtracted)) = expr.split_once(" unless ") else {
+            return false;
+        };
+        subtracted.contains("spira_runtime_task_runs_total")
+            && subtracted.contains("cause=~\"forge|timer\"")
+            && !subtracted.contains("cause!~")
+            && tasks.iter().all(|t| subtracted.contains(t))
     };
-    assert!(!excuses_only_forge_and_timer(&expr.replace("cause=~\"forge|timer\"", "cause!~\"period|timer\"")), "the matcher finds the old exclusion");
+    assert!(
+        !excuses_only_forge_and_timer(
+            &expr.replace("cause=~\"forge|timer\"", "cause!~\"period|timer\"")
+        ),
+        "the matcher finds the old exclusion"
+    );
     assert!(excuses_only_forge_and_timer(expr), "{expr}");
 }
 
 #[test_id(ttrryri)]
 #[test]
 fn the_reconciler_row_has_one_panel_per_measure_each_reading_a_series_the_engine_pushes() {
-    let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/reconciler-goodput.json")).unwrap();
+    let board: serde_json::Value = serde_json::from_str(include_str!(
+        "../../spira/metrics/grafana/dashboards/reconciler-goodput.json"
+    ))
+    .unwrap();
     let panels = board["panels"].as_array().unwrap();
-    let at = panels.iter().position(|p| p["type"] == "row" && p["title"] == "Reconciler").expect("a Reconciler row");
-    let in_row: Vec<&serde_json::Value> = panels[at + 1..].iter().take_while(|p| p["type"] != "row").collect();
+    let at = panels
+        .iter()
+        .position(|p| p["type"] == "row" && p["title"] == "Reconciler")
+        .expect("a Reconciler row");
+    let in_row: Vec<&serde_json::Value> = panels[at + 1..]
+        .iter()
+        .take_while(|p| p["type"] != "row")
+        .collect();
     let pushed = [
         ("spira_reconciler_gap_open", "open gaps"),
         ("spira_reconciler_gap_size", "gap size"),
@@ -3818,13 +6389,32 @@ fn the_reconciler_row_has_one_panel_per_measure_each_reading_a_series_the_engine
         ("spira_reconciler_pass_bytes_written", "bytes written"),
         ("spira_reconciler_found_by_timer", "found by the timer"),
     ];
-    let reads = |p: &serde_json::Value, series: &str| p["targets"].as_array().unwrap().iter().any(|t| t["expr"].as_str().is_some_and(|e| e.contains(series)));
-    assert!(!in_row.iter().any(|p| reads(p, "spira_reconciler_nothing_pushes")), "the matcher finds a panel reading a planted series");
+    let reads = |p: &serde_json::Value, series: &str| {
+        p["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["expr"].as_str().is_some_and(|e| e.contains(series)))
+    };
+    assert!(
+        !in_row
+            .iter()
+            .any(|p| reads(p, "spira_reconciler_nothing_pushes")),
+        "the matcher finds a panel reading a planted series"
+    );
     for (series, measure) in pushed {
-        assert_eq!(in_row.iter().filter(|p| reads(p, series)).count(), 1, "one panel in the Reconciler row reads {series} ({measure})");
+        assert_eq!(
+            in_row.iter().filter(|p| reads(p, series)).count(),
+            1,
+            "one panel in the Reconciler row reads {series} ({measure})"
+        );
     }
     let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
-    assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        ids.len(),
+        "panel ids are unique"
+    );
 }
 
 #[test_id(tw8ltdk)]
@@ -3835,9 +6425,17 @@ fn a_hotfix_activation_pushes_the_downtime_of_the_unit_it_restarted() {
     let (nix, reads) = (FakeNix::default(), FakeReads::serving());
     let cap = Capture::start();
     let d = downtime_to(&cap.addr, None);
-    let ctx = activate::Ctx { downtime: Some(&d), ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    let ctx = activate::Ctx {
+        downtime: Some(&d),
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
     activate::activate(&ctx, A, Some("hotfix reason")).unwrap();
-    assert!(gauge(&cap.settled(), crate::downtime::DOWNTIME, "spira-tool-prod.service").is_some());
+    assert!(gauge(
+        &cap.settled(),
+        crate::downtime::DOWNTIME,
+        "spira-tool-prod.service"
+    )
+    .is_some());
 }
 
 #[test_id(tpxwo13)]
@@ -3852,10 +6450,22 @@ fn the_store_servers_downtime_ends_when_its_first_read_answers() {
     let nix = FakeNix::default();
     let cap = Capture::start();
     let d = downtime_to(&cap.addr, None);
-    let ctx = activate::Ctx { downtime: Some(&d), warm_pause: Duration::from_millis(2), ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    let ctx = activate::Ctx {
+        downtime: Some(&d),
+        warm_pause: Duration::from_millis(2),
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
     activate::activate(&ctx, A, None).unwrap();
-    let took = gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service").expect("a point for the store server");
-    assert!(took >= 0.04, "twenty refused first reads 2 ms apart: {took} s");
+    let took = gauge(
+        &cap.settled(),
+        crate::downtime::DOWNTIME,
+        "lc-serve.service",
+    )
+    .expect("a point for the store server");
+    assert!(
+        took >= 0.04,
+        "twenty refused first reads 2 ms apart: {took} s"
+    );
 }
 
 const LATER_RESTART: Duration = Duration::from_secs(600);
@@ -3868,8 +6478,12 @@ fn store_figures_with_a_slow_later_unit(cold_dwells: u32) -> (f64, f64) {
     let w = world_activating_the_store_server_among_others();
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     run_the_three(&sc);
-    sc.restart_takes.insert("a-early.service".into(), LATER_RESTART);
-    let reads = FakeReads { clock: sc.clock.clone(), ..FakeReads::serving() };
+    sc.restart_takes
+        .insert("a-early.service".into(), LATER_RESTART);
+    let reads = FakeReads {
+        clock: sc.clock.clone(),
+        ..FakeReads::serving()
+    };
     reads.cold_dwells.set(cold_dwells);
     let nix = FakeNix::default();
     let cap = Capture::start();
@@ -3878,14 +6492,43 @@ fn store_figures_with_a_slow_later_unit(cold_dwells: u32) -> (f64, f64) {
     let report = |l: &str| said.borrow_mut().push(l.to_string());
     let (start, clock) = (std::time::Instant::now(), sc.clock.clone());
     let now = move || start + Duration::from_millis(clock.now_ms());
-    let ctx = activate::Ctx { downtime: Some(&d), report: &report, now: &now, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    let ctx = activate::Ctx {
+        downtime: Some(&d),
+        report: &report,
+        now: &now,
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
     activate::activate(&ctx, A, None).unwrap();
-    assert_eq!(sc.restarts.borrow().first().map(String::as_str), Some("lc-serve.service"));
-    assert!(sc.restarts.borrow().contains(&"a-early.service".to_string()));
-    assert_eq!(sc.clock.now_ms(), (LATER_RESTART + REFUSAL_TAKES * cold_dwells).as_millis() as u64, "the later restart and each refusal took their time");
-    let pushed = gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service").expect("a point for the store server");
+    assert_eq!(
+        sc.restarts.borrow().first().map(String::as_str),
+        Some("lc-serve.service")
+    );
+    assert!(sc
+        .restarts
+        .borrow()
+        .contains(&"a-early.service".to_string()));
+    assert_eq!(
+        sc.clock.now_ms(),
+        (LATER_RESTART + REFUSAL_TAKES * cold_dwells).as_millis() as u64,
+        "the later restart and each refusal took their time"
+    );
+    let pushed = gauge(
+        &cap.settled(),
+        crate::downtime::DOWNTIME,
+        "lc-serve.service",
+    )
+    .expect("a point for the store server");
     let said = said.into_inner();
-    let ms: u32 = said.iter().find_map(|l| l.strip_prefix("release: the store answered ")?.split(' ').next()?.parse().ok()).unwrap_or_else(|| panic!("no store answered line: {said:?}"));
+    let ms: u32 = said
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("release: the store answered ")?
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no store answered line: {said:?}"));
     (pushed, f64::from(ms) / 1000.0)
 }
 
@@ -3908,8 +6551,11 @@ fn a_store_restarted_again_to_clear_a_superseded_binary_is_timed_from_that_resta
     let (w, old_bin) = world_with_an_lc_serve_left_on_the_previous_release();
     let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.restart_lands = Some(w.cfg.releases.join(A).join("bin/spira-lc"));
-    sc.stays_for.borrow_mut().insert("lc-serve.service".into(), 1);
-    sc.restart_takes.insert("lc-serve.service".into(), Duration::from_secs(5));
+    sc.stays_for
+        .borrow_mut()
+        .insert("lc-serve.service".into(), 1);
+    sc.restart_takes
+        .insert("lc-serve.service".into(), Duration::from_secs(5));
     lc_serve_running(&sc, &old_bin);
     let (nix, reads) = (FakeNix::default(), FakeReads::serving());
     let cap = Capture::start();
@@ -3918,12 +6564,31 @@ fn a_store_restarted_again_to_clear_a_superseded_binary_is_timed_from_that_resta
     let report = |l: &str| said.borrow_mut().push(l.to_string());
     let (start, clock) = (std::time::Instant::now(), sc.clock.clone());
     let now = move || start + Duration::from_millis(clock.now_ms());
-    let ctx = activate::Ctx { downtime: Some(&d), report: &report, now: &now, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    let ctx = activate::Ctx {
+        downtime: Some(&d),
+        report: &report,
+        now: &now,
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
     activate::activate(&ctx, A, None).unwrap();
     assert_eq!(sc.restarts.borrow().len(), 2);
-    let said: Vec<String> = said.into_inner().into_iter().filter(|l| l.contains("the store")).collect();
-    assert_eq!(said, vec!["release: the store answered 5000 ms after its restart (bound 60 s)".to_string(); 2]);
-    assert_eq!(gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service"), Some(5.0));
+    let said: Vec<String> = said
+        .into_inner()
+        .into_iter()
+        .filter(|l| l.contains("the store"))
+        .collect();
+    assert_eq!(
+        said,
+        vec!["release: the store answered 5000 ms after its restart (bound 60 s)".to_string(); 2]
+    );
+    assert_eq!(
+        gauge(
+            &cap.settled(),
+            crate::downtime::DOWNTIME,
+            "lc-serve.service"
+        ),
+        Some(5.0)
+    );
 }
 
 #[test_id(thhe5py)]
@@ -3933,14 +6598,29 @@ fn a_restarted_store_that_never_answers_is_waited_for_once_not_again_by_the_warm
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     run_the_three(&sc);
     let nix = FakeNix::default();
-    let reads = FakeReads { clock: sc.clock.clone(), ..FakeReads::serving() };
+    let reads = FakeReads {
+        clock: sc.clock.clone(),
+        ..FakeReads::serving()
+    };
     reads.cold_dwells.set(u32::MAX);
     let (start, clock) = (std::time::Instant::now(), sc.clock.clone());
     let now = move || start + Duration::from_millis(clock.now_ms());
-    let ctx = activate::Ctx { now: &now, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    let ctx = activate::Ctx {
+        now: &now,
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
     activate::activate(&ctx, A, None).unwrap();
-    let dwells = reads.asked.borrow().iter().filter(|a| *a == "dwell").count();
-    assert_eq!(dwells, 60 + 1, "a warm_wait of 60 s of 1 s refusals, then the one ask the warm reads still make");
+    let dwells = reads
+        .asked
+        .borrow()
+        .iter()
+        .filter(|a| *a == "dwell")
+        .count();
+    assert_eq!(
+        dwells,
+        60 + 1,
+        "a warm_wait of 60 s of 1 s refusals, then the one ask the warm reads still make"
+    );
 }
 
 // ---------------------------------------------------------------- every activation restarts every service
@@ -3952,7 +6632,13 @@ const FLEET: [(&str, &str); 5] = [
     ("dolt-beads.service", "[Service]\nType=simple\nExecStart=/bin/true dolt\n"),
     ("spira-tool.service", "[Service]\nType=simple\nExecStart=/bin/true tool\n"),
 ];
-const FLEET_INSTALLED: [&str; 5] = ["lc-serve.service", "spira-runtime-prod.service", "a-early.service", "dolt-beads.service", "spira-tool-prod.service"];
+const FLEET_INSTALLED: [&str; 5] = [
+    "lc-serve.service",
+    "spira-runtime-prod.service",
+    "a-early.service",
+    "dolt-beads.service",
+    "spira-tool-prod.service",
+];
 
 /// Release `A` and the installed units carry the same text for every unit in [`FLEET`], and a running
 /// oneshot `spira-job-prod.service` whose template differs from its installed text.
@@ -3963,31 +6649,82 @@ fn world_activating_over_an_unchanged_fleet() -> (World, FakeSystemctl) {
         file(&rel.join("systemd").join(template), text);
         file(&w.cfg.unit_dir.join(installed), text);
     }
-    file(&rel.join("systemd/spira-job.service"), "[Service]\nType=oneshot\nExecStart=/bin/true new\n");
-    file(&w.cfg.unit_dir.join("spira-job-prod.service"), "[Service]\nType=oneshot\nExecStart=/bin/true old\n");
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    file(
+        &rel.join("systemd/spira-job.service"),
+        "[Service]\nType=oneshot\nExecStart=/bin/true new\n",
+    );
+    file(
+        &w.cfg.unit_dir.join("spira-job-prod.service"),
+        "[Service]\nType=oneshot\nExecStart=/bin/true old\n",
+    );
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     for u in FLEET_INSTALLED {
-        sc.states.borrow_mut().insert(u.into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+        sc.states.borrow_mut().insert(
+            u.into(),
+            UnitState {
+                active: "active".into(),
+                result: "success".into(),
+                kind: "simple".into(),
+            },
+        );
     }
     (w, sc)
 }
 
-fn activate_as(w: &World, sc: &FakeSystemctl, hotfix: Option<&str>) -> Result<activate::Switched, String> {
+fn activate_as(
+    w: &World,
+    sc: &FakeSystemctl,
+    hotfix: Option<&str>,
+) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx {
+        cfg: &w.cfg,
+        reads: &reads,
+        sc,
+        nix: &nix,
+        git: &w._git,
+        repo: None,
+        landed_ref: "main".into(),
+        unit_ensure: &activate::ensure_new_units,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady: Duration::from_secs(60),
+        warm_wait: Duration::from_secs(60),
+        warm_pause: Duration::from_millis(5),
+        now: &std::time::Instant::now,
+        report: &|_| {},
+        gc: None,
+        publisher: &no_broker,
+        downtime: None,
+    };
     activate::activate(&ctx, A, hotfix)
 }
 
 fn assert_every_service_was_cycled(sc: &FakeSystemctl) {
-    let mut cycled: Vec<String> = sc.restarts.borrow().iter().chain(sc.kills.borrow().iter()).cloned().collect();
+    let mut cycled: Vec<String> = sc
+        .restarts
+        .borrow()
+        .iter()
+        .chain(sc.kills.borrow().iter())
+        .cloned()
+        .collect();
     cycled.sort();
     let mut want: Vec<String> = FLEET_INSTALLED.iter().map(|u| u.to_string()).collect();
     want.sort();
     assert_eq!(cycled, want);
-    assert_eq!(*sc.kills.borrow(), ["dolt-beads.service"], "dolt-beads refuses a restart job");
+    assert_eq!(
+        *sc.kills.borrow(),
+        ["dolt-beads.service"],
+        "dolt-beads refuses a restart job"
+    );
 }
 
 #[test_id(tatxqyh)]
@@ -4027,41 +6764,93 @@ fn the_store_restarts_first_and_each_unit_after_every_restarted_unit_it_names() 
     activate_as(&w, &sc, None).unwrap();
     let at = |u: &str| sc.restarts.borrow().iter().position(|r| r == u).unwrap();
     assert_eq!(at("lc-serve.service"), 0);
-    assert!(at("spira-runtime-prod.service") < at("a-early.service"), "After= names it");
-    assert!(at("lc-serve.service") < at("a-early.service"), "Wants= names it");
+    assert!(
+        at("spira-runtime-prod.service") < at("a-early.service"),
+        "After= names it"
+    );
+    assert!(
+        at("lc-serve.service") < at("a-early.service"),
+        "Wants= names it"
+    );
 }
 
 #[test_id(tdf3pk0)]
 #[test]
 fn restart_order_follows_after_requires_and_wants_through_a_chain_and_survives_a_cycle() {
-    let set = |v: &[(&str, &str)]| v.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Vec<_>>();
-    let chain = set(&[("c.service", "[Unit]\nRequires=b.service\n"), ("b.service", "[Unit]\nAfter=store.service a.service\n"), ("a.service", ""), ("store.service", "")]);
-    assert_eq!(units::restart_order("store.service", &chain), ["store.service", "a.service", "b.service", "c.service"]);
-    let cycle = set(&[("x.service", "After=y.service\n"), ("y.service", "After=x.service\n")]);
-    assert_eq!(units::restart_order("store.service", &cycle), ["x.service", "y.service"]);
+    let set = |v: &[(&str, &str)]| {
+        v.iter()
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let chain = set(&[
+        ("c.service", "[Unit]\nRequires=b.service\n"),
+        ("b.service", "[Unit]\nAfter=store.service a.service\n"),
+        ("a.service", ""),
+        ("store.service", ""),
+    ]);
+    assert_eq!(
+        units::restart_order("store.service", &chain),
+        ["store.service", "a.service", "b.service", "c.service"]
+    );
+    let cycle = set(&[
+        ("x.service", "After=y.service\n"),
+        ("y.service", "After=x.service\n"),
+    ]);
+    assert_eq!(
+        units::restart_order("store.service", &cycle),
+        ["x.service", "y.service"]
+    );
     let outside = set(&[("x.service", "After=network.target\n")]);
-    assert_eq!(units::restart_order("store.service", &outside), ["x.service"]);
+    assert_eq!(
+        units::restart_order("store.service", &outside),
+        ["x.service"]
+    );
 }
 
 /// How many times the fake was asked the state of the running oneshot during an activation.
 fn polls_of_the_running_oneshot(oneshot_changes: bool) -> usize {
     let (w, sc) = world_activating_over_an_unchanged_fleet();
     if !oneshot_changes {
-        file(&w.cfg.unit_dir.join("spira-job-prod.service"), "[Service]\nType=oneshot\nExecStart=/bin/true new\n");
+        file(
+            &w.cfg.unit_dir.join("spira-job-prod.service"),
+            "[Service]\nType=oneshot\nExecStart=/bin/true new\n",
+        );
     }
-    sc.exits_after.borrow_mut().insert("spira-job-prod.service".into(), 1_000_000);
+    sc.exits_after
+        .borrow_mut()
+        .insert("spira-job-prod.service".into(), 1_000_000);
     let out = activate_as(&w, &sc, None).unwrap();
-    assert!(!sc.restarts.borrow().iter().chain(sc.kills.borrow().iter()).any(|u| u == "spira-job-prod.service"));
-    assert_eq!(out.deferred.contains(&"spira-job-prod.service".to_string()), oneshot_changes, "{out:?}");
-    assert_eq!(sc.states.borrow()["spira-job-prod.service"].active, "active");
-    let left = *sc.exits_after.borrow().get("spira-job-prod.service").unwrap();
+    assert!(!sc
+        .restarts
+        .borrow()
+        .iter()
+        .chain(sc.kills.borrow().iter())
+        .any(|u| u == "spira-job-prod.service"));
+    assert_eq!(
+        out.deferred.contains(&"spira-job-prod.service".to_string()),
+        oneshot_changes,
+        "{out:?}"
+    );
+    assert_eq!(
+        sc.states.borrow()["spira-job-prod.service"].active,
+        "active"
+    );
+    let left = *sc
+        .exits_after
+        .borrow()
+        .get("spira-job-prod.service")
+        .unwrap();
     1_000_000 - left
 }
 
 #[test_id(t1cyqe2)]
 #[test]
 fn a_running_oneshot_is_neither_restarted_nor_waited_for() {
-    assert_eq!(polls_of_the_running_oneshot(true), polls_of_the_running_oneshot(false), "a changed oneshot is read as often as an unchanged one: nothing waits on it");
+    assert_eq!(
+        polls_of_the_running_oneshot(true),
+        polls_of_the_running_oneshot(false),
+        "a changed oneshot is read as often as an unchanged one: nothing waits on it"
+    );
 }
 
 #[test_id(t6d49gl)]
@@ -4071,6 +6860,10 @@ fn the_activation_record_is_unlocked_before_its_file_is_closed() {
     let held = crate::waiting::begin(d.path(), A, &["u.service".into()]).unwrap();
     let still_open = held.file().try_clone().unwrap();
     drop(held);
-    assert_eq!(crate::waiting::query(d.path()), Ok(None), "a watcher woken by the close would still read an activation");
+    assert_eq!(
+        crate::waiting::query(d.path()),
+        Ok(None),
+        "a watcher woken by the close would still read an activation"
+    );
     drop(still_open);
 }

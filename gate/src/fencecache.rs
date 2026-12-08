@@ -34,12 +34,22 @@ fn cmd_id(cmd: &str) -> String {
 /// Names the owned ids rather than the bead, so items that own no row share entries.
 pub fn deny_id(list: &DenyList, bead: &str) -> String {
     let own = list.owned_by(bead);
-    let own = if own.is_empty() { "-".to_string() } else { Vec::from_iter(own).join(",") };
-    format!("{} own={own}", crate::key::sha256_hex(list.render().as_bytes()))
+    let own = if own.is_empty() {
+        "-".to_string()
+    } else {
+        Vec::from_iter(own).join(",")
+    };
+    format!(
+        "{} own={own}",
+        crate::key::sha256_hex(list.render().as_bytes())
+    )
 }
 
 pub fn render(harness: &str, cmd: &str, deny: &str, out: &str) -> String {
-    format!("verdict=PASS\nharness={harness}\ncmd={}\ndeny={deny}\n{SEP}{out}", cmd_id(cmd))
+    format!(
+        "verdict=PASS\nharness={harness}\ncmd={}\ndeny={deny}\n{SEP}{out}",
+        cmd_id(cmd)
+    )
 }
 
 /// The proved output of a PASS recorded under this harness and deny list for this command.
@@ -54,7 +64,9 @@ pub fn fresh(entry: &str, harness: &str, cmd: &str, deny: &str) -> Option<String
         format!("cmd={}", cmd_id(cmd)),
         format!("deny={deny}"),
     ];
-    head.lines().eq(want.iter().map(String::as_str)).then(|| out.to_string())
+    head.lines()
+        .eq(want.iter().map(String::as_str))
+        .then(|| out.to_string())
 }
 
 #[cfg(test)]
@@ -65,7 +77,10 @@ mod tests {
     #[test]
     fn an_entry_is_reused_only_under_the_same_harness_and_command() {
         let e = render("h", "c1", "d1", "fence: x checked 3 files");
-        assert_eq!(fresh(&e, "h", "c1", "d1").as_deref(), Some("fence: x checked 3 files"));
+        assert_eq!(
+            fresh(&e, "h", "c1", "d1").as_deref(),
+            Some("fence: x checked 3 files")
+        );
         assert_eq!(fresh(&e, "h2", "c1", "d1"), None);
         assert_eq!(fresh(&e, "h", "c2", "d1"), None);
         assert_eq!(fresh(&e, "h", "c1", "d2"), None);

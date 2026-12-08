@@ -20,9 +20,17 @@ use crate::lctui::layout;
 pub const USAGE: &str = "usage: health once [rows [cols]]";
 
 /// The tree at `rows` × `cols`, or the line saying why there is no document to draw.
-pub fn once_text(view_dir: &Path, ui_path: Option<&Path>, now: i64, rows: usize, cols: usize) -> String {
+pub fn once_text(
+    view_dir: &Path,
+    ui_path: Option<&Path>,
+    now: i64,
+    rows: usize,
+    cols: usize,
+) -> String {
     match read_view(view_dir, now) {
-        Ok(view) => layout(&view, &load_ui(ui_path), cols, rows).lines.join("\n"),
+        Ok(view) => layout(&view, &load_ui(ui_path), cols, rows)
+            .lines
+            .join("\n"),
         Err(e) => e,
     }
 }
@@ -34,12 +42,21 @@ fn term_size() -> (usize, usize) {
             return (r as usize, c as usize);
         }
     }
-    let var = |k: &str| std::env::var(k).ok().and_then(|s| s.parse().ok()).filter(|&v: &usize| v > 0);
+    let var = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .filter(|&v: &usize| v > 0)
+    };
     (var("LINES").unwrap_or(24), var("COLUMNS").unwrap_or(80))
 }
 
 fn size(arg: Option<&String>, real: usize) -> Result<usize, String> {
-    arg.map_or(Ok(real), |a| a.parse().map(|n: usize| if n == 0 { real } else { n }).map_err(|_| USAGE.to_string()))
+    arg.map_or(Ok(real), |a| {
+        a.parse()
+            .map(|n: usize| if n == 0 { real } else { n })
+            .map_err(|_| USAGE.to_string())
+    })
 }
 
 /// What `health <args>` prints, or the refusal.
@@ -49,9 +66,19 @@ pub fn run(args: &[String]) -> Result<String, String> {
             let (rows, cols) = term_size();
             let (rows, cols) = (size(args.get(1), rows)?, size(args.get(2), cols)?);
             let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).ok_or("health: XDG_RUNTIME_DIR is unset — there is no runtime directory to read the document from")?;
-            let ui = spira_config::process::cfg("SPIRA_RUN").ok().map(|run| Path::new(run.trim()).join("lcview").join("ui.json"));
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-            Ok(once_text(&spira_config::cockpit_view_dir(Path::new(&runtime)), ui.as_deref(), now, rows, cols))
+            let ui = spira_config::process::cfg("SPIRA_RUN")
+                .ok()
+                .map(|run| Path::new(run.trim()).join("lcview").join("ui.json"));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            Ok(once_text(
+                &spira_config::cockpit_view_dir(Path::new(&runtime)),
+                ui.as_deref(),
+                now,
+                rows,
+                cols,
+            ))
         }
         _ => Err(USAGE.to_string()),
     }
@@ -69,7 +96,11 @@ mod tests {
 
     fn live_snapshot() -> Snapshot {
         let rows: Vec<serde_json::Value> = serde_json::from_str(LIVE_CLAIM_VIEW).unwrap();
-        let mut doc = Snapshot { now: NOW, good_at: NOW, ..Default::default() };
+        let mut doc = Snapshot {
+            now: NOW,
+            good_at: NOW,
+            ..Default::default()
+        };
         for r in &rows {
             let (row, meta) = crate::lcview::live_row(r).unwrap();
             doc.meta.insert(row.id.clone(), meta);
@@ -82,7 +113,10 @@ mod tests {
     fn plant(dir: &Path) -> Snapshot {
         let doc = live_snapshot();
         std::fs::write(document_path(dir), serde_json::to_vec(&doc).unwrap()).unwrap();
-        std::fs::File::open(document_path(dir)).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW as u64)).unwrap();
+        std::fs::File::open(document_path(dir))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW as u64))
+            .unwrap();
         doc
     }
 
@@ -98,10 +132,21 @@ mod tests {
         let view = crate::lcview::view(&doc);
 
         let drawn = once_text(dir.path(), Some(&ui_path), NOW, 30, 100);
-        assert!(drawn.contains("first claimable") || drawn.contains("claimable"), "the fixture's claim view is drawn: {drawn}");
+        assert!(
+            drawn.contains("first claimable") || drawn.contains("claimable"),
+            "the fixture's claim view is drawn: {drawn}"
+        );
         assert_eq!(drawn, layout(&view, &ui, 100, 30).lines.join("\n"));
-        assert_eq!(once_text(dir.path(), None, NOW, 30, 100), layout(&view, &Ui::default(), 100, 30).lines.join("\n"), "no saved state draws the default tree");
-        assert_ne!(once_text(dir.path(), Some(&ui_path), NOW, 30, 100), once_text(dir.path(), None, NOW, 30, 100), "the saved state is read");
+        assert_eq!(
+            once_text(dir.path(), None, NOW, 30, 100),
+            layout(&view, &Ui::default(), 100, 30).lines.join("\n"),
+            "no saved state draws the default tree"
+        );
+        assert_ne!(
+            once_text(dir.path(), Some(&ui_path), NOW, 30, 100),
+            once_text(dir.path(), None, NOW, 30, 100),
+            "the saved state is read"
+        );
     }
 
     #[test_id(tg614uk)]
@@ -114,10 +159,24 @@ mod tests {
     #[test_id(topagjc)]
     #[test]
     fn only_once_is_a_verb_and_its_sizes_are_numbers() {
-        for args in [&["render-many"][..], &["loop"], &[], &["once", "x"], &["once", "1", "2", "3"]] {
+        for args in [
+            &["render-many"][..],
+            &["loop"],
+            &[],
+            &["once", "x"],
+            &["once", "1", "2", "3"],
+        ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             assert_eq!(run(&args), Err(USAGE.to_string()), "{args:?}");
         }
-        assert_eq!((size(Some(&"0".to_string()), 24), size(None, 24), size(Some(&"7".to_string()), 24)), (Ok(24), Ok(24), Ok(7)), "0 and no value are the real size");
+        assert_eq!(
+            (
+                size(Some(&"0".to_string()), 24),
+                size(None, 24),
+                size(Some(&"7".to_string()), 24)
+            ),
+            (Ok(24), Ok(24), Ok(7)),
+            "0 and no value are the real size"
+        );
     }
 }

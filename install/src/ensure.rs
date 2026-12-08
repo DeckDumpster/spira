@@ -2,7 +2,10 @@
 //! are active — installs missing or changed unit files and daemon-reloads, but never
 //! restarts a running service. `landing-pass` runs this after every pass.
 
-use crate::install_units::{execstart_target_ok, is_masked, place_broker_conf, read_deferred, render_all, retire_dropped_units, write_deferred, write_unit, Ctx};
+use crate::install_units::{
+    execstart_target_ok, is_masked, place_broker_conf, read_deferred, render_all,
+    retire_dropped_units, write_deferred, write_unit, Ctx,
+};
 use std::fs;
 
 #[derive(Debug, Default)]
@@ -91,7 +94,8 @@ pub fn run(ctx: &Ctx, retire: bool) -> Report {
         }
     }
     if let Err(e) = write_deferred(ctx.unit_dir, &still_deferred) {
-        r.errors.push(format!("cannot record the deferred enables: {e}"));
+        r.errors
+            .push(format!("cannot record the deferred enables: {e}"));
     }
 
     r
@@ -105,11 +109,46 @@ pub(crate) mod tests {
     use crate::values::HostValues;
 
     fn host() -> HostValues {
-        HostValues { toml: "h/cfg.toml".into(), home: "h".into(), repo: "h".into(), run: "run".into(), db: "db".into(), cockpit: "h/cockpit".into(), dolt_data: "".into(), dolt: "usr/bin/dolt".into(), prod: "".into(), instance: "prod".into(), snap_stale_s: "600".into(), watchtower_start_timeout_s: "360".into(), path_tail: "".into(), env_bin: "h/.local/lib/spira-env/bin".into(), sccache_dav_addr: "".into(), sccache_dav_root: "run/sccache-dav".into(), repo_map: "".into(), lc_password_file: "h/lc.credential".into(), lc_store_path: String::new(), watchdog_every_s: "60".into(), unit_user: String::new(), broker_socket: "run/broker.sock".into() }
+        HostValues {
+            toml: "h/cfg.toml".into(),
+            home: "h".into(),
+            repo: "h".into(),
+            run: "run".into(),
+            db: "db".into(),
+            cockpit: "h/cockpit".into(),
+            dolt_data: "".into(),
+            dolt: "usr/bin/dolt".into(),
+            prod: "".into(),
+            instance: "prod".into(),
+            snap_stale_s: "600".into(),
+            watchtower_start_timeout_s: "360".into(),
+            path_tail: "".into(),
+            env_bin: "h/.local/lib/spira-env/bin".into(),
+            sccache_dav_addr: "".into(),
+            sccache_dav_root: "run/sccache-dav".into(),
+            repo_map: "".into(),
+            lc_password_file: "h/lc.credential".into(),
+            lc_store_path: String::new(),
+            watchdog_every_s: "60".into(),
+            unit_user: String::new(),
+            broker_socket: "run/broker.sock".into(),
+        }
     }
 
     fn tiny_manifest() -> crate::manifest::Manifest {
-        crate::manifest::Manifest { units: vec![crate::manifest::Template { name: "spira-example.service".into(), enable: false }, crate::manifest::Template { name: "spira-example.timer".into(), enable: true }], ..Default::default() }
+        crate::manifest::Manifest {
+            units: vec![
+                crate::manifest::Template {
+                    name: "spira-example.service".into(),
+                    enable: false,
+                },
+                crate::manifest::Template {
+                    name: "spira-example.timer".into(),
+                    enable: true,
+                },
+            ],
+            ..Default::default()
+        }
     }
 
     fn td() -> testkit::TempDir {
@@ -124,19 +163,37 @@ pub(crate) mod tests {
         let tmpl_dir = base.join("templates");
         std::fs::create_dir_all(&unit_dir).unwrap();
         std::fs::create_dir_all(&tmpl_dir).unwrap();
-        std::fs::write(tmpl_dir.join("spira-example.service"), "[Service]\nExecStart=/bin/true\n").unwrap();
-        std::fs::write(tmpl_dir.join("spira-example.timer"), "[Unit]\nUnit=spira-example.service\n").unwrap();
+        std::fs::write(
+            tmpl_dir.join("spira-example.service"),
+            "[Service]\nExecStart=/bin/true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmpl_dir.join("spira-example.timer"),
+            "[Unit]\nUnit=spira-example.service\n",
+        )
+        .unwrap();
 
         let manifest = tiny_manifest();
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
+        let ctx = Ctx {
+            unit_dir: &unit_dir,
+            templates_dir: &tmpl_dir,
+            host: &h,
+            manifest: &manifest,
+            systemctl: &sc,
+            suspended: &no_suspend,
+            world_halted: false,
+        };
 
         let r = run(&ctx, false);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(r.installed.len(), 2);
-        assert!(r.enabled_started.contains(&"spira-example-prod.timer".to_string()));
+        assert!(r
+            .enabled_started
+            .contains(&"spira-example-prod.timer".to_string()));
         assert_eq!(sc.restarts.borrow().len(), 0);
 
         // A second run with the template unchanged: no-op.
@@ -146,26 +203,52 @@ pub(crate) mod tests {
         assert_eq!(r2.unchanged, 2);
 
         // A changed template installs but does NOT restart or re-enable (operator's call).
-        std::fs::write(tmpl_dir.join("spira-example.service"), "[Service]\nExecStart=/bin/false\n").unwrap();
+        std::fs::write(
+            tmpl_dir.join("spira-example.service"),
+            "[Service]\nExecStart=/bin/false\n",
+        )
+        .unwrap();
         let r3 = run(&ctx, false);
         assert_eq!(r3.updated, vec!["spira-example-prod.service".to_string()]);
         assert_eq!(sc.restarts.borrow().len(), 0);
     }
 
-    fn retire_fixture(retire: bool) -> (testkit::TempDir, std::path::PathBuf, FakeSystemctl, Report) {
+    fn retire_fixture(
+        retire: bool,
+    ) -> (testkit::TempDir, std::path::PathBuf, FakeSystemctl, Report) {
         let base = td();
         let unit_dir = base.join("units");
         let tmpl_dir = base.join("templates");
         std::fs::create_dir_all(&unit_dir).unwrap();
         std::fs::create_dir_all(&tmpl_dir).unwrap();
-        std::fs::write(tmpl_dir.join("spira-example.service"), "[Service]\nExecStart=/bin/true\n").unwrap();
-        std::fs::write(tmpl_dir.join("spira-example.timer"), "[Unit]\nUnit=spira-example.service\n").unwrap();
-        std::fs::write(unit_dir.join("spira-dropped-prod.service"), "[Service]\nExecStart=/bin/true\n").unwrap();
+        std::fs::write(
+            tmpl_dir.join("spira-example.service"),
+            "[Service]\nExecStart=/bin/true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmpl_dir.join("spira-example.timer"),
+            "[Unit]\nUnit=spira-example.service\n",
+        )
+        .unwrap();
+        std::fs::write(
+            unit_dir.join("spira-dropped-prod.service"),
+            "[Service]\nExecStart=/bin/true\n",
+        )
+        .unwrap();
         let manifest = tiny_manifest();
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
+        let ctx = Ctx {
+            unit_dir: &unit_dir,
+            templates_dir: &tmpl_dir,
+            host: &h,
+            manifest: &manifest,
+            systemctl: &sc,
+            suspended: &no_suspend,
+            world_halted: false,
+        };
         let r = run(&ctx, retire);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         (base, unit_dir, sc, r)
@@ -192,8 +275,19 @@ pub(crate) mod tests {
         let base = td();
         let unit_dir = base.join("units");
         std::fs::create_dir_all(&unit_dir).unwrap();
-        let tmpl_dir = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
-        let dropped = ["spira-sentinel-prod.service", "spira-sentinel-prod.timer", "spira-refresh-prod.timer", "spira-queue-watch-prod.service", "spira-mail-deliver-prod.service", "spira-cockpit-prod.service", "spira-psi-sample-prod.service", "spira-psi-sample-prod.timer"];
+        let tmpl_dir = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd");
+        let dropped = [
+            "spira-sentinel-prod.service",
+            "spira-sentinel-prod.timer",
+            "spira-refresh-prod.timer",
+            "spira-queue-watch-prod.service",
+            "spira-mail-deliver-prod.service",
+            "spira-cockpit-prod.service",
+            "spira-psi-sample-prod.service",
+            "spira-psi-sample-prod.timer",
+        ];
         for u in dropped {
             std::fs::write(unit_dir.join(u), "[Service]\nExecStart=/bin/true\n").unwrap();
         }
@@ -201,23 +295,61 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dropin).unwrap();
         std::fs::write(dropin.join("tick-30.conf"), "[Service]\nEnvironment=X=1\n").unwrap();
         std::fs::write(unit_dir.join(".spira-installed-units"), "spira-sentinel-prod.service\nspira-sentinel-prod.timer\nspira-queue-watch-prod.service\nspira-mail-deliver-prod.service\nspira-psi-sample-prod.service\nspira-psi-sample-prod.timer\n").unwrap();
-        let manifest = build(&Inputs { instance: "prod".into(), dolt_data_set: true, dolt_durable_set: true, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false });
+        let manifest = build(&Inputs {
+            instance: "prod".into(),
+            dolt_data_set: true,
+            dolt_durable_set: true,
+            sccache_dav_addr_set: false,
+            repo_is_git_checkout: true,
+            lc_system_mode: false,
+        });
         // The real manifest places the broker config in the run directory.
-        let h = HostValues { run: base.join("run").display().to_string(), ..host() };
+        let h = HostValues {
+            run: base.join("run").display().to_string(),
+            ..host()
+        };
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
+        let ctx = Ctx {
+            unit_dir: &unit_dir,
+            templates_dir: &tmpl_dir,
+            host: &h,
+            manifest: &manifest,
+            systemctl: &sc,
+            suspended: &no_suspend,
+            world_halted: false,
+        };
         let r = run(&ctx, true);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         for u in dropped {
-            assert!(r.retired.contains(&u.to_string()), "{u} not retired: {:?}", r.retired);
+            assert!(
+                r.retired.contains(&u.to_string()),
+                "{u} not retired: {:?}",
+                r.retired
+            );
             assert!(!unit_dir.join(u).exists(), "{u} still on disk");
-            assert!(sc.disabled_now.borrow().contains(&u.to_string()), "{u} not stopped and disabled");
+            assert!(
+                sc.disabled_now.borrow().contains(&u.to_string()),
+                "{u} not stopped and disabled"
+            );
         }
-        assert!(!dropin.exists(), "the retired collector's drop-in directory is removed with it");
-        assert!(unit_dir.join("spira-runtime-prod.service").exists(), "the scheduler is installed");
-        assert!(!r.retired.iter().any(|u| u.starts_with("spira-runtime-")), "{:?}", r.retired);
-        assert!(run(&ctx, true).retired.is_empty(), "a second activation has nothing left to retire");
+        assert!(
+            !dropin.exists(),
+            "the retired collector's drop-in directory is removed with it"
+        );
+        assert!(
+            unit_dir.join("spira-runtime-prod.service").exists(),
+            "the scheduler is installed"
+        );
+        assert!(
+            !r.retired.iter().any(|u| u.starts_with("spira-runtime-")),
+            "{:?}",
+            r.retired
+        );
+        assert!(
+            run(&ctx, true).retired.is_empty(),
+            "a second activation has nothing left to retire"
+        );
     }
 
     #[test_id(tdmfia5)]
@@ -235,8 +367,18 @@ pub(crate) mod tests {
         let base = td();
         std::fs::create_dir_all(base.join("units")).unwrap();
         std::fs::create_dir_all(base.join("templates")).unwrap();
-        std::fs::write(base.join("templates/spira-example.service"), format!("[Service]\nExecStart={}\n", base.join("tool").display())).unwrap();
-        let manifest = crate::manifest::Manifest { units: vec![crate::manifest::Template { name: "spira-example.service".into(), enable: true }], ..Default::default() };
+        std::fs::write(
+            base.join("templates/spira-example.service"),
+            format!("[Service]\nExecStart={}\n", base.join("tool").display()),
+        )
+        .unwrap();
+        let manifest = crate::manifest::Manifest {
+            units: vec![crate::manifest::Template {
+                name: "spira-example.service".into(),
+                enable: true,
+            }],
+            ..Default::default()
+        };
         (base, manifest)
     }
 
@@ -246,11 +388,23 @@ pub(crate) mod tests {
         let (base, manifest) = deferred_fixture();
         let (unit_dir, tmpl_dir) = (base.join("units"), base.join("templates"));
         let (h, sc, no_suspend) = (host(), FakeSystemctl::default(), |_: &str| false);
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
+        let ctx = Ctx {
+            unit_dir: &unit_dir,
+            templates_dir: &tmpl_dir,
+            host: &h,
+            manifest: &manifest,
+            systemctl: &sc,
+            suspended: &no_suspend,
+            world_halted: false,
+        };
 
         let first = run(&ctx, false);
         assert!(first.errors.is_empty(), "{:?}", first.errors);
-        assert!(first.missing_target.iter().any(|m| m.starts_with(DEFERRED)), "{:?}", first.missing_target);
+        assert!(
+            first.missing_target.iter().any(|m| m.starts_with(DEFERRED)),
+            "{:?}",
+            first.missing_target
+        );
         assert!(first.enabled_started.is_empty() && sc.enabled_now.borrow().is_empty());
 
         testkit::write_exe(base.join("tool"), "");
@@ -259,7 +413,11 @@ pub(crate) mod tests {
         assert_eq!(sc.enabled_now.borrow().as_slice(), [DEFERRED]);
 
         let third = run(&ctx, false);
-        assert!(third.enabled_started.is_empty(), "{:?}", third.enabled_started);
+        assert!(
+            third.enabled_started.is_empty(),
+            "{:?}",
+            third.enabled_started
+        );
         assert_eq!(sc.enabled_now.borrow().len(), 1);
     }
 
@@ -269,43 +427,106 @@ pub(crate) mod tests {
         let (base, manifest) = deferred_fixture();
         let (unit_dir, tmpl_dir) = (base.join("units"), base.join("templates"));
         let (h, sc, no_suspend) = (host(), FakeSystemctl::default(), |_: &str| false);
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
+        let ctx = Ctx {
+            unit_dir: &unit_dir,
+            templates_dir: &tmpl_dir,
+            host: &h,
+            manifest: &manifest,
+            systemctl: &sc,
+            suspended: &no_suspend,
+            world_halted: false,
+        };
         run(&ctx, false);
         testkit::write_exe(base.join("tool"), "");
         assert_eq!(run(&ctx, false).enabled_started, [DEFERRED]);
 
-        sc.set(DEFERRED, crate::systemctl::FakeUnit { active: false, enabled: Some("disabled".into()), ..Default::default() });
+        sc.set(
+            DEFERRED,
+            crate::systemctl::FakeUnit {
+                active: false,
+                enabled: Some("disabled".into()),
+                ..Default::default()
+            },
+        );
         assert!(run(&ctx, false).enabled_started.is_empty());
         let installed = crate::install_units::run(&ctx);
         assert!(installed.errors.is_empty(), "{:?}", installed.errors);
-        assert_eq!(installed.enabled_actions, [(DEFERRED.to_string(), crate::decide::Action::OperatorDisabled)]);
-        assert_eq!(sc.enabled_now.borrow().len(), 1, "only the deferred enable itself");
-        assert_eq!(sc.units.borrow()[DEFERRED].enabled.as_deref(), Some("disabled"));
+        assert_eq!(
+            installed.enabled_actions,
+            [(
+                DEFERRED.to_string(),
+                crate::decide::Action::OperatorDisabled
+            )]
+        );
+        assert_eq!(
+            sc.enabled_now.borrow().len(),
+            1,
+            "only the deferred enable itself"
+        );
+        assert_eq!(
+            sc.units.borrow()[DEFERRED].enabled.as_deref(),
+            Some("disabled")
+        );
     }
 
     #[test_id(tmff3bh)]
     #[test]
-    fn a_deferral_lasts_while_the_target_is_missing_and_ends_when_the_unit_leaves_the_enable_set_or_is_masked() {
+    fn a_deferral_lasts_while_the_target_is_missing_and_ends_when_the_unit_leaves_the_enable_set_or_is_masked(
+    ) {
         let (base, manifest) = deferred_fixture();
         let (unit_dir, tmpl_dir) = (base.join("units"), base.join("templates"));
         let (h, sc, no_suspend) = (host(), FakeSystemctl::default(), |_: &str| false);
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
-        let listed = || std::fs::read_to_string(unit_dir.join(".spira-deferred-enable")).unwrap_or_default();
+        let ctx = Ctx {
+            unit_dir: &unit_dir,
+            templates_dir: &tmpl_dir,
+            host: &h,
+            manifest: &manifest,
+            systemctl: &sc,
+            suspended: &no_suspend,
+            world_halted: false,
+        };
+        let listed =
+            || std::fs::read_to_string(unit_dir.join(".spira-deferred-enable")).unwrap_or_default();
         run(&ctx, false);
 
         let again = run(&ctx, false);
-        assert!(again.missing_target.iter().any(|m| m.starts_with(DEFERRED)), "{:?}", again.missing_target);
+        assert!(
+            again.missing_target.iter().any(|m| m.starts_with(DEFERRED)),
+            "{:?}",
+            again.missing_target
+        );
         assert_eq!(listed(), format!("{DEFERRED}\n"));
 
         let mut off = manifest.clone();
         off.units[0].enable = false;
-        run(&Ctx { manifest: &off, ..ctx }, false);
+        run(
+            &Ctx {
+                manifest: &off,
+                ..ctx
+            },
+            false,
+        );
         assert_eq!(listed(), "", "no longer in the ENABLE set");
 
-        std::fs::write(unit_dir.join(".spira-deferred-enable"), format!("{DEFERRED}\n")).unwrap();
+        std::fs::write(
+            unit_dir.join(".spira-deferred-enable"),
+            format!("{DEFERRED}\n"),
+        )
+        .unwrap();
         std::fs::remove_file(unit_dir.join(DEFERRED)).unwrap();
         std::os::unix::fs::symlink(system_paths::DEV_NULL, unit_dir.join(DEFERRED)).unwrap();
-        run(&Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false }, false);
+        run(
+            &Ctx {
+                unit_dir: &unit_dir,
+                templates_dir: &tmpl_dir,
+                host: &h,
+                manifest: &manifest,
+                systemctl: &sc,
+                suspended: &no_suspend,
+                world_halted: false,
+            },
+            false,
+        );
         assert_eq!(listed(), "", "masked");
         assert!(sc.enabled_now.borrow().is_empty());
     }
@@ -316,12 +537,27 @@ pub(crate) mod tests {
         let (base, manifest) = deferred_fixture();
         let (unit_dir, tmpl_dir) = (base.join("units"), base.join("templates"));
         let (h, sc, no_suspend) = (host(), FakeSystemctl::default(), |_: &str| false);
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
+        let ctx = Ctx {
+            unit_dir: &unit_dir,
+            templates_dir: &tmpl_dir,
+            host: &h,
+            manifest: &manifest,
+            systemctl: &sc,
+            suspended: &no_suspend,
+            world_halted: false,
+        };
         run(&ctx, false);
         testkit::write_exe(base.join("tool"), "");
-        sc.set(DEFERRED, crate::systemctl::FakeUnit { enabled: Some("disabled".into()), ..Default::default() });
+        sc.set(
+            DEFERRED,
+            crate::systemctl::FakeUnit {
+                enabled: Some("disabled".into()),
+                ..Default::default()
+            },
+        );
         sc.enable_fails.borrow_mut().insert(DEFERRED.into());
-        let listed = || std::fs::read_to_string(unit_dir.join(".spira-deferred-enable")).unwrap_or_default();
+        let listed =
+            || std::fs::read_to_string(unit_dir.join(".spira-deferred-enable")).unwrap_or_default();
 
         assert!(run(&ctx, false).enabled_started.is_empty());
         assert_eq!(listed(), format!("{DEFERRED}\n"), "after unit-ensure");

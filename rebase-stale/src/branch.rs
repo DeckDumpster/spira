@@ -70,10 +70,17 @@ pub struct RebaseResult {
 
 impl RebaseResult {
     fn ok() -> RebaseResult {
-        RebaseResult { ok: true, ..Default::default() }
+        RebaseResult {
+            ok: true,
+            ..Default::default()
+        }
     }
     fn fail(failure: RebaseFailure) -> RebaseResult {
-        RebaseResult { ok: false, failure: Some(failure), ..Default::default() }
+        RebaseResult {
+            ok: false,
+            failure: Some(failure),
+            ..Default::default()
+        }
     }
 }
 
@@ -85,11 +92,14 @@ pub struct RecutResult {
 }
 
 fn basename(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn scratch_path(run: &Path, repo: &Path) -> PathBuf {
-    run.join("worktree").join(format!(".rebase.{}", basename(repo)))
+    run.join("worktree")
+        .join(format!(".rebase.{}", basename(repo)))
 }
 
 /// `[ ! -e "$scratch/.git" ] && { mkdir -p …; spira_prune_worktrees …; git worktree add … }`.
@@ -97,7 +107,13 @@ fn scratch_path(run: &Path, repo: &Path) -> PathBuf {
 /// that refuses (sp-9envm's own "a live directory is still prunable" case) just means the
 /// `worktree add` right after it is attempted against a repo that was not pruned, same as
 /// before this port.
-fn ensure_scratch(cfg: &BranchConfig, repo_git: &Git, repo: &Path, scratch: &Path, onto: &str) -> bool {
+fn ensure_scratch(
+    cfg: &BranchConfig,
+    repo_git: &Git,
+    repo: &Path,
+    scratch: &Path,
+    onto: &str,
+) -> bool {
     if scratch.join(".git").exists() {
         return true;
     }
@@ -105,13 +121,27 @@ fn ensure_scratch(cfg: &BranchConfig, repo_git: &Git, repo: &Path, scratch: &Pat
         let _ = std::fs::create_dir_all(d);
     }
     let _ = hel::reap::prune_worktrees(&cfg.reaplog, repo);
-    repo_git.ok(["worktree", "add", "-q", "--detach", &scratch.display().to_string(), onto])
+    repo_git.ok([
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        &scratch.display().to_string(),
+        onto,
+    ])
 }
 
 /// lib.sh `rebase_branch <branch> <onto> <repo> <name>`. The caller must already have
 /// established that no live dwarf holds `br` (lib.sh's own precondition; unchanged — this
 /// port adds no liveness check of its own, exactly as the bash did not).
-pub fn rebase_branch(cfg: &BranchConfig, repo: &Path, br: &str, onto: &str, name: &str, format_cmd: &str) -> RebaseResult {
+pub fn rebase_branch(
+    cfg: &BranchConfig,
+    repo: &Path,
+    br: &str,
+    onto: &str,
+    name: &str,
+    format_cmd: &str,
+) -> RebaseResult {
     let repo_git = Git::new(repo, &cfg.git_name, &cfg.git_email);
 
     if repo_git.rev(onto).is_none() {
@@ -134,11 +164,13 @@ pub fn rebase_branch(cfg: &BranchConfig, repo: &Path, br: &str, onto: &str, name
             let scratch_git = Git::new(&scratch, &cfg.git_name, &cfg.git_email);
             let _ = scratch_git.ok(["checkout", "-q", "--detach"]);
             if !scratch_git.ok(["checkout", "-q", "-B", br, &format!("refs/heads/{br}")]) {
-                return RebaseResult::fail(if repo_git.ok(["show-ref", "--verify", "-q", &format!("refs/heads/{br}")]) {
-                    RebaseFailure::NoWorktree
-                } else {
-                    RebaseFailure::NoBranch
-                });
+                return RebaseResult::fail(
+                    if repo_git.ok(["show-ref", "--verify", "-q", &format!("refs/heads/{br}")]) {
+                        RebaseFailure::NoWorktree
+                    } else {
+                        RebaseFailure::NoBranch
+                    },
+                );
             }
             (scratch.clone(), true)
         }
@@ -156,16 +188,25 @@ pub fn rebase_branch(cfg: &BranchConfig, repo: &Path, br: &str, onto: &str, name
         let _ = wt_git.ok(["reset", "-q", "--hard", "HEAD"]);
     }
 
-    
     let rebase_run = wt_git.run(["rebase", "-q", onto]);
     let result = if !rebase_run.ok {
         let conflicts = wt_git.unmerged_paths().join(" ");
         let _ = wt_git.ok(["rebase", "--abort"]);
         if !conflicts.is_empty() {
-            RebaseResult { ok: false, failure: Some(RebaseFailure::Conflict), conflicts, refused_reason: String::new() }
+            RebaseResult {
+                ok: false,
+                failure: Some(RebaseFailure::Conflict),
+                conflicts,
+                refused_reason: String::new(),
+            }
         } else {
             let reason = rebase_run.stderr.lines().next().unwrap_or("").to_string();
-            RebaseResult { ok: false, failure: Some(RebaseFailure::RebaseRefused), conflicts: String::new(), refused_reason: reason }
+            RebaseResult {
+                ok: false,
+                failure: Some(RebaseFailure::RebaseRefused),
+                conflicts: String::new(),
+                refused_reason: reason,
+            }
         }
     } else {
         // THE REBASE ACTUALLY REPLAYED COMMITS — format_rebased only runs on this path,
@@ -185,11 +226,20 @@ pub fn rebase_branch(cfg: &BranchConfig, repo: &Path, br: &str, onto: &str, name
 /// lib.sh `format_rebased <branch> <onto> <worktree> <name>` — always a no-op on the
 /// caller's result; a formatter failure changes nothing (`git checkout -q -- .` discards
 /// whatever it touched) and the rebase it ran on top of stands either way.
-fn format_rebased(cfg: &BranchConfig, br: &str, onto: &str, wt: &Git, name: &str, format_cmd: &str) {
+fn format_rebased(
+    cfg: &BranchConfig,
+    br: &str,
+    onto: &str,
+    wt: &Git,
+    name: &str,
+    format_cmd: &str,
+) {
     if format_cmd.is_empty() {
         return;
     }
-    let cargo_bin = std::env::var("HOME").map(|h| format!("{h}/.cargo/bin")).unwrap_or_default();
+    let cargo_bin = std::env::var("HOME")
+        .map(|h| format!("{h}/.cargo/bin"))
+        .unwrap_or_default();
     let path = format!("{cargo_bin}:{}", std::env::var("PATH").unwrap_or_default());
     let ran = spira_config::bounded::bounded("timeout")
         .arg(cfg.format_timeout.as_secs().to_string())
@@ -215,7 +265,11 @@ fn format_rebased(cfg: &BranchConfig, br: &str, onto: &str, wt: &Git, name: &str
 
     // The branch's own files, from history (onto..HEAD), filtered to paths that still exist
     // — a path the branch deleted cannot have been reformatted.
-    let paths: Vec<String> = wt.diff_name_only_z(onto, "HEAD").into_iter().filter(|f| wt.dir.join(f).is_file()).collect();
+    let paths: Vec<String> = wt
+        .diff_name_only_z(onto, "HEAD")
+        .into_iter()
+        .filter(|f| wt.dir.join(f).is_file())
+        .collect();
     if !paths.is_empty() {
         let mut args: Vec<String> = vec!["add".into(), "--".into()];
         args.extend(paths);
@@ -240,29 +294,59 @@ fn format_rebased(cfg: &BranchConfig, br: &str, onto: &str, wt: &Git, name: &str
 /// one by one onto `onto` in the shared scratch tree, advancing as far as they allow. The
 /// branch ref moves only when at least one commit landed (moving it with zero would strip
 /// all work and leave a trivially-clean branch the next pass certifies with no content).
-pub fn recut_onto(cfg: &BranchConfig, repo: &Path, br: &str, onto: &str, _name: &str) -> RecutResult {
+pub fn recut_onto(
+    cfg: &BranchConfig,
+    repo: &Path,
+    br: &str,
+    onto: &str,
+    _name: &str,
+) -> RecutResult {
     let repo_git = Git::new(repo, &cfg.git_name, &cfg.git_email);
     let scratch = scratch_path(&cfg.run, repo);
 
     if !ensure_scratch(cfg, &repo_git, repo, &scratch, onto) {
-        return RecutResult { ok: false, applied: 0, conflicts: "no-worktree".into() };
+        return RecutResult {
+            ok: false,
+            applied: 0,
+            conflicts: "no-worktree".into(),
+        };
     }
     if repo_git.rev(onto).is_none() {
-        return RecutResult { ok: false, applied: 0, conflicts: "no-base".into() };
+        return RecutResult {
+            ok: false,
+            applied: 0,
+            conflicts: "no-base".into(),
+        };
     }
     if !repo_git.ok(["show-ref", "--verify", "-q", &format!("refs/heads/{br}")]) {
-        return RecutResult { ok: false, applied: 0, conflicts: "no-branch".into() };
+        return RecutResult {
+            ok: false,
+            applied: 0,
+            conflicts: "no-branch".into(),
+        };
     }
     if repo_git.is_ancestor(onto, &format!("refs/heads/{br}")) {
-        return RecutResult { ok: true, applied: 0, conflicts: String::new() };
+        return RecutResult {
+            ok: true,
+            applied: 0,
+            conflicts: String::new(),
+        };
     }
     let Some(old_base) = repo_git.out(["merge-base", onto, &format!("refs/heads/{br}")]) else {
-        return RecutResult { ok: false, applied: 0, conflicts: "no-merge-base".into() };
+        return RecutResult {
+            ok: false,
+            applied: 0,
+            conflicts: "no-merge-base".into(),
+        };
     };
 
     let scratch_git = Git::new(&scratch, &cfg.git_name, &cfg.git_email);
     if !scratch_git.ok(["checkout", "-q", "--detach", onto]) {
-        return RecutResult { ok: false, applied: 0, conflicts: "no-checkout".into() };
+        return RecutResult {
+            ok: false,
+            applied: 0,
+            conflicts: "no-checkout".into(),
+        };
     }
 
     let commits: Vec<String> = repo_git
@@ -298,5 +382,9 @@ pub fn recut_onto(cfg: &BranchConfig, repo: &Path, br: &str, onto: &str, _name: 
     }
     let _ = scratch_git.ok(["checkout", "-q", "--detach"]);
 
-    RecutResult { ok, applied, conflicts }
+    RecutResult {
+        ok,
+        applied,
+        conflicts,
+    }
 }

@@ -22,7 +22,11 @@ fn is_key2(l: &str) -> bool {
     // ^  [a-z_-]+:$
     l.strip_prefix("  ")
         .and_then(|r| r.strip_suffix(':'))
-        .is_some_and(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-'))
+        .is_some_and(|w| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-')
+        })
 }
 
 fn join(ls: &[&str]) -> String {
@@ -38,8 +42,14 @@ fn join(ls: &[&str]) -> String {
 pub fn block(text: &str, name: &str) -> String {
     let head = format!("  {name}:");
     let ls: Vec<&str> = text.lines().collect();
-    let Some(i) = ls.iter().position(|l| *l == head) else { return String::new() };
-    let body: Vec<&str> = ls[i + 1..].iter().take_while(|l| !is_key2(l)).copied().collect();
+    let Some(i) = ls.iter().position(|l| *l == head) else {
+        return String::new();
+    };
+    let body: Vec<&str> = ls[i + 1..]
+        .iter()
+        .take_while(|l| !is_key2(l))
+        .copied()
+        .collect();
     join(&body)
 }
 
@@ -47,7 +57,10 @@ pub fn block(text: &str, name: &str) -> String {
 pub fn job_if(text: &str, name: &str) -> String {
     block(text, name)
         .lines()
-        .find_map(|l| l.strip_prefix("    if:").map(|r| r.trim_start_matches(' ').to_string()))
+        .find_map(|l| {
+            l.strip_prefix("    if:")
+                .map(|r| r.trim_start_matches(' ').to_string())
+        })
         .unwrap_or_default()
 }
 
@@ -56,30 +69,60 @@ pub fn job_if(text: &str, name: &str) -> String {
 pub fn step(text: &str, title: &str, exact: bool) -> String {
     let head = format!("      - name: {title}");
     let ls: Vec<&str> = text.lines().collect();
-    let Some(i) = ls.iter().position(|l| if exact { *l == head } else { l.starts_with(&head) }) else {
+    let Some(i) = ls.iter().position(|l| {
+        if exact {
+            *l == head
+        } else {
+            l.starts_with(&head)
+        }
+    }) else {
         return String::new();
     };
-    join(&ls[i + 1..].iter().take_while(|l| !l.starts_with("      - name:")).copied().collect::<Vec<_>>())
+    join(
+        &ls[i + 1..]
+            .iter()
+            .take_while(|l| !l.starts_with("      - name:"))
+            .copied()
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// The lines after the first line satisfying `start`, up to (not including) `end`.
 fn between(text: &str, start: impl Fn(&str) -> bool, end: impl Fn(&str) -> bool) -> String {
     let ls: Vec<&str> = text.lines().collect();
-    let Some(i) = ls.iter().position(|l| start(l)) else { return String::new() };
-    join(&ls[i + 1..].iter().take_while(|l| !end(l)).copied().collect::<Vec<_>>())
+    let Some(i) = ls.iter().position(|l| start(l)) else {
+        return String::new();
+    };
+    join(
+        &ls[i + 1..]
+            .iter()
+            .take_while(|l| !end(l))
+            .copied()
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// The top-level `on:` block, through the next top-level key.
 fn on_block(text: &str) -> String {
     let ls: Vec<&str> = text.lines().collect();
-    let Some(i) = ls.iter().position(|l| l.starts_with("on:")) else { return String::new() };
-    join(&ls[i + 1..].iter().take_while(|l| !l.starts_with(|c: char| c.is_ascii_lowercase())).copied().collect::<Vec<_>>())
+    let Some(i) = ls.iter().position(|l| l.starts_with("on:")) else {
+        return String::new();
+    };
+    join(
+        &ls[i + 1..]
+            .iter()
+            .take_while(|l| !l.starts_with(|c: char| c.is_ascii_lowercase()))
+            .copied()
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// The top-level `concurrency:` block, through the next top-level key.
 pub fn concurrency(text: &str) -> String {
     let ls: Vec<&str> = text.lines().collect();
-    let Some(i) = ls.iter().position(|l| l.starts_with("concurrency:")) else { return String::new() };
+    let Some(i) = ls.iter().position(|l| l.starts_with("concurrency:")) else {
+        return String::new();
+    };
     let mut out = vec![ls[i]];
     for l in &ls[i + 1..] {
         out.push(l);
@@ -106,7 +149,8 @@ pub fn required_inputs(action: &str) -> Vec<String> {
             if let Some(w) = l.strip_prefix("  ").and_then(|r| r.strip_suffix(':')) {
                 if w.starts_with(|c: char| c.is_ascii_lowercase())
                     && w.len() > 1
-                    && w.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    && w.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
                 {
                     name = w.to_string();
                 }
@@ -122,27 +166,39 @@ pub fn required_inputs(action: &str) -> Vec<String> {
 /// A workflow passes provision's vm-token to teardown.
 pub fn vm_token_wired(text: &str) -> bool {
     text.contains("vm-token: ${{ steps.vm.outputs.vm-token }}")
-        && text
-            .find("vm-token:")
-            .is_some_and(|i| text[i + "vm-token:".len()..].contains("needs.provision.outputs.vm-token"))
+        && text.find("vm-token:").is_some_and(|i| {
+            text[i + "vm-token:".len()..].contains("needs.provision.outputs.vm-token")
+        })
 }
 
 /// The teardown inputs a spilling workflow must pass so the EC2 instance is read and
 /// terminated; empty when provision does not spill (or the spill is `off`).
 pub fn spill_teardown_missing(text: &str) -> Vec<&'static str> {
     let spills = block(text, "provision").lines().any(|l| {
-        l.trim().strip_prefix("spill:").is_some_and(|v| !v.trim().is_empty() && v.trim() != "off")
+        l.trim()
+            .strip_prefix("spill:")
+            .is_some_and(|v| !v.trim().is_empty() && v.trim() != "off")
     });
     if !spills {
         return Vec::new();
     }
     let (p, t) = (block(text, "provision"), block(text, "teardown"));
     let wired = |inp: &str| match inp {
-        "aws-role-to-assume" => t.lines().any(|l| l.trim().starts_with("aws-role-to-assume:") && l.contains("secrets.")),
-        _ => p.contains(&format!("{inp}: ${{{{ steps.vm.outputs.{inp} }}}}"))
-            && t.lines().any(|l| l.trim().starts_with(&format!("{inp}:")) && l.contains(&format!("needs.provision.outputs.{inp}"))),
+        "aws-role-to-assume" => t
+            .lines()
+            .any(|l| l.trim().starts_with("aws-role-to-assume:") && l.contains("secrets.")),
+        _ => {
+            p.contains(&format!("{inp}: ${{{{ steps.vm.outputs.{inp} }}}}"))
+                && t.lines().any(|l| {
+                    l.trim().starts_with(&format!("{inp}:"))
+                        && l.contains(&format!("needs.provision.outputs.{inp}"))
+                })
+        }
     };
-    ["backend", "instance-id", "run-record", "aws-role-to-assume"].into_iter().filter(|i| !wired(i)).collect()
+    ["backend", "instance-id", "run-record", "aws-role-to-assume"]
+        .into_iter()
+        .filter(|i| !wired(i))
+        .collect()
 }
 
 /// A job that runs on the provisioned runner must not bypass a failed provision: its `if:`
@@ -198,7 +254,12 @@ impl Judge {
     /// A block the checks below read came back empty: they would be vacuous.
     fn located(&mut self, file: &'static str, what: &str, b: &str) {
         if b.is_empty() {
-            self.fail(file, format!("{what} was not located (positive control) — the checks on it would be vacuous"));
+            self.fail(
+                file,
+                format!(
+                    "{what} was not located (positive control) — the checks on it would be vacuous"
+                ),
+            );
         }
     }
 }
@@ -213,14 +274,49 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
 
     // 1. the real gate, not a cheaper subset
     j.want(GATE, "the file has a name (positive control)", "name:", g);
-    j.want(GATE, "runs spira-lint's inventory rule", "spira-lint --only inventory", g);
-    j.want(GATE, "runs spira-lint's literal-lint rule", "spira-lint --only literal-lint", g);
-    j.want(GATE, "runs spira-lint's scratch-fence rule", "spira-lint --only scratch-fence", g);
-    j.want(GATE, "runs the testenv runner on the staged release's build", "testenv --artifacts \"$SPIRA_RELEASE/bin\" --suites -", g);
-    j.want(GATE, "its retry tests the same prebuilt set", "GATE_RETRY_ARTIFACTS=\"$SPIRA_RELEASE/bin\" bash spira/gate-retry.sh", g);
+    j.want(
+        GATE,
+        "runs spira-lint's inventory rule",
+        "spira-lint --only inventory",
+        g,
+    );
+    j.want(
+        GATE,
+        "runs spira-lint's literal-lint rule",
+        "spira-lint --only literal-lint",
+        g,
+    );
+    j.want(
+        GATE,
+        "runs spira-lint's scratch-fence rule",
+        "spira-lint --only scratch-fence",
+        g,
+    );
+    j.want(
+        GATE,
+        "runs the testenv runner on the staged release's build",
+        "testenv --artifacts \"$SPIRA_RELEASE/bin\" --suites -",
+        g,
+    );
+    j.want(
+        GATE,
+        "its retry tests the same prebuilt set",
+        "GATE_RETRY_ARTIFACTS=\"$SPIRA_RELEASE/bin\" bash spira/gate-retry.sh",
+        g,
+    );
     // 2. queue and publish PRs run the whole corpus
-    j.want(GATE, "the selected list is piped via --suites", "--suites", g);
-    j.want(GATE, "queue and publish PRs match their branches", "spira/(queue|publish)/", g);
+    j.want(
+        GATE,
+        "the selected list is piped via --suites",
+        "--suites",
+        g,
+    );
+    j.want(
+        GATE,
+        "queue and publish PRs match their branches",
+        "spira/(queue|publish)/",
+        g,
+    );
     // 3. an infrastructure fault is not a branch failure
     j.want(GATE, "the harness-fault exit code is handled", "75", g);
     // 4. release only by explicit dispatch, only on the base branch
@@ -229,33 +325,94 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     j.located(GATE, "the cut job's if: condition", &cut_if);
     j.want(GATE, "a job depends on the gate", "needs:", g);
     j.want(GATE, "release.sh cut is what tags", "release.sh", g);
-    j.want(GATE, "cut is restricted to the base branch", "refs/heads/main", &cut_if);
-    j.want(GATE, "cut requires an explicit workflow_dispatch", "github.event_name == 'workflow_dispatch'", &cut_if);
-    j.want(GATE, "cut requires the cut input to be true", "inputs.cut == true", &cut_if);
+    j.want(
+        GATE,
+        "cut is restricted to the base branch",
+        "refs/heads/main",
+        &cut_if,
+    );
+    j.want(
+        GATE,
+        "cut requires an explicit workflow_dispatch",
+        "github.event_name == 'workflow_dispatch'",
+        &cut_if,
+    );
+    j.want(
+        GATE,
+        "cut requires the cut input to be true",
+        "inputs.cut == true",
+        &cut_if,
+    );
     // 4b. cut and publish survive skipped suites (sp-7k4qh)
     j.want(GATE, "cut names a status function", "!cancelled()", &cut_if);
-    j.want(GATE, "cut requires the gate to have passed", "needs.gate.result == 'success'", &cut_if);
-    j.want(GATE, "publish names a status function", "!cancelled()", &pub_if);
-    j.want(GATE, "publish requires cut to have passed", "needs.cut.result == 'success'", &pub_if);
+    j.want(
+        GATE,
+        "cut requires the gate to have passed",
+        "needs.gate.result == 'success'",
+        &cut_if,
+    );
+    j.want(
+        GATE,
+        "publish names a status function",
+        "!cancelled()",
+        &pub_if,
+    );
+    j.want(
+        GATE,
+        "publish requires cut to have passed",
+        "needs.cut.result == 'success'",
+        &pub_if,
+    );
     // 4c. cut sources its positive control from the run that tested the SHA (sp-5h238)
     let cut_step = {
         let ls: Vec<&str> = g.lines().collect();
         match ls.iter().position(|l| *l == "  cut:") {
-            Some(i) => join(&ls[i..].iter().take_while(|l| **l != "  publish:").copied().collect::<Vec<_>>()),
+            Some(i) => join(
+                &ls[i..]
+                    .iter()
+                    .take_while(|l| **l != "  publish:")
+                    .copied()
+                    .collect::<Vec<_>>(),
+            ),
             None => String::new(),
         }
     };
-    j.want(GATE, "cut walks the runs for an artifact", "for _rid in", &cut_step);
+    j.want(
+        GATE,
+        "cut walks the runs for an artifact",
+        "for _rid in",
+        &cut_step,
+    );
     // 5. publishing does not rely on the tag trigger
-    j.want(GATE, "release.yml is invoked directly", "uses: ./.github/workflows/release.yml", g);
+    j.want(
+        GATE,
+        "release.yml is invoked directly",
+        "uses: ./.github/workflows/release.yml",
+        g,
+    );
     match w.release.as_deref() {
         Some(r) => {
-            j.want(RELEASE, "release.yml accepts being called", "workflow_call", r);
+            j.want(
+                RELEASE,
+                "release.yml accepts being called",
+                "workflow_call",
+                r,
+            );
             // 24. the draft release is pinned to the built commit (sp-j7t1e)
             let rb = step(r, "Create GitHub release (draft)", true);
             j.located(RELEASE, "the create-draft step", &rb);
-            j.want(RELEASE, "release.yml resolves the checked-out commit", "git rev-parse HEAD", &rb);
-            j.want(RELEASE, "release.yml passes --target to gh release create", "--target", &rb);
+            j.want(
+                RELEASE,
+                "release.yml resolves the checked-out commit",
+                "git rev-parse HEAD",
+                &rb,
+            );
+            j.want(
+                RELEASE,
+                "release.yml passes --target to gh release create",
+                "--target",
+                &rb,
+            );
         }
         None => j.fail(RELEASE, "missing".into()),
     }
@@ -263,8 +420,18 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     j.want(GATE, "fetch-depth is set", "fetch-depth", g);
     j.want(GATE, "tags are fetched", "fetch-tags", g);
     // 7. the runner is provisioned per run
-    j.want(GATE, "the VM is provisioned", "ephemeral-ci/provision@v2", g);
-    j.want(GATE, "the gate targets that VM", "needs.provision.outputs.label", g);
+    j.want(
+        GATE,
+        "the VM is provisioned",
+        "ephemeral-ci/provision@v2",
+        g,
+    );
+    j.want(
+        GATE,
+        "the gate targets that VM",
+        "needs.provision.outputs.label",
+        g,
+    );
     // 8. the VM is destroyed whatever the outcome
     j.want(GATE, "teardown runs", "ephemeral-ci/teardown@v2", g);
     j.want(GATE, "teardown is unconditional", "always()", g);
@@ -272,40 +439,115 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     j.want(GATE, "the runner identity is checked", "RUNNER_NAME", g);
     // 10. host dependencies are installed
     j.want(GATE, "host dependencies are installed", "runner-deps.sh", g);
-    j.want(GATE, "the selected suites are preflighted", "testenv preflight", g);
+    j.want(
+        GATE,
+        "the selected suites are preflighted",
+        "testenv preflight",
+        g,
+    );
     // 11. the test image is acquired, not built
-    j.want(GATE, "the gate names a registry", "SPIRA_TESTENV_REGISTRY", g);
+    j.want(
+        GATE,
+        "the gate names a registry",
+        "SPIRA_TESTENV_REGISTRY",
+        g,
+    );
     j.want(GATE, "the gate authenticates to it", "podman login", g);
     // 12. the image is published only under the closure hash
     match w.image.as_deref() {
         Some(i) => {
             j.want(IMAGE, "the file has a name (positive control)", "name:", i);
-            j.want(IMAGE, "it publishes through testenv's container driver", "testenv container publish", i);
-            j.want(IMAGE, "an already-published tag is skipped", "manifest inspect", i);
-            j.want(IMAGE, "the registry path is lowercased", "tr '[:upper:]' '[:lower:]'", i);
-            j.want(IMAGE, "the publish is grouped by its tag (over-broad-scopes #15)", "group: testenv-image-${{ needs.tag.outputs.tag }}", i);
-            j.nowant(IMAGE, "the testenv closure is derived, not hand-kept", "TESTENV_CLOSURE", i);
-            j.want(IMAGE, "the driver key hashes the computed closure", "steps.closure.outputs.closure", i);
-            j.want(IMAGE, "the driver is built only on a cache miss", "if: steps.driver.outputs.cache-hit != 'true'", i);
+            j.want(
+                IMAGE,
+                "it publishes through testenv's container driver",
+                "testenv container publish",
+                i,
+            );
+            j.want(
+                IMAGE,
+                "an already-published tag is skipped",
+                "manifest inspect",
+                i,
+            );
+            j.want(
+                IMAGE,
+                "the registry path is lowercased",
+                "tr '[:upper:]' '[:lower:]'",
+                i,
+            );
+            j.want(
+                IMAGE,
+                "the publish is grouped by its tag (over-broad-scopes #15)",
+                "group: testenv-image-${{ needs.tag.outputs.tag }}",
+                i,
+            );
+            j.nowant(
+                IMAGE,
+                "the testenv closure is derived, not hand-kept",
+                "TESTENV_CLOSURE",
+                i,
+            );
+            j.want(
+                IMAGE,
+                "the driver key hashes the computed closure",
+                "steps.closure.outputs.closure",
+                i,
+            );
+            j.want(
+                IMAGE,
+                "the driver is built only on a cache miss",
+                "if: steps.driver.outputs.cache-hit != 'true'",
+                i,
+            );
         }
         None => j.fail(IMAGE, "missing".into()),
     }
     // 13. two pushes to the base branch cannot cancel one another
     let conc = concurrency(g);
-    j.want(GATE, "the concurrency block was found (positive control)", "group:", &conc);
-    j.want(GATE, "the push group is keyed on the commit", "github.sha", &conc);
-    j.want(GATE, "a pull request still supersedes itself", "cancel-in-progress", &conc);
+    j.want(
+        GATE,
+        "the concurrency block was found (positive control)",
+        "group:",
+        &conc,
+    );
+    j.want(
+        GATE,
+        "the push group is keyed on the commit",
+        "github.sha",
+        &conc,
+    );
+    j.want(
+        GATE,
+        "a pull request still supersedes itself",
+        "cancel-in-progress",
+        &conc,
+    );
     // 13b. a closed PR joins its own PR's group, never the ref main shares with a dispatch (sp-i09tf9)
     let pr = block(g, "pull_request");
     j.located(GATE, "the pull_request trigger block", &pr);
-    j.want(GATE, "the pull_request trigger adds the closed type", "closed", &pr);
+    j.want(
+        GATE,
+        "the pull_request trigger adds the closed type",
+        "closed",
+        &pr,
+    );
     j.want(GATE, "the pull_request trigger keeps opened", "opened", &pr);
     j.want(GATE, "a pull_request run keys its group on its PR number, never on the ref a merged PR shares with main", "github.event.pull_request.number", &conc);
-    j.want(GATE, "the pull_request arm is chosen before the ref fallback", "github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)", &conc);
+    j.want(
+        GATE,
+        "the pull_request arm is chosen before the ref fallback",
+        "github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)",
+        &conc,
+    );
     // 13c. a closed-PR run does no work
     let sel_job = block(g, "select");
     j.located(GATE, "the select job block", &sel_job);
-    j.want(GATE, "select refuses to run for a closed PR", "event.action != 'closed'", &sel_job);
+    j.want(
+        GATE,
+        "select refuses to run for a closed PR",
+        "event.action != 'closed'",
+        &sel_job,
+    );
     // the suites job is bounded
     let suites_job = block(g, "suites");
     j.located(GATE, "the suites job block", &suites_job);
@@ -320,18 +562,42 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     // 14. push to main selects nothing
     let sel = step(g, "Select suites", false);
     j.located(GATE, "the Select suites step", &sel);
-    j.want(GATE, "select matches queue and publish PRs", "spira/(queue|publish)/", &sel);
-    j.want(GATE, "queue and publish selection enumerates the corpus", "find spira -maxdepth 1 -name 'test-*.sh'", &sel);
+    j.want(
+        GATE,
+        "select matches queue and publish PRs",
+        "spira/(queue|publish)/",
+        &sel,
+    );
+    j.want(
+        GATE,
+        "queue and publish selection enumerates the corpus",
+        "find spira -maxdepth 1 -name 'test-*.sh'",
+        &sel,
+    );
     j.want(GATE, "select has a dedicated push branch", "\"push\"", &sel);
-    let push_branch = between(&sel, |l| l.contains("= \"push\""), |l| l == "          else");
+    let push_branch = between(
+        &sel,
+        |l| l.contains("= \"push\""),
+        |l| l == "          else",
+    );
     j.located(GATE, "the push branch of the select step", &push_branch);
     j.want(GATE, "push selects nothing", "_s=\"\"", &push_branch);
     let fallback = between(&sel, |l| l == "          else", |l| l == "          fi");
     j.located(GATE, "the merge_group/dispatch fallback branch", &fallback);
-    j.want(GATE, "the merge_group/dispatch fallback enumerates the corpus", "test-*.sh", &fallback);
+    j.want(
+        GATE,
+        "the merge_group/dispatch fallback enumerates the corpus",
+        "test-*.sh",
+        &fallback,
+    );
     let suites_step = step(g, "Suites", false);
     j.located(GATE, "the Suites step block", &suites_step);
-    j.want(GATE, "the suites step pipes the pre-computed list to the runner", "--suites -", &suites_step);
+    j.want(
+        GATE,
+        "the suites step pipes the pre-computed list to the runner",
+        "--suites -",
+        &suites_step,
+    );
     // 15. cut asserts a green gate check and non-empty suite results before tagging
     let cut = block(g, "cut");
     j.located(GATE, "the cut job block", &cut);
@@ -342,16 +608,28 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
         ("cut looks up the queue PR's own run", "event=pull_request"),
         ("cut checks the batch-results artifact", "batch-results"),
         ("cut counts .result files", ".result"),
-        ("cut has actions:read to read the queue PR's run", "actions: read"),
+        (
+            "cut has actions:read to read the queue PR's run",
+            "actions: read",
+        ),
         ("release.sh cut receives the workspace", "release.sh cut"),
         // 18. acceptance fires via an App-token tag push
         ("cut mints an App token", "app-tok"),
         ("cut reads the App private key", "SPIRA_GH_APP_PRIVATE_KEY"),
         ("cut's tag push uses the App token", "app-tok.outputs.token"),
-        ("cut's tag push clears the checkout-persisted credential", "extraheader"),
-        ("cut's tag push routes through a credential helper", "credential.helper"),
+        (
+            "cut's tag push clears the checkout-persisted credential",
+            "extraheader",
+        ),
+        (
+            "cut's tag push routes through a credential helper",
+            "credential.helper",
+        ),
         // 23. cut refuses the job when the tag push fails (sp-j7t1e)
-        ("cut checks the tag push for failure", "push origin \"refs/tags/$tag\" || {"),
+        (
+            "cut checks the tag push for failure",
+            "push origin \"refs/tags/$tag\" || {",
+        ),
         ("a failed tag push exits the job non-zero", "exit 1"),
     ] {
         j.want(GATE, d, n, &cut);
@@ -359,29 +637,62 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     let assert = step(&cut, "Assert gate check", true);
     j.located(GATE, "the cut's Assert gate check step", &assert);
     for (d, n) in [
-        ("cut accepts queue and publish PR heads (sp-3e2wt)", "spira/queue/*|spira/publish/*)"),
-        ("cut refuses any other head", "is not the head of a queue batch PR"),
-        ("cut counts only a successful gate check", "select(.name == \"gate\" and .conclusion == \"success\")"),
-        ("cut compares the result count against the corpus", "_want=\"$(find spira -maxdepth 1 -name 'test-*.sh' | wc -l)\""),
-        ("a tree with no suite asserts only the green gate check", "the green gate check is the whole assertion"),
+        (
+            "cut accepts queue and publish PR heads (sp-3e2wt)",
+            "spira/queue/*|spira/publish/*)",
+        ),
+        (
+            "cut refuses any other head",
+            "is not the head of a queue batch PR",
+        ),
+        (
+            "cut counts only a successful gate check",
+            "select(.name == \"gate\" and .conclusion == \"success\")",
+        ),
+        (
+            "cut compares the result count against the corpus",
+            "_want=\"$(find spira -maxdepth 1 -name 'test-*.sh' | wc -l)\"",
+        ),
+        (
+            "a tree with no suite asserts only the green gate check",
+            "the green gate check is the whole assertion",
+        ),
         ("a run short of the corpus refuses", "-ge \"${_want:-1}\""),
     ] {
         j.want(GATE, d, n, &assert);
     }
     let build = step(&cut, "Build spira-config for release.sh", true);
     j.located(GATE, "the cut's Build spira-config step", &build);
-    j.want(GATE, "cut builds spira-config", "cargo build --release --locked -p spira-config", &build);
-    j.want(GATE, "cut puts spira-config on PATH", ">> \"$GITHUB_PATH\"", &build);
+    j.want(
+        GATE,
+        "cut builds spira-config",
+        "cargo build --release --locked -p spira-config",
+        &build,
+    );
+    j.want(
+        GATE,
+        "cut puts spira-config on PATH",
+        ">> \"$GITHUB_PATH\"",
+        &build,
+    );
     let line_of = |t: &str| cut.lines().position(|l| l == t);
     match (line_of("      - name: Build spira-config for release.sh"), line_of("      - name: Cut release tag")) {
         (Some(b), Some(c)) if b < c => {}
         _ => j.fail(GATE, "cut builds spira-config before release.sh runs (sp-y5wki): expected the build step before \"Cut release tag\"".into()),
     }
-    let cut_out = between(&cut, |l| l.starts_with("    outputs:"), |l| {
-        l.strip_prefix("    ").is_some_and(|r| {
-            r.split_once(':').is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-'))
-        })
-    });
+    let cut_out = between(
+        &cut,
+        |l| l.starts_with("    outputs:"),
+        |l| {
+            l.strip_prefix("    ").is_some_and(|r| {
+                r.split_once(':').is_some_and(|(k, _)| {
+                    !k.is_empty()
+                        && k.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-')
+                })
+            })
+        },
+    );
     j.want(GATE, "cut outputs prev-tag", "prev-tag", &cut_out);
     // 16. a failed provision leaves the gate check failing, not skipped
     let gate_job = block(g, "gate");
@@ -397,7 +708,10 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
         ("gate checks suites.result", "suites.result"),
         // 19. an empty selection is green
         ("gate exits cleanly on an empty selection", "exit 0"),
-        ("gate checks the select output before provision", "select.outputs.suites"),
+        (
+            "gate checks the select output before provision",
+            "select.outputs.suites",
+        ),
     ] {
         j.want(GATE, d, n, &gate_job);
     }
@@ -406,40 +720,120 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     j.located(GATE, "the build job block", &build);
     j.want(GATE, "the build job needs select", "needs: select", &build);
     j.want(GATE, "the build job calls make build", "make build", &build);
-    j.want(GATE, "the build job uploads the binaries artifact", "upload-artifact", &build);
+    j.want(
+        GATE,
+        "the build job uploads the binaries artifact",
+        "upload-artifact",
+        &build,
+    );
     j.want(GATE, "the suites job needs build", "build", &suites_job);
-    j.want(GATE, "the suites job downloads the binaries artifact", "download-artifact", &suites_job);
+    j.want(
+        GATE,
+        "the suites job downloads the binaries artifact",
+        "download-artifact",
+        &suites_job,
+    );
     // 29. GitHub Actions is a launcher: the suites job stages its build as a release and
     // sets SPIRA_RELEASE and PATH from it for every later step (sp-6cbna). Without it
     // conf.sh fails closed on a missing spira-config and every by-name tool resolves to
     // nothing of this commit's.
     let stage = step(g, "Stage the build as a release", true);
     j.located(GATE, "the Stage the build as a release step", &stage);
-    j.want(GATE, "the staging step lays out a release from the tested build", "/release\" build", &stage); // not a path: substring of a workflow text
-    j.want(GATE, "the staging step takes the downloaded binaries, running no cargo", "--bin-dir", &stage);
-    j.want(GATE, "the staging step sets SPIRA_RELEASE for every later step", "SPIRA_RELEASE=%s", &stage);
-    j.want(GATE, "the staging step sets PATH for every later step", "PATH=%s", &stage);
-    j.want(GATE, "the staging step names the checkout as the repository under test", "SPIRA_REPO=%s", &stage);
-    j.want(GATE, "the staging step declares SPIRA_HOME for the release tool", "SPIRA_HOME: ${{ github.workspace }}/spira", &stage);
-    j.want(GATE, "the staging step writes both to GITHUB_ENV", "GITHUB_ENV", &stage);
-    j.want(GATE, "PATH starts with the staged release", "_path=\"$_rel/bin:$_rel/spira:", &stage);
-    j.want(GATE, "the suites step runs after the staging step", "Stage the build as a release", &suites_job);
+    j.want(
+        GATE,
+        "the staging step lays out a release from the tested build",
+        "/release\" build",
+        &stage,
+    ); // not a path: substring of a workflow text
+    j.want(
+        GATE,
+        "the staging step takes the downloaded binaries, running no cargo",
+        "--bin-dir",
+        &stage,
+    );
+    j.want(
+        GATE,
+        "the staging step sets SPIRA_RELEASE for every later step",
+        "SPIRA_RELEASE=%s",
+        &stage,
+    );
+    j.want(
+        GATE,
+        "the staging step sets PATH for every later step",
+        "PATH=%s",
+        &stage,
+    );
+    j.want(
+        GATE,
+        "the staging step names the checkout as the repository under test",
+        "SPIRA_REPO=%s",
+        &stage,
+    );
+    j.want(
+        GATE,
+        "the staging step declares SPIRA_HOME for the release tool",
+        "SPIRA_HOME: ${{ github.workspace }}/spira",
+        &stage,
+    );
+    j.want(
+        GATE,
+        "the staging step writes both to GITHUB_ENV",
+        "GITHUB_ENV",
+        &stage,
+    );
+    j.want(
+        GATE,
+        "PATH starts with the staged release",
+        "_path=\"$_rel/bin:$_rel/spira:",
+        &stage,
+    );
+    j.want(
+        GATE,
+        "the suites step runs after the staging step",
+        "Stage the build as a release",
+        &suites_job,
+    );
     // 30. lints never scan build output: the binaries land outside the checkout, and the
     // lints run spira-lint by name from the release, never a bin/ inside the tree.
     let dl = step(g, "Download binaries", true);
     j.located(GATE, "the Download binaries step", &dl);
-    j.want(GATE, "binaries download outside the checkout", "path: ${{ runner.temp }}/", &dl);
+    j.want(
+        GATE,
+        "binaries download outside the checkout",
+        "path: ${{ runner.temp }}/",
+        &dl,
+    );
     let lints = step(g, "Lints", true);
     j.located(GATE, "the Lints step", &lints);
-    j.want(GATE, "the lints assert spira-lint resolves from the staged release", "\"$SPIRA_RELEASE/bin/spira-lint\"", &lints);
-    j.nowant(GATE, "the lints do not run a spira-lint inside the checkout", "bin/spira-lint --only", &lints);
+    j.want(
+        GATE,
+        "the lints assert spira-lint resolves from the staged release",
+        "\"$SPIRA_RELEASE/bin/spira-lint\"",
+        &lints,
+    );
+    j.nowant(
+        GATE,
+        "the lints do not run a spira-lint inside the checkout",
+        "bin/spira-lint --only",
+        &lints,
+    );
     // 19/20. provision is conditional on a selection and waits for the guest agent
     let prov = block(g, "provision");
     j.located(GATE, "the provision job block", &prov);
     j.want(GATE, "provision needs the select job", "select", &prov);
-    j.want(GATE, "provision is conditional on suite selection", "needs.select.outputs.suites", &prov);
+    j.want(
+        GATE,
+        "provision is conditional on suite selection",
+        "needs.select.outputs.suites",
+        &prov,
+    );
     j.want(GATE, "provision sets AGENT_TIMEOUT", "AGENT_TIMEOUT", &prov);
-    j.want(GATE, "provision raises it to 300", "AGENT_TIMEOUT: 300", &prov);
+    j.want(
+        GATE,
+        "provision raises it to 300",
+        "AGENT_TIMEOUT: 300",
+        &prov,
+    );
     // 22/22b. attribution can dispatch a run scoped to suites; cut is a boolean input
     let wd = block(g, "workflow_dispatch");
     j.located(GATE, "the workflow_dispatch block", &wd);
@@ -452,14 +846,22 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     ] {
         j.want(GATE, d, n, &wd);
     }
-    j.want(GATE, "select checks for workflow_dispatch", "workflow_dispatch", &sel);
+    j.want(
+        GATE,
+        "select checks for workflow_dispatch",
+        "workflow_dispatch",
+        &sel,
+    );
     j.want(GATE, "select reads the suites input", "inputs.suites", &sel);
     j.want(GATE, "select checks the cut input", "inputs.cut", &sel);
     // 17. every required action input at the pinned v1 is passed
     let (prov_req, tear_req) = match (w.prov_fix.as_deref(), w.tear_fix.as_deref()) {
         (Some(p), Some(t)) => (required_inputs(p), required_inputs(t)),
         _ => {
-            j.fail(PROV_FIX, "the ephemeral-ci v1 action fixtures (provision, teardown) are missing".into());
+            j.fail(
+                PROV_FIX,
+                "the ephemeral-ci v1 action fixtures (provision, teardown) are missing".into(),
+            );
             (Vec::new(), Vec::new())
         }
     };
@@ -468,7 +870,12 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
             let b = block(text, job);
             j.located(file, &format!("the {job} job block"), &b);
             for inp in req.iter() {
-                j.want(file, &format!("{job} passes required action input {inp}"), inp, &b);
+                j.want(
+                    file,
+                    &format!("{job} passes required action input {inp}"),
+                    inp,
+                    &b,
+                );
             }
         }
     };
@@ -485,13 +892,22 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
             } else {
                 "the EC2 instance is otherwise never read or terminated"
             };
-            o.push((file, format!("provision spills, so teardown must pass {inp} ({why})")));
+            o.push((
+                file,
+                format!("provision spills, so teardown must pass {inp} ({why})"),
+            ));
         }
         let pb = block(text, "provision");
         if pb.is_empty() {
-            o.push((file, "the provision job was located (positive control): not found".to_string()));
+            o.push((
+                file,
+                "the provision job was located (positive control): not found".to_string(),
+            ));
         } else if !pb.contains("AGENT_TIMEOUT: 300") {
-            o.push((file, "provision sets AGENT_TIMEOUT to 300: expected \"AGENT_TIMEOUT: 300\"".to_string()));
+            o.push((
+                file,
+                "provision sets AGENT_TIMEOUT to 300: expected \"AGENT_TIMEOUT: 300\"".to_string(),
+            ));
         }
         for job in provisioned_jobs(text) {
             let cond = job_if(text, &job);
@@ -509,56 +925,156 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
             check_inputs(&mut j, ACCEPTANCE, a);
             late.extend(provisioned(ACCEPTANCE, a));
             for (d, n) in [
-                ("acceptance.yml was read (positive control)", "workflow_dispatch"),
+                (
+                    "acceptance.yml was read (positive control)",
+                    "workflow_dispatch",
+                ),
                 ("acceptance.yml accepts a tag input", "tag:"),
                 // 25. the tag must agree with the tested MANIFEST (sp-j7t1e)
-                ("acceptance.yml verifies the tag before publishing", "Verify the tag is bound to the tested commit"),
-                ("the verify step resolves the tag to a commit", "git rev-parse \"${_tag}^{commit}\""),
-                ("the verify step reads the release asset's MANIFEST", "release download"),
-                ("the verify step compares against the MANIFEST commit", "$_manifest_commit\" = \"$_tag_commit\""),
+                (
+                    "acceptance.yml verifies the tag before publishing",
+                    "Verify the tag is bound to the tested commit",
+                ),
+                (
+                    "the verify step resolves the tag to a commit",
+                    "git rev-parse \"${_tag}^{commit}\"",
+                ),
+                (
+                    "the verify step reads the release asset's MANIFEST",
+                    "release download",
+                ),
+                (
+                    "the verify step compares against the MANIFEST commit",
+                    "$_manifest_commit\" = \"$_tag_commit\"",
+                ),
                 // 27. a re-run against an already-published tag is skipped
-                ("provision is gated on the guard output", "needs.guard.outputs.already-published"),
-                ("acceptance is gated on the guard output", "needs: [provision, guard]"),
-                ("teardown is gated on the guard output", "needs: [provision, acceptance, guard]"),
-                ("acceptance puts nix on PATH for spira-install", "uses: ./.github/actions/nix"),
+                (
+                    "provision is gated on the guard output",
+                    "needs.guard.outputs.already-published",
+                ),
+                (
+                    "acceptance is gated on the guard output",
+                    "needs: [provision, guard]",
+                ),
+                (
+                    "teardown is gated on the guard output",
+                    "needs: [provision, acceptance, guard]",
+                ),
+                (
+                    "acceptance puts nix on PATH for spira-install",
+                    "uses: ./.github/actions/nix",
+                ),
             ] {
                 j.want(ACCEPTANCE, d, n, a);
             }
             // 28. acceptance is the release gate: it fires on release tags and by hand, never on a branch push
             let on = on_block(a);
             j.located(ACCEPTANCE, "the on: block", &on);
-            j.want(ACCEPTANCE, "acceptance fires on release tags", "'spira-release-*'", &on);
-            j.want(ACCEPTANCE, "acceptance fires on versioned release tags", "'spira-[0-9]*.[0-9]*.[0-9]*'", &on);
-            j.nowant(ACCEPTANCE, "acceptance does not fire on a branch push", "branches", &on);
-            j.nowant(ACCEPTANCE, "acceptance does not fire on pull requests", "pull_request", &on);
+            j.want(
+                ACCEPTANCE,
+                "acceptance fires on release tags",
+                "'spira-release-*'",
+                &on,
+            );
+            j.want(
+                ACCEPTANCE,
+                "acceptance fires on versioned release tags",
+                "'spira-[0-9]*.[0-9]*.[0-9]*'",
+                &on,
+            );
+            j.nowant(
+                ACCEPTANCE,
+                "acceptance does not fire on a branch push",
+                "branches",
+                &on,
+            );
+            j.nowant(
+                ACCEPTANCE,
+                "acceptance does not fire on pull requests",
+                "pull_request",
+                &on,
+            );
             // 26. retract is a job of its own, so a skipped acceptance still retracts; the script refuses a published release
             let rj = block(a, "retract");
             j.located(ACCEPTANCE, "the retract job", &rj);
-            j.want(ACCEPTANCE, "retract runs release-retract.sh", "spira/release-retract.sh", &rj);
+            j.want(
+                ACCEPTANCE,
+                "retract runs release-retract.sh",
+                "spira/release-retract.sh",
+                &rj,
+            );
             let retract_if = job_if(a, "retract");
-            j.want(ACCEPTANCE, "retract fires even when acceptance is skipped or cancelled", "always()", &retract_if);
-            j.want(ACCEPTANCE, "retract does not fire on a success", "needs.acceptance.result != 'success'", &retract_if);
-            j.want(ACCEPTANCE, "retract skips an already-published tag", "already-published != 'true'", &retract_if);
+            j.want(
+                ACCEPTANCE,
+                "retract fires even when acceptance is skipped or cancelled",
+                "always()",
+                &retract_if,
+            );
+            j.want(
+                ACCEPTANCE,
+                "retract does not fire on a success",
+                "needs.acceptance.result != 'success'",
+                &retract_if,
+            );
+            j.want(
+                ACCEPTANCE,
+                "retract skips an already-published tag",
+                "already-published != 'true'",
+                &retract_if,
+            );
             let gj = block(a, "guard");
             j.located(ACCEPTANCE, "the guard job", &gj);
-            j.want(ACCEPTANCE, "guard runs only on a tag push", "github.event_name == 'push'", &gj);
-            j.want(ACCEPTANCE, "guard checks whether the release already published", "isDraft", &gj);
+            j.want(
+                ACCEPTANCE,
+                "guard runs only on a tag push",
+                "github.event_name == 'push'",
+                &gj,
+            );
+            j.want(
+                ACCEPTANCE,
+                "guard checks whether the release already published",
+                "isDraft",
+                &gj,
+            );
         }
         None => j.fail(ACCEPTANCE, "missing".into()),
     }
     // The absences: pushes cannot cut, no fixed runner label, no floating image tag.
-    j.nowant(GATE, "a push event cannot reach cut", "github.event_name == 'push'", &cut_if);
-    j.nowant(GATE, "cut does not take the newest run blindly",
-        "select(.name == \"Gate\" and .conclusion == \"success\")][0].id", &cut_step);
+    j.nowant(
+        GATE,
+        "a push event cannot reach cut",
+        "github.event_name == 'push'",
+        &cut_if,
+    );
+    j.nowant(
+        GATE,
+        "cut does not take the newest run blindly",
+        "select(.name == \"Gate\" and .conclusion == \"success\")][0].id",
+        &cut_step,
+    );
     j.nowant(GATE, "no fixed runner label", "self-hosted, linux, x64", g);
-    j.nowant(GATE, "push does not enumerate the corpus", "test-*.sh", &push_branch);
-    j.nowant(GATE, "the build job does not need provision", "provision", &build);
+    j.nowant(
+        GATE,
+        "push does not enumerate the corpus",
+        "test-*.sh",
+        &push_branch,
+    );
+    j.nowant(
+        GATE,
+        "the build job does not need provision",
+        "provision",
+        &build,
+    );
     if let Some(i) = w.image.as_deref() {
         j.nowant(IMAGE, "no floating tag is published", ":latest", i);
     }
     if let Some(a) = w.acceptance.as_deref() {
-        j.nowant(ACCEPTANCE, "the comment no longer claims push auto-tests every release",
-            "automatically tests each release", a);
+        j.nowant(
+            ACCEPTANCE,
+            "the comment no longer claims push auto-tests every release",
+            "automatically tests each release",
+            a,
+        );
     }
     j.0.extend(late);
     j.0
@@ -584,7 +1100,12 @@ impl Rule for GateWorkflow {
         };
         Ok(judge(&w)
             .into_iter()
-            .map(|(path, message)| Finding { rule: NAME, path: path.into(), line: None, message })
+            .map(|(path, message)| Finding {
+                rule: NAME,
+                path: path.into(),
+                line: None,
+                message,
+            })
             .collect())
     }
 
@@ -596,11 +1117,8 @@ comments say why each one is load-bearing."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(GateWorkflow),
-    ]
+    vec![Box::new(GateWorkflow)]
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -614,19 +1132,35 @@ mod tests {
             release: Some(include_str!("../../../.github/workflows/release.yml").to_string()),
             acceptance: Some(include_str!("../../../.github/workflows/acceptance.yml").to_string()),
             image: Some(include_str!("../../../.github/workflows/testenv-image.yml").to_string()),
-            prov_fix: Some(include_str!("../../../spira/test-fixtures/ephemeral-ci-v1/provision-action.yml").to_string()),
-            tear_fix: Some(include_str!("../../../spira/test-fixtures/ephemeral-ci-v1/teardown-action.yml").to_string()),
+            prov_fix: Some(
+                include_str!("../../../spira/test-fixtures/ephemeral-ci-v1/provision-action.yml")
+                    .to_string(),
+            ),
+            tear_fix: Some(
+                include_str!("../../../spira/test-fixtures/ephemeral-ci-v1/teardown-action.yml")
+                    .to_string(),
+            ),
         }
     }
 
-    fn planted(field: fn(&mut Workflows) -> &mut Option<String>, from: &str, to: &str) -> Vec<String> {
+    fn planted(
+        field: fn(&mut Workflows) -> &mut Option<String>,
+        from: &str,
+        to: &str,
+    ) -> Vec<String> {
         let mut w = shipped();
         let f = field(&mut w);
         let before = f.clone().unwrap();
         let after = before.replacen(from, to, 1);
-        assert_ne!(before, after, "the plant {from:?} no longer exists in the shipped file — update this test");
+        assert_ne!(
+            before, after,
+            "the plant {from:?} no longer exists in the shipped file — update this test"
+        );
         *f = Some(after);
-        judge(&w).into_iter().map(|(p, m)| format!("{p}: {m}")).collect()
+        judge(&w)
+            .into_iter()
+            .map(|(p, m)| format!("{p}: {m}"))
+            .collect()
     }
 
     fn gate(w: &mut Workflows) -> &mut Option<String> {
@@ -644,19 +1178,51 @@ mod tests {
     #[test_id(t2cpzpu)]
     #[test]
     fn the_image_publish_is_grouped_by_tag_and_names_it_without_a_cold_build() {
-        let got = planted(image, "group: testenv-image-${{ needs.tag.outputs.tag }}", "group: testenv-image");
-        assert!(got.iter().any(|m| m.contains("grouped by its tag")), "{got:?}");
-        let got = planted(image, "if: steps.driver.outputs.cache-hit != 'true'", "if: true");
-        assert!(got.iter().any(|m| m.contains("only on a cache miss")), "{got:?}");
+        let got = planted(
+            image,
+            "group: testenv-image-${{ needs.tag.outputs.tag }}",
+            "group: testenv-image",
+        );
+        assert!(
+            got.iter().any(|m| m.contains("grouped by its tag")),
+            "{got:?}"
+        );
+        let got = planted(
+            image,
+            "if: steps.driver.outputs.cache-hit != 'true'",
+            "if: true",
+        );
+        assert!(
+            got.iter().any(|m| m.contains("only on a cache miss")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tob90yz)]
     #[test]
     fn the_testenv_closure_is_derived_not_listed() {
-        assert_eq!(judge(&shipped()).into_iter().filter(|(p, _)| *p == IMAGE).count(), 0);
-        let got = planted(image, "steps.closure.outputs.closure", "env.TESTENV_CLOSURE");
-        assert!(got.iter().any(|m| m.contains("the testenv closure is derived, not hand-kept")), "{got:?}");
-        assert!(got.iter().any(|m| m.contains("the driver key hashes the computed closure")), "{got:?}");
+        assert_eq!(
+            judge(&shipped())
+                .into_iter()
+                .filter(|(p, _)| *p == IMAGE)
+                .count(),
+            0
+        );
+        let got = planted(
+            image,
+            "steps.closure.outputs.closure",
+            "env.TESTENV_CLOSURE",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("the testenv closure is derived, not hand-kept")),
+            "{got:?}"
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("the driver key hashes the computed closure")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tyal65w)]
@@ -668,10 +1234,26 @@ mod tests {
     #[test_id(t9dd567)]
     #[test]
     fn a_gate_teardown_without_provisions_run_record_is_caught() {
-        let got = planted(gate, "          run-record:         ${{ needs.provision.outputs.run-record }}\n", "");
-        assert!(got.iter().any(|m| m.contains("teardown must pass run-record")), "{got:?}");
-        let got = planted(gate, "      run-record: ${{ steps.vm.outputs.run-record }}\n", "");
-        assert!(got.iter().any(|m| m.contains("teardown must pass run-record")), "{got:?}");
+        let got = planted(
+            gate,
+            "          run-record:         ${{ needs.provision.outputs.run-record }}\n",
+            "",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("teardown must pass run-record")),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "      run-record: ${{ steps.vm.outputs.run-record }}\n",
+            "",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("teardown must pass run-record")),
+            "{got:?}"
+        );
     }
 
     /// sp-3e2wt: the cut accepted only queue heads and refused every publish-PR head.
@@ -679,7 +1261,11 @@ mod tests {
     #[test]
     fn a_cut_that_refuses_publish_heads_is_caught() {
         let got = planted(gate, "spira/queue/*|spira/publish/*)", "spira/queue/*)");
-        assert!(got.iter().any(|m| m.contains("cut accepts queue and publish PR heads")), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("cut accepts queue and publish PR heads")),
+            "{got:?}"
+        );
     }
 
     /// sp-y5wki: release.sh dies with no spira-config on PATH.
@@ -689,34 +1275,81 @@ mod tests {
         let build = "      - name: Build spira-config for release.sh";
         let cut = "      - name: Cut release tag";
         let got = planted(gate, build, "      - name: Something else");
-        assert!(got.iter().any(|m| m.contains("cut's Build spira-config step")), "{got:?}");
-        let got = planted(gate, "cargo build --release --locked -p spira-config", "true");
-        assert!(got.iter().any(|m| m.contains("cut builds spira-config: expected")), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("cut's Build spira-config step")),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "cargo build --release --locked -p spira-config",
+            "true",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("cut builds spira-config: expected")),
+            "{got:?}"
+        );
         let got = planted(gate, ">> \"$GITHUB_PATH\"", ">> /dev/null");
-        assert!(got.iter().any(|m| m.contains("cut puts spira-config on PATH")), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("cut puts spira-config on PATH")),
+            "{got:?}"
+        );
         let mut w = shipped();
         let g = w.gate.take().unwrap();
-        w.gate = Some(g.replacen(build, "@@", 1).replacen(cut, build, 1).replacen("@@", cut, 1));
+        w.gate = Some(
+            g.replacen(build, "@@", 1)
+                .replacen(cut, build, 1)
+                .replacen("@@", cut, 1),
+        );
         let got: Vec<String> = judge(&w).into_iter().map(|(_, m)| m).collect();
-        assert!(got.iter().any(|m| m.contains("cut builds spira-config before release.sh runs")), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("cut builds spira-config before release.sh runs")),
+            "{got:?}"
+        );
     }
 
     #[test_id(t9df517)]
     #[test]
     fn a_cut_the_forge_does_not_vouch_for_is_caught() {
-        let got = planted(gate, ".conclusion == \"success\")] | length", "true)] | length");
-        assert!(got.iter().any(|m| m.contains("cut counts only a successful gate check")), "{got:?}");
+        let got = planted(
+            gate,
+            ".conclusion == \"success\")] | length",
+            "true)] | length",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("cut counts only a successful gate check")),
+            "{got:?}"
+        );
         let got = planted(gate, "is not the head of a queue batch PR", "is odd");
-        assert!(got.iter().any(|m| m.contains("cut refuses any other head")), "{got:?}");
+        assert!(
+            got.iter().any(|m| m.contains("cut refuses any other head")),
+            "{got:?}"
+        );
         let got = planted(gate, "-ge \"${_want:-1}\"", "-ge 0");
-        assert!(got.iter().any(|m| m.contains("a run short of the corpus refuses")), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("a run short of the corpus refuses")),
+            "{got:?}"
+        );
     }
 
     #[test_id(trmtpal)]
     #[test]
     fn a_push_that_can_reach_cut_is_caught() {
-        let got = planted(gate, "inputs.cut == true", "inputs.cut == true || github.event_name == 'push'");
-        assert!(got.iter().any(|m| m.contains("a push event cannot reach cut")), "{got:?}");
+        let got = planted(
+            gate,
+            "inputs.cut == true",
+            "inputs.cut == true || github.event_name == 'push'",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("a push event cannot reach cut")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tdodknx)]
@@ -727,14 +1360,21 @@ mod tests {
             "group: gate-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }}",
             "group: gate-${{ (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }}",
         );
-        assert!(got.iter().any(|m| m.contains("keys its group on its PR number")), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("keys its group on its PR number")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tvemal9)]
     #[test]
     fn a_fixed_runner_label_is_caught() {
         let got = planted(gate, "name:", "runs-on: [self-hosted, linux, x64]\nname:");
-        assert!(got.iter().any(|m| m.contains("no fixed runner label")), "{got:?}");
+        assert!(
+            got.iter().any(|m| m.contains("no fixed runner label")),
+            "{got:?}"
+        );
     }
 
     #[test_id(t8pbqwo)]
@@ -747,7 +1387,10 @@ mod tests {
         let unbounded = t.replace(&s, "${1}timeout-minutes: 400").into_owned();
         w.gate = Some(g.replacen(&s, &unbounded, 1));
         let got: Vec<String> = judge(&w).into_iter().map(|(_, m)| m).collect();
-        assert!(got.iter().any(|m| m.contains("timeout-minutes is 400")), "{got:?}");
+        assert!(
+            got.iter().any(|m| m.contains("timeout-minutes is 400")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tq8a8tm)]
@@ -756,28 +1399,60 @@ mod tests {
         let mut w = shipped();
         let g = w.gate.clone().unwrap();
         let tear = block(&g, "teardown");
-        let stripped = join(&tear.lines().filter(|l| !l.contains("pve-ca-cert")).collect::<Vec<_>>());
-        assert_ne!(tear, stripped, "teardown no longer passes pve-ca-cert — update this test");
+        let stripped = join(
+            &tear
+                .lines()
+                .filter(|l| !l.contains("pve-ca-cert"))
+                .collect::<Vec<_>>(),
+        );
+        assert_ne!(
+            tear, stripped,
+            "teardown no longer passes pve-ca-cert — update this test"
+        );
         w.gate = Some(g.replacen(&tear, &stripped, 1));
         let got: Vec<String> = judge(&w).into_iter().map(|(_, m)| m).collect();
-        assert!(got.iter().any(|m| m.contains("teardown passes required action input pve-ca-cert")), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("teardown passes required action input pve-ca-cert")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tt2t00h)]
     #[test]
     fn a_job_that_bypasses_a_failed_provision_is_caught() {
-        assert!(!provision_if_ok("always() && needs.guard.outputs.already-published != 'true'"));
-        assert!(provision_if_ok("${{ !cancelled() && needs.provision.result == 'success' }}"));
+        assert!(!provision_if_ok(
+            "always() && needs.guard.outputs.already-published != 'true'"
+        ));
+        assert!(provision_if_ok(
+            "${{ !cancelled() && needs.provision.result == 'success' }}"
+        ));
         assert!(provision_if_ok(""));
-        let got = planted(acc, "!cancelled() && needs.provision.result == 'success' &&", "always() &&");
-        assert!(got.iter().any(|m| m.contains("runs on the provisioned runner")), "{got:?}");
+        let got = planted(
+            acc,
+            "!cancelled() && needs.provision.result == 'success' &&",
+            "always() &&",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("runs on the provisioned runner")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tmmyuro)]
     #[test]
     fn a_retract_that_ignores_cancellation_is_caught() {
-        let got = planted(acc, "needs.acceptance.result != 'success' }}", "needs.acceptance.result == 'failure' }}");
-        assert!(got.iter().any(|m| m.contains("retract does not fire on a success")), "{got:?}");
+        let got = planted(
+            acc,
+            "needs.acceptance.result != 'success' }}",
+            "needs.acceptance.result == 'failure' }}",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("retract does not fire on a success")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tyig7bv)]
@@ -785,9 +1460,17 @@ mod tests {
     fn an_unwired_vm_token_is_caught() {
         let mut w = shipped();
         let g = w.gate.clone().unwrap();
-        w.gate = Some(join(&g.lines().filter(|l| !l.contains("vm-token")).collect::<Vec<_>>()));
+        w.gate = Some(join(
+            &g.lines()
+                .filter(|l| !l.contains("vm-token"))
+                .collect::<Vec<_>>(),
+        ));
         let got: Vec<String> = judge(&w).into_iter().map(|(_, m)| m).collect();
-        assert!(got.iter().any(|m| m.contains("teardown must receive needs.provision.outputs.vm-token")), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("teardown must receive needs.provision.outputs.vm-token")),
+            "{got:?}"
+        );
     }
 
     #[test_id(t8qc2rf)]
@@ -796,51 +1479,125 @@ mod tests {
         type Field = fn(&mut Workflows) -> &mut Option<String>;
         for (field, file) in [(gate as Field, GATE), (acc as Field, ACCEPTANCE)] {
             let text = field(&mut shipped()).clone().unwrap();
-            assert!(block(&text, "provision").contains("spill:"), "{file}: positive control");
+            assert!(
+                block(&text, "provision").contains("spill:"),
+                "{file}: positive control"
+            );
             assert!(spill_teardown_missing(&text).is_empty(), "{file}");
             for inp in ["backend", "instance-id", "run-record", "aws-role-to-assume"] {
                 let t = text.find("  teardown:").unwrap();
                 let (head, tail) = text.split_at(t);
-                let tail: String = tail.lines().filter(|l| !l.trim().starts_with(&format!("{inp}:"))).map(|l| format!("{l}\n")).collect();
+                let tail: String = tail
+                    .lines()
+                    .filter(|l| !l.trim().starts_with(&format!("{inp}:")))
+                    .map(|l| format!("{l}\n"))
+                    .collect();
                 let mut w = shipped();
                 *field(&mut w) = Some(format!("{head}{tail}"));
                 let got: Vec<String> = judge(&w).into_iter().map(|(_, m)| m).collect();
-                assert!(got.iter().any(|m| m.contains(&format!("teardown must pass {inp}"))), "{file} {inp}: {got:?}");
+                assert!(
+                    got.iter()
+                        .any(|m| m.contains(&format!("teardown must pass {inp}"))),
+                    "{file} {inp}: {got:?}"
+                );
             }
-            let no_output = text.replacen("      backend: ${{ steps.vm.outputs.backend }}\n", "", 1);
-            assert_eq!(spill_teardown_missing(&no_output), vec!["backend"], "{file}");
-            let no_record = text.replacen("      run-record: ${{ steps.vm.outputs.run-record }}\n", "", 1);
-            assert_eq!(spill_teardown_missing(&no_record), vec!["run-record"], "{file}");
+            let no_output =
+                text.replacen("      backend: ${{ steps.vm.outputs.backend }}\n", "", 1);
+            assert_eq!(
+                spill_teardown_missing(&no_output),
+                vec!["backend"],
+                "{file}"
+            );
+            let no_record = text.replacen(
+                "      run-record: ${{ steps.vm.outputs.run-record }}\n",
+                "",
+                1,
+            );
+            assert_eq!(
+                spill_teardown_missing(&no_record),
+                vec!["run-record"],
+                "{file}"
+            );
         }
-        assert!(spill_teardown_missing("  provision:\n    steps:\n      spill: off\n  teardown:\n").is_empty());
+        assert!(spill_teardown_missing(
+            "  provision:\n    steps:\n      spill: off\n  teardown:\n"
+        )
+        .is_empty());
     }
 
     #[test_id(tc3m9l6)]
     #[test]
     fn a_suites_job_that_never_stages_a_release_is_caught() {
-        let got = planted(gate, "      - name: Stage the build as a release", "      - name: Build the release somewhere else");
-        assert!(got.iter().any(|m| m.contains("the Stage the build as a release step was not located")), "{got:?}");
-        let got = planted(gate, "printf 'PATH=%s\\n' \"$_path\" >> \"$GITHUB_ENV\"", "true");
-        assert!(got.iter().any(|m| m.contains("the staging step sets PATH for every later step")), "{got:?}");
-        let got = planted(gate, "printf 'SPIRA_REPO=%s\\n' \"$GITHUB_WORKSPACE\" >> \"$GITHUB_ENV\"", "true");
-        assert!(got.iter().any(|m| m.contains("names the checkout as the repository under test")), "{got:?}");
+        let got = planted(
+            gate,
+            "      - name: Stage the build as a release",
+            "      - name: Build the release somewhere else",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("the Stage the build as a release step was not located")),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "printf 'PATH=%s\\n' \"$_path\" >> \"$GITHUB_ENV\"",
+            "true",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("the staging step sets PATH for every later step")),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "printf 'SPIRA_REPO=%s\\n' \"$GITHUB_WORKSPACE\" >> \"$GITHUB_ENV\"",
+            "true",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("names the checkout as the repository under test")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tvosm1i)]
     #[test]
     fn build_output_inside_the_checkout_is_caught() {
         let got = planted(gate, "path: ${{ runner.temp }}/build", "path: bin/");
-        assert!(got.iter().any(|m| m.contains("binaries download outside the checkout")), "{got:?}");
-        let got = planted(gate, "          spira-lint --only inventory", "          bin/spira-lint --only inventory");
-        assert!(got.iter().any(|m| m.contains("do not run a spira-lint inside the checkout")), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("binaries download outside the checkout")),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "          spira-lint --only inventory",
+            "          bin/spira-lint --only inventory",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("do not run a spira-lint inside the checkout")),
+            "{got:?}"
+        );
     }
 
     #[test_id(ti4769v)]
     #[test]
     fn acceptance_firing_on_a_branch_push_is_caught() {
-        let got = planted(acc, "    tags:\n      - 'spira-release-*'", "    branches: [main]");
-        assert!(got.iter().any(|m| m.contains("does not fire on a branch push")), "{got:?}");
-        assert!(got.iter().any(|m| m.contains("fires on release tags")), "{got:?}");
+        let got = planted(
+            acc,
+            "    tags:\n      - 'spira-release-*'",
+            "    branches: [main]",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("does not fire on a branch push")),
+            "{got:?}"
+        );
+        assert!(
+            got.iter().any(|m| m.contains("fires on release tags")),
+            "{got:?}"
+        );
         assert!(on_block("on:\n  push:\n    tags: [x]\njobs:\n  a:\n").contains("tags"));
         assert!(!on_block("on:\n  push:\n    tags: [x]\njobs:\n  a:\n").contains("jobs"));
     }
@@ -848,8 +1605,16 @@ mod tests {
     #[test_id(ttj00wm)]
     #[test]
     fn an_acceptance_without_nix_on_path_is_caught() {
-        let got = planted(acc, "uses: ./.github/actions/nix", "uses: ./.github/actions/none");
-        assert!(got.iter().any(|m| m.contains("acceptance puts nix on PATH")), "{got:?}");
+        let got = planted(
+            acc,
+            "uses: ./.github/actions/nix",
+            "uses: ./.github/actions/none",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("acceptance puts nix on PATH")),
+            "{got:?}"
+        );
     }
 
     #[test_id(t4gvqh1)]
@@ -867,7 +1632,10 @@ mod tests {
         assert_eq!(block(t, "pull_request"), "    types: [closed]\njobs:\n");
         assert_eq!(job_if(t, "cut"), "x");
         assert_eq!(step(t, "A", true), "        run: a\n");
-        assert_eq!(concurrency("concurrency:\n  group: g\njobs:\n  x:\n"), "concurrency:\n  group: g\njobs:\n");
+        assert_eq!(
+            concurrency("concurrency:\n  group: g\njobs:\n  x:\n"),
+            "concurrency:\n  group: g\njobs:\n"
+        );
         assert_eq!(
             required_inputs("inputs:\n  vm-token:\n    required: false\n  pve-ca-cert:\n    required: true\nruns:\n  x:\n    required: true\n"),
             vec!["pve-ca-cert"]

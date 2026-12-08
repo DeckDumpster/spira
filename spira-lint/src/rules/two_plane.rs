@@ -17,9 +17,21 @@ const RECORDS_FILE: &str = "spira-lint/two-plane-records";
 
 /// The planning plane's fields: bd owns them, and the control plane reads them through the
 /// planning verbs and never copies them.
-const PLANNING: &[&str] = &["title", "body", "description", "labels", "priority", "issue_type", "comments", "depends_on", "dep_type", "parent"];
+const PLANNING: &[&str] = &[
+    "title",
+    "body",
+    "description",
+    "labels",
+    "priority",
+    "issue_type",
+    "comments",
+    "depends_on",
+    "dep_type",
+    "parent",
+];
 
-const VOCABULARY: &str = "a lifecycle record is not a bead: name it lifecycle/<id> / LifecycleRecord";
+const VOCABULARY: &str =
+    "a lifecycle record is not a bead: name it lifecycle/<id> / LifecycleRecord";
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pat).expect("static regex"))
@@ -36,7 +48,12 @@ fn edge_table(name: &str) -> bool {
 
 fn control_rust(path: &str) -> bool {
     path.ends_with(".rs")
-        && (path.starts_with("lifecycle/") || path.starts_with("spira-lc/src/") || path.split('/').next().is_some_and(|d| d.starts_with("state-store")))
+        && (path.starts_with("lifecycle/")
+            || path.starts_with("spira-lc/src/")
+            || path
+                .split('/')
+                .next()
+                .is_some_and(|d| d.starts_with("state-store")))
 }
 
 /// One finding before the allow list: `what` is the allow-list key after `<path>:`.
@@ -47,12 +64,27 @@ struct Hit {
 }
 
 fn hit(line: usize, what: impl Into<String>, message: impl Into<String>) -> Hit {
-    Hit { line, what: what.into(), message: message.into() }
+    Hit {
+        line,
+        what: what.into(),
+        message: message.into(),
+    }
 }
 
 /// The source with everything but string literals blanked, newlines kept.
 fn literals_only(c: &rust::Classified) -> String {
-    let masked: Vec<u8> = c.src.iter().zip(&c.class).map(|(&b, &k)| if k == Class::Literal || b == b'\n' { b } else { b' ' }).collect();
+    let masked: Vec<u8> = c
+        .src
+        .iter()
+        .zip(&c.class)
+        .map(|(&b, &k)| {
+            if k == Class::Literal || b == b'\n' {
+                b
+            } else {
+                b' '
+            }
+        })
+        .collect();
     String::from_utf8_lossy(&masked).into_owned()
 }
 
@@ -71,7 +103,11 @@ fn literal_groups(c: &rust::Classified) -> Vec<(usize, usize)> {
         while i < c.class.len() && c.class[i] == Class::Literal {
             i += 1;
         }
-        let joins = groups.last().is_some_and(|&(_, end)| c.src[end..start].iter().all(|b| b.is_ascii_whitespace() || b",[]".contains(b)));
+        let joins = groups.last().is_some_and(|&(_, end)| {
+            c.src[end..start]
+                .iter()
+                .all(|b| b.is_ascii_whitespace() || b",[]".contains(b))
+        });
         match groups.last_mut() {
             Some(g) if joins => g.1 = i,
             _ => groups.push((start, i)),
@@ -88,9 +124,15 @@ fn rust_sql_hits(c: &rust::Classified) -> Vec<Hit> {
     static TABLE: OnceLock<Regex> = OnceLock::new();
     let word = re(&WORD, r"[A-Za-z0-9_]+");
     let table = re(&TABLE, r"(?i)\b(?:FROM|JOIN|INTO|UPDATE)\s+bead\b");
-    let addresses = |s: &str| table.is_match(s) || word.find_iter(s).any(|m| m.as_str() == "bead_id");
+    let addresses =
+        |s: &str| table.is_match(s) || word.find_iter(s).any(|m| m.as_str() == "bead_id");
     let text = literals_only(c);
-    let record_lines: BTreeSet<usize> = text.lines().enumerate().filter(|(_, l)| addresses(l)).map(|(i, _)| i + 1).collect();
+    let record_lines: BTreeSet<usize> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| addresses(l))
+        .map(|(i, _)| i + 1)
+        .collect();
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for (start, end) in literal_groups(c) {
@@ -117,7 +159,10 @@ fn vocabulary_hits(c: &rust::Classified) -> Vec<Hit> {
     static KEY: OnceLock<Regex> = OnceLock::new();
     static TYPE: OnceLock<Regex> = OnceLock::new();
     let key = re(&KEY, r#""(beads?/)"#);
-    let ty = re(&TYPE, r"\b(?:struct|enum|union|trait|type)\s+(Bead[A-Za-z0-9_]*?(?:Row|Record))\b");
+    let ty = re(
+        &TYPE,
+        r"\b(?:struct|enum|union|trait|type)\s+(Bead[A-Za-z0-9_]*?(?:Row|Record))\b",
+    );
     let text = String::from_utf8_lossy(&c.without_comments()).into_owned();
     let code = String::from_utf8_lossy(&c.code_only()).into_owned();
     let mut out = Vec::new();
@@ -125,12 +170,20 @@ fn vocabulary_hits(c: &rust::Classified) -> Vec<Hit> {
         let at = m.get(0).expect("whole").start();
         if c.class.get(at) == Some(&Class::Literal) {
             let prefix = &m[1];
-            out.push(hit(c.line_of(at), format!("\"{prefix}\""), format!("key literal \"{prefix}…\": {VOCABULARY}")));
+            out.push(hit(
+                c.line_of(at),
+                format!("\"{prefix}\""),
+                format!("key literal \"{prefix}…\": {VOCABULARY}"),
+            ));
         }
     }
     for m in ty.captures_iter(&code) {
         let at = m.get(1).expect("group").start();
-        out.push(hit(c.line_of(at), &m[1], format!("type {}: {VOCABULARY}", &m[1])));
+        out.push(hit(
+            c.line_of(at),
+            &m[1],
+            format!("type {}: {VOCABULARY}", &m[1]),
+        ));
     }
     out
 }
@@ -139,10 +192,14 @@ fn vocabulary_hits(c: &rust::Classified) -> Vec<Hit> {
 /// file defines no such braced struct.
 fn struct_fields(src: &[u8], ty: &str) -> Option<Vec<(usize, String)>> {
     static FIELD: OnceLock<Regex> = OnceLock::new();
-    let field = re(&FIELD, r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:r#)?([a-z_][a-z0-9_]*)\s*:");
+    let field = re(
+        &FIELD,
+        r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:r#)?([a-z_][a-z0-9_]*)\s*:",
+    );
     let c = rust::classify(src);
     let code = String::from_utf8_lossy(&c.code_only()).into_owned();
-    let head = Regex::new(&format!(r"\bstruct\s+{}\b[^{{;(]*\{{", regex::escape(ty))).expect("escaped regex");
+    let head = Regex::new(&format!(r"\bstruct\s+{}\b[^{{;(]*\{{", regex::escape(ty)))
+        .expect("escaped regex");
     let open = head.find(&code)?.end();
     let mut depth = 0usize;
     let mut out = Vec::new();
@@ -165,9 +222,17 @@ fn struct_fields(src: &[u8], ty: &str) -> Option<Vec<(usize, String)>> {
     None
 }
 
-fn scan_field(seg: &str, field: &Regex, c: &rust::Classified, at: usize, out: &mut Vec<(usize, String)>) {
+fn scan_field(
+    seg: &str,
+    field: &Regex,
+    c: &rust::Classified,
+    at: usize,
+    out: &mut Vec<(usize, String)>,
+) {
     static ATTRS: OnceLock<Regex> = OnceLock::new();
-    let skip = re(&ATTRS, r"^\s*(?:#\s*\[[^\]]*\]\s*)*").find(seg).map_or(0, |m| m.end());
+    let skip = re(&ATTRS, r"^\s*(?:#\s*\[[^\]]*\]\s*)*")
+        .find(seg)
+        .map_or(0, |m| m.end());
     if let Some(m) = field.captures(&seg[skip..]) {
         let g = m.get(1).expect("group");
         out.push((c.line_of(at + skip + g.start()), g.as_str().to_string()));
@@ -183,13 +248,22 @@ fn records(tree: &Tree) -> Result<Vec<(usize, String, String)>, LintError> {
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        let Some((path, ty)) = t.split_once("::").filter(|(p, ty)| !p.is_empty() && !ty.is_empty() && !ty.contains(char::is_whitespace)) else {
-            return Err(LintError::BadAllow { file: RECORDS_FILE.into(), line: i + 1, reason: format!("{t:?} is not <path>::<Type>") });
+        let Some((path, ty)) = t
+            .split_once("::")
+            .filter(|(p, ty)| !p.is_empty() && !ty.is_empty() && !ty.contains(char::is_whitespace))
+        else {
+            return Err(LintError::BadAllow {
+                file: RECORDS_FILE.into(),
+                line: i + 1,
+                reason: format!("{t:?} is not <path>::<Type>"),
+            });
         };
         out.push((i + 1, path.to_string(), ty.to_string()));
     }
     if out.is_empty() {
-        return Err(LintError::Refused(format!("{RECORDS_FILE}: no control-plane record type is registered — refusing to report clean")));
+        return Err(LintError::Refused(format!(
+            "{RECORDS_FILE}: no control-plane record type is registered — refusing to report clean"
+        )));
     }
     Ok(out)
 }
@@ -197,11 +271,23 @@ fn records(tree: &Tree) -> Result<Vec<(usize, String, String)>, LintError> {
 fn record_hits(tree: &Tree) -> Result<Vec<(String, Hit)>, LintError> {
     let mut out = Vec::new();
     for (n, path, ty) in records(tree)? {
-        let missing = || LintError::Refused(format!("{RECORDS_FILE}:{n}: {path}::{ty} — no such braced struct in the tree; fix or remove the line"));
-        let src = tree.entry(&path).and_then(|e| tree.content(e)).ok_or_else(missing)?;
+        let missing = || {
+            LintError::Refused(format!("{RECORDS_FILE}:{n}: {path}::{ty} — no such braced struct in the tree; fix or remove the line"))
+        };
+        let src = tree
+            .entry(&path)
+            .and_then(|e| tree.content(e))
+            .ok_or_else(missing)?;
         for (line, f) in struct_fields(src, &ty).ok_or_else(missing)? {
             if planning(&f) {
-                out.push((path.clone(), hit(line, format!("{ty}.{f}"), format!("record {ty} carries planning field {f}"))));
+                out.push((
+                    path.clone(),
+                    hit(
+                        line,
+                        format!("{ty}.{f}"),
+                        format!("record {ty} carries planning field {f}"),
+                    ),
+                ));
             }
         }
     }
@@ -223,15 +309,30 @@ impl Allow {
             }
             let mut it = l.split_whitespace();
             let by = (it.next(), it.next(), it.next());
-            let (Some(entry), Some(_)) = (by.0, by.1.filter(|b| b.strip_prefix("sp-").is_some_and(|id| !id.is_empty()) ||(*b == "kept" && by.2.is_some()))) else {
+            let (Some(entry), Some(_)) = (
+                by.0,
+                by.1.filter(|b| {
+                    b.strip_prefix("sp-").is_some_and(|id| !id.is_empty())
+                        || (*b == "kept" && by.2.is_some())
+                }),
+            ) else {
                 return Err(LintError::BadAllow {
                     file: ALLOW_FILE.into(),
                     line: n,
-                    reason: format!("{l:?} is not `<path>:<what> <work-item-id>` or `<path>:<what> kept <why>`"),
+                    reason: format!(
+                        "{l:?} is not `<path>:<what> <work-item-id>` or `<path>:<what> kept <why>`"
+                    ),
                 });
             };
-            let Some((path, what)) = entry.split_once(':').filter(|(p, w)| !p.is_empty() && !w.is_empty()) else {
-                return Err(LintError::BadAllow { file: ALLOW_FILE.into(), line: n, reason: format!("{entry:?} is not `<path>:<what>`") });
+            let Some((path, what)) = entry
+                .split_once(':')
+                .filter(|(p, w)| !p.is_empty() && !w.is_empty())
+            else {
+                return Err(LintError::BadAllow {
+                    file: ALLOW_FILE.into(),
+                    line: n,
+                    reason: format!("{entry:?} is not `<path>:<what>`"),
+                });
             };
             out.push((n, path.to_string(), what.to_string()));
         }
@@ -259,7 +360,12 @@ impl Rule for TwoPlane {
         for e in files {
             let Some(src) = tree.content(e) else { continue };
             let c = rust::classify(src);
-            hits.extend(rust_sql_hits(&c).into_iter().chain(vocabulary_hits(&c)).map(|h| (e.path.clone(), h)));
+            hits.extend(
+                rust_sql_hits(&c)
+                    .into_iter()
+                    .chain(vocabulary_hits(&c))
+                    .map(|h| (e.path.clone(), h)),
+            );
         }
         let mut used = BTreeSet::new();
         let mut out = Vec::new();
@@ -268,7 +374,12 @@ impl Rule for TwoPlane {
                 Some((n, ..)) => {
                     used.insert(*n);
                 }
-                None => out.push(Finding { rule: NAME, path, line: Some(h.line), message: h.message }),
+                None => out.push(Finding {
+                    rule: NAME,
+                    path,
+                    line: Some(h.line),
+                    message: h.message,
+                }),
             }
         }
         for (n, p, w) in allow.0.iter().filter(|(n, ..)| !used.contains(n)) {
@@ -312,17 +423,28 @@ mod tests {
     }
 
     fn run(t: &TempDir, extra: &[&str]) -> Result<Vec<String>, LintError> {
-        let files: Vec<&str> = [RECORD, RECORDS_FILE, ALLOW_FILE].into_iter().chain(extra.iter().copied()).collect();
+        let files: Vec<&str> = [RECORD, RECORDS_FILE, ALLOW_FILE]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .collect();
         let tree = Tree::from_paths(t.path(), files, std::iter::empty::<&str>());
-        TwoPlane.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        TwoPlane
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tkt7wli)]
     #[test]
     fn a_clean_control_plane_passes() {
         let t = fixture("tp-clean");
-        t.write("spira-lc/src/q.rs", "fn a() { q(\"SELECT bead_id, state FROM bead\"); }\n");
-        assert_eq!(run(&t, &["spira-lc/src/q.rs"]).unwrap(), Vec::<String>::new());
+        t.write(
+            "spira-lc/src/q.rs",
+            "fn a() { q(\"SELECT bead_id, state FROM bead\"); }\n",
+        );
+        assert_eq!(
+            run(&t, &["spira-lc/src/q.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tocn4t7)]
@@ -335,7 +457,10 @@ mod tests {
         );
         assert_eq!(
             run(&t, &[]).unwrap(),
-            ["two-plane: lifecycle/src/rec.rs:3: record LifeRow carries planning field priority", "two-plane: lifecycle/src/rec.rs:5: record LifeRow carries planning field labels"]
+            [
+                "two-plane: lifecycle/src/rec.rs:3: record LifeRow carries planning field priority",
+                "two-plane: lifecycle/src/rec.rs:5: record LifeRow carries planning field labels"
+            ]
         );
     }
 
@@ -343,7 +468,10 @@ mod tests {
     #[test]
     fn a_registry_line_naming_a_missing_type_refuses() {
         let t = fixture("tp-missing");
-        t.write(RECORDS_FILE, &format!("{RECORD}::LifeRow\n{RECORD}::GoneRow\n"));
+        t.write(
+            RECORDS_FILE,
+            &format!("{RECORD}::LifeRow\n{RECORD}::GoneRow\n"),
+        );
         assert!(matches!(run(&t, &[]), Err(LintError::Refused(m)) if m.contains("GoneRow")));
         t.write(RECORDS_FILE, "lifecycle/src/nofile.rs::LifeRow\n");
         assert!(matches!(run(&t, &[]), Err(LintError::Refused(_))));
@@ -378,7 +506,9 @@ mod tests {
             "fn a() { q(\"SELECT bead_id, depends_on FROM edge_dep\"); }\nfn b() { q(\"SELECT title FROM bead WHERE state = 'READY'\"); }\nfn c() { q(\"SELECT id, title FROM issues\"); }\n\
              const D: &str = r#\"SELECT bead_id,\n  priority\n  FROM x\"#;\nconst E: [&str; 3] = [\"bead_id\", \"state\",\n  \"title\"];\nfn f() { json!({\"bead_id\": id, \"body\": b}); }\n",
         );
-        let carries = |n: usize, w: &str| format!("two-plane: spira-lc/src/q.rs:{n}: carries planning field {w} on a lifecycle record: read it through the planning verbs");
+        let carries = |n: usize, w: &str| {
+            format!("two-plane: spira-lc/src/q.rs:{n}: carries planning field {w} on a lifecycle record: read it through the planning verbs")
+        };
         assert_eq!(
             run(&t, &["spira-lc/src/q.rs"]).unwrap(),
             [
@@ -400,16 +530,30 @@ mod tests {
         t.write(q, "fn a() { q(\"SELECT bead_id FROM edge_dep\"); }\n");
         t.write(ALLOW_FILE, "# header\nspira-lc/src/q.rs:edge_dep sp-x1\n");
         assert_eq!(run(&t, &[q]).unwrap(), Vec::<String>::new());
-        t.write(ALLOW_FILE, "spira-lc/src/q.rs:edge_dep sp-x1\nspira-lc/src/q.rs:title sp-x1\n");
+        t.write(
+            ALLOW_FILE,
+            "spira-lc/src/q.rs:edge_dep sp-x1\nspira-lc/src/q.rs:title sp-x1\n",
+        );
         assert_eq!(
             run(&t, &[q]).unwrap(),
             ["two-plane: spira-lint/two-plane-allow:2: lists spira-lc/src/q.rs:title, which no longer has a finding — remove the line (the list only shrinks)"]
         );
-        t.write(ALLOW_FILE, "spira-lc/src/q.rs:edge_dep kept a reason in words\n");
+        t.write(
+            ALLOW_FILE,
+            "spira-lc/src/q.rs:edge_dep kept a reason in words\n",
+        );
         assert_eq!(run(&t, &[q]).unwrap(), Vec::<String>::new());
-        for bad in ["spira-lc/src/q.rs:edge_dep\n", "spira-lc/src/q.rs:edge_dep kept\n", "spira-lc/src/q.rs:edge_dep sp-\n", "spira-lc/src/q.rs edge_dep sp-x1\n"] {
+        for bad in [
+            "spira-lc/src/q.rs:edge_dep\n",
+            "spira-lc/src/q.rs:edge_dep kept\n",
+            "spira-lc/src/q.rs:edge_dep sp-\n",
+            "spira-lc/src/q.rs edge_dep sp-x1\n",
+        ] {
             t.write(ALLOW_FILE, bad);
-            assert!(matches!(run(&t, &[q]), Err(LintError::BadAllow { line: 1, .. })), "{bad:?}");
+            assert!(
+                matches!(run(&t, &[q]), Err(LintError::BadAllow { line: 1, .. })),
+                "{bad:?}"
+            );
         }
     }
 

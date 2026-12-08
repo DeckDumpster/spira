@@ -1,6 +1,6 @@
 use super::ports::{Clock, Conn, Dolt, Metrics};
-use spira_otel::metrics::Point;
 use super::*;
+use spira_otel::metrics::Point;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use testkit::TempDir;
@@ -18,10 +18,17 @@ struct Recorded(RefCell<Vec<Pushed>>);
 
 impl Metrics for Recorded {
     fn push(&self, points: &[Point], labels: &[(&str, &str)]) {
-        let labels: Vec<(String, String)> = labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let labels: Vec<(String, String)> = labels
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         for p in points {
-            let Point::Gauge { name, value } = p else { panic!("store-persist pushes gauges only") };
-            self.0.borrow_mut().push((name.to_string(), *value, labels.clone()));
+            let Point::Gauge { name, value } = p else {
+                panic!("store-persist pushes gauges only")
+            };
+            self.0
+                .borrow_mut()
+                .push((name.to_string(), *value, labels.clone()));
         }
     }
 }
@@ -65,9 +72,15 @@ impl Dolt for FakeDolt {
             self.fail_sync.set(self.fail_sync.get() - 1);
             return Err("planted sync failure".into());
         }
-        self.syncs.borrow_mut().push((conn.clone(), db.to_string(), dest.to_path_buf()));
+        self.syncs
+            .borrow_mut()
+            .push((conn.clone(), db.to_string(), dest.to_path_buf()));
         fs::create_dir_all(dest).unwrap();
-        fs::copy(data.join(db).join(".dolt/noms/payload"), dest.join("payload")).unwrap();
+        fs::copy(
+            data.join(db).join(".dolt/noms/payload"),
+            dest.join("payload"),
+        )
+        .unwrap();
         fs::write(dest.join("manifest"), db).unwrap();
         fs::write(dest.join("garbage"), vec![b'g'; self.bloat.get()]).unwrap();
         Ok(())
@@ -75,7 +88,13 @@ impl Dolt for FakeDolt {
     fn history_len(&self, _conn: &Conn, _data: &Path, _db: &str) -> Result<u64, String> {
         Ok(self.log.get())
     }
-    fn squash_history(&self, _conn: &Conn, _data: &Path, db: &str, keep: u64) -> Result<String, String> {
+    fn squash_history(
+        &self,
+        _conn: &Conn,
+        _data: &Path,
+        db: &str,
+        keep: u64,
+    ) -> Result<String, String> {
         self.events.borrow_mut().push(format!("squash {db} {keep}"));
         Ok("tip".into())
     }
@@ -84,7 +103,10 @@ impl Dolt for FakeDolt {
             .write(true)
             .open(data.parent().unwrap().join("durable/LOCK"))
             .map(|f| unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&f), libc::LOCK_EX | libc::LOCK_NB) } != 0);
-        self.events.borrow_mut().push(format!("graft {db} {tip} lock_held={}", held.unwrap_or(false)));
+        self.events.borrow_mut().push(format!(
+            "graft {db} {tip} lock_held={}",
+            held.unwrap_or(false)
+        ));
         if self.fail_graft.get() {
             return Err("planted graft failure".into());
         }
@@ -96,7 +118,9 @@ impl Dolt for FakeDolt {
         Ok(())
     }
     fn gc(&self, _conn: &Conn, _data: &Path, db: &str, full: bool) -> Result<(), String> {
-        self.events.borrow_mut().push(format!("gc {db} full={full}"));
+        self.events
+            .borrow_mut()
+            .push(format!("gc {db} full={full}"));
         if full {
             self.full_gcs.borrow_mut().push(db.to_string());
         }
@@ -133,11 +157,17 @@ fn put(p: &Path, s: &str) {
 fn make_db(data: &Path, db: &str, payload: &str) {
     put(&data.join(db).join(".dolt/noms/manifest"), "m");
     put(&data.join(db).join(".dolt/noms/payload"), payload);
-    put(&data.join(db).join(".dolt/repo_state.json"), &format!("{{\"head\":\"refs/heads/main\",\"db\":\"{db}\"}}"));
+    put(
+        &data.join(db).join(".dolt/repo_state.json"),
+        &format!("{{\"head\":\"refs/heads/main\",\"db\":\"{db}\"}}"),
+    );
 }
 
 fn yaml(data: &Path) -> String {
-    format!("listener:\n  port: 3999\ndata_dir: \"{}\"\n", data.display())
+    format!(
+        "listener:\n  port: 3999\ndata_dir: \"{}\"\n",
+        data.display()
+    )
 }
 
 /// An old on-disk store with two databases, a RAM data directory with install's yaml in it,
@@ -150,8 +180,26 @@ fn world() -> World {
     put(&old.join(".doltcfg/privileges.db"), "grants");
     put(&old.join("dolt-server.yaml"), &yaml(&old));
     put(&data.join("dolt-server.yaml"), &yaml(&data));
-    let cfg = Config { data, durable: Some(durable), interval_secs: 7, max_lag_secs: 40, compact_pct: 150, gc_interval_secs: 100, run: tmp.join("run"), history_keep: 3, tmp_pressure_pct: 77, tmp_ttl_secs: 3600, proc_dir: tmp.join("proc") };
-    World { _tmp: tmp, cfg, old, dolt: FakeDolt::default(), clock: FakeClock(Cell::new(1_000)) }
+    let cfg = Config {
+        data,
+        durable: Some(durable),
+        interval_secs: 7,
+        max_lag_secs: 40,
+        compact_pct: 150,
+        gc_interval_secs: 100,
+        run: tmp.join("run"),
+        history_keep: 3,
+        tmp_pressure_pct: 77,
+        tmp_ttl_secs: 3600,
+        proc_dir: tmp.join("proc"),
+    };
+    World {
+        _tmp: tmp,
+        cfg,
+        old,
+        dolt: FakeDolt::default(),
+        clock: FakeClock(Cell::new(1_000)),
+    }
 }
 
 fn seeded() -> World {
@@ -165,14 +213,20 @@ fn layout(w: &World) -> Layout {
 }
 
 fn live_server(w: &World, pid: u32) {
-    put(&w.cfg.data.join(".dolt/sql-server.info"), &format!("{pid}:3999:s3cret"));
+    put(
+        &w.cfg.data.join(".dolt/sql-server.info"),
+        &format!("{pid}:3999:s3cret"),
+    );
     w.dolt.live.borrow_mut().push(pid);
 }
 
 fn values(root: &Path, drop: Option<&str>) -> BTreeMap<String, String> {
     let mut m: BTreeMap<String, String> = [
         (KEY_DATA, root.join("ram/dolt").display().to_string()),
-        (KEY_DURABLE, root.join("disk/dolt-durable").display().to_string()),
+        (
+            KEY_DURABLE,
+            root.join("disk/dolt-durable").display().to_string(),
+        ),
         (KEY_INTERVAL, "7".to_string()),
         (KEY_MAX_LAG, "40".to_string()),
         (KEY_COMPACT_PCT, "150".to_string()),
@@ -197,7 +251,16 @@ fn config_reads_every_key_and_refuses_a_missing_one_by_name() {
     let root = TempDir::new("store-persist-config");
     let c = Config::from_values(|k| values(&root, None).get(k).cloned()).unwrap();
     assert_eq!(c.durable, Some(root.join("disk/dolt-durable")));
-    assert_eq!((c.interval_secs, c.max_lag_secs, c.compact_pct, c.gc_interval_secs, c.history_keep), (7, 40, 150, 100, 3));
+    assert_eq!(
+        (
+            c.interval_secs,
+            c.max_lag_secs,
+            c.compact_pct,
+            c.gc_interval_secs,
+            c.history_keep
+        ),
+        (7, 40, 150, 100, 3)
+    );
     for k in KEYS {
         let e = Config::from_values(|q| values(&root, Some(k)).get(q).cloned()).unwrap_err();
         assert!(e.contains(k), "{k}: {e}");
@@ -210,14 +273,25 @@ fn config_declared_empty_durable_means_no_copy_and_bad_values_are_refused() {
     let root = TempDir::new("store-persist-config-bad");
     let mut v = values(&root, None);
     v.insert(KEY_DURABLE.into(), String::new());
-    assert_eq!(Config::from_values(|k| v.get(k).cloned()).unwrap().durable, None);
+    assert_eq!(
+        Config::from_values(|k| v.get(k).cloned()).unwrap().durable,
+        None
+    );
     let nested = root.join("ram/dolt/copy").display().to_string();
-    for (k, bad) in
-        [(KEY_MAX_LAG, "7"), (KEY_COMPACT_PCT, "90"), (KEY_DURABLE, nested.as_str()), (KEY_DURABLE, "rel"), (KEY_INTERVAL, "x"), (KEY_HISTORY_KEEP, "1")]
-    {
+    for (k, bad) in [
+        (KEY_MAX_LAG, "7"),
+        (KEY_COMPACT_PCT, "90"),
+        (KEY_DURABLE, nested.as_str()),
+        (KEY_DURABLE, "rel"),
+        (KEY_INTERVAL, "x"),
+        (KEY_HISTORY_KEEP, "1"),
+    ] {
         let mut v = values(&root, None);
         v.insert(k.into(), bad.into());
-        assert!(Config::from_values(|q| v.get(q).cloned()).is_err(), "{k}={bad} accepted");
+        assert!(
+            Config::from_values(|q| v.get(q).cloned()).is_err(),
+            "{k}={bad} accepted"
+        );
     }
 }
 
@@ -226,11 +300,25 @@ fn config_declared_empty_durable_means_no_copy_and_bad_values_are_refused() {
 fn seed_copies_every_database_and_its_meta_offline_without_the_old_server_yaml() {
     let w = seeded();
     let l = layout(&w);
-    assert_eq!(durable_dbs(&l).unwrap().into_iter().collect::<Vec<_>>(), ["spira", "spira_aux"]);
-    assert!(w.dolt.syncs.borrow().iter().all(|(c, _, _)| *c == Conn::Offline));
+    assert_eq!(
+        durable_dbs(&l).unwrap().into_iter().collect::<Vec<_>>(),
+        ["spira", "spira_aux"]
+    );
+    assert!(w
+        .dolt
+        .syncs
+        .borrow()
+        .iter()
+        .all(|(c, _, _)| *c == Conn::Offline));
     assert!(l.meta_db("spira").join("repo_state.json").is_file());
-    assert_eq!(fs::read_to_string(l.meta_root().join("doltcfg/privileges.db")).unwrap(), "grants");
-    assert!(!l.meta_root().join("dolt-server.yaml").exists(), "the old yaml names the old directory");
+    assert_eq!(
+        fs::read_to_string(l.meta_root().join("doltcfg/privileges.db")).unwrap(),
+        "grants"
+    );
+    assert!(
+        !l.meta_root().join("dolt-server.yaml").exists(),
+        "the old yaml names the old directory"
+    );
     assert!(l.marker().is_file());
     assert_eq!(read_state(&l).unwrap().dbs, ["spira", "spira_aux"]);
     let again = seed(&w.cfg, &w.old, &w.dolt, &w.clock).unwrap_err();
@@ -253,14 +341,31 @@ fn seed_refuses_a_directory_a_live_server_holds() {
 fn restore_fills_an_empty_ram_directory_from_the_copy() {
     let w = seeded();
     fs::remove_file(w.cfg.data.join("dolt-server.yaml")).unwrap();
-    put(&layout(&w).meta_root().join("dolt-server.yaml"), &yaml(&w.cfg.data));
+    put(
+        &layout(&w).meta_root().join("dolt-server.yaml"),
+        &yaml(&w.cfg.data),
+    );
     let r = restore(&w.cfg, &w.dolt).unwrap();
-    assert_eq!(r.restored, ["dolt-server.yaml", ".doltcfg/privileges.db", "spira", "spira_aux"]);
-    assert_eq!(fs::read_to_string(w.cfg.data.join("spira/.dolt/noms/payload")).unwrap(), "beads-v1");
+    assert_eq!(
+        r.restored,
+        [
+            "dolt-server.yaml",
+            ".doltcfg/privileges.db",
+            "spira",
+            "spira_aux"
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(w.cfg.data.join("spira/.dolt/noms/payload")).unwrap(),
+        "beads-v1"
+    );
     assert!(w.cfg.data.join("spira/.dolt/repo_state.json").is_file());
     let link = fs::read_link(w.cfg.data.join("spira/.dolt/git-remote-cache")).unwrap();
     assert_eq!(link, layout(&w).git_cache("spira"));
-    assert!(!w.cfg.data.join(".dolt/store-persist").exists(), "staging is cleared");
+    assert!(
+        !w.cfg.data.join(".dolt/store-persist").exists(),
+        "staging is cleared"
+    );
     assert_eq!(data_dbs(&w.cfg.data).unwrap().len(), 2);
 }
 
@@ -273,14 +378,19 @@ fn restore_keeps_a_database_already_in_ram_because_it_is_newer() {
     let r = restore(&w.cfg, &w.dolt).unwrap();
     assert_eq!(r.kept, ["spira", "spira_aux"]);
     assert!(r.restored.is_empty());
-    assert_eq!(fs::read_to_string(w.cfg.data.join("spira/.dolt/noms/payload")).unwrap(), "beads-v2");
+    assert_eq!(
+        fs::read_to_string(w.cfg.data.join("spira/.dolt/noms/payload")).unwrap(),
+        "beads-v2"
+    );
 }
 
 #[test_id(t0jag5i)]
 #[test]
 fn restore_refuses_an_unseeded_copy_a_live_server_and_a_yaml_naming_another_directory() {
     let w = world();
-    assert!(restore(&w.cfg, &w.dolt).unwrap_err().contains("never been seeded"));
+    assert!(restore(&w.cfg, &w.dolt)
+        .unwrap_err()
+        .contains("never been seeded"));
     let w = seeded();
     live_server(&w, 4242);
     assert!(restore(&w.cfg, &w.dolt).unwrap_err().contains("pid 4242"));
@@ -307,10 +417,16 @@ fn without_a_durable_copy_a_ram_backed_directory_is_refused() {
 #[test]
 fn is_tmpfs_tells_a_ram_filesystem_from_a_disk_one() {
     let proc_is_tmpfs = is_tmpfs(Path::new(system_paths::PROC)).unwrap();
-    assert!(!proc_is_tmpfs, "procfs is not tmpfs — a matcher that says yes to everything is caught here");
+    assert!(
+        !proc_is_tmpfs,
+        "procfs is not tmpfs — a matcher that says yes to everything is caught here"
+    );
     let shm = format!("{}/shm", system_paths::DEV);
     if Path::new(&shm).is_dir() {
-        assert!(is_tmpfs(&Path::new(&shm).join("not-yet-created")).unwrap(), "{shm} is tmpfs on every Linux this runs on");
+        assert!(
+            is_tmpfs(&Path::new(&shm).join("not-yet-created")).unwrap(),
+            "{shm} is tmpfs on every Linux this runs on"
+        );
     }
 }
 
@@ -326,9 +442,21 @@ fn an_online_pass_goes_through_the_server_and_records_its_start() {
     assert_eq!(st.start_ms, 5_000);
     assert_eq!(read_state(&layout(&w)).unwrap(), st);
     let last = w.dolt.syncs.borrow().last().cloned().unwrap();
-    assert_eq!(last.0, Conn::Server { port: 3999, secret: "s3cret".into() });
-    assert_eq!(fs::read_to_string(layout(&w).db("spira").join("payload")).unwrap(), "beads-v3");
-    assert!(layout(&w).meta_root().join("dolt-server.yaml").is_file(), "the live yaml is kept for the next reboot");
+    assert_eq!(
+        last.0,
+        Conn::Server {
+            port: 3999,
+            secret: "s3cret".into()
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(layout(&w).db("spira").join("payload")).unwrap(),
+        "beads-v3"
+    );
+    assert!(
+        layout(&w).meta_root().join("dolt-server.yaml").is_file(),
+        "the live yaml is kept for the next reboot"
+    );
 }
 
 #[test_id(t7qhm6r)]
@@ -340,7 +468,11 @@ fn a_pass_never_leaves_a_durable_database_behind() {
     let before = read_state(&layout(&w)).unwrap();
     let e = pass(&w.cfg, Mode::Offline, &w.dolt, &w.clock).unwrap_err();
     assert!(e.contains("spira_aux"), "{e}");
-    assert_eq!(read_state(&layout(&w)).unwrap(), before, "a refused pass records nothing");
+    assert_eq!(
+        read_state(&layout(&w)).unwrap(),
+        before,
+        "a refused pass records nothing"
+    );
 }
 
 #[test_id(ts7wv9q)]
@@ -351,15 +483,28 @@ fn the_daemon_reports_a_recovery_once() {
     live_server(&w, 4242);
     w.dolt.fail_sync.set(2);
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &w.clock, Some(5), &NoMetrics, &mut |l| log.push(l.to_string()));
+    run(&w.cfg, &w.dolt, &w.clock, Some(5), &NoMetrics, &mut |l| {
+        log.push(l.to_string())
+    });
     assert_eq!(log.len(), 3, "{log:?}");
-    assert!(log[0].contains("failed") && log[1].contains("failed") && log[2].contains("recovered"), "{log:?}");
-    assert_eq!(w.clock.now_ms(), 1_000 + 4 * 7 * 1000, "one interval between passes");
+    assert!(
+        log[0].contains("failed") && log[1].contains("failed") && log[2].contains("recovered"),
+        "{log:?}"
+    );
+    assert_eq!(
+        w.clock.now_ms(),
+        1_000 + 4 * 7 * 1000,
+        "one interval between passes"
+    );
 }
 
 fn keep_upkeep(w: &World, gc_ago_s: u64, compact_ago_s: u64) {
     let now = w.clock.now_ms();
-    let u = Upkeep { last_gc_ms: now - gc_ago_s * 1000, last_compact_ms: now - compact_ago_s * 1000, ..Default::default() };
+    let u = Upkeep {
+        last_gc_ms: now - gc_ago_s * 1000,
+        last_compact_ms: now - compact_ago_s * 1000,
+        ..Default::default()
+    };
     put_durable(&layout(w).upkeep(), u.render().as_bytes()).unwrap();
 }
 
@@ -377,8 +522,14 @@ fn the_daemon_collects_the_live_store_once_per_gc_interval_between_passes() {
     let w = serving();
     keep_upkeep(&w, 0, 0);
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &w.clock, Some(32), &NoMetrics, &mut |l| log.push(l.to_string()));
-    assert_eq!(w.dolt.gcs.borrow().len(), 2 * 2, "interval 7s, gc every 100s: two collections of both databases in 32 passes");
+    run(&w.cfg, &w.dolt, &w.clock, Some(32), &NoMetrics, &mut |l| {
+        log.push(l.to_string())
+    });
+    assert_eq!(
+        w.dolt.gcs.borrow().len(),
+        2 * 2,
+        "interval 7s, gc every 100s: two collections of both databases in 32 passes"
+    );
     assert!(log.iter().any(|l| l.contains("collected, live")), "{log:?}");
 }
 
@@ -398,7 +549,9 @@ fn the_daemon_collects_whatever_the_free_space_and_never_says_not_collected() {
     let w = serving();
     keep_upkeep(&w, 0, 0);
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &w.clock, Some(30), &NoMetrics, &mut |l| log.push(l.to_string()));
+    run(&w.cfg, &w.dolt, &w.clock, Some(30), &NoMetrics, &mut |l| {
+        log.push(l.to_string())
+    });
     assert!(!w.dolt.gcs.borrow().is_empty());
     assert!(!log.iter().any(|l| l.contains("not collected")), "{log:?}");
 }
@@ -409,7 +562,11 @@ fn a_restarted_daemon_with_overdue_times_collects_and_rebuilds_on_its_first_loop
     let w = serving();
     keep_upkeep(&w, 7200, 2 * COMPACT_EVERY_SECS);
     run(&w.cfg, &w.dolt, &w.clock, Some(2), &NoMetrics, &mut |_| {});
-    assert_eq!(*w.dolt.gcs.borrow(), ["spira", "spira_aux"], "the daily check collects each database once");
+    assert_eq!(
+        *w.dolt.gcs.borrow(),
+        ["spira", "spira_aux"],
+        "the daily check collects each database once"
+    );
     let kept = read_upkeep(&layout(&w));
     assert_eq!(kept.last_compact_ms, 10 * COMPACT_EVERY_SECS * 1000);
     assert_eq!(kept.last_gc_ms, kept.last_compact_ms);
@@ -422,7 +579,11 @@ fn a_restarted_daemon_within_its_intervals_neither_collects_nor_checks() {
     keep_upkeep(&w, 60, 3600);
     run(&w.cfg, &w.dolt, &w.clock, Some(2), &NoMetrics, &mut |_| {});
     assert!(w.dolt.gcs.borrow().is_empty());
-    assert_eq!(read_upkeep(&layout(&w)).last_compact_ms, w.clock.now_ms() - 3600 * 1000 - 7000, "untouched");
+    assert_eq!(
+        read_upkeep(&layout(&w)).last_compact_ms,
+        w.clock.now_ms() - 3600 * 1000 - 7000,
+        "untouched"
+    );
 }
 
 #[test_id(t4s0u9y)]
@@ -430,12 +591,21 @@ fn a_restarted_daemon_within_its_intervals_neither_collects_nor_checks() {
 fn the_daemon_rebuilds_a_copy_past_its_ratio_once_a_day_without_a_compact_verb() {
     let w = serving();
     keep_upkeep(&w, 0, 2 * COMPACT_EVERY_SECS);
-    put(&layout(&w).db("spira").join("shed-chunks"), &"x".repeat(4096));
+    put(
+        &layout(&w).db("spira").join("shed-chunks"),
+        &"x".repeat(4096),
+    );
     let bloated = tree_bytes(&layout(&w).db("spira"));
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &w.clock, Some(3), &NoMetrics, &mut |l| log.push(l.to_string()));
+    run(&w.cfg, &w.dolt, &w.clock, Some(3), &NoMetrics, &mut |l| {
+        log.push(l.to_string())
+    });
     assert!(tree_bytes(&layout(&w).db("spira")) < bloated);
-    assert_eq!(log.iter().filter(|l| l.contains("rebuilt, copy")).count(), 1, "only the bloated copy, once: {log:?}");
+    assert_eq!(
+        log.iter().filter(|l| l.contains("rebuilt, copy")).count(),
+        1,
+        "only the bloated copy, once: {log:?}"
+    );
 }
 
 #[test_id(tm4ownd)]
@@ -448,10 +618,20 @@ fn a_failed_daily_collection_writes_one_line_naming_the_database_and_dolts_error
     run(&w.cfg, &w.dolt, &w.clock, Some(40), &NoMetrics, &mut |_| {});
     let text = fs::read_to_string(w.cfg.run.join(COLLECT_LOG)).unwrap();
     assert_eq!(text.lines().count(), 1, "{text}");
-    assert!(text.contains("spira: collection failed: disk quota exceeded"), "{text}");
-    assert!(text.starts_with("1970-01-11T00:00:"), "an iso8601 stamp of the fake clock: {text}");
+    assert!(
+        text.contains("spira: collection failed: disk quota exceeded"),
+        "{text}"
+    );
+    assert!(
+        text.starts_with("1970-01-11T00:00:"),
+        "an iso8601 stamp of the fake clock: {text}"
+    );
     run(&w.cfg, &w.dolt, &w.clock, Some(40), &NoMetrics, &mut |_| {});
-    assert_eq!(fs::read_to_string(w.cfg.run.join(COLLECT_LOG)).unwrap(), text, "a later hourly failure on the same day adds nothing");
+    assert_eq!(
+        fs::read_to_string(w.cfg.run.join(COLLECT_LOG)).unwrap(),
+        text,
+        "a later hourly failure on the same day adds nothing"
+    );
 }
 
 #[test_id(tfe30s4)]
@@ -459,11 +639,17 @@ fn a_failed_daily_collection_writes_one_line_naming_the_database_and_dolts_error
 fn a_rebuild_that_fails_is_a_failure_line_naming_the_database() {
     let w = serving();
     keep_upkeep(&w, 7200, 2 * COMPACT_EVERY_SECS);
-    put(&layout(&w).db("spira").join("shed-chunks"), &"x".repeat(4096));
+    put(
+        &layout(&w).db("spira").join("shed-chunks"),
+        &"x".repeat(4096),
+    );
     w.dolt.fail_sync.set(100);
     run(&w.cfg, &w.dolt, &w.clock, Some(2), &NoMetrics, &mut |_| {});
     let text = fs::read_to_string(w.cfg.run.join(COLLECT_LOG)).unwrap();
-    assert!(text.contains("store-persist: spira: rebuild failed: planted sync failure"), "{text}");
+    assert!(
+        text.contains("store-persist: spira: rebuild failed: planted sync failure"),
+        "{text}"
+    );
 }
 
 #[test_id(trtxvmo)]
@@ -486,7 +672,10 @@ fn iso8601_renders_a_known_instant() {
 #[test]
 fn the_watchers_file_reads_the_log_run_writes() {
     let rows = include_str!("../../spira/watchers");
-    let row = rows.lines().find(|l| l.starts_with("dolt-collect|")).expect("a dolt-collect row");
+    let row = rows
+        .lines()
+        .find(|l| l.starts_with("dolt-collect|"))
+        .expect("a dolt-collect row");
     let mut f = row.split('|');
     f.next();
     assert_eq!(f.next(), Some("log"));
@@ -497,9 +686,15 @@ fn the_watchers_file_reads_the_log_run_writes() {
 #[test_id(ts9hpwn)]
 #[test]
 fn state_round_trips() {
-    let st = State { start_ms: 10, finish_ms: 12, dbs: vec!["a".into(), "b".into()] };
+    let st = State {
+        start_ms: 10,
+        finish_ms: 12,
+        dbs: vec!["a".into(), "b".into()],
+    };
     assert_eq!(State::parse(&st.render()).unwrap(), st);
-    assert!(State::parse("finish_ms=1\ndbs=\n").unwrap_err().contains("start_ms"));
+    assert!(State::parse("finish_ms=1\ndbs=\n")
+        .unwrap_err()
+        .contains("start_ms"));
 }
 
 #[test_id(trui3x0)]
@@ -521,16 +716,32 @@ fn compaction_rebuilds_only_a_copy_past_its_ratio_and_swaps_it_whole() {
     live_server(&w, 4242);
     let l = layout(&w);
     let out = compact(&w.cfg, &w.dolt).unwrap().lines;
-    assert!(out.iter().filter(|o| o.contains("copy")).all(|o| o.contains("within")), "{out:?}");
+    assert!(
+        out.iter()
+            .filter(|o| o.contains("copy"))
+            .all(|o| o.contains("within")),
+        "{out:?}"
+    );
     w.dolt.bloat.set(4096);
     pass(&w.cfg, Mode::Online, &w.dolt, &w.clock).unwrap();
     let bloated = tree_bytes(&l.db("spira"));
     w.dolt.bloat.set(0);
     let out = compact(&w.cfg, &w.dolt).unwrap().lines;
-    assert!(out.iter().filter(|o| o.contains("copy")).all(|o| o.contains("rebuilt")), "{out:?}");
+    assert!(
+        out.iter()
+            .filter(|o| o.contains("copy"))
+            .all(|o| o.contains("rebuilt")),
+        "{out:?}"
+    );
     assert!(tree_bytes(&l.db("spira")) < bloated);
-    assert_eq!(fs::read_to_string(l.db("spira").join("payload")).unwrap(), "beads-v1");
-    assert!(!l.compact_dir().join("spira").exists(), "the superseded copy is removed");
+    assert_eq!(
+        fs::read_to_string(l.db("spira").join("payload")).unwrap(),
+        "beads-v1"
+    );
+    assert!(
+        !l.compact_dir().join("spira").exists(),
+        "the superseded copy is removed"
+    );
 }
 
 #[test_id(tj8ma88)]
@@ -579,24 +790,42 @@ fn a_stop_time_pass_syncs_only_a_database_written_since_the_last_pass() {
     let w = seeded();
     restore(&w.cfg, &w.dolt).unwrap();
     live_server(&w, 4242);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     w.clock.0.set(now + 60_000);
     pass(&w.cfg, Mode::Online, &w.dolt, &w.clock).unwrap();
     w.dolt.live.borrow_mut().clear();
     w.dolt.syncs.borrow_mut().clear();
     w.clock.0.set(now + 120_000);
     pass(&w.cfg, Mode::Offline, &w.dolt, &w.clock).unwrap();
-    assert!(w.dolt.syncs.borrow().is_empty(), "nothing written since the daemon's pass: nothing to copy");
+    assert!(
+        w.dolt.syncs.borrow().is_empty(),
+        "nothing written since the daemon's pass: nothing to copy"
+    );
     assert_eq!(read_state(&layout(&w)).unwrap().start_ms, now + 120_000);
 
     put(&w.cfg.data.join("spira/.dolt/noms/payload"), "beads-v9");
     let later = std::time::UNIX_EPOCH + std::time::Duration::from_millis(now + 300_000);
-    fs::File::options().write(true).open(w.cfg.data.join("spira/.dolt/noms/payload")).unwrap().set_modified(later).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(w.cfg.data.join("spira/.dolt/noms/payload"))
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
     w.clock.0.set(now + 400_000);
     pass(&w.cfg, Mode::Offline, &w.dolt, &w.clock).unwrap();
     let synced: Vec<String> = w.dolt.syncs.borrow().iter().map(|s| s.1.clone()).collect();
-    assert_eq!(synced, ["spira"], "only the database written since the last pass is copied");
-    assert_eq!(fs::read_to_string(layout(&w).db("spira").join("payload")).unwrap(), "beads-v9");
+    assert_eq!(
+        synced,
+        ["spira"],
+        "only the database written since the last pass is copied"
+    );
+    assert_eq!(
+        fs::read_to_string(layout(&w).db("spira").join("payload")).unwrap(),
+        "beads-v9"
+    );
 }
 
 fn online_syncs(w: &World, at: u64) -> Vec<String> {
@@ -611,7 +840,10 @@ fn online_world() -> (World, u64) {
     let w = seeded();
     restore(&w.cfg, &w.dolt).unwrap();
     live_server(&w, 4242);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     online_syncs(&w, now + 60_000);
     (w, now)
 }
@@ -631,7 +863,12 @@ fn an_online_pass_syncs_exactly_the_database_written_since_the_last_pass() {
     let p = w.cfg.data.join("spira_aux/.dolt/noms/payload");
     put(&p, "aux-v9");
     let later = std::time::UNIX_EPOCH + std::time::Duration::from_millis(now + 300_000);
-    fs::File::options().write(true).open(&p).unwrap().set_modified(later).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&p)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
     assert_eq!(online_syncs(&w, now + 400_000), ["spira_aux"]);
 }
 
@@ -658,10 +895,27 @@ fn compaction_squashes_a_log_past_the_keep_depth_under_the_lock_then_collects_in
     w.dolt.log.set(500);
     let out = compact(&w.cfg, &w.dolt).unwrap();
     assert_eq!(w.dolt.log.get(), w.cfg.history_keep + 1);
-    assert!(out.lines.iter().any(|o| o.contains("history squashed, 500 commits -> 4")), "{out:?}");
+    assert!(
+        out.lines
+            .iter()
+            .any(|o| o.contains("history squashed, 500 commits -> 4")),
+        "{out:?}"
+    );
     let ev = w.dolt.events.borrow().clone();
-    assert_eq!(ev[..3], ["squash spira 3", "graft spira tip lock_held=true", "gc spira full=true"], "{ev:?}");
-    assert_eq!(*w.dolt.full_gcs.borrow(), ["spira"], "only the rewritten database is collected in full");
+    assert_eq!(
+        ev[..3],
+        [
+            "squash spira 3",
+            "graft spira tip lock_held=true",
+            "gc spira full=true"
+        ],
+        "{ev:?}"
+    );
+    assert_eq!(
+        *w.dolt.full_gcs.borrow(),
+        ["spira"],
+        "only the rewritten database is collected in full"
+    );
 }
 
 #[test_id(tc9i7se)]
@@ -670,10 +924,18 @@ fn compaction_rebuilds_the_copy_after_a_squash_though_it_is_within_its_ratio() {
     let w = compactable();
     w.dolt.log.set(500);
     let out = compact(&w.cfg, &w.dolt).unwrap();
-    assert!(out.lines.iter().any(|o| o.starts_with("spira: rebuilt")), "{out:?}");
+    assert!(
+        out.lines.iter().any(|o| o.starts_with("spira: rebuilt")),
+        "{out:?}"
+    );
     w.dolt.log.set(4);
     let out = compact(&w.cfg, &w.dolt).unwrap();
-    assert!(out.lines.iter().any(|o| o.starts_with("spira: copy") && o.contains("within")), "{out:?}");
+    assert!(
+        out.lines
+            .iter()
+            .any(|o| o.starts_with("spira: copy") && o.contains("within")),
+        "{out:?}"
+    );
 }
 
 #[test_id(t4xipli)]
@@ -682,13 +944,26 @@ fn compaction_leaves_a_log_at_the_bound_alone_and_a_zero_keep_disables_the_bound
     let w = compactable();
     w.dolt.log.set(w.cfg.history_keep + 1);
     compact(&w.cfg, &w.dolt).unwrap();
-    assert!(w.dolt.events.borrow().iter().all(|e| !e.starts_with("squash")));
+    assert!(w
+        .dolt
+        .events
+        .borrow()
+        .iter()
+        .all(|e| !e.starts_with("squash")));
     let mut w = compactable();
     w.cfg.history_keep = 0;
     w.dolt.log.set(1_000_000);
     compact(&w.cfg, &w.dolt).unwrap();
-    assert!(w.dolt.events.borrow().iter().all(|e| !e.starts_with("squash")));
-    assert!(w.dolt.full_gcs.borrow().is_empty(), "a full collection is the squash's, not every compact's");
+    assert!(w
+        .dolt
+        .events
+        .borrow()
+        .iter()
+        .all(|e| !e.starts_with("squash")));
+    assert!(
+        w.dolt.full_gcs.borrow().is_empty(),
+        "a full collection is the squash's, not every compact's"
+    );
 }
 
 #[test_id(t4g2gq3)]
@@ -700,10 +975,14 @@ fn a_failed_graft_abandons_the_side_branch_keeps_the_log_and_does_not_rebuild_th
     let out = compact(&w.cfg, &w.dolt).unwrap();
     assert_eq!(w.dolt.log.get(), 500);
     assert_eq!(w.dolt.abandoned.get(), 2, "one per database");
-    assert!(out.lines.iter().any(|o| o.contains("history not squashed: planted graft failure")), "{out:?}");
+    assert!(
+        out.lines
+            .iter()
+            .any(|o| o.contains("history not squashed: planted graft failure")),
+        "{out:?}"
+    );
     assert!(out.lines.iter().all(|o| !o.contains("rebuilt")), "{out:?}");
 }
-
 
 /// Epoch ms the fixtures call "now"; entries are aged against it, not the real clock.
 const NOW_MS: u64 = 10_000_000;
@@ -712,19 +991,29 @@ fn spill(data: &Path, name: &str, bytes: usize, mtime_ms: u64) -> PathBuf {
     let p = data.join(".dolt/tmp").join(name);
     put(&p, &"x".repeat(bytes));
     let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
-    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms)).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms))
+        .unwrap();
     p
 }
 
 fn serve_holding(w: &World, pid: u32, held: &Path) {
-    put(&w.cfg.data.join(".dolt/sql-server.info"), &format!("{pid}:3999:s3cret"));
+    put(
+        &w.cfg.data.join(".dolt/sql-server.info"),
+        &format!("{pid}:3999:s3cret"),
+    );
     let fd = w.cfg.proc_dir.join(pid.to_string()).join("fd");
     fs::create_dir_all(&fd).unwrap();
     std::os::unix::fs::symlink(held, fd.join("7")).unwrap();
 }
 
 fn prune(w: &World) -> Vec<String> {
-    prune_tmp(&w.cfg.data, &w.cfg.proc_dir, 101, w.cfg.tmp_ttl_secs, NOW_MS)
+    prune_tmp(
+        &w.cfg.data,
+        &w.cfg.proc_dir,
+        101,
+        w.cfg.tmp_ttl_secs,
+        NOW_MS,
+    )
 }
 
 #[test_id(tp4q8mz)]
@@ -734,7 +1023,12 @@ fn prune_tmp_removes_a_stale_entry_nothing_holds() {
     let stale = spill(&w.cfg.data, "stale", 10, 0);
     let log = prune(&w);
     assert!(!stale.exists());
-    assert!(log.len() == 1 && log[0].contains("pruned dolt tmp entry") && log[0].contains("age 10000s >= window 3600s"), "{log:?}");
+    assert!(
+        log.len() == 1
+            && log[0].contains("pruned dolt tmp entry")
+            && log[0].contains("age 10000s >= window 3600s"),
+        "{log:?}"
+    );
 }
 
 #[test_id(tr6j2xw)]
@@ -769,7 +1063,12 @@ fn prune_tmp_under_pressure_removes_the_largest_entry_first_held_or_not() {
         Some(if calls == 1 { 90 } else { 10 })
     });
     assert!(!big.exists() && small.exists());
-    assert!(log.len() == 1 && log[0].contains("big") && log[0].contains("filesystem at 90% >= threshold 80%"), "{log:?}");
+    assert!(
+        log.len() == 1
+            && log[0].contains("big")
+            && log[0].contains("filesystem at 90% >= threshold 80%"),
+        "{log:?}"
+    );
 }
 
 struct PlantingClock {
@@ -788,10 +1087,16 @@ impl Clock for PlantingClock {
         let n = self.sleeps.get() + 1;
         self.sleeps.set(n);
         if n == 2 {
-            self.survived_first_gap.set(self.dir.join("planted-1").exists());
+            self.survived_first_gap
+                .set(self.dir.join("planted-1").exists());
         }
         self.now.set(self.now.get() + secs * 1000);
-        spill(self.dir.parent().unwrap().parent().unwrap(), &format!("planted-{n}"), 1, 0);
+        spill(
+            self.dir.parent().unwrap().parent().unwrap(),
+            &format!("planted-{n}"),
+            1,
+            0,
+        );
     }
 }
 
@@ -804,10 +1109,21 @@ fn run_prunes_the_spool_once_a_minute_not_on_every_pass() {
     w.cfg.tmp_pressure_pct = 101;
     live_server(&w, 4242);
     spill(&w.cfg.data, "planted-0", 1, 0);
-    let clock = PlantingClock { now: Cell::new(NOW_MS), dir: w.cfg.data.join(".dolt/tmp"), sleeps: Cell::new(0), survived_first_gap: Cell::new(false) };
+    let clock = PlantingClock {
+        now: Cell::new(NOW_MS),
+        dir: w.cfg.data.join(".dolt/tmp"),
+        sleeps: Cell::new(0),
+        survived_first_gap: Cell::new(false),
+    };
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &clock, Some(4), &NoMetrics, &mut |l| log.push(l.to_string()));
-    let pruned = |n: u32| log.iter().filter(|l| l.contains(&format!("planted-{n} "))).count();
+    run(&w.cfg, &w.dolt, &clock, Some(4), &NoMetrics, &mut |l| {
+        log.push(l.to_string())
+    });
+    let pruned = |n: u32| {
+        log.iter()
+            .filter(|l| l.contains(&format!("planted-{n} ")))
+            .count()
+    };
     assert_eq!((pruned(0), pruned(1), pruned(2)), (1, 1, 1), "{log:?}");
     assert!(clock.survived_first_gap.get(), "the 30 s pass pruned");
 }
@@ -820,7 +1136,10 @@ fn prune_tmp_reads_the_real_filesystem_and_cuts_the_largest_at_a_zero_threshold(
     let small = spill(&w.cfg.data, "small", 10, NOW_MS);
     let log = prune_tmp(&w.cfg.data, &w.cfg.proc_dir, 0, 3600, NOW_MS);
     assert!(!big.exists() && !small.exists());
-    assert!(log[0].contains("big") && log[1].contains("small"), "{log:?}");
+    assert!(
+        log[0].contains("big") && log[1].contains("small"),
+        "{log:?}"
+    );
     assert!(prune_tmp(&w.cfg.data, &w.cfg.proc_dir, 101, 3600, NOW_MS).is_empty());
 }
 
@@ -851,7 +1170,12 @@ fn an_online_pass_after_a_payload_write_forces_the_flushes() {
     let p = w.cfg.data.join("spira/.dolt/noms/payload");
     put(&p, "v9");
     let later = std::time::UNIX_EPOCH + std::time::Duration::from_millis(now + 300_000);
-    fs::File::options().write(true).open(&p).unwrap().set_modified(later).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&p)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
     assert!(online_flushes(&w, now + 400_000) >= 3);
 }
 
@@ -859,7 +1183,10 @@ fn an_online_pass_after_a_payload_write_forces_the_flushes() {
 #[test]
 fn an_online_pass_after_only_a_metadata_change_forces_the_flushes() {
     let (w, now) = online_world();
-    put(&w.cfg.data.join("spira/.dolt/repo_state.json"), "{\"changed\":true}");
+    put(
+        &w.cfg.data.join("spira/.dolt/repo_state.json"),
+        "{\"changed\":true}",
+    );
     assert!(online_flushes(&w, now + 120_000) >= 3);
 }
 
@@ -900,7 +1227,10 @@ fn op_records(w: &World) -> Vec<Vec<(String, serde_json::Value)>> {
 }
 
 fn attr(rec: &[(String, serde_json::Value)], k: &str) -> String {
-    rec.iter().find(|(n, _)| n == k).map(|(_, v)| v["stringValue"].as_str().unwrap_or_default().to_string()).unwrap_or_default()
+    rec.iter()
+        .find(|(n, _)| n == k)
+        .map(|(_, v)| v["stringValue"].as_str().unwrap_or_default().to_string())
+        .unwrap_or_default()
 }
 
 #[test_id(tlrrxpr)]
@@ -910,9 +1240,14 @@ fn a_squash_that_ran_sends_one_store_squash_op_with_the_database_as_subject() {
     w.dolt.log.set(500);
     compact(&w.cfg, &w.dolt).unwrap();
     let recs = op_records(&w);
-    let squashes: Vec<_> = recs.iter().filter(|r| attr(r, "operation") == "store-squash").collect();
+    let squashes: Vec<_> = recs
+        .iter()
+        .filter(|r| attr(r, "operation") == "store-squash")
+        .collect();
     assert_eq!(squashes.len(), 1);
-    assert!(squashes.iter().any(|r| attr(r, "subject") == "spira" && attr(r, "result") == "ok"));
+    assert!(squashes
+        .iter()
+        .any(|r| attr(r, "subject") == "spira" && attr(r, "result") == "ok"));
 }
 
 #[test_id(tbbg3sk)]
@@ -939,7 +1274,14 @@ fn the_daemon_pushes_its_lag_after_a_pass() {
     let pushed = Recorded::default();
     run(&w.cfg, &w.dolt, &w.clock, Some(1), &pushed, &mut |_| {});
     let component = vec![("component".to_string(), "store-persist".to_string())];
-    assert_eq!(*pushed.0.borrow(), [("spira_store_persist_lag_seconds".to_string(), 0.0, component)]);
+    assert_eq!(
+        *pushed.0.borrow(),
+        [(
+            "spira_store_persist_lag_seconds".to_string(),
+            0.0,
+            component
+        )]
+    );
 }
 
 #[test_id(t3sayxm)]

@@ -19,7 +19,11 @@ pub const AGENT_TIMEOUT_SECS: u64 = 600;
 
 /// The judgement prompt over the open beads' shows and the blocked list.
 pub fn prompt(state: &str, blocked: &str, design: &str, operator: &str) -> String {
-    let design = if design.is_empty() { String::new() } else { format!("Design: {design}\n") };
+    let design = if design.is_empty() {
+        String::new()
+    } else {
+        format!("Design: {design}\n")
+    };
     format!(
         "You are the Spira sentinel's judgement tier. Every deterministic check has passed\n\
 and the work graph is still not moving: beads remain open, none are ready, none are\n\
@@ -38,7 +42,15 @@ would detect. Do not take any action\nand do not modify any bead."
 
 /// A `bdq show` text with the hint lines the script's grep dropped.
 pub fn clean_show(text: &str) -> String {
-    text.lines().filter(|l| !(l.starts_with('💡') || l.starts_with("warning") || l.starts_with("  Fix") || l.starts_with("  Or"))).collect::<Vec<_>>().join("\n")
+    text.lines()
+        .filter(|l| {
+            !(l.starts_with('💡')
+                || l.starts_with("warning")
+                || l.starts_with("  Fix")
+                || l.starts_with("  Or"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What the model's answer asks for.
@@ -51,13 +63,22 @@ pub struct Answer {
 }
 
 pub fn answer(out: &str) -> Answer {
-    let first = |p: &str| out.lines().find_map(|l| l.strip_prefix(p)).map(|r| r.trim_start().to_string());
-    Answer { check: first("CHECK:"), escalate: first("ESCALATE:") }
+    let first = |p: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(p))
+            .map(|r| r.trim_start().to_string())
+    };
+    Answer {
+        check: first("CHECK:"),
+        escalate: first("ESCALATE:"),
+    }
 }
 
 /// The escalation's default: the proposed check, or the generic one.
 pub fn escalation_default(a: &Answer) -> String {
-    a.check.clone().unwrap_or_else(|| "read the diagnosis and decide".to_string())
+    a.check
+        .clone()
+        .unwrap_or_else(|| "read the diagnosis and decide".to_string())
 }
 
 /// The escalation's body, as the script's heredoc wrote it.
@@ -67,7 +88,16 @@ pub fn escalation_body(question: &str, default: &str, out: &str) -> String {
 
 /// A stall is loop operation, so the escalation goes to the Concierge, not the operator.
 fn escalation_mail<'a>(question: &'a str, default: &'a str, body: &'a str) -> crate::ask::Mail<'a> {
-    crate::ask::Mail { mailbox: "concierge", from: "Reflect <reflect@spira>", subject: question, kind: "question", default, body, bead: "", own_dedup: false }
+    crate::ask::Mail {
+        mailbox: "concierge",
+        from: "Reflect <reflect@spira>",
+        subject: question,
+        kind: "question",
+        default,
+        body,
+        bead: "",
+        own_dedup: false,
+    }
 }
 
 /// A recurring check's key: the text before the first `|`, lowercased, every run of other
@@ -98,7 +128,11 @@ pub fn ledger_rows(text: &str) -> Vec<Row> {
     text.lines()
         .filter_map(|l| {
             let mut f = l.split('\t');
-            Some(Row { at: f.next()?.parse().ok()?, key: f.next()?.to_string(), filed: f.next()? == "1" })
+            Some(Row {
+                at: f.next()?.parse().ok()?,
+                key: f.next()?.to_string(),
+                filed: f.next()? == "1",
+            })
         })
         .collect()
 }
@@ -116,10 +150,20 @@ pub struct Recur {
 pub fn recur(rows: &[Row], key: &str, now: i64, r: Recur) -> (usize, bool) {
     let since = now - r.days * 86_400;
     let week = now - 7 * 86_400;
-    let hits = rows.iter().filter(|x| x.key == key && x.at >= since).count() + 1;
-    let filed_key = rows.iter().filter(|x| x.key == key && x.at >= since && x.filed).count();
+    let hits = rows
+        .iter()
+        .filter(|x| x.key == key && x.at >= since)
+        .count()
+        + 1;
+    let filed_key = rows
+        .iter()
+        .filter(|x| x.key == key && x.at >= since && x.filed)
+        .count();
     let filed_week = rows.iter().filter(|x| x.filed && x.at >= week).count();
-    (hits, hits >= r.hits && filed_key == 0 && filed_week < r.weekly_cap)
+    (
+        hits,
+        hits >= r.hits && filed_key == 0 && filed_week < r.weekly_cap,
+    )
 }
 
 /// The filed bead's body.
@@ -132,11 +176,25 @@ pub const RUNE: &str = "sentinel";
 
 /// The program and arguments of the judgement call; a configured sign-in rides `env`.
 pub fn agent_call(cfg: &Cfg) -> (String, Vec<String>) {
-    let tail = ["-p", "--model", &cfg.model, "--settings", DENY, "--dangerously-skip-permissions"].map(String::from);
+    let tail = [
+        "-p",
+        "--model",
+        &cfg.model,
+        "--settings",
+        DENY,
+        "--dangerously-skip-permissions",
+    ]
+    .map(String::from);
     match &cfg.claude_config_dir {
         Some(d) => {
             let (var, val) = dwarf::restrict::sign_in_pair(d);
-            (system_paths::USR_BIN_ENV.into(), [format!("{var}={val}"), cfg.agent.clone()].into_iter().chain(tail).collect())
+            (
+                system_paths::USR_BIN_ENV.into(),
+                [format!("{var}={val}"), cfg.agent.clone()]
+                    .into_iter()
+                    .chain(tail)
+                    .collect(),
+            )
         }
         None => (cfg.agent.clone(), tail.into()),
     }
@@ -159,7 +217,13 @@ fn sign_in() -> Result<Option<std::path::PathBuf>, String> {
         Ok(v) if !v.is_empty() => std::path::PathBuf::from(v),
         _ => run.join("capacity-pause"),
     };
-    let signed = dwarf::restrict::sign_in_dir(RUNE, &spira_config::process::spec()?, &run, &default_pause, now())?;
+    let signed = dwarf::restrict::sign_in_dir(
+        RUNE,
+        &spira_config::process::spec()?,
+        &run,
+        &default_pause,
+        now(),
+    )?;
     if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
         eprintln!("{RUNE}: {line}");
     }
@@ -170,7 +234,13 @@ impl Cfg {
     /// From the one config door; a key that does not resolve refuses the run naming it.
     pub fn resolve() -> Result<Cfg, String> {
         let get = spira_config::process::cfg;
-        let num = |k: &str| get(k).and_then(|v| v.trim().parse::<i64>().map_err(|_| format!("{k} must be a whole number, got {v:?}")));
+        let num = |k: &str| {
+            get(k).and_then(|v| {
+                v.trim()
+                    .parse::<i64>()
+                    .map_err(|_| format!("{k} must be a whole number, got {v:?}"))
+            })
+        };
         Ok(Cfg {
             agent: Some(get("SPIRA_AGENT")?).filter(|a| !a.is_empty()).ok_or("SPIRA_AGENT is empty: name the agent program, or unset it for the registry default")?,
             claude_config_dir: sign_in()?,
@@ -184,13 +254,20 @@ impl Cfg {
 }
 
 fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The prompt's blocked list: every live lifecycle row carrying a hold, one line each
 /// (`<id> <STATE> held: <holds>`), at most 40.
 pub fn blocked_rows(rows: &[spira_store::lc_state::Row]) -> String {
-    rows.iter().filter(|r| !r.terminal() && !r.holds.is_empty()).take(40).map(|r| format!("{} {} held: {}", r.bead_id, r.state, r.holds.join(","))).collect::<Vec<_>>().join("\n")
+    rows.iter()
+        .filter(|r| !r.terminal() && !r.holds.is_empty())
+        .take(40)
+        .map(|r| format!("{} {} held: {}", r.bead_id, r.state, r.holds.join(",")))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The leg, end to end, over the stalled bead ids. Prints the run's header and the model's answer
@@ -202,15 +279,33 @@ pub fn run(ids: &[String]) -> Result<String, String> {
     }
     let cfg = Cfg::resolve()?;
     let lc = spira_store::lc_call::LcClient::configured()?;
-    let show = |args: &[&str]| lc.call(args).ok().filter(|r| r.code == 0).map(|r| r.out).unwrap_or_default();
-    let state: String = ids.iter().map(|id| format!("{}\n", clean_show(&show(&["content", "show", id])))).collect();
+    let show = |args: &[&str]| {
+        lc.call(args)
+            .ok()
+            .filter(|r| r.code == 0)
+            .map(|r| r.out)
+            .unwrap_or_default()
+    };
+    let state: String = ids
+        .iter()
+        .map(|id| format!("{}\n", clean_show(&show(&["content", "show", id]))))
+        .collect();
     // What holds work back is the lifecycle machine's account (its held rows), not bd's
     // status field, which is inert for a work bead (design §3.4).
     let blocked = blocked_rows(&spira_store::lc_state::list_live_on(&lc).unwrap_or_default());
     let text = prompt(&state, &blocked, &cfg.design, &cfg.operator);
     let (prog, args) = agent_call(&cfg);
-    let o = SysProc.run(&ProcSpec { prog, args, stdin: text.into_bytes(), deadline: std::time::Duration::from_secs(AGENT_TIMEOUT_SECS) })?;
-    let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let o = SysProc.run(&ProcSpec {
+        prog,
+        args,
+        stdin: text.into_bytes(),
+        deadline: std::time::Duration::from_secs(AGENT_TIMEOUT_SECS),
+    })?;
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
     let mut log = format!("\n===== {} =====\n{out}\n", tsd::now_iso());
     let a = answer(&out);
     if let Some(check) = &a.check {
@@ -241,20 +336,33 @@ fn recur_file(cfg: &Cfg, check: &str, now: i64) -> Result<String, String> {
     let mut log = String::new();
     let mut filed = false;
     if due {
-        let title = format!("Sentinel check proposed {hits}x by the judgement tier: {}", check.split('|').next().unwrap_or(check));
+        let title = format!(
+            "Sentinel check proposed {hits}x by the judgement tier: {}",
+            check.split('|').next().unwrap_or(check)
+        );
         filed = file_bead(&title, &recur_body(hits, cfg.recur.days, check, &key)).is_ok();
         if filed {
-            log.push_str(&format!("reflect: recurring CHECK '{key}' filed as a bead\n"));
+            log.push_str(&format!(
+                "reflect: recurring CHECK '{key}' filed as a bead\n"
+            ));
         }
     }
-    append(&cfg.ledger, &format!("{now}\t{key}\t{}\t{check}\n", u8::from(filed)))?;
+    append(
+        &cfg.ledger,
+        &format!("{now}\t{key}\t{}\t{check}\n", u8::from(filed)),
+    )?;
     Ok(log)
 }
 
 fn append(path: &Path, line: &str) -> Result<(), String> {
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(line.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(line.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn file_bead(title: &str, body: &str) -> Result<(), String> {
@@ -262,8 +370,29 @@ fn file_bead(title: &str, body: &str) -> Result<(), String> {
     let bead_sh = spira_config::resolve::locate_home_for_process()?.join("bead.sh");
     // FORK-EDGE: bead.sh is the operator tool for filing (rune, repo and lifecycle row in one); it stays.
     // batch-job: bead.sh shells into conf.sh, which outlasts a 5 s call deadline on a loaded host
-    let o = SysProc.run(&ProcSpec { prog: bead_sh.display().to_string(), args: ["file", title, "--for", "builder", "--repo", "spira", "--body-file", "-"].iter().map(|s| s.to_string()).collect(), stdin: body.as_bytes().to_vec(), deadline: std::time::Duration::from_secs(60) })?;
-    if o.code == Some(0) { Ok(()) } else { Err(format!("bead.sh file exited {:?}", o.code)) }
+    let o = SysProc.run(&ProcSpec {
+        prog: bead_sh.display().to_string(),
+        args: [
+            "file",
+            title,
+            "--for",
+            "builder",
+            "--repo",
+            "spira",
+            "--body-file",
+            "-",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+        stdin: body.as_bytes().to_vec(),
+        deadline: std::time::Duration::from_secs(60),
+    })?;
+    if o.code == Some(0) {
+        Ok(())
+    } else {
+        Err(format!("bead.sh file exited {:?}", o.code))
+    }
 }
 
 #[cfg(test)]
@@ -271,7 +400,19 @@ mod tests {
     use super::*;
 
     fn call_cfg(dir: Option<&str>) -> Cfg {
-        Cfg { agent: "claude-x".into(), claude_config_dir: dir.map(Into::into), model: "m1".into(), design: String::new(), operator: String::new(), ledger: "l".into(), recur: Recur { days: 1, hits: 1, weekly_cap: 1 } }
+        Cfg {
+            agent: "claude-x".into(),
+            claude_config_dir: dir.map(Into::into),
+            model: "m1".into(),
+            design: String::new(),
+            operator: String::new(),
+            ledger: "l".into(),
+            recur: Recur {
+                days: 1,
+                hits: 1,
+                weekly_cap: 1,
+            },
+        }
     }
 
     #[test_id(tktfofe)]
@@ -279,7 +420,17 @@ mod tests {
     fn agent_call_with_a_sign_in_runs_the_agent_under_env() {
         let (prog, args) = agent_call(&call_cfg(Some("rel/dir")));
         assert_eq!(prog, system_paths::USR_BIN_ENV);
-        assert_eq!(args[..6], ["CLAUDE_CONFIG_DIR=rel/dir", "claude-x", "-p", "--model", "m1", "--settings"]);
+        assert_eq!(
+            args[..6],
+            [
+                "CLAUDE_CONFIG_DIR=rel/dir",
+                "claude-x",
+                "-p",
+                "--model",
+                "m1",
+                "--settings"
+            ]
+        );
         assert_eq!(args[6], DENY);
         assert_eq!(args[7], "--dangerously-skip-permissions");
     }
@@ -289,7 +440,17 @@ mod tests {
     fn agent_call_without_a_sign_in_runs_the_agent_directly() {
         let (prog, args) = agent_call(&call_cfg(None));
         assert_eq!(prog, "claude-x");
-        assert_eq!(args, ["-p", "--model", "m1", "--settings", DENY, "--dangerously-skip-permissions"]);
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "--model",
+                "m1",
+                "--settings",
+                DENY,
+                "--dangerously-skip-permissions"
+            ]
+        );
     }
 
     struct NoStore;
@@ -343,8 +504,18 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("run")).unwrap();
         let (q, default) = ("ship it?", "read the diagnosis and decide");
         let body = escalation_body(q, default, "diagnosis");
-        crate::ask::send_with(&NoStore, mail_env(tmp.path()), &escalation_mail(q, default, &body)).unwrap();
-        assert_eq!(std::fs::read_dir(tmp.path().join("mail/concierge/new")).unwrap().count(), 1);
+        crate::ask::send_with(
+            &NoStore,
+            mail_env(tmp.path()),
+            &escalation_mail(q, default, &body),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_dir(tmp.path().join("mail/concierge/new"))
+                .unwrap()
+                .count(),
+            1
+        );
         assert!(!tmp.path().join("mail/operator/new").exists());
     }
 
@@ -354,13 +525,19 @@ mod tests {
         let a = answer("why\nCHECK: holds.rs | a hold with no ask\nESCALATE: ship it? default no\nCHECK: other");
         assert_eq!(a.check.as_deref(), Some("holds.rs | a hold with no ask"));
         assert_eq!(a.escalate.as_deref(), Some("ship it? default no"));
-        assert_eq!(escalation_default(&Answer::default()), "read the diagnosis and decide");
+        assert_eq!(
+            escalation_default(&Answer::default()),
+            "read the diagnosis and decide"
+        );
     }
 
     #[test_id(ty9mtfl)]
     #[test]
     fn the_recur_key_is_the_scripts() {
-        assert_eq!(recur_key("Holds.rs stale_ask_holds | a hold whose ask is gone"), "holds-rs-stale-ask-holds");
+        assert_eq!(
+            recur_key("Holds.rs stale_ask_holds | a hold whose ask is gone"),
+            "holds-rs-stale-ask-holds"
+        );
         assert_eq!(recur_key("|x"), "");
         assert_eq!(recur_key(&"a".repeat(100)).len(), 80);
     }
@@ -368,29 +545,80 @@ mod tests {
     #[test_id(tovylc4)]
     #[test]
     fn a_proposal_is_filed_once_it_recurs_and_never_twice() {
-        let r = Recur { days: 7, hits: 3, weekly_cap: 2 };
-        let row = |at, key: &str, filed| Row { at, key: key.into(), filed };
-        assert_eq!(recur(&[row(100, "k", false)], "k", 200, r), (2, false), "a one-off files nothing");
-        assert_eq!(recur(&[row(100, "k", false), row(150, "k", false)], "k", 200, r), (3, true));
-        assert!(!recur(&[row(100, "k", true), row(150, "k", false)], "k", 200, r).1, "already filed in the window");
-        assert!(!recur(&[row(100, "k", false), row(150, "k", false), row(160, "a", true), row(170, "b", true)], "k", 200, r).1, "the weekly cap");
-        assert_eq!(ledger_rows("100\tk\t1\ttext\nbad\n"), vec![row(100, "k", true)]);
+        let r = Recur {
+            days: 7,
+            hits: 3,
+            weekly_cap: 2,
+        };
+        let row = |at, key: &str, filed| Row {
+            at,
+            key: key.into(),
+            filed,
+        };
+        assert_eq!(
+            recur(&[row(100, "k", false)], "k", 200, r),
+            (2, false),
+            "a one-off files nothing"
+        );
+        assert_eq!(
+            recur(&[row(100, "k", false), row(150, "k", false)], "k", 200, r),
+            (3, true)
+        );
+        assert!(
+            !recur(&[row(100, "k", true), row(150, "k", false)], "k", 200, r).1,
+            "already filed in the window"
+        );
+        assert!(
+            !recur(
+                &[
+                    row(100, "k", false),
+                    row(150, "k", false),
+                    row(160, "a", true),
+                    row(170, "b", true)
+                ],
+                "k",
+                200,
+                r
+            )
+            .1,
+            "the weekly cap"
+        );
+        assert_eq!(
+            ledger_rows("100\tk\t1\ttext\nbad\n"),
+            vec![row(100, "k", true)]
+        );
     }
 
     #[test_id(tm9acoj)]
     #[test]
     fn the_prompt_carries_the_state_and_the_operator() {
         let p = prompt("sp-a open", "[sp-b] blocked", "", "Ryan");
-        assert!(p.contains("## Open beads\n\nsp-a open") && p.contains("[sp-b] blocked") && p.contains("only Ryan can make"));
-        assert_eq!(clean_show("sp-a\n💡 hint\nwarning: x\n  Fix it\nbody"), "sp-a\nbody");
+        assert!(
+            p.contains("## Open beads\n\nsp-a open")
+                && p.contains("[sp-b] blocked")
+                && p.contains("only Ryan can make")
+        );
+        assert_eq!(
+            clean_show("sp-a\n💡 hint\nwarning: x\n  Fix it\nbody"),
+            "sp-a\nbody"
+        );
     }
 
     #[test_id(tkulboh)]
     #[test]
     fn the_blocked_list_is_the_machines_held_rows() {
         use spira_store::lc_state::Row as Lc;
-        let row = |id: &str, state: &str, holds: &[&str]| Lc { bead_id: id.into(), state: state.into(), holds: holds.iter().map(|h| h.to_string()).collect(), ..Lc::default() };
-        let rows = [row("sp-a", "READY", &["ask", "blocker"]), row("sp-b", "READY", &[]), row("sp-c", "LANDED", &["ask"])];
+        let row = |id: &str, state: &str, holds: &[&str]| Lc {
+            bead_id: id.into(),
+            state: state.into(),
+            holds: holds.iter().map(|h| h.to_string()).collect(),
+            ..Lc::default()
+        };
+        let rows = [
+            row("sp-a", "READY", &["ask", "blocker"]),
+            row("sp-b", "READY", &[]),
+            row("sp-c", "LANDED", &["ask"]),
+        ];
         assert_eq!(blocked_rows(&rows), "sp-a READY held: ask,blocker");
     }
 }

@@ -160,14 +160,20 @@ pub fn dispatch(w: &World, cmd: &Cmd) -> i32 {
             by,
             reason,
         } => simple::forced_suites(w, id, repo.as_deref(), *clear, by, reason),
-        Cmd::Regate { id, repo, by, reason } => simple::regate(w, id, repo.as_deref(), by, reason),
+        Cmd::Regate {
+            id,
+            repo,
+            by,
+            reason,
+        } => simple::regate(w, id, repo.as_deref(), by, reason),
         Cmd::LandLocal {
             repo,
             head,
             members,
             worktree,
-        } => hand_land::refuse_direct(w, repo.as_deref())
-            .unwrap_or_else(|| land::land_local(w, repo.as_deref(), head, members, worktree.as_deref())),
+        } => hand_land::refuse_direct(w, repo.as_deref()).unwrap_or_else(|| {
+            land::land_local(w, repo.as_deref(), head, members, worktree.as_deref())
+        }),
         Cmd::HandLand {
             id,
             repo,

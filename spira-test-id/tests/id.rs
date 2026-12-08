@@ -16,7 +16,10 @@ fn an_id_of_the_grammar_is_accepted() {
 #[test]
 fn a_short_id_is_refused_naming_the_grammar_and_stamp() {
     let e = check_id("t7k3m9").unwrap_err();
-    assert!(e.contains("test-registry stamp") && e.contains("[0-9a-z]"), "{e}");
+    assert!(
+        e.contains("test-registry stamp") && e.contains("[0-9a-z]"),
+        "{e}"
+    );
 }
 
 #[test_id(tzsc1nv)]

@@ -1,13 +1,13 @@
 //! `release verify <sha>` (DESIGN.md "verify"). Reports every failure, not just the first.
 
-use spira_config::bounded::Counted as _;
-use std::process::Command;
 use crate::config::Config;
 use crate::deps_check::{self, SpiraEnv};
-use crate::spira_env::{self, Nix};
 use crate::fsutil;
 use crate::manifest::Manifest;
+use crate::spira_env::{self, Nix};
+use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub struct VerifyOpts<'a> {
     pub pre_activate: bool,
@@ -18,7 +18,9 @@ pub struct VerifyOpts<'a> {
 /// The release directory for `sha`, if `sha` is a full sha and it exists.
 pub fn release_dir(cfg: &Config, sha: &str) -> Result<PathBuf, String> {
     if !crate::is_sha(sha) {
-        return Err(format!("{sha:?} is not a full commit sha (40 hex digits); releases are named by exactly that"));
+        return Err(format!(
+            "{sha:?} is not a full commit sha (40 hex digits); releases are named by exactly that"
+        ));
     }
     let d = cfg.releases.join(sha);
     if !d.is_dir() {
@@ -35,7 +37,10 @@ pub fn check_files(rel: &Path, sha: &str) -> Vec<String> {
     };
     let mut problems = Vec::new();
     if m.commit != sha {
-        problems.push(format!("MANIFEST says commit {}, but the release is named {sha}", m.commit));
+        problems.push(format!(
+            "MANIFEST says commit {}, but the release is named {sha}",
+            m.commit
+        ));
     }
     match m.check(rel) {
         Ok(p) => problems.extend(p),
@@ -50,12 +55,20 @@ pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, St
     match fsutil::writable_paths(&rel) {
         Ok(w) if !w.is_empty() => {
             let shown: Vec<&str> = w.iter().take(5).map(String::as_str).collect();
-            problems.push(format!("{} path(s) are writable, e.g. {}", w.len(), shown.join(", ")));
+            problems.push(format!(
+                "{} path(s) are writable, e.g. {}",
+                w.len(),
+                shown.join(", ")
+            ));
         }
         Ok(_) => {}
         Err(e) => problems.push(e),
     }
-    problems.extend(crate::build::clashes(&rel, &o.system_dirs).into_iter().map(|c| format!("name clash: {c}")));
+    problems.extend(
+        crate::build::clashes(&rel, &o.system_dirs)
+            .into_iter()
+            .map(|c| format!("name clash: {c}")),
+    );
     problems.extend(spira_config::release_env::model_bin_problems(&rel));
     match crate::units::check_binaries(&rel) {
         Ok(p) => problems.extend(p),
@@ -69,7 +82,10 @@ pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, St
         }
         let pa = rel.join("spira/pre-activate.sh");
         if !fsutil::is_executable(&pa) {
-            problems.push(format!("{} is missing; refusing an unverifiable release", pa.display()));
+            problems.push(format!(
+                "{} is missing; refusing an unverifiable release",
+                pa.display()
+            ));
         } else {
             match pre_activate_env(cfg, &rel) {
                 Ok(envs) => {
@@ -86,7 +102,9 @@ pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, St
                         }
                         Ok(None) => None,
                         Err(e) => {
-                            problems.push(format!("cannot apply the release's config delta for pre-activate: {e}"));
+                            problems.push(format!(
+                                "cannot apply the release's config delta for pre-activate: {e}"
+                            ));
                             return Ok(problems);
                         }
                     };
@@ -98,13 +116,26 @@ pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, St
                         Ok(out) if out.status.success() => {}
                         Ok(out) => {
                             let err = String::from_utf8_lossy(&out.stderr);
-                            let tail: Vec<&str> = err.lines().rev().take(10).collect::<Vec<_>>().into_iter().rev().collect();
-                            problems.push(format!("pre-activate failed ({}): {}", out.status, tail.join(" | ")));
+                            let tail: Vec<&str> = err
+                                .lines()
+                                .rev()
+                                .take(10)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect();
+                            problems.push(format!(
+                                "pre-activate failed ({}): {}",
+                                out.status,
+                                tail.join(" | ")
+                            ));
                         }
                         Err(e) => problems.push(format!("cannot run {}: {e}", pa.display())),
                     }
                 }
-                Err(e) => problems.push(format!("cannot build the release's own PATH for pre-activate: {e}")),
+                Err(e) => problems.push(format!(
+                    "cannot build the release's own PATH for pre-activate: {e}"
+                )),
             }
         }
     }
@@ -141,7 +172,10 @@ fn cannot_build(rel: &Path, path: &str, why: &str) -> Vec<String> {
 /// with, never the one in force. The delta is completed as activation completes it. `None`
 /// when the completed delta is empty.
 pub(crate) fn staged_config(cfg: &Config, rel: &Path) -> Result<Option<(PathBuf, String)>, String> {
-    let Some(delta) = crate::config_delta::complete_for(cfg, rel, crate::config_delta::load(rel)?)? else { return Ok(None) };
+    let Some(delta) = crate::config_delta::complete_for(cfg, rel, crate::config_delta::load(rel)?)?
+    else {
+        return Ok(None);
+    };
     let txn = crate::config_delta::prepare(cfg, rel, &delta, true)?;
     let dir = crate::config_delta::scratch_dir()?;
     match txn.stage(&dir) {
@@ -164,5 +198,12 @@ pub(crate) fn pre_activate_env(cfg: &Config, rel: &Path) -> Result<[(String, Str
     let tail = cfg.path_tail()?;
     let env_bin = spira_config::spira_env_bin(&cfg.home()?.display().to_string());
     let path = spira_config::release_path_with_env_and_tail(&rel_str, &env_bin, &tail)?;
-    Ok([(spira_config::RELEASE_ENV.to_string(), rel_str), ("SPIRA_HOME".to_string(), rel.join("spira").display().to_string()), ("PATH".to_string(), path)])
+    Ok([
+        (spira_config::RELEASE_ENV.to_string(), rel_str),
+        (
+            "SPIRA_HOME".to_string(),
+            rel.join("spira").display().to_string(),
+        ),
+        ("PATH".to_string(), path),
+    ])
 }

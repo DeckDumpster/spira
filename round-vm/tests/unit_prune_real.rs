@@ -9,7 +9,17 @@ fn function(name: &str) -> String {
 }
 
 fn files_of(deps: &std::path::Path, ext: &str) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(deps).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| if ext.is_empty() { !n.contains('.') } else { n.ends_with(ext) }).collect();
+    let mut names: Vec<String> = std::fs::read_dir(deps)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            if ext.is_empty() {
+                !n.contains('.')
+            } else {
+                n.ends_with(ext)
+            }
+        })
+        .collect();
     names.sort();
     names
 }
@@ -23,24 +33,54 @@ fn tiny_round_work() -> (testkit::TempDir, std::path::PathBuf) {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::create_dir_all(dir.join("tests")).unwrap();
     std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\nintegration = []\n[profile.unittest]\ninherits = \"dev\"\n").unwrap();
-    std::fs::write(dir.join("src/lib.rs"), "pub fn n() -> u32 { 1 }\n#[cfg(test)]\nmod t { #[test] fn a() {} }\n").unwrap();
-    std::fs::write(dir.join("src/main.rs"), "fn main() { println!(\"{}\", tiny::n()); }\n").unwrap();
-    std::fs::write(dir.join("tests/it.rs"), "#[test] fn b() { assert!(tiny::n() > 0); }\n").unwrap();
-    std::fs::write(dir.join("rust-toolchain.toml"), include_str!("../../rust-toolchain.toml")).unwrap();
-    let rustup_home = std::env::var("RUSTUP_HOME").unwrap_or_else(|_| format!("{}/.rustup", std::env::var("HOME").unwrap()));
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn n() -> u32 { 1 }\n#[cfg(test)]\nmod t { #[test] fn a() {} }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.rs"),
+        "fn main() { println!(\"{}\", tiny::n()); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tests/it.rs"),
+        "#[test] fn b() { assert!(tiny::n() > 0); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("rust-toolchain.toml"),
+        include_str!("../../rust-toolchain.toml"),
+    )
+    .unwrap();
+    let rustup_home = std::env::var("RUSTUP_HOME")
+        .unwrap_or_else(|_| format!("{}/.rustup", std::env::var("HOME").unwrap()));
     std::os::unix::fs::symlink(&rustup_home, home.join(".rustup")).unwrap();
     (tmp, dir)
 }
 
 /// Runs `steps` in `$HOME/round-work` with the round's own unit-build functions and `functions`.
 fn in_round(home: &std::path::Path, functions: &[&str], steps: &str) -> std::process::Output {
-    let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap()));
-    let defs: String = ["unit_env", "unit_cargo"].iter().chain(functions).map(|n| function(n) + "\n").collect();
+    let cargo_home = std::env::var("CARGO_HOME")
+        .unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap()));
+    let defs: String = ["unit_env", "unit_cargo"]
+        .iter()
+        .chain(functions)
+        .map(|n| function(n) + "\n")
+        .collect();
     let script = format!(
         "export CARGO_HOME={cargo_home:?} RUSTC_WRAPPER= SCCACHE_WEBDAV_ENDPOINT= SCCACHE_WEBDAV_KEY_PREFIX=\nexport CARGO_TARGET_DIR=\"$HOME/round-work/target\"\n{defs}cd \"$HOME/round-work\"\n{steps}"
     );
     let mut cmd = Command::new("bash");
-    cmd.arg("-c").arg(&script).current_dir(home).env_clear().env("HOME", home).env("PATH", format!("{cargo_home}/bin:/usr/local/bin:/usr/bin:/bin"));
+    cmd.arg("-c")
+        .arg(&script)
+        .current_dir(home)
+        .env_clear()
+        .env("HOME", home)
+        .env(
+            "PATH",
+            format!("{cargo_home}/bin:/usr/local/bin:/usr/bin:/bin"),
+        );
     for k in ["RUSTUP_TOOLCHAIN", "RUSTUP_HOME"] {
         if let Some(v) = std::env::var_os(k) {
             cmd.env(k, v);
@@ -55,7 +95,8 @@ const PLAIN_BIN_DEP_INFO: &str = "for f in target/unittest/deps/tiny-*; do if [ 
 
 #[test_id(tukzie1)]
 #[test]
-fn after_a_rebuild_under_new_metadata_and_a_prune_one_generation_of_each_target_remains_and_the_next_unit_build_compiles_nothing() {
+fn after_a_rebuild_under_new_metadata_and_a_prune_one_generation_of_each_target_remains_and_the_next_unit_build_compiles_nothing(
+) {
     let (tmp, dir) = tiny_round_work();
     let out = in_round(
         tmp.path(),
@@ -66,13 +107,26 @@ fn after_a_rebuild_under_new_metadata_and_a_prune_one_generation_of_each_target_
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(err.contains("removed"), "{err}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0", "the next unit build compiled something: {err}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "0",
+        "the next unit build compiled something: {err}"
+    );
     let rlibs = files_of(&deps, ".rlib");
-    assert!(rlibs.len() == 1 && rlibs[0].starts_with("libtiny-"), "{rlibs:?}");
+    assert!(
+        rlibs.len() == 1 && rlibs[0].starts_with("libtiny-"),
+        "{rlibs:?}"
+    );
     let exes = files_of(&deps, "");
     assert_eq!(exes.len(), 4, "the lib's and bin's unit tests, the bin and the integration test, one generation each: {exes:?}");
-    let before: usize = err.lines().find_map(|l| l.trim().parse().ok()).expect("the executable count before the prune");
-    assert!(before > 4, "the edit left no second generation to prune ({before}): {err}");
+    let before: usize = err
+        .lines()
+        .find_map(|l| l.trim().parse().ok())
+        .expect("the executable count before the prune");
+    assert!(
+        before > 4,
+        "the edit left no second generation to prune ({before}): {err}"
+    );
 }
 
 #[test_id(tk33y4s)]
@@ -82,7 +136,10 @@ fn the_plain_binary_keeps_its_dep_info_through_a_prune() {
     let out = in_round(tmp.path(), &["prune_superseded_unit"], &format!("unit_cargo >&2 || exit 90\n[ ! -e target/unittest/tiny.d ] || exit 91\nprune_superseded_unit\n{PLAIN_BIN_DEP_INFO}\n"));
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
-    assert!(String::from_utf8_lossy(&out.stdout).trim().ends_with(".d"), "the plain binary's dep-info is gone: {err}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).trim().ends_with(".d"),
+        "the plain binary's dep-info is gone: {err}"
+    );
 }
 
 #[test_id(ttc409n)]
@@ -95,7 +152,10 @@ fn a_binary_that_lost_its_dep_info_is_relinked_so_cargo_writes_it_again() {
     let out = in_round(tmp.path(), &["drop_unit_binaries_without_dep_info"], &steps);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
-    assert!(String::from_utf8_lossy(&out.stdout).trim().ends_with(".d"), "the dep-info was not rewritten: {err}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).trim().ends_with(".d"),
+        "the dep-info was not rewritten: {err}"
+    );
     assert!(err.contains("without dep-info"), "{err}");
 }
 
@@ -111,40 +171,75 @@ fn after_the_prune_testkit_refuses_the_plain_binary_only_for_a_file_cargo_compil
     };
     let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
     write("Cargo.toml", &format!("{manifest}[dependencies]\ntiny-dep = {{ path = \"tiny-dep\" }}\n[workspace]\nmembers = [\".\", \"tiny-dep\"]\n"));
-    write("tiny-dep/Cargo.toml", "[package]\nname = \"tiny-dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-    write("tiny-dep/src/lib.rs", "pub fn m() -> u32 { 2 }\n#[cfg(test)]\nmod only_tests;\n");
+    write(
+        "tiny-dep/Cargo.toml",
+        "[package]\nname = \"tiny-dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(
+        "tiny-dep/src/lib.rs",
+        "pub fn m() -> u32 { 2 }\n#[cfg(test)]\nmod only_tests;\n",
+    );
     write("tiny-dep/src/only_tests.rs", "");
-    write("src/bin/tiny-tool/main.rs", "#[cfg(test)]\nmod only_tests;\nfn main() { println!(\"{}\", tiny_dep::m()); }\n");
+    write(
+        "src/bin/tiny-tool/main.rs",
+        "#[cfg(test)]\nmod only_tests;\nfn main() { println!(\"{}\", tiny_dep::m()); }\n",
+    );
     write("src/bin/tiny-tool/only_tests.rs", "");
     let out = in_round(
         tmp.path(),
         &["prune_superseded_unit"],
         "unit_cargo >&2 || exit 90\nprune_superseded_unit\nunit_env check --offline --profile unittest --workspace --all-targets >&2 || exit 91\n[ ! -e target/unittest/tiny-tool.d ] || exit 92\n",
     );
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let bin = dir.join("target/unittest/tiny-tool");
     let built = std::fs::metadata(&bin).unwrap().modified().unwrap();
     let newer = |rel: &str| {
-        let file = std::fs::File::options().write(true).open(dir.join(rel)).unwrap();
-        file.set_modified(built + std::time::Duration::from_secs(60)).unwrap();
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join(rel))
+            .unwrap();
+        file.set_modified(built + std::time::Duration::from_secs(60))
+            .unwrap();
     };
     // The verdict is kept per path for the process, so each judgement names the binary afresh.
     let judge = |rel: &str| {
         newer(rel);
         let name = format!("judged-after-{}", rel.replace(['/', '.'], "-"));
         let profile = dir.join(name).join("..").join("target/unittest");
-        std::panic::catch_unwind(|| testkit::built_beside(&dir, &profile.join("deps/x-1"), "tiny-tool"))
-            .map_err(|why| why.downcast_ref::<String>().cloned().unwrap_or_default())
+        std::panic::catch_unwind(|| {
+            testkit::built_beside(&dir, &profile.join("deps/x-1"), "tiny-tool")
+        })
+        .map_err(|why| why.downcast_ref::<String>().cloned().unwrap_or_default())
     };
-    for rel in ["src/bin/tiny-tool/only_tests.rs", "tiny-dep/src/only_tests.rs", "tiny-dep/Cargo.toml"] {
-        std::fs::create_dir_all(dir.join(format!("judged-after-{}", rel.replace(['/', '.'], "-")))).unwrap();
+    for rel in [
+        "src/bin/tiny-tool/only_tests.rs",
+        "tiny-dep/src/only_tests.rs",
+        "tiny-dep/Cargo.toml",
+    ] {
+        std::fs::create_dir_all(dir.join(format!("judged-after-{}", rel.replace(['/', '.'], "-"))))
+            .unwrap();
         let verdict = judge(rel);
         assert!(verdict.is_ok(), "{rel}: {verdict:?}");
     }
     for rel in ["tiny-dep/src/lib.rs", "src/bin/tiny-tool/main.rs"] {
-        std::fs::create_dir_all(dir.join(format!("judged-after-{}", rel.replace(['/', '.'], "-")))).unwrap();
+        std::fs::create_dir_all(dir.join(format!("judged-after-{}", rel.replace(['/', '.'], "-"))))
+            .unwrap();
         let why = judge(rel).expect_err(rel);
-        assert!(why.contains("changed after it") && why.contains("rebuild it with `cargo build -p tiny --bins`"), "{rel}: {why}");
-        std::fs::File::options().write(true).open(dir.join(rel)).unwrap().set_modified(built).unwrap();
+        assert!(
+            why.contains("changed after it")
+                && why.contains("rebuild it with `cargo build -p tiny --bins`"),
+            "{rel}: {why}"
+        );
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join(rel))
+            .unwrap()
+            .set_modified(built)
+            .unwrap();
     }
 }

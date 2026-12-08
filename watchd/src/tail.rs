@@ -31,7 +31,10 @@ extern "C" fn on_signal(_: libc::c_int) {
 pub fn install_signal_handlers() {
     for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         unsafe {
-            libc::signal(s, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
+            libc::signal(
+                s,
+                on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
         }
     }
 }
@@ -48,7 +51,13 @@ pub struct TailArgs<'a> {
 /// and the cursor — a LINE NUMBER, not a byte count — advances for every line examined,
 /// shown or not, because a filtered line has been considered and rejected, not missed.
 /// Returns the new byte offset and the new line number.
-pub fn poll_once(file: &mut File, byte_offset: u64, start_line: u64, filter: Option<&Filter>, out: &mut dyn Write) -> std::io::Result<(u64, u64)> {
+pub fn poll_once(
+    file: &mut File,
+    byte_offset: u64,
+    start_line: u64,
+    filter: Option<&Filter>,
+    out: &mut dyn Write,
+) -> std::io::Result<(u64, u64)> {
     use std::io::{Seek, SeekFrom};
     let len = file.metadata()?.len();
     if len < byte_offset {
@@ -107,13 +116,23 @@ fn second_reader_refusal(name: &str, holder: &str) -> String {
     )
 }
 
-pub fn cmd_tail(rows: &[Row], run: &str, conf_file: &str, actionable: &str, now: i64, args: &TailArgs) -> i32 {
+pub fn cmd_tail(
+    rows: &[Row],
+    run: &str,
+    conf_file: &str,
+    actionable: &str,
+    now: i64,
+    args: &TailArgs,
+) -> i32 {
     let Some(row) = rows.iter().find(|r| r.name == args.name) else {
         eprintln!("watchd: no watcher named '{}' in the manifest", args.name);
         return 2;
     };
     if row.kind == Kind::Off {
-        eprintln!("watchd: '{}' is optional and {} is not set in {conf_file} — there is nothing to tail", row.name, row.target);
+        eprintln!(
+            "watchd: '{}' is optional and {} is not set in {conf_file} — there is nothing to tail",
+            row.name, row.target
+        );
         return 2;
     }
     let filter: Option<Filter> = if args.all || args.from_start {
@@ -168,15 +187,23 @@ pub fn cmd_tail(rows: &[Row], run: &str, conf_file: &str, actionable: &str, now:
         eprintln!("watchd: '{}' resuming from line 0 of {total} — from the start, cursor stays at {cursor_pos} ({stamp})", row.name);
         0
     } else {
-        eprintln!("watchd: '{}' resuming from line {cursor_pos} of {total} ({stamp})", row.name);
+        eprintln!(
+            "watchd: '{}' resuming from line {cursor_pos} of {total} ({stamp})",
+            row.name
+        );
         cursor_pos
     };
     let write_cursor = !args.from_start;
 
     if !lf.exists() {
-        eprintln!("watchd: {} does not exist yet — waiting for it", lf.display());
+        eprintln!(
+            "watchd: {} does not exist yet — waiting for it",
+            lf.display()
+        );
     }
-    let Some(mut file) = wait_for_file(&lf) else { return 0 };
+    let Some(mut file) = wait_for_file(&lf) else {
+        return 0;
+    };
     let mut byte_offset = byte_offset_of_line(&mut file, start_line).unwrap_or(0);
     let mut line = start_line;
     let stdout = std::io::stdout();
@@ -184,7 +211,13 @@ pub fn cmd_tail(rows: &[Row], run: &str, conf_file: &str, actionable: &str, now:
         if STOP.load(Ordering::SeqCst) {
             return 0;
         }
-        if let Ok((new_off, new_line)) = poll_once(&mut file, byte_offset, line, filter.as_ref(), &mut stdout.lock()) {
+        if let Ok((new_off, new_line)) = poll_once(
+            &mut file,
+            byte_offset,
+            line,
+            filter.as_ref(),
+            &mut stdout.lock(),
+        ) {
             if new_line != line && write_cursor {
                 let _ = fs_ops::write_pos(&cf, new_line);
             }
@@ -226,7 +259,12 @@ mod tests {
         assert_eq!(line, 2);
         assert_eq!(off, 4); // "a\nb\n".len()
 
-        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"\n").unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&p)
+            .unwrap()
+            .write_all(b"\n")
+            .unwrap();
         let mut out2 = Vec::new();
         let (_off2, line2) = poll_once(&mut f, off, line, None, &mut out2).unwrap();
         assert_eq!(String::from_utf8(out2).unwrap(), "partial\n");
@@ -244,7 +282,10 @@ mod tests {
         let filt = Filter::compile(crate::filter::DEFAULT).unwrap();
         let mut out = Vec::new();
         let (_off, line) = poll_once(&mut f, 0, 0, Some(&filt), &mut out).unwrap();
-        assert_eq!(line, 2, "both lines were considered, so the line count is 2 even though only one showed");
+        assert_eq!(
+            line, 2,
+            "both lines were considered, so the line count is 2 even though only one showed"
+        );
         assert_eq!(String::from_utf8(out).unwrap(), "FAIL something\n");
     }
 
@@ -273,7 +314,10 @@ mod tests {
         std::fs::write(&p, "short\n").unwrap();
         let mut out2 = Vec::new();
         let (off2, _line2) = poll_once(&mut f, off, 1, None, &mut out2).unwrap();
-        assert_eq!(off2, 0, "truncation resets the offset so the next poll re-reads from 0");
+        assert_eq!(
+            off2, 0,
+            "truncation resets the offset so the next poll re-reads from 0"
+        );
     }
 
     #[test_id(tjeiihe)]
@@ -291,8 +335,25 @@ mod tests {
     #[test_id(t1u8jiy)]
     #[test]
     fn an_off_row_is_refused() {
-        let rows = vec![Row { name: "view".into(), kind: Kind::Off, target: "@SPIRA_VIEW@".into(), health: String::new() }];
-        let rc = cmd_tail(&rows, system_paths::TMP, "conf-file", crate::filter::DEFAULT, 0, &TailArgs { name: "view", all: false, takeover: false, from_start: false });
+        let rows = vec![Row {
+            name: "view".into(),
+            kind: Kind::Off,
+            target: "@SPIRA_VIEW@".into(),
+            health: String::new(),
+        }];
+        let rc = cmd_tail(
+            &rows,
+            system_paths::TMP,
+            "conf-file",
+            crate::filter::DEFAULT,
+            0,
+            &TailArgs {
+                name: "view",
+                all: false,
+                takeover: false,
+                from_start: false,
+            },
+        );
         assert_eq!(rc, 2);
     }
 
@@ -300,7 +361,19 @@ mod tests {
     #[test]
     fn an_unknown_name_is_refused() {
         let rows: Vec<Row> = vec![];
-        let rc = cmd_tail(&rows, system_paths::TMP, "conf-file", crate::filter::DEFAULT, 0, &TailArgs { name: "nope", all: false, takeover: false, from_start: false });
+        let rc = cmd_tail(
+            &rows,
+            system_paths::TMP,
+            "conf-file",
+            crate::filter::DEFAULT,
+            0,
+            &TailArgs {
+                name: "nope",
+                all: false,
+                takeover: false,
+                from_start: false,
+            },
+        );
         assert_eq!(rc, 2);
     }
 
@@ -312,15 +385,35 @@ mod tests {
         let run = d.path().to_str().unwrap().to_string();
         let target = d.join("watched.log");
         std::fs::write(&target, "line\n").unwrap();
-        let rows = vec![Row { name: "view".into(), kind: Kind::Log, target: target.to_str().unwrap().into(), health: String::new() }];
+        let rows = vec![Row {
+            name: "view".into(),
+            kind: Kind::Log,
+            target: target.to_str().unwrap().into(),
+            health: String::new(),
+        }];
         std::fs::create_dir_all(paths::watchd_dir(&run)).unwrap();
         let lockf = paths::tail_lockfile(&run, "view");
         let mut first = lock::try_lock(&lockf).unwrap().unwrap();
         lock::record_holder(&mut first).unwrap();
 
-        let rc = cmd_tail(&rows, &run, "conf-file", crate::filter::DEFAULT, 0, &TailArgs { name: "view", all: false, takeover: false, from_start: false });
+        let rc = cmd_tail(
+            &rows,
+            &run,
+            "conf-file",
+            crate::filter::DEFAULT,
+            0,
+            &TailArgs {
+                name: "view",
+                all: false,
+                takeover: false,
+                from_start: false,
+            },
+        );
         assert_eq!(rc, 3);
         let why = second_reader_refusal("view", &lock::read_holder_pid(&lockf));
-        assert!(why.contains(&format!("pid {}", std::process::id())) && why.contains("--takeover"), "{why}");
+        assert!(
+            why.contains(&format!("pid {}", std::process::id())) && why.contains("--takeover"),
+            "{why}"
+        );
     }
 }

@@ -28,29 +28,63 @@ fn unpublished_key(repo: &str) -> String {
 }
 
 fn range_key(repo: &str, base: &str, tip: &str) -> String {
-    format!("{}range/{}/{}/{}", keys::GIT_FACTS, keys::component(repo), keys::component(base), keys::component(tip))
+    format!(
+        "{}range/{}/{}/{}",
+        keys::GIT_FACTS,
+        keys::component(repo),
+        keys::component(base),
+        keys::component(tip)
+    )
 }
 
 impl<B: Backend> Store<B> {
     pub fn git_fact_unpublished(&self, repo: &str) -> Result<Option<Value>> {
-        Ok(self.contract().get(&unpublished_key(repo))?.map(|i| i.value.data))
+        Ok(self
+            .contract()
+            .get(&unpublished_key(repo))?
+            .map(|i| i.value.data))
     }
 
     pub fn put_git_fact_unpublished(&self, repo: &str, record: Value, req: &Request) -> Result<()> {
-        self.contract().txn(&Txn::new().put(&unpublished_key(repo), Object::new(record)), req).map(|_| ())
+        self.contract()
+            .txn(
+                &Txn::new().put(&unpublished_key(repo), Object::new(record)),
+                req,
+            )
+            .map(|_| ())
     }
 
     /// The commits of `tip ^base` as recorded, or `None` when none was.
-    pub fn git_fact_range(&self, repo: &str, base: &str, tip: &str) -> Result<Option<BTreeSet<String>>> {
+    pub fn git_fact_range(
+        &self,
+        repo: &str,
+        base: &str,
+        tip: &str,
+    ) -> Result<Option<BTreeSet<String>>> {
         Ok(self.contract().get(&range_key(repo, base, tip))?.map(|i| {
-            i.value.data["commits"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+            i.value.data["commits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
         }))
     }
 
     /// A pinned range never changes: the put is refused by its own compare when the key exists.
-    pub fn put_git_fact_range(&self, repo: &str, base: &str, tip: &str, commits: &[String], req: &Request) -> Result<()> {
+    pub fn put_git_fact_range(
+        &self,
+        repo: &str,
+        base: &str,
+        tip: &str,
+        commits: &[String],
+        req: &Request,
+    ) -> Result<()> {
         let key = range_key(repo, base, tip);
-        let t = Txn::new().when(Compare::ModRev(key.clone(), None)).put(&key, Object::new(json!({ "commits": commits })));
+        let t = Txn::new()
+            .when(Compare::ModRev(key.clone(), None))
+            .put(&key, Object::new(json!({ "commits": commits })));
         self.contract().txn(&t, req).map(|_| ())
     }
 }
@@ -59,7 +93,12 @@ fn text<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v[k].as_str().filter(|s| !s.is_empty())
 }
 
-pub fn run<B: Backend>(store: &Store<B>, args: &[String], request: &str, caller: &str) -> (i32, String) {
+pub fn run<B: Backend>(
+    store: &Store<B>,
+    args: &[String],
+    request: &str,
+    caller: &str,
+) -> (i32, String) {
     let cannot = |why: String| (CANNOT_TELL, format!("cannot tell: {why}"));
     match (args.get(1).map(String::as_str), args.get(2).map(String::as_str)) {
         (Some("put"), Some(kind)) => {
@@ -101,26 +140,53 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], request: &str, caller:
     }
 }
 
-fn put_unpublished<B: Backend>(store: &Store<B>, v: &Value, req: &Request) -> Result<std::result::Result<(), String>> {
-    let Some(repo) = text(v, "repo") else { return Ok(Err("repo is required".into())) };
+fn put_unpublished<B: Backend>(
+    store: &Store<B>,
+    v: &Value,
+    req: &Request,
+) -> Result<std::result::Result<(), String>> {
+    let Some(repo) = text(v, "repo") else {
+        return Ok(Err("repo is required".into()));
+    };
     let record = if v["declared_unpublished"] == true {
         json!({ "declared_unpublished": true })
     } else {
-        let measured = text(v, "landing_tip").is_some() && text(v, "forge_tip").is_some() && v["count"].is_u64() && v["read_at"].is_u64() && (v["oldest_arrival"].is_u64() || v["oldest_arrival"].is_null());
+        let measured = text(v, "landing_tip").is_some()
+            && text(v, "forge_tip").is_some()
+            && v["count"].is_u64()
+            && v["read_at"].is_u64()
+            && (v["oldest_arrival"].is_u64() || v["oldest_arrival"].is_null());
         if !measured {
-            return Ok(Err("landing_tip, forge_tip, count, oldest_arrival and read_at are required".into()));
+            return Ok(Err(
+                "landing_tip, forge_tip, count, oldest_arrival and read_at are required".into(),
+            ));
         }
         json!({ "landing_tip": v["landing_tip"], "forge_tip": v["forge_tip"], "count": v["count"], "oldest_arrival": v["oldest_arrival"], "read_at": v["read_at"] })
     };
     store.put_git_fact_unpublished(repo, record, req).map(Ok)
 }
 
-fn put_range<B: Backend>(store: &Store<B>, v: &Value, req: &Request) -> Result<std::result::Result<(), String>> {
-    let (Some(repo), Some(base), Some(tip), Some(commits)) = (text(v, "repo"), text(v, "base"), text(v, "tip"), v["commits"].as_array()) else {
+fn put_range<B: Backend>(
+    store: &Store<B>,
+    v: &Value,
+    req: &Request,
+) -> Result<std::result::Result<(), String>> {
+    let (Some(repo), Some(base), Some(tip), Some(commits)) = (
+        text(v, "repo"),
+        text(v, "base"),
+        text(v, "tip"),
+        v["commits"].as_array(),
+    ) else {
         return Ok(Err("repo, base, tip and commits are required".into()));
     };
-    let commits: Vec<String> = commits.iter().filter_map(Value::as_str).map(str::to_string).collect();
-    store.put_git_fact_range(repo, base, tip, &commits, req).map(Ok)
+    let commits: Vec<String> = commits
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    store
+        .put_git_fact_range(repo, base, tip, &commits, req)
+        .map(Ok)
 }
 
 #[cfg(test)]
@@ -131,7 +197,17 @@ mod tests {
 
     fn store() -> Store<MemBackend> {
         let clock = VirtualClock::new(100_000);
-        Store::new(Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000)
+        Store::new(
+            Contract::open(
+                MemBackend::new(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+            1_000,
+        )
     }
 
     fn git_fact(s: &Store<MemBackend>, caller: &str, argv: &[&str]) -> (i32, String) {
@@ -140,7 +216,11 @@ mod tests {
     }
 
     fn put(s: &Store<MemBackend>, kind: &str, body: Value) -> (i32, String) {
-        git_fact(s, "spira-runtime", &["git-fact", "put", kind, "--json", &body.to_string()])
+        git_fact(
+            s,
+            "spira-runtime",
+            &["git-fact", "put", kind, "--json", &body.to_string()],
+        )
     }
 
     #[test_id(t23v4mt)]
@@ -149,18 +229,31 @@ mod tests {
         let s = store();
         let body = json!({ "repo": "r", "declared_unpublished": true }).to_string();
         for caller in ["spira-lc", "-", "dwarf/work", "spira-runtimes"] {
-            let (code, out) = git_fact(&s, caller, &["git-fact", "put", "unpublished", "--json", &body]);
+            let (code, out) = git_fact(
+                &s,
+                caller,
+                &["git-fact", "put", "unpublished", "--json", &body],
+            );
             assert_eq!(code, REFUSED, "{caller}: {out}");
         }
         assert_eq!(s.git_fact_unpublished("r").unwrap(), None);
-        assert_eq!(git_fact(&s, "spira-runtime/publish-backlog", &["git-fact", "put", "unpublished", "--json", &body]).0, 0);
+        assert_eq!(
+            git_fact(
+                &s,
+                "spira-runtime/publish-backlog",
+                &["git-fact", "put", "unpublished", "--json", &body]
+            )
+            .0,
+            0
+        );
     }
 
     #[test_id(ty8938n)]
     #[test]
     fn a_permitted_writer_putting_an_unknown_kind_is_told_the_kinds_and_a_stranger_is_refused() {
         let s = store();
-        let argv = |caller: &str| git_fact(&s, caller, &["git-fact", "put", "bogus", "--json", "{}"]);
+        let argv =
+            |caller: &str| git_fact(&s, caller, &["git-fact", "put", "bogus", "--json", "{}"]);
         let (code, out) = argv("batcher");
         assert_eq!(code, CANNOT_TELL);
         assert!(out.contains("no kind"), "{out}");
@@ -181,7 +274,11 @@ mod tests {
             ("spira-runtime", "range", &range, 0),
             ("dwarf", "range", &range, REFUSED),
         ] {
-            assert_eq!(git_fact(&s, caller, &["git-fact", "put", kind, "--json", body]).0, code, "{caller} {kind}");
+            assert_eq!(
+                git_fact(&s, caller, &["git-fact", "put", kind, "--json", body]).0,
+                code,
+                "{caller} {kind}"
+            );
         }
     }
 
@@ -196,14 +293,21 @@ mod tests {
         let (code, out) = git_fact(&s, "-", &["git-fact", "get", "unpublished", "r"]);
         assert_eq!(code, 0, "{out}");
         assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["count"], 3);
-        assert_eq!(git_fact(&s, "-", &["git-fact", "get", "unpublished", "other"]).0, CANNOT_TELL);
+        assert_eq!(
+            git_fact(&s, "-", &["git-fact", "get", "unpublished", "other"]).0,
+            CANNOT_TELL
+        );
     }
 
     #[test_id(tj6kxyb)]
     #[test]
     fn an_unpublished_body_missing_a_field_is_refused_not_stored_as_a_zero() {
         let s = store();
-        let (code, out) = put(&s, "unpublished", json!({ "repo": "r", "landing_tip": "b", "forge_tip": "a", "read_at": 9 }));
+        let (code, out) = put(
+            &s,
+            "unpublished",
+            json!({ "repo": "r", "landing_tip": "b", "forge_tip": "a", "read_at": 9 }),
+        );
         assert_eq!(code, CANNOT_TELL, "{out}");
         assert_eq!(s.git_fact_unpublished("r").unwrap(), None);
     }
@@ -212,10 +316,14 @@ mod tests {
     #[test]
     fn a_range_is_pinned_to_its_shas_and_a_second_put_of_the_key_changes_nothing() {
         let s = store();
-        let body = |commits: &[&str]| json!({ "repo": "r", "base": "b", "tip": "t", "commits": commits });
+        let body =
+            |commits: &[&str]| json!({ "repo": "r", "base": "b", "tip": "t", "commits": commits });
         assert_eq!(put(&s, "range", body(&["c1", "c2"])).0, 0);
         assert_eq!(put(&s, "range", body(&["other"])).0, 0);
-        assert_eq!(s.git_fact_range("r", "b", "t").unwrap(), Some(["c1", "c2"].map(String::from).into()));
+        assert_eq!(
+            s.git_fact_range("r", "b", "t").unwrap(),
+            Some(["c1", "c2"].map(String::from).into())
+        );
         assert_eq!(s.git_fact_range("r", "b", "t2").unwrap(), None);
         let (code, out) = git_fact(&s, "-", &["git-fact", "get", "range", "r", "b", "t"]);
         assert_eq!((code, out.as_str()), (0, r#"["c1","c2"]"#));
@@ -225,15 +333,30 @@ mod tests {
     #[test]
     fn a_range_with_no_commits_is_a_fact_not_an_absence() {
         let s = store();
-        assert_eq!(put(&s, "range", json!({ "repo": "r", "base": "b", "tip": "t", "commits": [] })).0, 0);
-        assert_eq!(s.git_fact_range("r", "b", "t").unwrap(), Some(BTreeSet::new()));
+        assert_eq!(
+            put(
+                &s,
+                "range",
+                json!({ "repo": "r", "base": "b", "tip": "t", "commits": [] })
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            s.git_fact_range("r", "b", "t").unwrap(),
+            Some(BTreeSet::new())
+        );
     }
 
     #[test_id(tu8arkc)]
     #[test]
     fn a_repo_name_with_a_slash_cannot_reach_another_repos_key() {
         let s = store();
-        put(&s, "range", json!({ "repo": "a/b", "base": "x", "tip": "y", "commits": ["c"] }));
+        put(
+            &s,
+            "range",
+            json!({ "repo": "a/b", "base": "x", "tip": "y", "commits": ["c"] }),
+        );
         assert_eq!(s.git_fact_range("a", "b/x", "y").unwrap(), None);
     }
 }

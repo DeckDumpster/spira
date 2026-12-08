@@ -27,7 +27,8 @@ impl Rule for ScriptExec {
 
     /// `spira/*.sh` directly in spira/, minus the `test-*` suites.
     fn applies_to(&self, e: &Entry) -> bool {
-        direct_child(&e.path, "spira").is_some_and(|b| b.ends_with(".sh") && !b.starts_with("test-"))
+        direct_child(&e.path, "spira")
+            .is_some_and(|b| b.ends_with(".sh") && !b.starts_with("test-"))
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -59,9 +60,7 @@ in its first 10 lines instead; the header is the declaration, so no list can dri
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ScriptExec),
-    ]
+    vec![Box::new(ScriptExec)]
 }
 
 #[cfg(test)]
@@ -75,7 +74,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ScriptExec.check(&tree).map(|v| v.iter().map(|f| f.path.clone()).collect())
+        ScriptExec
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.path.clone()).collect())
     }
 
     // covers: UC-test-infrastructure-41
@@ -85,7 +86,10 @@ mod tests {
         let t = TempDir::new("sx");
         t.write("spira/canary-operator.sh", "#!/usr/bin/env bash\ntrue\n");
         chmod(&t, "spira/canary-operator.sh", 0o644);
-        assert_eq!(run(&t, &["spira/canary-operator.sh"]).unwrap(), vec!["spira/canary-operator.sh"]);
+        assert_eq!(
+            run(&t, &["spira/canary-operator.sh"]).unwrap(),
+            vec!["spira/canary-operator.sh"]
+        );
         chmod(&t, "spira/canary-operator.sh", 0o755);
         assert!(run(&t, &["spira/canary-operator.sh"]).unwrap().is_empty());
     }
@@ -94,15 +98,25 @@ mod tests {
     #[test]
     fn a_sourced_only_header_and_suites_are_exempt() {
         let t = TempDir::new("sx-src");
-        t.write("spira/fake-lib.sh", "# fake-lib.sh — a helper.\n# Sourced, never executed.\ntrue\n");
+        t.write(
+            "spira/fake-lib.sh",
+            "# fake-lib.sh — a helper.\n# Sourced, never executed.\ntrue\n",
+        );
         t.write("spira/test-foo.sh", "true\n");
-        t.write("spira/late.sh", &format!("{}# Sourced, never executed.\n", "#\n".repeat(10)));
+        t.write(
+            "spira/late.sh",
+            &format!("{}# Sourced, never executed.\n", "#\n".repeat(10)),
+        );
         for f in ["spira/fake-lib.sh", "spira/test-foo.sh", "spira/late.sh"] {
             chmod(&t, f, 0o644);
         }
         // the declaration counts only within the first 10 lines
         assert_eq!(
-            run(&t, &["spira/fake-lib.sh", "spira/test-foo.sh", "spira/late.sh"]).unwrap(),
+            run(
+                &t,
+                &["spira/fake-lib.sh", "spira/test-foo.sh", "spira/late.sh"]
+            )
+            .unwrap(),
             vec!["spira/late.sh"]
         );
     }
@@ -111,6 +125,9 @@ mod tests {
     #[test]
     fn an_empty_scope_is_refused() {
         let t = TempDir::new("sx-empty");
-        assert_eq!(run(&t, &["spira/test-a.sh", "spira/sub/b.sh"]), Err(LintError::EmptyScope));
+        assert_eq!(
+            run(&t, &["spira/test-a.sh", "spira/sub/b.sh"]),
+            Err(LintError::EmptyScope)
+        );
     }
 }

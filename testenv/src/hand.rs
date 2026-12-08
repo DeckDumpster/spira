@@ -40,9 +40,15 @@ pub fn candidates(roots: &[PathBuf]) -> Vec<HandTarget> {
                 continue;
             }
             if is_target_name(&name) {
-                out.push(HandTarget { path: dir.clone(), guard: dir });
+                out.push(HandTarget {
+                    path: dir.clone(),
+                    guard: dir,
+                });
             } else if reap::worktree_id(&name).is_none() && real_dir(&dir.join("target")) {
-                out.push(HandTarget { path: dir.join("target"), guard: dir });
+                out.push(HandTarget {
+                    path: dir.join("target"),
+                    guard: dir,
+                });
             }
         }
     }
@@ -53,11 +59,14 @@ pub fn candidates(roots: &[PathBuf]) -> Vec<HandTarget> {
 /// Whether anything under `p` (or `p`) was written at or after `cutoff`; stops at the first
 /// such entry, so a live build is answered without walking it.
 fn written_since(p: &Path, cutoff: SystemTime) -> bool {
-    let Ok(md) = fs::symlink_metadata(p) else { return false };
+    let Ok(md) = fs::symlink_metadata(p) else {
+        return false;
+    };
     if md.modified().is_ok_and(|m| m >= cutoff) {
         return true;
     }
-    md.is_dir() && fs::read_dir(p).is_ok_and(|rd| rd.flatten().any(|e| written_since(&e.path(), cutoff)))
+    md.is_dir()
+        && fs::read_dir(p).is_ok_and(|rd| rd.flatten().any(|e| written_since(&e.path(), cutoff)))
 }
 
 /// When `t` was last written (Unix seconds), or `None` when that was within `min_idle_secs` of
@@ -72,7 +81,10 @@ pub fn stale_written_at(t: &Path, now: SystemTime, min_idle_secs: u64) -> Option
 
 /// When anything under `t` was last written (Unix seconds); `None` when that cannot be read.
 pub fn written_at(t: &Path) -> Option<u64> {
-    newest_write(t)?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs())
+    newest_write(t)?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
 fn newest_write(p: &Path) -> Option<SystemTime> {
@@ -126,11 +138,17 @@ mod tests {
         assert!(stale_written_at(&target, later(1), 2 * DAY).is_none());
         let old = SystemTime::now() - Duration::from_secs(10 * DAY);
         for p in ["debug/b.o", "debug", ""] {
-            File::open(target.join(p)).unwrap().set_modified(old).unwrap();
+            File::open(target.join(p))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
         assert!(stale_written_at(&target, SystemTime::now(), 2 * DAY).is_some());
         put(&target.join("debug/deep/fresh.o"));
-        assert!(stale_written_at(&target, SystemTime::now(), 2 * DAY).is_none(), "one fresh file keeps the whole target");
+        assert!(
+            stale_written_at(&target, SystemTime::now(), 2 * DAY).is_none(),
+            "one fresh file keeps the whole target"
+        );
         assert_eq!(candidates(&roots).len(), 3);
     }
 
@@ -139,7 +157,9 @@ mod tests {
     fn a_bead_worktree_and_a_linked_target_are_never_candidates() {
         let t = testkit::TempDir::new("hand-links");
         let roots = parents(t.path());
-        assert!(candidates(&roots).iter().all(|c| !c.path.starts_with(t.path().join("worktree/sp-abc123"))));
+        assert!(candidates(&roots)
+            .iter()
+            .all(|c| !c.path.starts_with(t.path().join("worktree/sp-abc123"))));
         let elsewhere = t.path().join("elsewhere");
         put(&elsewhere.join("keep.txt"));
         let root = t.path().join("an-odd-target");

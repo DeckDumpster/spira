@@ -15,7 +15,9 @@ pub fn declared_keys(rune_text: &str) -> BTreeSet<String> {
     for line in rune_text.lines() {
         let l = line.trim_start();
         let l = l.strip_prefix("export ").map_or(l, str::trim_start);
-        let Some((name, _)) = l.split_once('=') else { continue };
+        let Some((name, _)) = l.split_once('=') else {
+            continue;
+        };
         if name.starts_with("RUNE_") && name.bytes().all(is_word) {
             out.insert(name.to_string());
         }
@@ -50,8 +52,14 @@ fn scan(dir: &Path, skip: &Path, pending: &mut BTreeSet<String>) {
                 continue;
             }
             scan(&p, skip, pending);
-        } else if ft.is_file() && p.extension().and_then(|x| x.to_str()).is_some_and(|x| SOURCE_EXTS.contains(&x)) {
-            let Ok(text) = fs::read_to_string(&p) else { continue };
+        } else if ft.is_file()
+            && p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| SOURCE_EXTS.contains(&x))
+        {
+            let Ok(text) = fs::read_to_string(&p) else {
+                continue;
+            };
             pending.retain(|k| !has_bareword(&text, k));
         }
     }
@@ -65,8 +73,10 @@ pub fn unconsumed(rune_text: &str, corpus_root: &Path, runes: &Path) -> Option<V
     if !corpus_root.join("Cargo.toml").is_file() {
         return None;
     }
-    let mut pending: BTreeSet<String> =
-        declared_keys(rune_text).into_iter().filter(|k| !DOCUMENTARY.contains(&k.as_str())).collect();
+    let mut pending: BTreeSet<String> = declared_keys(rune_text)
+        .into_iter()
+        .filter(|k| !DOCUMENTARY.contains(&k.as_str()))
+        .collect();
     scan(corpus_root, runes, &mut pending);
     Some(pending.into_iter().collect())
 }
@@ -74,16 +84,29 @@ pub fn unconsumed(rune_text: &str, corpus_root: &Path, runes: &Path) -> Option<V
 /// The guard `main` runs right after locating the rune. A home whose parent is not a source workspace
 /// (a fixture home) has nothing to judge against and is let through.
 pub fn check(rune_file: &Path, home: &Path) -> Result<(), String> {
-    let text = fs::read_to_string(rune_file).map_err(|e| format!("{}: {e}", rune_file.display()))?;
+    let text =
+        fs::read_to_string(rune_file).map_err(|e| format!("{}: {e}", rune_file.display()))?;
     let root = home.parent().unwrap_or(home);
-    if root.join("Cargo.toml").is_file() && !declared_keys(&text).contains(spira_config::runes::WORKING_EXITS_KEY) {
-        return Err(format!("{}: {} is not declared", rune_file.display(), spira_config::runes::WORKING_EXITS_KEY));
+    if root.join("Cargo.toml").is_file()
+        && !declared_keys(&text).contains(spira_config::runes::WORKING_EXITS_KEY)
+    {
+        return Err(format!(
+            "{}: {} is not declared",
+            rune_file.display(),
+            spira_config::runes::WORKING_EXITS_KEY
+        ));
     }
-    let Some(dead) = unconsumed(&text, root, &home.join("runes")) else { return Ok(()) };
+    let Some(dead) = unconsumed(&text, root, &home.join("runes")) else {
+        return Ok(());
+    };
     if dead.is_empty() {
         return Ok(());
     }
-    Err(format!("{} declares RUNE_* keys nothing consumes: {}", rune_file.display(), dead.join(" ")))
+    Err(format!(
+        "{} declares RUNE_* keys nothing consumes: {}",
+        rune_file.display(),
+        dead.join(" ")
+    ))
 }
 
 #[cfg(test)]
@@ -104,19 +127,33 @@ mod tests {
     fn dead_key_found_and_live_keys_pass() {
         let d = tree("fixture");
         fs::write(d.join("spira/runes/x.rune"), RUNE).unwrap();
-        fs::write(d.join("spira/lib.sh"), "echo \"$RUNE_LIVE_VAR\"\nrune_get \"$f\" RUNE_LIVE_GET 0\nRUNE_NAME_X=1\n").unwrap();
-        fs::write(d.join("spira/other.sh"), "RUNE_DEAD_SUFFIX=1\nXRUNE_DEAD=1\n").unwrap();
+        fs::write(
+            d.join("spira/lib.sh"),
+            "echo \"$RUNE_LIVE_VAR\"\nrune_get \"$f\" RUNE_LIVE_GET 0\nRUNE_NAME_X=1\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("spira/other.sh"),
+            "RUNE_DEAD_SUFFIX=1\nXRUNE_DEAD=1\n",
+        )
+        .unwrap();
         let dead = unconsumed(RUNE, &d, &d.join("spira/runes")).unwrap();
         assert_eq!(dead, vec!["RUNE_DEAD", "RUNE_NAME"]);
         fs::write(d.join("spira/ok.rs"), "\"RUNE_DEAD\" \"RUNE_NAME\"").unwrap();
-        assert!(unconsumed(RUNE, &d, &d.join("spira/runes")).unwrap().is_empty());
+        assert!(unconsumed(RUNE, &d, &d.join("spira/runes"))
+            .unwrap()
+            .is_empty());
     }
 
     #[test_id(tswu5wd)]
     #[test]
     fn check_names_the_dead_key_and_passes_a_non_workspace_corpus() {
         let d = tree("check");
-        fs::write(d.join("spira/runes/x.rune"), "RUNE_DEAD=1\nRUNE_WORKING_EXITS=\"DONE\"\n").unwrap();
+        fs::write(
+            d.join("spira/runes/x.rune"),
+            "RUNE_DEAD=1\nRUNE_WORKING_EXITS=\"DONE\"\n",
+        )
+        .unwrap();
         let home = d.join("spira");
         fs::remove_file(d.join("Cargo.toml")).unwrap();
         assert!(unconsumed("RUNE_DEAD=1\n", &d, &home.join("runes")).is_none());

@@ -19,7 +19,12 @@ pub struct Drain {
 
 impl Drain {
     pub fn parse(text: &str) -> Drain {
-        let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.strip_prefix(' ')).map(|v| v.trim().to_string());
+        let field = |k: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(k))
+                .and_then(|v| v.strip_prefix(' '))
+                .map(|v| v.trim().to_string())
+        };
         Drain {
             owner: field("owner").unwrap_or_default(),
             until: field("until").unwrap_or_default(),
@@ -56,12 +61,26 @@ impl Drain {
     }
 
     pub fn describe(&self, now: u64) -> String {
-        let age = self.age_secs(now).map(|a| format!("{}m", a / 60)).unwrap_or_else(|| "?".into());
-        let cap = self.cap_secs.map(|c| format!("{}m", c / 60)).unwrap_or_else(|| "none".into());
+        let age = self
+            .age_secs(now)
+            .map(|a| format!("{}m", a / 60))
+            .unwrap_or_else(|| "?".into());
+        let cap = self
+            .cap_secs
+            .map(|c| format!("{}m", c / 60))
+            .unwrap_or_else(|| "none".into());
         format!(
             "owner {} · until {} · in force {age} · cap {cap}",
-            if self.owner.is_empty() { "(unrecorded)" } else { &self.owner },
-            if self.until.is_empty() { "world.sh resume" } else { &self.until },
+            if self.owner.is_empty() {
+                "(unrecorded)"
+            } else {
+                &self.owner
+            },
+            if self.until.is_empty() {
+                "world.sh resume"
+            } else {
+                &self.until
+            },
         )
     }
 }
@@ -73,12 +92,18 @@ pub fn paged_marker(stamp: &Path) -> PathBuf {
 }
 
 fn already_paged(stamp: &Path, kind: &str) -> bool {
-    std::fs::read_to_string(paged_marker(stamp)).map(|t| t.lines().any(|l| l == kind)).unwrap_or(false)
+    std::fs::read_to_string(paged_marker(stamp))
+        .map(|t| t.lines().any(|l| l == kind))
+        .unwrap_or(false)
 }
 
 fn record_paged(stamp: &Path, kind: &str) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(paged_marker(stamp)) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paged_marker(stamp))
+    {
         let _ = writeln!(f, "{kind}");
     }
 }
@@ -101,7 +126,9 @@ pub fn check(
     stragglers: &[String],
     mut page: impl FnMut(&str, &str) -> bool,
 ) -> Outcome {
-    let Ok(text) = std::fs::read_to_string(stamp) else { return Outcome::NotDraining };
+    let Ok(text) = std::fs::read_to_string(stamp) else {
+        return Outcome::NotDraining;
+    };
     let d = Drain::parse(&text);
     let held = format!("{}\nStill live: {}", d.describe(now), list(stragglers));
 
@@ -164,6 +191,15 @@ mod tests {
     #[test_id(t7ulopb)]
     #[test]
     fn no_stamp_is_not_draining() {
-        assert_eq!(check(Path::new("nonexistent/world.draining"), 5, |_| None, &[], |_, _| true), Outcome::NotDraining);
+        assert_eq!(
+            check(
+                Path::new("nonexistent/world.draining"),
+                5,
+                |_| None,
+                &[],
+                |_, _| true
+            ),
+            Outcome::NotDraining
+        );
     }
 }

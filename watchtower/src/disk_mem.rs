@@ -79,7 +79,11 @@ mod tests {
     fn mem_available_mb_reads_the_fixture() {
         let d = testkit::TempDir::new("wt-meminfo");
         let p = d.join("meminfo");
-        std::fs::write(&p, "MemTotal:       16384000 kB\nMemAvailable:    2048000 kB\n").unwrap();
+        std::fs::write(
+            &p,
+            "MemTotal:       16384000 kB\nMemAvailable:    2048000 kB\n",
+        )
+        .unwrap();
         assert_eq!(mem_available_mb(&p), Some(2000));
     }
 

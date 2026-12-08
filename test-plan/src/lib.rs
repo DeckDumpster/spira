@@ -31,9 +31,7 @@ pub const MATRIX_API_VERSION: &str = "test-plan-matrix/v1";
 /// The cheapest tier that would catch a regression in a use case's behaviour —
 /// `docs/test-plan/README.md`'s own table. Spelled as the exact uppercase token every
 /// suite header and catalogue line already uses, so no rename table can drift from it.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Tier {
     T0,
     T1,

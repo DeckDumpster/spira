@@ -82,7 +82,8 @@ const OBSERVE_DEADLINE_MS: u64 = 5_000;
 /// `PROBE_CALLER` (`alarms_pass.rs:34`).
 pub const MAILBOX: &str = "alarms-probe";
 pub const SUBJECT: &str = "alarms probe of the primary delivery path";
-pub const BODY: &str = "## Note\nThe alarms component's hourly probe: the primary path delivered this.\n";
+pub const BODY: &str =
+    "## Note\nThe alarms component's hourly probe: the primary path delivered this.\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -91,7 +92,9 @@ pub struct Config {
 
 impl Config {
     pub fn pinned() -> Result<Config, String> {
-        Ok(Config { run: cfg("SPIRA_RUN")? })
+        Ok(Config {
+            run: cfg("SPIRA_RUN")?,
+        })
     }
 }
 
@@ -125,21 +128,32 @@ pub struct Send {
 
 /// Every tick sends once, keyed by the tick that asked: `incident_probe/<tick event id>`.
 pub fn decide(_snap: &Snapshot, tick_id: &str, _cfg: &Config) -> Vec<EffectSpec> {
-    let send = Send { key: format!("incident_probe/{tick_id}"), mailbox: MAILBOX.into(), subject: SUBJECT.into(), body: BODY.into() };
-    vec![EffectSpec::keyed(SEND, send.key.clone(), serde_json::to_string(&send).unwrap_or_default(), SEND_DEADLINE_MS)]
+    let send = Send {
+        key: format!("incident_probe/{tick_id}"),
+        mailbox: MAILBOX.into(),
+        subject: SUBJECT.into(),
+        body: BODY.into(),
+    };
+    vec![EffectSpec::keyed(
+        SEND,
+        send.key.clone(),
+        serde_json::to_string(&send).unwrap_or_default(),
+        SEND_DEADLINE_MS,
+    )]
 }
 
 /// The latest probe attempt in the alarm-attempt family, the record `probe_health` reads.
 pub fn observe() -> Result<String, String> {
     let config = Config::pinned()?;
-    let last_probe = incident::alarms_pass::last_probe(std::path::Path::new(&config.run)).and_then(|a| {
-        let outcome = match a.outcome {
-            tsd::alarm::Outcome::Delivered { id } => Outcome::Delivered { id },
-            tsd::alarm::Outcome::Failed { reason } => Outcome::Failed { reason },
-            tsd::alarm::Outcome::DeliveredFallback => return None,
-        };
-        Some(Probe { at: a.at, outcome })
-    });
+    let last_probe =
+        incident::alarms_pass::last_probe(std::path::Path::new(&config.run)).and_then(|a| {
+            let outcome = match a.outcome {
+                tsd::alarm::Outcome::Delivered { id } => Outcome::Delivered { id },
+                tsd::alarm::Outcome::Failed { reason } => Outcome::Failed { reason },
+                tsd::alarm::Outcome::DeliveredFallback => return None,
+            };
+            Some(Probe { at: a.at, outcome })
+        });
     serde_json::to_string(&Snapshot { last_probe }).map_err(|e| e.to_string())
 }
 
@@ -149,13 +163,26 @@ pub fn observe() -> Result<String, String> {
 pub fn send(e: &crate::Effects, input: &str) -> Result<String, String> {
     let s: Send = serde_json::from_str(input).map_err(|e| format!("{SEND}: bad input: {e}"))?;
     if s.mailbox != MAILBOX {
-        return Err(format!("{SEND}: refused: mailbox {} is not {MAILBOX}", s.mailbox));
+        return Err(format!(
+            "{SEND}: refused: mailbox {} is not {MAILBOX}",
+            s.mailbox
+        ));
     }
-    let env = e.base_mail.as_deref().ok_or("no mail environment configured")?.clone();
+    let env = e
+        .base_mail
+        .as_deref()
+        .ok_or("no mail environment configured")?
+        .clone();
     let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
     let primary = incident::alarms_pass::MailPrimary { env, bd };
     let host = incident::intake::hostname();
-    match incident::alarms_pass::probe_primary(&primary, &runtime::ports::WallClock, &e.world.run_dir, &host, &s.mailbox) {
+    match incident::alarms_pass::probe_primary(
+        &primary,
+        &runtime::ports::WallClock,
+        &e.world.run_dir,
+        &host,
+        &s.mailbox,
+    ) {
         Ok(id) => Ok(format!("probe delivered as {id}")),
         Err(e) => Err(format!("probe FAILED: {e}")),
     }
@@ -163,7 +190,24 @@ pub fn send(e: &crate::Effects, input: &str) -> Result<String, String> {
 
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{run_with, Declared, Delivery};
-    vec![Declared { delivers: Delivery::Alert { mailbox: MAILBOX, subject: SUBJECT }, drive: |hosted, _| run_with(hosted, SEND, &Send { key: "composition".into(), mailbox: MAILBOX.into(), subject: SUBJECT.into(), body: BODY.into() }) }]
+    vec![Declared {
+        delivers: Delivery::Alert {
+            mailbox: MAILBOX,
+            subject: SUBJECT,
+        },
+        drive: |hosted, _| {
+            run_with(
+                hosted,
+                SEND,
+                &Send {
+                    key: "composition".into(),
+                    mailbox: MAILBOX.into(),
+                    subject: SUBJECT.into(),
+                    body: BODY.into(),
+                },
+            )
+        },
+    }]
 }
 
 pub struct IncidentProbe {
@@ -176,7 +220,9 @@ impl IncidentProbe {
     }
 
     pub fn pinned() -> Self {
-        IncidentProbe { config: Config::pinned() }
+        IncidentProbe {
+            config: Config::pinned(),
+        }
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -199,9 +245,17 @@ impl Handler for IncidentProbe {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return pattern::tick(
+                ev,
+                OBSERVE,
+                String::new(),
+                OBSERVE_DEADLINE_MS,
+                ev.at + CADENCE_MS,
+            );
         }
-        let Some(snap) = pattern::answer::<Snapshot>(view, ev, OBSERVE) else { return vec![] };
+        let Some(snap) = pattern::answer::<Snapshot>(view, ev, OBSERVE) else {
+            return vec![];
+        };
         let config = match &self.config {
             Ok(c) => c,
             Err(e) => {
@@ -210,6 +264,9 @@ impl Handler for IncidentProbe {
             }
         };
         let tick = ev.cause.as_ref().map(|c| c.0.as_str()).unwrap_or_default();
-        decide(&snap, tick, config).into_iter().map(Command::Effect).collect()
+        decide(&snap, tick, config)
+            .into_iter()
+            .map(Command::Effect)
+            .collect()
     }
 }

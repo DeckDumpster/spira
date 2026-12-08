@@ -64,11 +64,22 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
 }
 
 /// `work cite-check -`: the message on stdin, judged by the bound bead's own id prefix.
-fn cmd_cite_check(bead_id: &str, rest: &[String], known: &mut spira_config::cite::Lookup<'_>) -> (i32, String) {
+fn cmd_cite_check(
+    bead_id: &str,
+    rest: &[String],
+    known: &mut spira_config::cite::Lookup<'_>,
+) -> (i32, String) {
     let Some(message) = split_reserved(rest).stdin else {
-        return (CANNOT_TELL, "work cite-check: usage: work cite-check - (the commit message on stdin)".into());
+        return (
+            CANNOT_TELL,
+            "work cite-check: usage: work cite-check - (the commit message on stdin)".into(),
+        );
     };
-    crate::cite_check::message_verdict(&message, bead_id.split('-').next().unwrap_or_default(), known)
+    crate::cite_check::message_verdict(
+        &message,
+        bead_id.split('-').next().unwrap_or_default(),
+        known,
+    )
 }
 
 fn require_actor(args: &[String]) -> Result<String, (i32, String)> {
@@ -82,8 +93,16 @@ fn cmd_show(bead_id: &str) -> (i32, String) {
     };
     match crate::plane::read(&[s("show"), bead_id.to_string()]) {
         (0, row) => {
-            let facts = crate::facts::read(&[bead_id.to_string()], &[spira_config::fact_kind::EJECT_FAILURE.to_string()], None).map(crate::facts::shape);
-            (0, with_logs(show_text(&text, &row, facts), kept_entries(bead_id).len()))
+            let facts = crate::facts::read(
+                &[bead_id.to_string()],
+                &[spira_config::fact_kind::EJECT_FAILURE.to_string()],
+                None,
+            )
+            .map(crate::facts::shape);
+            (
+                0,
+                with_logs(show_text(&text, &row, facts), kept_entries(bead_id).len()),
+            )
         }
         (1, _) => (0, format!("{text}\nLIFECYCLE: no row\n")),
         (_, e) => (CANNOT_TELL, e),
@@ -102,16 +121,25 @@ fn with_logs(text: String, kept: usize) -> String {
 
 /// The bead's `send-back-logs` facts, newest first: (epoch, actor, entry id).
 fn kept_entries(bead_id: &str) -> Vec<(i64, String, String)> {
-    let rows = crate::facts::read(&[bead_id.to_string()], &[LOGS_KIND.to_string()], None).unwrap_or_default();
+    let rows = crate::facts::read(&[bead_id.to_string()], &[LOGS_KIND.to_string()], None)
+        .unwrap_or_default();
     entries_of(&rows)
 }
 
 fn entries_of(rows: &[serde_json::Value]) -> Vec<(i64, String, String)> {
-    let text = |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let text = |r: &serde_json::Value, k: &str| {
+        r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    };
     let mut out: Vec<(i64, String, String)> = rows
         .iter()
         .filter(|r| text(r, "event_type") == LOGS_KIND)
-        .map(|r| (text(r, "at").parse().unwrap_or(0), text(r, "actor"), text(r, "new_value")))
+        .map(|r| {
+            (
+                text(r, "at").parse().unwrap_or(0),
+                text(r, "actor"),
+                text(r, "new_value"),
+            )
+        })
         .collect();
     out.reverse();
     out
@@ -127,7 +155,11 @@ fn cmd_logs(bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(r) => r,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
-    logs_out(&rows, std::path::Path::new(&run), &split_reserved(args).args)
+    logs_out(
+        &rows,
+        std::path::Path::new(&run),
+        &split_reserved(args).args,
+    )
 }
 
 fn logs_out(rows: &[serde_json::Value], run: &std::path::Path, args: &[String]) -> (i32, String) {
@@ -140,7 +172,9 @@ fn logs_out(rows: &[serde_json::Value], run: &std::path::Path, args: &[String]) 
             for (at, actor, id) in &kept {
                 out += &format!("{} {actor} {id}\n", crate::callers::fmt_utc(*at));
                 match sendback::list(run, id) {
-                    Ok(files) => files.iter().for_each(|(f, n)| out += &format!("    {f} {n} bytes\n")),
+                    Ok(files) => files
+                        .iter()
+                        .for_each(|(f, n)| out += &format!("    {f} {n} bytes\n")),
                     Err(e) => out += &format!("    ({e})\n"),
                 }
             }
@@ -155,7 +189,10 @@ fn logs_out(rows: &[serde_json::Value], run: &std::path::Path, args: &[String]) 
                 Err(e) => (REFUSED, format!("work logs: {e}")),
             }
         }
-        _ => (CANNOT_TELL, "work logs: usage: work logs [<entry> <file>]".into()),
+        _ => (
+            CANNOT_TELL,
+            "work logs: usage: work logs [<entry> <file>]".into(),
+        ),
     }
 }
 
@@ -171,7 +208,13 @@ fn with_lifecycle(bd_text: &str, show_json: &str) -> String {
             head.replace_range(dot + " · ".len().., &format!("{state}]"));
         }
     }
-    let field = |k: &str| bead[k].as_str().filter(|v| !v.is_empty()).map(|v| format!("  {k}: {v}\n")).unwrap_or_default();
+    let field = |k: &str| {
+        bead[k]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(|v| format!("  {k}: {v}\n"))
+            .unwrap_or_default()
+    };
     format!(
         "{}\n\nLIFECYCLE: {state}\n{}{}{}{}{}",
         lines.join("\n"),
@@ -179,17 +222,27 @@ fn with_lifecycle(bd_text: &str, show_json: &str) -> String {
         field("reason"),
         field("holder"),
         field("tip"),
-        row["delivery"]["state"].as_str().map(|d| format!("  delivery: {d}\n")).unwrap_or_default(),
+        row["delivery"]["state"]
+            .as_str()
+            .map(|d| format!("  delivery: {d}\n"))
+            .unwrap_or_default(),
     )
 }
 
 /// bd's text, the lifecycle block, then the last red: a failed fact read costs one line, never the show.
-fn show_text(bd_text: &str, row_json: &str, facts: Result<Vec<serde_json::Value>, String>) -> String {
+fn show_text(
+    bd_text: &str,
+    row_json: &str,
+    facts: Result<Vec<serde_json::Value>, String>,
+) -> String {
     let row: serde_json::Value = serde_json::from_str(row_json).unwrap_or_default();
     let shown = with_lifecycle(bd_text, row_json);
     match facts {
         Ok(rows) => with_last_red(&shown, &rows, row["bead"]["tip"].as_str()),
-        Err(e) => format!("{shown}LAST RED: cannot tell: {}\n", e.split_whitespace().collect::<Vec<_>>().join(" ")),
+        Err(e) => format!(
+            "{shown}LAST RED: cannot tell: {}\n",
+            e.split_whitespace().collect::<Vec<_>>().join(" ")
+        ),
     }
 }
 
@@ -200,10 +253,17 @@ fn with_last_red(text: &str, facts: &[serde_json::Value], tip: Option<&str>) -> 
     };
     let field = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("");
     let digest = field("new_value");
-    let mut out = format!("{text}LAST RED ({}, {} by {})\n", field("event_type"), field("created_at"), field("actor"));
+    let mut out = format!(
+        "{text}LAST RED ({}, {} by {})\n",
+        field("event_type"),
+        field("created_at"),
+        field("actor")
+    );
     let judged = spira_config::ejection::parse(digest).tip;
     if let Some(now) = tip.filter(|now| !judged.is_empty() && *now != judged) {
-        out.push_str(&format!("  judged tip {judged}; the bead's tip is now {now}\n"));
+        out.push_str(&format!(
+            "  judged tip {judged}; the bead's tip is now {now}\n"
+        ));
     }
     for l in digest.lines() {
         out.push_str(&format!("  {l}\n"));
@@ -220,9 +280,15 @@ fn cmd_note(bead_id: &str, args: &[String]) -> (i32, String) {
     if text == "-" {
         let call = split_reserved(args);
         let Some(body) = call.stdin else {
-            return (CANNOT_TELL, "work note: `-` given but no text arrived on stdin".into());
+            return (
+                CANNOT_TELL,
+                "work note: `-` given but no text arrived on stdin".into(),
+            );
         };
-        return match crate::bd::run_stdin(&[s("note"), bead_id.to_string(), s("--stdin")], Some(&body)) {
+        return match crate::bd::run_stdin(
+            &[s("note"), bead_id.to_string(), s("--stdin")],
+            Some(&body),
+        ) {
             Ok(out) => (0, out),
             Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
         };
@@ -234,7 +300,9 @@ fn cmd_note(bead_id: &str, args: &[String]) -> (i32, String) {
 }
 
 fn unanswered_amendment_refusal(bead_id: &str) -> Option<(i32, String)> {
-    let mail = spira_config::process::cfg("SPIRA_MAIL").ok().filter(|m| !m.is_empty())?;
+    let mail = spira_config::process::cfg("SPIRA_MAIL")
+        .ok()
+        .filter(|m| !m.is_empty())?;
     spira_config::amendment::submit_refusal(&mail, bead_id).map(|m| (REFUSED, m))
 }
 
@@ -246,19 +314,42 @@ fn cmd_ack(bead_id: &str, args: &[String]) -> (i32, String) {
     };
     let call = split_reserved(args);
     let a = &call.args;
-    let Some(aid) = a.first().filter(|x| spira_config::amendment::is_amend_id(x)) else {
-        return (CANNOT_TELL, "work ack: usage: work ack <amend-id> --accept | --decline \"<why>\"".into());
+    let Some(aid) = a
+        .first()
+        .filter(|x| spira_config::amendment::is_amend_id(x))
+    else {
+        return (
+            CANNOT_TELL,
+            "work ack: usage: work ack <amend-id> --accept | --decline \"<why>\"".into(),
+        );
     };
     let verdict: Vec<String> = match (a.get(1).map(String::as_str), a.get(2), a.len()) {
         (Some("--accept"), None, 2) => vec![s("--accept")],
-        (Some("--decline"), Some(why), 3) if !why.trim().is_empty() => vec![s("--decline"), why.clone()],
-        _ => return (CANNOT_TELL, "work ack: give exactly one of --accept or --decline \"<why>\"".into()),
+        (Some("--decline"), Some(why), 3) if !why.trim().is_empty() => {
+            vec![s("--decline"), why.clone()]
+        }
+        _ => {
+            return (
+                CANNOT_TELL,
+                "work ack: give exactly one of --accept or --decline \"<why>\"".into(),
+            )
+        }
     };
     let mut argv = vec![s("amend"), bead_id.to_string(), s("--ack"), aid.clone()];
     argv.extend(verdict);
     let (code, out) = crate::bd::tool("bead.sh", &argv, None, &actor, 60);
     if code == 0 {
-        (0, format!("{aid} answered{}", if out.trim().is_empty() { String::new() } else { format!("\n{out}") }))
+        (
+            0,
+            format!(
+                "{aid} answered{}",
+                if out.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{out}")
+                }
+            ),
+        )
     } else {
         (code, out)
     }
@@ -274,7 +365,12 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
     };
     let row = match crate::plane::bead(bead_id) {
         Ok(Some(r)) => r,
-        Ok(None) => return (CANNOT_TELL, format!("work submit: no bead row for {bead_id}")),
+        Ok(None) => {
+            return (
+                CANNOT_TELL,
+                format!("work submit: no bead row for {bead_id}"),
+            )
+        }
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     };
     if let Some(refusal) = submit_state_refusal(&row, &tip) {
@@ -288,10 +384,20 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
     }
     if row.ejected_red_tip.as_deref() == Some(tip.as_str()) {
         let round = ejected_reasons(bead_id, &tip);
-        let gate = if round.is_none() { gate_red_at(bead_id, &tip) } else { None };
-        return (REFUSED, red_tip_refusal(bead_id, &tip, round.as_deref(), gate.as_ref()));
+        let gate = if round.is_none() {
+            gate_red_at(bead_id, &tip)
+        } else {
+            None
+        };
+        return (
+            REFUSED,
+            red_tip_refusal(bead_id, &tip, round.as_deref(), gate.as_ref()),
+        );
     }
-    let run = spira_config::process::cfg("SPIRA_RUN").ok().filter(|r| !r.is_empty()).map(std::path::PathBuf::from);
+    let run = spira_config::process::cfg("SPIRA_RUN")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .map(std::path::PathBuf::from);
     let gates = || -> Option<(i32, String)> {
         if let Some(refusal) = lint_refusal(bead_id, &tip, &actor) {
             return Some(refusal);
@@ -303,13 +409,28 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
             };
             let checkout = repo_checkout(&repo);
             if let Some((root, landref)) = &checkout {
-                let record = |cause: &str| crate::facts::append(&[crate::facts::fact_of(bead_id, spira_config::fact_kind::SUITE_DROPPED, cause, &actor, crate::db::now_epoch())]);
-                if let Err(e) = spira_config::proof::drop_deleted_suites(run, bead_id, root, landref, &record) {
+                let record = |cause: &str| {
+                    crate::facts::append(&[crate::facts::fact_of(
+                        bead_id,
+                        spira_config::fact_kind::SUITE_DROPPED,
+                        cause,
+                        &actor,
+                        crate::db::now_epoch(),
+                    )])
+                };
+                if let Err(e) =
+                    spira_config::proof::drop_deleted_suites(run, bead_id, root, landref, &record)
+                {
                     return Some((CANNOT_TELL, format!("cannot tell: {e}")));
                 }
             }
             let runner = |check: &str, secs: u64| {
-                let Some((program, args)) = check_invocation(check, &tip, &repo, checkout.as_ref().map(|(r, l)| (r.as_str(), l.as_str()))) else {
+                let Some((program, args)) = check_invocation(
+                    check,
+                    &tip,
+                    &repo,
+                    checkout.as_ref().map(|(r, l)| (r.as_str(), l.as_str())),
+                ) else {
                     return (CANNOT_TELL, format!("{check} is a fence and {repo} names no checkout or landing ref to run it in"));
                 };
                 // batch-job: one check by its own runner, bounded by what is left of the submit's budget
@@ -319,11 +440,15 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
                 Ok(o) => o,
                 Err(refusal) => return Some(refusal),
             };
-            if let Some(refusal) = proof_refusal(run, bead_id, &tip, &owed, PROOF_BUDGET_SECS, &runner) {
+            if let Some(refusal) =
+                proof_refusal(run, bead_id, &tip, &owed, PROOF_BUDGET_SECS, &runner)
+            {
                 return Some(refusal);
             }
         }
-        record_target_verdict(bead_id, "submit", args).and_then(|()| record_unit_red_on_base(bead_id, args)).err()
+        record_target_verdict(bead_id, "submit", args)
+            .and_then(|()| record_unit_red_on_base(bead_id, args))
+            .err()
     };
     let build_dir = flag(args, "--build-dir").filter(|d| !d.is_empty());
     let repo = submit_repo(bead_id).ok();
@@ -340,7 +465,9 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         &tip,
         gates,
     );
-    let done = with_pair_advice(done, || submit_pair_advice(bead_id, &tip, &stack.keys().cloned().collect::<Vec<_>>()));
+    let done = with_pair_advice(done, || {
+        submit_pair_advice(bead_id, &tip, &stack.keys().cloned().collect::<Vec<_>>())
+    });
     if let (0, Some(dir)) = (done.0, build_dir) {
         let fact = crate::facts::build_dir(bead_id, &tip, &dir, &actor, crate::db::now_epoch());
         if let Err(e) = crate::facts::append(&[fact]) {
@@ -348,7 +475,10 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         }
     }
     if let (0, Some(run)) = (done.0, &run) {
-        if !spira_config::proof::failing(run, bead_id).iter().any(|c| left_to_round(c)) {
+        if !spira_config::proof::failing(run, bead_id)
+            .iter()
+            .any(|c| left_to_round(c))
+        {
             spira_config::proof::clear_failing(run, bead_id);
         }
     }
@@ -375,9 +505,19 @@ fn submit_pair_advice(bead_id: &str, tip: &str, stack: &[String]) -> String {
     let Some((root, landref)) = landing_checkout(&repo) else {
         return format!("pair advice unavailable: {repo} names no checkout or landing ref");
     };
-    let base_fq = Some(spira_config::repos::qualify_base_ref(&landref, &root)).filter(|b| !b.is_empty()).unwrap_or(landref);
+    let base_fq = Some(spira_config::repos::qualify_base_ref(&landref, &root))
+        .filter(|b| !b.is_empty())
+        .unwrap_or(landref);
     let git = |a: &[&str]| crate::git_evidence::git_code_output(std::path::Path::new(&root), a);
-    waiting_pair_advice(&crate::plane::read, &git, &repo, &base_fq, tip, bead_id, stack)
+    waiting_pair_advice(
+        &crate::plane::read,
+        &git,
+        &repo,
+        &base_fq,
+        tip,
+        bead_id,
+        stack,
+    )
 }
 
 fn waiting_pair_advice(
@@ -396,27 +536,52 @@ fn waiting_pair_advice(
 }
 
 /// What the waiting items of the repository make of `tip`: advice, never a refusal.
-fn pair_advice(git: &dyn Fn(&[&str]) -> (i32, String), rows: &[serde_json::Value], base_fq: &str, tip: &str, own_id: &str, stack: &[String]) -> String {
+fn pair_advice(
+    git: &dyn Fn(&[&str]) -> (i32, String),
+    rows: &[serde_json::Value],
+    base_fq: &str,
+    tip: &str,
+    own_id: &str,
+    stack: &[String],
+) -> String {
     use spira_config::rebase_check::Pair;
     const HEADING: &str = "advice, not a refusal: the round resolves a mechanical conflict; read a named branch only if your own change must account for it";
     let waiting = ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"];
     let others: Vec<(&str, &str, &str)> = rows
         .iter()
-        .filter_map(|r| Some((r["bead_id"].as_str()?, r["state"].as_str()?, r["tip"].as_str().filter(|t| !t.is_empty())?)))
-        .filter(|(id, state, _)| *id != own_id && !stack.iter().any(|s| s == id) && waiting.contains(state))
+        .filter_map(|r| {
+            Some((
+                r["bead_id"].as_str()?,
+                r["state"].as_str()?,
+                r["tip"].as_str().filter(|t| !t.is_empty())?,
+            ))
+        })
+        .filter(|(id, state, _)| {
+            *id != own_id && !stack.iter().any(|s| s == id) && waiting.contains(state)
+        })
         .collect();
     let lines: Vec<String> = others
         .iter()
-        .filter_map(|(id, state, other)| match spira_config::rebase_check::pair(git, base_fq, tip, other) {
-            Pair::Conflict { paths } => Some(format!("  {id} ({state}) conflicts in: {}", paths.join(", "))),
-            Pair::Contains { outer, .. } if outer == tip => Some(format!("  this branch contains {id} ({state})")),
-            Pair::Contains { .. } => Some(format!("  {id} ({state}) contains this branch")),
-            Pair::Unknown(e) => Some(format!("  {id} ({state}) could not be compared: {e}")),
-            Pair::Merge | Pair::Disjoint => None,
+        .filter_map(|(id, state, other)| {
+            match spira_config::rebase_check::pair(git, base_fq, tip, other) {
+                Pair::Conflict { paths } => Some(format!(
+                    "  {id} ({state}) conflicts in: {}",
+                    paths.join(", ")
+                )),
+                Pair::Contains { outer, .. } if outer == tip => {
+                    Some(format!("  this branch contains {id} ({state})"))
+                }
+                Pair::Contains { .. } => Some(format!("  {id} ({state}) contains this branch")),
+                Pair::Unknown(e) => Some(format!("  {id} ({state}) could not be compared: {e}")),
+                Pair::Merge | Pair::Disjoint => None,
+            }
         })
         .collect();
     if lines.is_empty() {
-        return format!("{HEADING}\nno waiting item's branch conflicts with this one ({} compared)", others.len());
+        return format!(
+            "{HEADING}\nno waiting item's branch conflicts with this one ({} compared)",
+            others.len()
+        );
     }
     format!("{HEADING}\n{}", lines.join("\n"))
 }
@@ -431,21 +596,41 @@ fn left_to_round(check: &str) -> bool {
 /// The runner that owns a named check: the round's lint and build steps are the repository's
 /// compile-and-lint tier, a `fence-<name>` is one fence of the tip's `gate.steps`, anything else
 /// is a testenv suite. `None` when a fence has no checkout to run in.
-fn check_invocation(check: &str, tip: &str, repo: &str, checkout: Option<(&str, &str)>) -> Option<(&'static str, Vec<String>)> {
+fn check_invocation(
+    check: &str,
+    tip: &str,
+    repo: &str,
+    checkout: Option<(&str, &str)>,
+) -> Option<(&'static str, Vec<String>)> {
     let s = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
     if matches!(check, "spira-lint" | "workspace-build") {
         return Some(("testenv", s(&["lint", tip, repo])));
     }
     if let Some(fence) = check.strip_prefix("fence-") {
         let (root, base) = checkout?;
-        return Some(("gate", s(&["fence-run", fence, "--repo", root, "--tip", tip, "--base", base])));
+        return Some((
+            "gate",
+            s(&[
+                "fence-run",
+                fence,
+                "--repo",
+                root,
+                "--tip",
+                tip,
+                "--base",
+                base,
+            ]),
+        ));
     }
     Some(("testenv", s(&["--suites", check, tip, repo])))
 }
 
 /// The repository's checkout and landing ref.
 fn repo_checkout(repo: &str) -> Option<(String, String)> {
-    let root = crate::repo_config::registered_root(repo).ok()?.display().to_string();
+    let root = crate::repo_config::registered_root(repo)
+        .ok()?
+        .display()
+        .to_string();
     let home = spira_config::resolve::locate_home_for_process().ok()?;
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let reg = spira_config::repos::Registry::from_env(env, std::path::Path::new(&home));
@@ -460,7 +645,14 @@ const PROOF_BUDGET_SECS: u64 = 270;
 /// A bead whose ejection named failing checks is submitted only when each has a passing run
 /// recorded at `tip`. The broker runs the missing ones itself (the dwarf has no testenv), records
 /// the exit code and the check's own summary line, and refuses naming whatever is still unproven.
-fn proof_refusal(run: &std::path::Path, bead_id: &str, tip: &str, owed: &[String], budget: u64, runner: &dyn Fn(&str, u64) -> (i32, String)) -> Option<(i32, String)> {
+fn proof_refusal(
+    run: &std::path::Path,
+    bead_id: &str,
+    tip: &str,
+    owed: &[String],
+    budget: u64,
+    runner: &dyn Fn(&str, u64) -> (i32, String),
+) -> Option<(i32, String)> {
     use spira_config::proof;
     let unproven = || {
         let mut all = proof::failing(run, bead_id);
@@ -487,13 +679,26 @@ fn proof_refusal(run: &std::path::Path, bead_id: &str, tip: &str, owed: &[String
         match rc {
             0 | 1 => {
                 if let Err(e) = proof::record_run(run, bead_id, tip, check, rc, &out) {
-                    return Some((CANNOT_TELL, format!("cannot tell: the run of {check} could not be recorded: {e}")));
+                    return Some((
+                        CANNOT_TELL,
+                        format!("cannot tell: the run of {check} could not be recorded: {e}"),
+                    ));
                 }
                 if rc == 1 {
-                    notes.push(format!("{check} FAILED at {tip}: {}", out.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no output")));
+                    notes.push(format!(
+                        "{check} FAILED at {tip}: {}",
+                        out.lines()
+                            .rev()
+                            .map(str::trim)
+                            .find(|l| !l.is_empty())
+                            .unwrap_or("no output")
+                    ));
                 }
             }
-            _ => notes.push(format!("{check} could not run (rc={rc}): {}", out.trim_end())),
+            _ => notes.push(format!(
+                "{check} could not run (rc={rc}): {}",
+                out.trim_end()
+            )),
         }
     }
     let still = unproven();
@@ -501,12 +706,21 @@ fn proof_refusal(run: &std::path::Path, bead_id: &str, tip: &str, owed: &[String
         return None;
     }
     let ejected = proof::failing(run, bead_id);
-    let mut msg = format!("refused: no passing run is recorded at {tip} for: {}.", still.join(", "));
+    let mut msg = format!(
+        "refused: no passing run is recorded at {tip} for: {}.",
+        still.join(", ")
+    );
     if !ejected.is_empty() {
-        msg.push_str(&format!(" {bead_id} was ejected for failing {}.", ejected.join(", ")));
+        msg.push_str(&format!(
+            " {bead_id} was ejected for failing {}.",
+            ejected.join(", ")
+        ));
     }
     if !owed.is_empty() {
-        msg.push_str(&format!(" The diff obliges its repository's own CI tiers: {}.", owed.join(", ")));
+        msg.push_str(&format!(
+            " The diff obliges its repository's own CI tiers: {}.",
+            owed.join(", ")
+        ));
     }
     for n in notes {
         msg.push_str(&format!("\n  {n}"));
@@ -521,8 +735,19 @@ fn owed_tiers(tip: &str, repo: &str, actor: &str) -> Result<Vec<String>, (i32, S
     let args = ["owed".to_string(), tip.to_string(), repo.to_string()];
     // batch-job: one git diff and one git show
     match crate::bd::tool("testenv", &args, None, actor, 60) {
-        (0, out) => Ok(out.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()),
-        (_, out) => Err((CANNOT_TELL, format!("cannot tell: the CI tiers this diff obliges could not be determined: {}", out.trim_end()))),
+        (0, out) => Ok(out
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect()),
+        (_, out) => Err((
+            CANNOT_TELL,
+            format!(
+                "cannot tell: the CI tiers this diff obliges could not be determined: {}",
+                out.trim_end()
+            ),
+        )),
     }
 }
 
@@ -565,9 +790,14 @@ struct SubmitCheckout {
 
 fn live_checkout(repo: &str) -> Option<SubmitCheckout> {
     let (root, landref) = landing_checkout(repo)?;
-    let base_fq = Some(spira_config::repos::qualify_base_ref(&landref, &root)).filter(|b| !b.is_empty()).unwrap_or_else(|| landref.clone());
+    let base_fq = Some(spira_config::repos::qualify_base_ref(&landref, &root))
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| landref.clone());
     let remote = spira_config::repos::ref_remote(&landref, Some(&root));
-    let (git_root, fetch_root) = (std::path::PathBuf::from(&root), std::path::PathBuf::from(&root));
+    let (git_root, fetch_root) = (
+        std::path::PathBuf::from(&root),
+        std::path::PathBuf::from(&root),
+    );
     Some(SubmitCheckout {
         landref,
         base_fq,
@@ -589,7 +819,12 @@ struct SubmitPorts<'a> {
 
 /// Judges the stack and branch of `tip`, runs `gates`, then records the submit. The answer is
 /// paired with the stack it was judged on.
-fn submit_tip(ports: SubmitPorts<'_>, row: &bead::LifecycleRow, tip: &str, gates: impl FnOnce() -> Option<(i32, String)>) -> ((i32, String), bead::Stack) {
+fn submit_tip(
+    ports: SubmitPorts<'_>,
+    row: &bead::LifecycleRow,
+    tip: &str,
+    gates: impl FnOnce() -> Option<(i32, String)>,
+) -> ((i32, String), bead::Stack) {
     let git = ports.checkout.as_ref().map(|c| c.git.as_ref());
     let judged = match held_stack(row, tip, git, ports.read) {
         Ok(judged) => judged,
@@ -600,17 +835,28 @@ fn submit_tip(ports: SubmitPorts<'_>, row: &bead::LifecycleRow, tip: &str, gates
         Ok(tips) => tips,
         Err(refusal) => return (refusal, stack),
     };
-    let refused = ports.checkout.as_ref().and_then(|c| branch_refusal(c, &row.bead_id, tip, &tips, ports.in_flight, ports.known));
+    let refused = ports
+        .checkout
+        .as_ref()
+        .and_then(|c| branch_refusal(c, &row.bead_id, tip, &tips, ports.in_flight, ports.known));
     if let Some(refusal) = refused.or_else(gates) {
         return (refusal, stack);
     }
     if judged.stack != row.stack {
-        let (code, out) = (ports.apply)(BeadEventKind::Unstack { stack: judged.stack, stack_depth: judged.stack_depth });
+        let (code, out) = (ports.apply)(BeadEventKind::Unstack {
+            stack: judged.stack,
+            stack_depth: judged.stack_depth,
+        });
         if code != 0 {
             return ((code, out), stack);
         }
     }
-    ((ports.apply)(BeadEventKind::Submit { tip: tip.to_string() }), stack)
+    (
+        (ports.apply)(BeadEventKind::Submit {
+            tip: tip.to_string(),
+        }),
+        stack,
+    )
 }
 
 /// The row with only the recorded prerequisites whose tip `tip` holds, and the depth of what is
@@ -627,20 +873,38 @@ fn held_stack(
     if row.state != bead::BeadState::Working || row.stack.is_empty() {
         return Ok(held);
     }
-    let cannot = |why: String| (CANNOT_TELL, format!("cannot tell: whether {tip} holds the stack {} recorded: {why}", row.bead_id));
-    let git = git.ok_or_else(|| cannot("its repository names no checkout or landing ref".into()))?;
+    let cannot = |why: String| {
+        (
+            CANNOT_TELL,
+            format!(
+                "cannot tell: whether {tip} holds the stack {} recorded: {why}",
+                row.bead_id
+            ),
+        )
+    };
+    let git =
+        git.ok_or_else(|| cannot("its repository names no checkout or landing ref".into()))?;
     for (id, recorded) in &row.stack {
         match git(&["merge-base", "--is-ancestor", recorded, tip]) {
             (0, _) => {}
             (1, _) => {
                 held.stack.remove(id);
             }
-            (code, _) => return Err(cannot(format!("git merge-base --is-ancestor {recorded} exited {code}"))),
+            (code, _) => {
+                return Err(cannot(format!(
+                    "git merge-base --is-ancestor {recorded} exited {code}"
+                )))
+            }
         }
     }
     if held.stack.len() < row.stack.len() {
         // A prerequisite with no row counts as unstacked here; `stack_evidence` refuses it.
-        let depths = held.stack.keys().map(|id| read(id).map(|p| p.map_or(0, |p| p.stack_depth))).collect::<Result<Vec<_>, _>>().map_err(cannot)?;
+        let depths = held
+            .stack
+            .keys()
+            .map(|id| read(id).map(|p| p.map_or(0, |p| p.stack_depth)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(cannot)?;
         held.stack_depth = depth_over(depths);
     }
     Ok(held)
@@ -658,7 +922,14 @@ fn branch_refusal(
     let git = checkout.git.as_ref();
     let landref = checkout.landref.as_str();
     let (fork, commits) = branch_evidence(git, landref, tip, stack_tips);
-    if let Some(m) = finishing_refusal(landref, tip, bead_id, fork.as_deref(), commits.as_deref(), in_flight) {
+    if let Some(m) = finishing_refusal(
+        landref,
+        tip,
+        bead_id,
+        fork.as_deref(),
+        commits.as_deref(),
+        in_flight,
+    ) {
         return Some((REFUSED, m));
     }
     let prefix = match &checkout.prefix {
@@ -666,16 +937,30 @@ fn branch_refusal(
         Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     };
     let Some(commits) = commits.as_deref() else {
-        return Some((CANNOT_TELL, format!("cannot tell: the commits of {tip} could not be read for the citation check")));
+        return Some((
+            CANNOT_TELL,
+            format!("cannot tell: the commits of {tip} could not be read for the citation check"),
+        ));
     };
-    let pairs: Vec<(String, String)> = commits.iter().map(|(sha, _, msg)| (sha.clone(), msg.clone())).collect();
+    let pairs: Vec<(String, String)> = commits
+        .iter()
+        .map(|(sha, _, msg)| (sha.clone(), msg.clone()))
+        .collect();
     if let Some(r) = phantom_refusal(&pairs, prefix, known) {
         return Some(r);
     }
     if !stack_tips.is_empty() {
         return None;
     }
-    merge_refusal(git, checkout.fetch.as_ref(), checkout.remote.as_deref(), prefix, landref, &checkout.base_fq, tip)
+    merge_refusal(
+        git,
+        checkout.fetch.as_ref(),
+        checkout.remote.as_deref(),
+        prefix,
+        landref,
+        &checkout.base_fq,
+        tip,
+    )
 }
 
 fn fetch_landing_ref(root: &std::path::Path, remote: &str, branch: &str) -> (i32, String) {
@@ -690,7 +975,10 @@ fn fetch_landing_ref(root: &std::path::Path, remote: &str, branch: &str) -> (i32
     });
     match run {
         Ok(out) if out.status.success() => (0, String::new()),
-        Ok(out) => (out.status.code().unwrap_or(1), String::from_utf8_lossy(&out.stderr).into_owned()),
+        Ok(out) => (
+            out.status.code().unwrap_or(1),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ),
         Err(e) => (1, e.to_string()),
     }
 }
@@ -712,14 +1000,28 @@ fn merge_refusal(
         let branch = spira_config::repos::ref_branch(landref);
         let (code, err) = fetch(remote, &branch);
         if code != 0 {
-            let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-            return Some((CANNOT_TELL, format!("cannot tell: could not fetch {remote} {branch} before the merge check: {last}")));
+            let last = err
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim();
+            return Some((
+                CANNOT_TELL,
+                format!(
+                    "cannot tell: could not fetch {remote} {branch} before the merge check: {last}"
+                ),
+            ));
         }
     }
     match spira_config::rebase_check::merge_onto(git, base_fq, tip) {
         spira_config::rebase_check::Merge::Clean => None,
         spira_config::rebase_check::Merge::Conflict { paths, .. } => {
-            let named = if paths.is_empty() { "unknown".to_string() } else { paths.join(", ") };
+            let named = if paths.is_empty() {
+                "unknown".to_string()
+            } else {
+                paths.join(", ")
+            };
             let landed = landed_beads(git, prefix, base_fq, tip, &paths);
             Some((
                 REFUSED,
@@ -727,14 +1029,28 @@ fn merge_refusal(
             ))
         }
         spira_config::rebase_check::Merge::Unknown(out) => {
-            let last = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-            Some((CANNOT_TELL, format!("cannot tell: git merge-tree of {tip} onto {base_fq} failed: {last}")))
+            let last = out
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim();
+            Some((
+                CANNOT_TELL,
+                format!("cannot tell: git merge-tree of {tip} onto {base_fq} failed: {last}"),
+            ))
         }
     }
 }
 
 /// Bead ids cited by landing-ref commits, not on the tip, that touch a conflicting path.
-fn landed_beads(git: &dyn Fn(&[&str]) -> (i32, String), prefix: &str, base_fq: &str, tip: &str, paths: &[String]) -> String {
+fn landed_beads(
+    git: &dyn Fn(&[&str]) -> (i32, String),
+    prefix: &str,
+    base_fq: &str,
+    tip: &str,
+    paths: &[String],
+) -> String {
     if paths.is_empty() {
         return "unknown".to_string();
     }
@@ -767,14 +1083,21 @@ pub(crate) fn phantom_refusal(
     match spira_config::cite::phantoms(commits, prefix, known) {
         Ok(p) if p.is_empty() => None,
         Ok(p) => Some((REFUSED, spira_config::cite::refusal(&p))),
-        Err(e) => Some((CANNOT_TELL, format!("cannot tell: the bead store did not answer the citation check: {e}"))),
+        Err(e) => Some((
+            CANNOT_TELL,
+            format!("cannot tell: the bead store did not answer the citation check: {e}"),
+        )),
     }
 }
 
 /// A sibling's commits may ride under this bead's (law-a-rebase-loop-is-sequenced-not-split): the
 /// sibling is in flight — submitted, certified, in a round, or landed — in the same repository.
 fn sibling_in_flight(id: &str, repo: &str) -> bool {
-    row_in_flight(crate::plane::repo(id).ok().flatten().as_deref(), crate::plane::bead(id).ok().flatten().as_ref(), repo)
+    row_in_flight(
+        crate::plane::repo(id).ok().flatten().as_deref(),
+        crate::plane::bead(id).ok().flatten().as_ref(),
+        repo,
+    )
 }
 
 fn row_in_flight(row_repo: Option<&str>, row: Option<&bead::LifecycleRow>, repo: &str) -> bool {
@@ -790,22 +1113,39 @@ fn state_in_flight(state: bead::BeadState) -> bool {
 type Commit = (String, String, String);
 
 /// The git reads behind `finishing_refusal`: the fork with the landing ref and the commits above it.
-fn branch_evidence(git: &dyn Fn(&[&str]) -> (i32, String), landref: &str, tip: &str, stack_tips: &[String]) -> (Option<String>, Option<Vec<Commit>>) {
-    let fork = Some(git(&["merge-base", landref, tip])).filter(|(code, _)| *code == 0).map(|(_, f)| f.trim().to_string()).filter(|f| !f.is_empty());
-    let excluded: Vec<String> = std::iter::once(landref).chain(stack_tips.iter().map(String::as_str)).map(|t| format!("^{t}")).collect();
+fn branch_evidence(
+    git: &dyn Fn(&[&str]) -> (i32, String),
+    landref: &str,
+    tip: &str,
+    stack_tips: &[String],
+) -> (Option<String>, Option<Vec<Commit>>) {
+    let fork = Some(git(&["merge-base", landref, tip]))
+        .filter(|(code, _)| *code == 0)
+        .map(|(_, f)| f.trim().to_string())
+        .filter(|f| !f.is_empty());
+    let excluded: Vec<String> = std::iter::once(landref)
+        .chain(stack_tips.iter().map(String::as_str))
+        .map(|t| format!("^{t}"))
+        .collect();
     let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s%x1f%B%x1e", tip];
     args.extend(excluded.iter().map(String::as_str));
-    let commits = Some(git(&args)).filter(|(code, _)| *code == 0).map(|(_, out)| {
-        out.split('\x1e')
-            .map(|rec| rec.trim_start_matches('\n'))
-            .filter(|rec| !rec.is_empty())
-            .map(|rec| {
-                // A record cut short keeps empty fields, so it names nothing and refuses.
-                let mut f = rec.splitn(3, '\x1f').map(str::to_string);
-                (f.next().unwrap_or_default(), f.next().unwrap_or_default(), f.next().unwrap_or_default())
-            })
-            .collect()
-    });
+    let commits = Some(git(&args))
+        .filter(|(code, _)| *code == 0)
+        .map(|(_, out)| {
+            out.split('\x1e')
+                .map(|rec| rec.trim_start_matches('\n'))
+                .filter(|rec| !rec.is_empty())
+                .map(|rec| {
+                    // A record cut short keeps empty fields, so it names nothing and refuses.
+                    let mut f = rec.splitn(3, '\x1f').map(str::to_string);
+                    (
+                        f.next().unwrap_or_default(),
+                        f.next().unwrap_or_default(),
+                        f.next().unwrap_or_default(),
+                    )
+                })
+                .collect()
+        });
     (fork, commits)
 }
 
@@ -835,11 +1175,18 @@ fn finishing_refusal(
 
 /// The commits (sha, subject, message) that name neither `bead_id` nor a bead `in_flight`, each
 /// rendered as a refusal line.
-fn unnamed_commits(commits: &[(String, String, String)], bead_id: &str, in_flight: &dyn Fn(&str) -> bool) -> Vec<String> {
+fn unnamed_commits(
+    commits: &[(String, String, String)],
+    bead_id: &str,
+    in_flight: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     commits
         .iter()
         .filter(|(_, _, message)| {
-            !crate::git_evidence::message_names_bead(message, bead_id) && !named_beads(message, bead_id).iter().any(|b| b != bead_id && in_flight(b))
+            !crate::git_evidence::message_names_bead(message, bead_id)
+                && !named_beads(message, bead_id)
+                    .iter()
+                    .any(|b| b != bead_id && in_flight(b))
         })
         .map(|(sha, subject, _)| format!("  {} {subject}", &sha[..sha.len().min(12)]))
         .collect()
@@ -865,7 +1212,13 @@ fn lint_refusal(bead_id: &str, tip: &str, actor: &str) -> Option<(i32, String)> 
     match crate::bd::tool("testenv", &args, None, actor, 280) {
         (0, _) => None,
         (1, out) => Some((REFUSED, out.trim_end().to_string())),
-        (_, out) => Some((CANNOT_TELL, format!("cannot tell: the compile-and-lint check could not run: {}", out.trim_end()))),
+        (_, out) => Some((
+            CANNOT_TELL,
+            format!(
+                "cannot tell: the compile-and-lint check could not run: {}",
+                out.trim_end()
+            ),
+        )),
     }
 }
 
@@ -878,21 +1231,43 @@ enum UnitRedError {
 /// The note a submission's `--unit-red-on-base <id>` leaves on the submitting bead: the filed
 /// bead that records the base red, and the failing tests the client's check row printed. `Err`
 /// is a refusal or a lookup that could not tell; `Ok(None)` is a submission that names no base red.
-fn unit_red_line(args: &[String], self_id: &str, exists: &dyn Fn(&str) -> Result<bool, String>) -> Result<Option<String>, UnitRedError> {
+fn unit_red_line(
+    args: &[String],
+    self_id: &str,
+    exists: &dyn Fn(&str) -> Result<bool, String>,
+) -> Result<Option<String>, UnitRedError> {
     use UnitRedError::{CannotTell, Refused};
-    let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).filter(|v| !v.trim().is_empty());
+    let value = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .filter(|v| !v.trim().is_empty())
+    };
     if !args.iter().any(|a| a == "--unit-red-on-base") {
         return Ok(None);
     }
-    let Some(id) = value("--unit-red-on-base") else { return Err(Refused("refused: --unit-red-on-base needs the id of the bead recording the base red".to_string())) };
+    let Some(id) = value("--unit-red-on-base") else {
+        return Err(Refused(
+            "refused: --unit-red-on-base needs the id of the bead recording the base red"
+                .to_string(),
+        ));
+    };
     if id == self_id {
-        return Err(Refused(format!("refused: --unit-red-on-base {id} is this bead; file a bead recording the base red")));
+        return Err(Refused(format!(
+            "refused: --unit-red-on-base {id} is this bead; file a bead recording the base red"
+        )));
     }
     if !exists(id).map_err(CannotTell)? {
-        return Err(Refused(format!("refused: --unit-red-on-base {id} does not exist; file it first (work file-followup)")));
+        return Err(Refused(format!(
+            "refused: --unit-red-on-base {id} does not exist; file it first (work file-followup)"
+        )));
     }
-    let tests = value("--unit-red-tests").map(String::as_str).unwrap_or("(none printed)");
-    Ok(Some(format!("Unit red on base: {id} records it; failing tests the row printed: {tests}")))
+    let tests = value("--unit-red-tests")
+        .map(String::as_str)
+        .unwrap_or("(none printed)");
+    Ok(Some(format!(
+        "Unit red on base: {id} records it; failing tests the row printed: {tests}"
+    )))
 }
 
 fn record_unit_red_on_base(bead_id: &str, args: &[String]) -> Result<(), (i32, String)> {
@@ -905,7 +1280,9 @@ fn record_unit_red_on_base(bead_id: &str, args: &[String]) -> Result<(), (i32, S
         Err(UnitRedError::CannotTell(e)) => Err((CANNOT_TELL, format!("cannot tell: {e}"))),
         Err(UnitRedError::Refused(e)) => Err((REFUSED, format!("work submit: {e}"))),
         Ok(None) => Ok(()),
-        Ok(Some(line)) => crate::bd::note(bead_id, &line).map(|_| ()).map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}"))),
+        Ok(Some(line)) => crate::bd::note(bead_id, &line)
+            .map(|_| ())
+            .map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}"))),
     }
 }
 
@@ -918,14 +1295,28 @@ fn record_target_verdict(bead_id: &str, verb: &str, args: &[String]) -> Result<(
         Err(e) => return Err((CANNOT_TELL, format!("cannot tell: {e}"))),
     };
     let lookup = |id: &str| -> Result<Option<spira_config::target::Named>, String> {
-        let Ok(shown) = crate::bd::show(id) else { return Ok(None) };
-        Ok(Some(spira_config::target::Named { target: spira_config::target::parse_target(&shown), labels: crate::bd::labels(id)? }))
+        let Ok(shown) = crate::bd::show(id) else {
+            return Ok(None);
+        };
+        Ok(Some(spira_config::target::Named {
+            target: spira_config::target::parse_target(&shown),
+            labels: crate::bd::labels(id)?,
+        }))
     };
-    let ask_label = spira_config::process::cfg("SPIRA_ASK_LABEL").map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}")))?;
-    match spira_config::target::judge(spira_config::target::parse_target(&text).as_deref(), args, &lookup, bead_id, &ask_label) {
+    let ask_label = spira_config::process::cfg("SPIRA_ASK_LABEL")
+        .map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}")))?;
+    match spira_config::target::judge(
+        spira_config::target::parse_target(&text).as_deref(),
+        args,
+        &lookup,
+        bead_id,
+        &ask_label,
+    ) {
         Err(e) => Err((REFUSED, format!("work {verb}: {e}"))),
         Ok(None) => Ok(()),
-        Ok(Some(line)) => crate::bd::note(bead_id, &line).map(|_| ()).map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}"))),
+        Ok(Some(line)) => crate::bd::note(bead_id, &line)
+            .map(|_| ())
+            .map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}"))),
     }
 }
 
@@ -937,33 +1328,67 @@ struct GateRedAt {
 
 /// The refusal for a tip already red: a round's eject names its reasons, anything else is the
 /// gate's red and names the step and message it recorded.
-fn red_tip_refusal(bead_id: &str, tip: &str, round: Option<&str>, gate: Option<&GateRedAt>) -> String {
+fn red_tip_refusal(
+    bead_id: &str,
+    tip: &str,
+    round: Option<&str>,
+    gate: Option<&GateRedAt>,
+) -> String {
     let next = "change the tree (fix the named reds, rebase) and commit again before resubmitting";
     if let (None, Some(g)) = (round, gate) {
-        let step = g.step.as_deref().map(|s| format!(" at step {s}")).unwrap_or_default();
-        let message = g.message.as_deref().map(|m| format!(": {m}")).unwrap_or_default();
-        return format!("refused: {tip} is the tip the gate turned red for {bead_id}{step}{message} — {next}");
+        let step = g
+            .step
+            .as_deref()
+            .map(|s| format!(" at step {s}"))
+            .unwrap_or_default();
+        let message = g
+            .message
+            .as_deref()
+            .map(|m| format!(": {m}"))
+            .unwrap_or_default();
+        return format!(
+            "refused: {tip} is the tip the gate turned red for {bead_id}{step}{message} — {next}"
+        );
     }
     let why = round.map(|r| format!(": {r}")).unwrap_or_default();
     format!("refused: {tip} is the tip a round ejected {bead_id} for as red{why} — {next}")
 }
 
 fn gate_red_at(bead_id: &str, tip: &str) -> Option<GateRedAt> {
-    let (0, out) = crate::plane::call(&[s("plane-gate-red"), bead_id.to_string(), tip.to_string()]) else { return None };
+    let (0, out) = crate::plane::call(&[s("plane-gate-red"), bead_id.to_string(), tip.to_string()])
+    else {
+        return None;
+    };
     let answer: serde_json::Value = serde_json::from_str(&out).ok()?;
-    answer["red"].is_object().then(|| gate_red_from(&answer["red"])).flatten()
+    answer["red"]
+        .is_object()
+        .then(|| gate_red_from(&answer["red"]))
+        .flatten()
 }
 
 /// A step or message is present only when non-empty.
 fn gate_red_from(red: &serde_json::Value) -> Option<GateRedAt> {
-    let text = |k: &str| red.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_string);
-    Some(GateRedAt { step: text("step"), message: text("message") })
+    let text = |k: &str| {
+        red.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    Some(GateRedAt {
+        step: text("step"),
+        message: text("message"),
+    })
 }
 
 /// The reason the newest round that ejected `bead_id` at `tip` gave.
 fn ejected_reasons(bead_id: &str, tip: &str) -> Option<String> {
-    let (0, out) = crate::plane::call(&[s("plane-ejected"), bead_id.to_string(), tip.to_string()]) else { return None };
-    serde_json::from_str::<serde_json::Value>(&out).ok()?["reason"].as_str().map(str::to_string)
+    let (0, out) = crate::plane::call(&[s("plane-ejected"), bead_id.to_string(), tip.to_string()])
+    else {
+        return None;
+    };
+    serde_json::from_str::<serde_json::Value>(&out).ok()?["reason"]
+        .as_str()
+        .map(str::to_string)
 }
 
 /// A mender's calls the queue already dropped ends without an event the machine would refuse.
@@ -972,15 +1397,28 @@ fn mender_calls_closed(bead_id: &str, actor: &str, verb: &str) -> Option<(i32, S
         return None;
     }
     match crate::plane::bead(bead_id) {
-        Ok(Some(row)) if row.state.is_terminal() => Some((0, format!("{bead_id} is already {}; work {verb} has nothing to do", row.state.as_str()))),
+        Ok(Some(row)) if row.state.is_terminal() => Some((
+            0,
+            format!(
+                "{bead_id} is already {}; work {verb} has nothing to do",
+                row.state.as_str()
+            ),
+        )),
         _ => None,
     }
 }
 
 /// The failure a mender calls names in its body (`Batch:`, `Pass:`, `Suite:` lines).
 fn calls_failure(text: &str) -> Option<(String, u32, String)> {
-    let field = |k: &str| text.lines().find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_string()));
-    Some((field("Batch: ")?, field("Pass: ")?.parse().ok()?, field("Suite: ")?))
+    let field = |k: &str| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_string()))
+    };
+    Some((
+        field("Batch: ")?,
+        field("Pass: ")?.parse().ok()?,
+        field("Suite: ")?,
+    ))
 }
 
 /// A mender's calls does not close DONE while the failure it was filed for is still unsettled:
@@ -1005,7 +1443,10 @@ fn unrecorded_outcome_refusal(bead_id: &str, actor: &str, verb: &str) -> Option<
 
 fn already_finished_noop(bead_id: &str, state: bead::BeadState) -> Option<(i32, String)> {
     match state {
-        bead::BeadState::Done | bead::BeadState::Dropped => Some((0, format!("{bead_id} is already {}; nothing to do", state.as_str()))),
+        bead::BeadState::Done | bead::BeadState::Dropped => Some((
+            0,
+            format!("{bead_id} is already {}; nothing to do", state.as_str()),
+        )),
         _ => None,
     }
 }
@@ -1025,7 +1466,10 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
         return refusal;
     }
     let Some(delivers) = flag(args, "--delivers") else {
-        return (CANNOT_TELL, "work done: --delivers <path> is required".into());
+        return (
+            CANNOT_TELL,
+            "work done: --delivers <path> is required".into(),
+        );
     };
     match crate::plane::bead(bead_id) {
         Ok(Some(row)) => {
@@ -1043,7 +1487,13 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
                 let call = split_reserved(args);
                 let mut argv = vec!["work".to_string(), bead_id.to_string(), "done".to_string()];
                 argv.extend(call.args);
-                return record_argv(bead_id, &actor, &argv, call.stdin.as_deref(), exec_bound_ms("done"));
+                return record_argv(
+                    bead_id,
+                    &actor,
+                    &argv,
+                    call.stdin.as_deref(),
+                    exec_bound_ms("done"),
+                );
             }
             Ok(_) => return release_untriggered_groom(bead_id, &actor),
             Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
@@ -1093,8 +1543,18 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
 /// Asks the bead machine itself whether this row's state takes a submit, before any check
 /// spends time on a tip that could never be recorded.
 fn submit_state_refusal(row: &bead::LifecycleRow, tip: &str) -> Option<(i32, String)> {
-    let ev = bead::BeadEvent { expect: row.state, version: row.version, kind: BeadEventKind::Submit { tip: tip.to_string() }, actor: String::new(), at: None };
-    let Some(lifecycle::Refusal::IllegalTransition { .. } | lifecycle::Refusal::Terminal { .. }) = bead::apply(row, &ev).refusal else {
+    let ev = bead::BeadEvent {
+        expect: row.state,
+        version: row.version,
+        kind: BeadEventKind::Submit {
+            tip: tip.to_string(),
+        },
+        actor: String::new(),
+        at: None,
+    };
+    let Some(lifecycle::Refusal::IllegalTransition { .. } | lifecycle::Refusal::Terminal { .. }) =
+        bead::apply(row, &ev).refusal
+    else {
         return None;
     };
     let (id, state) = (&row.bead_id, row.state.as_str());
@@ -1103,20 +1563,40 @@ fn submit_state_refusal(row: &bead::LifecycleRow, tip: &str) -> Option<(i32, Str
         s if s.is_terminal() => format!("it is already {state}; there is nothing left to submit"),
         _ => format!("{state} is not the holder's to move"),
     };
-    Some((REFUSED, format!("refused: {id} is {state}, not WORKING — {way_out}")))
+    Some((
+        REFUSED,
+        format!("refused: {id} is {state}, not WORKING — {way_out}"),
+    ))
 }
 
-fn working_exit_refusal(verb: &str, exit: &str, row: &bead::LifecycleRow, actor: &str) -> Option<(i32, String)> {
+fn working_exit_refusal(
+    verb: &str,
+    exit: &str,
+    row: &bead::LifecycleRow,
+    actor: &str,
+) -> Option<(i32, String)> {
     if row.state != bead::BeadState::Working {
         return None;
     }
     match spira_config::resolve::locate_home_for_process() {
-        Ok(home) => working_exit_refusal_in(&spira_config::runes::runes_dir(std::path::Path::new(&home)), verb, exit, row, actor),
+        Ok(home) => working_exit_refusal_in(
+            &spira_config::runes::runes_dir(std::path::Path::new(&home)),
+            verb,
+            exit,
+            row,
+            actor,
+        ),
         Err(e) => Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     }
 }
 
-fn working_exit_refusal_in(runes: &std::path::Path, verb: &str, exit: &str, row: &bead::LifecycleRow, actor: &str) -> Option<(i32, String)> {
+fn working_exit_refusal_in(
+    runes: &std::path::Path,
+    verb: &str,
+    exit: &str,
+    row: &bead::LifecycleRow,
+    actor: &str,
+) -> Option<(i32, String)> {
     if row.state != bead::BeadState::Working {
         return None;
     }
@@ -1128,7 +1608,12 @@ fn working_exit_refusal_in(runes: &std::path::Path, verb: &str, exit: &str, row:
     working_exit_check(verb, exit, &rune, &exits)
 }
 
-fn working_exit_check(verb: &str, exit: &str, rune: &str, exits: &[String]) -> Option<(i32, String)> {
+fn working_exit_check(
+    verb: &str,
+    exit: &str,
+    rune: &str,
+    exits: &[String],
+) -> Option<(i32, String)> {
     if exits.iter().any(|e| e == exit) {
         return None;
     }
@@ -1197,7 +1682,13 @@ fn skuld_review_apply(bead_id: &str) -> Option<(i32, String)> {
     if label.is_empty() || !labels.contains(&label) {
         return None;
     }
-    let read = crate::bd::blocked_dependents(bead_id).and_then(|d| Ok((d, crate::bd::description(bead_id)?, crate::bd::notes(bead_id)?)));
+    let read = crate::bd::blocked_dependents(bead_id).and_then(|d| {
+        Ok((
+            d,
+            crate::bd::description(bead_id)?,
+            crate::bd::notes(bead_id)?,
+        ))
+    });
     let (dependents, description, notes) = match read {
         Ok(r) => r,
         Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
@@ -1205,15 +1696,28 @@ fn skuld_review_apply(bead_id: &str) -> Option<(i32, String)> {
     let filed = ::bead::review_filed_from(&description);
     // A closed follow-up still owes an amendment its evidence and the filer's note.
     let amends = ::bead::amend_notes(&notes);
-    let dependents: Vec<(String, String)> =
-        dependents.into_iter().filter(|d| d.open || amends.iter().any(|a| a.title == d.title.trim())).map(|d| (d.id, d.title)).collect();
+    let dependents: Vec<(String, String)> = dependents
+        .into_iter()
+        .filter(|d| d.open || amends.iter().any(|a| a.title == d.title.trim()))
+        .map(|d| (d.id, d.title))
+        .collect();
     if dependents.is_empty() {
         apply_amends(bead_id, &notes, filed_item, crate::bd::amend_note)
     } else {
-        apply_reviews(bead_id, filed.as_ref(), &dependents, &notes, filed_item, crate::bd::amend_replace, crate::bd::amend_note, supersede_into, |id, kv| match kv.split_once('=') {
-            Some((key, value)) => crate::bd::request_metadata(id, key, value),
-            None => Err(format!("not a key=value: {kv}")),
-        })
+        apply_reviews(
+            bead_id,
+            filed.as_ref(),
+            &dependents,
+            &notes,
+            filed_item,
+            crate::bd::amend_replace,
+            crate::bd::amend_note,
+            supersede_into,
+            |id, kv| match kv.split_once('=') {
+                Some((key, value)) => crate::bd::request_metadata(id, key, value),
+                None => Err(format!("not a key=value: {kv}")),
+            },
+        )
     }
 }
 
@@ -1230,15 +1734,29 @@ struct Item {
 fn filed_item(id: &str) -> Result<Item, String> {
     let row = crate::plane::bead(id).map_err(|e| format!("{e:?}"))?;
     let state = row.as_ref().map(|r| r.state);
-    let superseded_by = row.filter(|r| r.state == bead::BeadState::Superseded).and_then(|r| r.reason);
+    let superseded_by = row
+        .filter(|r| r.state == bead::BeadState::Superseded)
+        .and_then(|r| r.reason);
     let repo = crate::plane::repo(id).map_err(|e| format!("{e:?}"))?;
-    Ok(Item { state, superseded_by, repo, title: crate::bd::title(id)?.unwrap_or_default(), waits_on: unended_blockers(id)? })
+    Ok(Item {
+        state,
+        superseded_by,
+        repo,
+        title: crate::bd::title(id)?.unwrap_or_default(),
+        waits_on: unended_blockers(id)?,
+    })
 }
 
 fn unended_blockers(id: &str) -> Result<Vec<String>, String> {
     let mut unended = Vec::new();
-    for (on, _) in crate::bd::edges(id)?.into_iter().filter(|(_, kind)| kind == "blocks") {
-        if !crate::plane::bead(&on).map_err(|e| format!("{e:?}"))?.is_some_and(|r| r.state.is_terminal()) {
+    for (on, _) in crate::bd::edges(id)?
+        .into_iter()
+        .filter(|(_, kind)| kind == "blocks")
+    {
+        if !crate::plane::bead(&on)
+            .map_err(|e| format!("{e:?}"))?
+            .is_some_and(|r| r.state.is_terminal())
+        {
             unended.push(on);
         }
     }
@@ -1249,19 +1767,33 @@ fn unended_blockers(id: &str) -> Result<Vec<String>, String> {
 /// already retired that way is left alone, so a repeat finishes the content half.
 fn supersede_into(dep: &str, survivor: &str) -> Result<(), String> {
     // First, so that nothing waiting on `dep` is released by its closing.
-    for waiter in crate::bd::blocked_dependents(dep)?.into_iter().filter(|w| w.open) {
+    for waiter in crate::bd::blocked_dependents(dep)?
+        .into_iter()
+        .filter(|w| w.open)
+    {
         if waiter.id != survivor {
             crate::bd::write(&["dep", "add", &waiter.id, survivor, "--type", "blocks"])?;
         }
         crate::bd::write(&["dep", "remove", &waiter.id, dep])?;
     }
     // A pair holds one edge, so any other would stop the `supersedes` edge below.
-    if crate::bd::edges(dep)?.iter().any(|(on, kind)| on == survivor && kind != "supersedes") {
+    if crate::bd::edges(dep)?
+        .iter()
+        .any(|(on, kind)| on == survivor && kind != "supersedes")
+    {
         crate::bd::write(&["dep", "remove", dep, survivor])?;
     }
     let row = crate::plane::bead(dep).map_err(|e| format!("{e:?}"))?;
-    if !row.is_some_and(|r| r.state == bead::BeadState::Superseded && r.reason.as_deref() == Some(survivor)) {
-        let (code, out) = crate::plane::apply(dep, SKULD_PERSONA, BeadEventKind::Supersede { by: survivor.to_string() });
+    if !row.is_some_and(|r| {
+        r.state == bead::BeadState::Superseded && r.reason.as_deref() == Some(survivor)
+    }) {
+        let (code, out) = crate::plane::apply(
+            dep,
+            SKULD_PERSONA,
+            BeadEventKind::Supersede {
+                by: survivor.to_string(),
+            },
+        );
         if code != 0 {
             return Err(out);
         }
@@ -1271,9 +1803,18 @@ fn supersede_into(dep: &str, survivor: &str) -> Result<(), String> {
 
 /// The survivor, when it is a waiting item of `repo`; else the refusal. `instead` is what to do
 /// other than name another one.
-fn waiting_survivor(item: &impl Fn(&str) -> Result<Item, String>, survivor: &str, repo: Option<&str>, instead: &str) -> Result<Item, (i32, String)> {
-    let found = item(survivor).map_err(|e| (CANNOT_TELL, format!("cannot tell: reading {survivor}: {e}")))?;
-    let waiting = matches!(found.state, Some(bead::BeadState::Ready | bead::BeadState::Rework));
+fn waiting_survivor(
+    item: &impl Fn(&str) -> Result<Item, String>,
+    survivor: &str,
+    repo: Option<&str>,
+    instead: &str,
+) -> Result<Item, (i32, String)> {
+    let found = item(survivor)
+        .map_err(|e| (CANNOT_TELL, format!("cannot tell: reading {survivor}: {e}")))?;
+    let waiting = matches!(
+        found.state,
+        Some(bead::BeadState::Ready | bead::BeadState::Rework)
+    );
     if waiting && repo.is_some() && found.repo.as_deref() == repo {
         return Ok(found);
     }
@@ -1284,7 +1825,12 @@ fn waiting_survivor(item: &impl Fn(&str) -> Result<Item, String>, survivor: &str
 
 enum Verdict {
     Draft(::bead::Draft, String),
-    Amend { evidence: String, survivor: String, survivor_title: String, retire: bool },
+    Amend {
+        evidence: String,
+        survivor: String,
+        survivor_title: String,
+        retire: bool,
+    },
 }
 
 /// Every dependent's note is judged before any of them is applied, so a refusal changes nothing.
@@ -1305,7 +1851,11 @@ fn apply_reviews(
     let mut verdicts = Vec::new();
     for (dep, title) in dependents {
         let verdict = if let Some(a) = amend_of(title) {
-            if a.survivor == *dep || dependents.iter().any(|(d, t)| *d == a.survivor && amend_of(t).is_some()) {
+            if a.survivor == *dep
+                || dependents
+                    .iter()
+                    .any(|(d, t)| *d == a.survivor && amend_of(t).is_some())
+            {
                 return Some((REFUSED, format!("refused: work done: {} is itself being folded by {request}; draft {dep} instead or name a waiting item", a.survivor)));
             }
             let followup = match item(dep) {
@@ -1315,17 +1865,37 @@ fn apply_reviews(
             // A repeat of a fold the row already records: the survivor may have moved on since.
             let folded = followup.superseded_by.as_deref() == Some(a.survivor.as_str());
             let survivor = if folded {
-                item(&a.survivor).map_err(|e| (CANNOT_TELL, format!("cannot tell: reading {}: {e}", a.survivor)))
+                item(&a.survivor).map_err(|e| {
+                    (
+                        CANNOT_TELL,
+                        format!("cannot tell: reading {}: {e}", a.survivor),
+                    )
+                })
             } else {
-                waiting_survivor(&item, &a.survivor, followup.repo.as_deref(), &format!("draft {dep} instead or "))
+                waiting_survivor(
+                    &item,
+                    &a.survivor,
+                    followup.repo.as_deref(),
+                    &format!("draft {dep} instead or "),
+                )
             };
             let retire = folded || !followup.state.is_some_and(|s| s.is_terminal());
-            let ordered: Vec<&str> = followup.waits_on.iter().map(String::as_str).filter(|w| *w != request && *w != a.survivor).collect();
+            let ordered: Vec<&str> = followup
+                .waits_on
+                .iter()
+                .map(String::as_str)
+                .filter(|w| *w != request && *w != a.survivor)
+                .collect();
             if retire && !folded && !ordered.is_empty() {
                 return Some((REFUSED, format!("refused: work done: {dep} waits on {}, an order {} would not keep; draft {dep} instead", ordered.join(" "), a.survivor)));
             }
             match survivor {
-                Ok(s) => Verdict::Amend { evidence: a.evidence.clone(), survivor: a.survivor.clone(), survivor_title: s.title, retire },
+                Ok(s) => Verdict::Amend {
+                    evidence: a.evidence.clone(),
+                    survivor: a.survivor.clone(),
+                    survivor_title: s.title,
+                    retire,
+                },
                 Err(refusal) => return Some(refusal),
             }
         } else if let Some(d) = ::bead::draft_body(notes, title) {
@@ -1344,7 +1914,9 @@ fn apply_reviews(
     for (dep, verdict) in verdicts {
         match verdict {
             Verdict::Draft(d, title) => {
-                if let Err(e) = replace(dep, &format!("Drafted by Skuld: {request}\n\n{}\n", d.body)) {
+                if let Err(e) =
+                    replace(dep, &format!("Drafted by Skuld: {request}\n\n{}\n", d.body))
+                {
                     return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; the draft could not replace the body of {dep}, which keeps waiting (run work done again): {e}")));
                 }
                 if let Some(open) = &d.open {
@@ -1352,21 +1924,35 @@ fn apply_reviews(
                         return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; {dep}'s body was replaced but the question could not be noted on it (run work done again): {e}")));
                     }
                 }
-                let mark = format!("{}={dep}", ::bead::draft_key(::bead::DraftMark::Filed, &title));
+                let mark = format!(
+                    "{}={dep}",
+                    ::bead::draft_key(::bead::DraftMark::Filed, &title)
+                );
                 if let Err(e) = record(request, &mark) {
                     return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; {dep}'s body was replaced but the draft could not be recorded on {request} (run work done again): {e}")));
                 }
                 crate::bd::record_event("spira_skuld_drafts_applied", "done");
             }
-            Verdict::Amend { evidence, survivor, survivor_title, retire } => {
-                let from = filed.map_or(String::new(), |(filer, bound)| format!(" filed by {filer} from {bound}"));
-                if let Err(e) = note(&survivor, &format!("Amended by Skuld: {request}, from {dep}{from}\n\n{evidence}")) {
+            Verdict::Amend {
+                evidence,
+                survivor,
+                survivor_title,
+                retire,
+            } => {
+                let from = filed.map_or(String::new(), |(filer, bound)| {
+                    format!(" filed by {filer} from {bound}")
+                });
+                if let Err(e) = note(
+                    &survivor,
+                    &format!("Amended by Skuld: {request}, from {dep}{from}\n\n{evidence}"),
+                ) {
                     return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; the evidence could not be noted on {survivor}, and {dep} was not retired (run work done again): {e}")));
                 }
                 // A follow-up that ended some other way has nothing to retire, and was not folded.
                 if !retire {
                     if let Some((_, bound)) = filed {
-                        let moved = format!("{survivor} (\"{survivor_title}\") took the evidence of {dep}");
+                        let moved =
+                            format!("{survivor} (\"{survivor_title}\") took the evidence of {dep}");
                         if let Err(e) = note(bound, &moved) {
                             return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; the evidence was noted on {survivor}, but {bound} was not told `{moved}` (run work done again): {e}")));
                         }
@@ -1405,13 +1991,22 @@ fn apply_amends(
         Ok(i) => i.repo,
         Err(e) => return Some((CANNOT_TELL, format!("cannot tell: reading {request}: {e}"))),
     };
-    if let Some(refusal) = amends.iter().find_map(|a| waiting_survivor(&item, &a.survivor, repo.as_deref(), "draft instead or ").err()) {
+    if let Some(refusal) = amends.iter().find_map(|a| {
+        waiting_survivor(&item, &a.survivor, repo.as_deref(), "draft instead or ").err()
+    }) {
         return Some(refusal);
     }
     let mut noted = Vec::new();
     for a in amends {
-        if let Err(e) = note(&a.survivor, &format!("Amended by Skuld: {request}\n\n{}", a.evidence)) {
-            let done = if noted.is_empty() { "nothing".to_string() } else { noted.join(" ") };
+        if let Err(e) = note(
+            &a.survivor,
+            &format!("Amended by Skuld: {request}\n\n{}", a.evidence),
+        ) {
+            let done = if noted.is_empty() {
+                "nothing".to_string()
+            } else {
+                noted.join(" ")
+            };
             return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; the evidence could not be noted on {} (noted so far: {done}; run work done again): {e}", a.survivor)));
         }
         noted.push(a.survivor);
@@ -1441,12 +2036,27 @@ fn skuld_draft_notes_refusal(bead_id: &str, notes: &str) -> Option<(i32, String)
 
 fn released_on_ask_history(bead_id: &str) -> bool {
     let argv = ["history", bead_id, "--machine", "bead"].map(String::from);
-    let (0, out) = crate::plane::call(&argv) else { return true };
-    let Ok(serde_json::Value::Array(found)) = serde_json::from_str::<serde_json::Value>(&out) else { return true };
+    let (0, out) = crate::plane::call(&argv) else {
+        return true;
+    };
+    let Ok(serde_json::Value::Array(found)) = serde_json::from_str::<serde_json::Value>(&out)
+    else {
+        return true;
+    };
     let history: Vec<(String, String)> = found
         .iter()
         .filter(|r| r.get("applied").and_then(serde_json::Value::as_bool) == Some(true))
-        .map(|r| (r.get("event").and_then(serde_json::Value::as_str).unwrap_or("").to_string(), r.get("evidence").map(serde_json::Value::to_string).unwrap_or_default()))
+        .map(|r| {
+            (
+                r.get("event")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                r.get("evidence")
+                    .map(serde_json::Value::to_string)
+                    .unwrap_or_default(),
+            )
+        })
         .collect();
     released_on_ask(&history)
 }
@@ -1472,7 +2082,11 @@ const GROOM_TRIGGER_MARKER: &str = "groom-trigger";
 /// Subject, default and body of the ask that gets an untriggered bead relabelled.
 fn untriggered_groom_ask(bead_id: &str) -> (String, String, String) {
     let body = format!("## Question\n{bead_id} carries the groom label without the {GROOM_TRIGGER_MARKER} marker, so the groomer released it instead of closing it. Which builder persona should it be relabelled for?\n\n## Default\nrelabel {bead_id} for its builder\n");
-    ("A groom-labelled bead is not a groom trigger".to_string(), "relabel for its builder".to_string(), body)
+    (
+        "A groom-labelled bead is not a groom trigger".to_string(),
+        "relabel for its builder".to_string(),
+        body,
+    )
 }
 
 fn release_untriggered_groom(bead_id: &str, actor: &str) -> (i32, String) {
@@ -1483,14 +2097,27 @@ fn release_untriggered_groom(bead_id: &str, actor: &str) -> (i32, String) {
     let why = "claimed by the groom predicate but is not a groom trigger; relabel for its builder";
     let _ = crate::bd::note(bead_id, why);
     let (subject, default, body) = untriggered_groom_ask(bead_id);
-    match crate::bd::ask_concierge(&format!("{actor} <{actor}@spira>"), &subject, &default, bead_id, &body) {
-        Ok(_) => (REFUSED, format!("refused: work done: {why}; released, ask filed")),
-        Err(e) => (REFUSED, format!("refused: work done: {why}; released, but filing the ask failed: {e}")),
+    match crate::bd::ask_concierge(
+        &format!("{actor} <{actor}@spira>"),
+        &subject,
+        &default,
+        bead_id,
+        &body,
+    ) {
+        Ok(_) => (
+            REFUSED,
+            format!("refused: work done: {why}; released, ask filed"),
+        ),
+        Err(e) => (
+            REFUSED,
+            format!("refused: work done: {why}; released, but filing the ask failed: {e}"),
+        ),
     }
 }
 
 fn not_a_question(text: &str) -> Option<String> {
-    (text.trim().is_empty() || text.starts_with("--")).then(|| format!("{text:?} is not a question"))
+    (text.trim().is_empty() || text.starts_with("--"))
+        .then(|| format!("{text:?} is not a question"))
 }
 
 const BLOCKED_USAGE: &str = "usage: work blocked \"<the question>\" --default \"<what you would do>\" --class <permissions|policy|destructive|design> --class-basis \"<why it is that class>\" | work blocked \"<the question>\" --default \"<what you would do>\" --to concierge";
@@ -1534,12 +2161,18 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
         return (CANNOT_TELL, format!("work blocked: {e}; {BLOCKED_USAGE}"));
     }
     let Some(default) = flag(args, "--default") else {
-        return (CANNOT_TELL, format!("work blocked: --default <default> is required; {BLOCKED_USAGE}"));
+        return (
+            CANNOT_TELL,
+            format!("work blocked: --default <default> is required; {BLOCKED_USAGE}"),
+        );
     };
     let given = |name: &str| args.iter().any(|a| a == name);
     let to = flag(args, "--to");
     if given("--to") && to.is_none() {
-        return (CANNOT_TELL, format!("work blocked: --to needs a value; {BLOCKED_USAGE}"));
+        return (
+            CANNOT_TELL,
+            format!("work blocked: --to needs a value; {BLOCKED_USAGE}"),
+        );
     }
     let to = match AskTo::parse(to.as_deref()) {
         Ok(to) => to,
@@ -1551,23 +2184,47 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
             if given("--class") || given("--class-basis") {
                 return (CANNOT_TELL, format!("work blocked: --class and --class-basis are the operator's; a Concierge question has no class; {BLOCKED_USAGE}"));
             }
-            crate::bd::ask_concierge(&from, question, &default, bead_id, &question_body(question, &default))
+            crate::bd::ask_concierge(
+                &from,
+                question,
+                &default,
+                bead_id,
+                &question_body(question, &default),
+            )
         }
         AskTo::Operator => {
             let required = |name: &str| {
-                flag(args, name).filter(|v| !v.trim().is_empty() && !v.starts_with("--")).ok_or_else(|| (CANNOT_TELL, format!("work blocked: {name} is required; {BLOCKED_USAGE}")))
+                flag(args, name)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| {
+                        (
+                            CANNOT_TELL,
+                            format!("work blocked: {name} is required; {BLOCKED_USAGE}"),
+                        )
+                    })
             };
             let (class, class_basis) = match (required("--class"), required("--class-basis")) {
                 (Ok(c), Ok(b)) => (c, b),
                 (Err(e), _) | (_, Err(e)) => return e,
             };
-            crate::bd::ask_operator_classed(&from, question, &default, Some(&class), bead_id, &blocked_ask_body(question, &default, &class_basis))
+            crate::bd::ask_operator_classed(
+                &from,
+                question,
+                &default,
+                Some(&class),
+                bead_id,
+                &blocked_ask_body(question, &default, &class_basis),
+            )
         }
     };
     if let Err(e) = sent {
         return (REFUSED, format!("refused: work blocked: the question could not be delivered, so no hold was applied: {e}"));
     }
-    let hold = BeadEventKind::Hold { kind: HoldKind::Ask, cause: HoldCause::OperatorQuestion, detail: Some(question.clone()) };
+    let hold = BeadEventKind::Hold {
+        kind: HoldKind::Ask,
+        cause: HoldCause::OperatorQuestion,
+        detail: Some(question.clone()),
+    };
     match apply_ask_hold(bead_id, &actor, hold) {
         (0, _) => (0, format!("ask filed; hold applied for {bead_id}")),
         (code, e) => (code, format!("the question WAS delivered (do not ask again), but the ask hold on {bead_id} was not applied: {e}")),
@@ -1580,14 +2237,19 @@ fn question_body(question: &str, default: &str) -> String {
 }
 
 fn blocked_ask_body(question: &str, default: &str, class_basis: &str) -> String {
-    format!("{}\n## Class basis\n{class_basis}\n", question_body(question, default))
+    format!(
+        "{}\n## Class basis\n{class_basis}\n",
+        question_body(question, default)
+    )
 }
 
 /// A hold write whose reply was lost may still have applied: read the row back before
 /// reporting it failed, so a timed-out write never reads as an absent hold.
 fn apply_ask_hold(bead_id: &str, actor: &str, hold: BeadEventKind) -> (i32, String) {
     let out = crate::plane::apply(bead_id, actor, hold);
-    if out.0 != 0 && matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Ask)) {
+    if out.0 != 0
+        && matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Ask))
+    {
         return (0, String::new());
     }
     out
@@ -1619,7 +2281,10 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
         Err(why) => return why,
     };
     let Some(filer) = flag(args, "--for") else {
-        return (CANNOT_TELL, format!("work {verb}: --for <persona> is required"));
+        return (
+            CANNOT_TELL,
+            format!("work {verb}: --for <persona> is required"),
+        );
     };
     let persona = match filed_as(verb, &filer) {
         Ok(p) => p,
@@ -1630,24 +2295,82 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
         Err(e) => return (CANNOT_TELL, format!("refused: work {verb}: {e}")),
     };
     if prerequisite {
-        let read = spira_config::resolve::locate_home_for_process().and_then(|home| Ok((home, spira_config::process::cfg("SPIRA_INCIDENT_LABEL")?)));
+        let read = spira_config::resolve::locate_home_for_process()
+            .and_then(|home| Ok((home, spira_config::process::cfg("SPIRA_INCIDENT_LABEL")?)));
         let (home, incident) = match read {
             Ok(r) => r,
             Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
         };
-        if let Some(why) = incident_lane_refusal(&persona, &spira_config::runes::rune_get(&home, &persona, "RUNE_LABELS", ""), &incident) {
+        if let Some(why) = incident_lane_refusal(
+            &persona,
+            &spira_config::runes::rune_get(&home, &persona, "RUNE_LABELS", ""),
+            &incident,
+        ) {
             return (REFUSED, why);
         }
     }
     let actor = flag(args, "--actor").unwrap_or_default();
     let body = split_reserved(args).stdin;
-    let register = |new_id: &str| crate::plane::call(&[s("create-bead"), new_id.to_string(), s("--ready"), s("--repo"), repo.clone()]);
-    let filing = Filing { verb, actor: &actor, title, persona: &persona, repo: &repo, bound: bead_id, after_landing, prerequisite, body: body.as_deref(), priority: rank.as_ref().map(|r| r.priority), statement: rank.as_ref().and_then(|r| r.statement.as_deref()) };
-    let file = |f: &Filing, parent: Option<&str>, considered: Option<&str>| crate::bd::file_child(f.title, f.persona, f.repo, parent, f.body, considered, f.priority.map(|p| p.to_string()).as_deref());
+    let register = |new_id: &str| {
+        crate::plane::call(&[
+            s("create-bead"),
+            new_id.to_string(),
+            s("--ready"),
+            s("--repo"),
+            repo.clone(),
+        ])
+    };
+    let filing = Filing {
+        verb,
+        actor: &actor,
+        title,
+        persona: &persona,
+        repo: &repo,
+        bound: bead_id,
+        after_landing,
+        prerequisite,
+        body: body.as_deref(),
+        priority: rank.as_ref().map(|r| r.priority),
+        statement: rank.as_ref().and_then(|r| r.statement.as_deref()),
+    };
+    let file = |f: &Filing, parent: Option<&str>, considered: Option<&str>| {
+        crate::bd::file_child(
+            f.title,
+            f.persona,
+            f.repo,
+            parent,
+            f.body,
+            considered,
+            f.priority.map(|p| p.to_string()).as_deref(),
+        )
+    };
     let note = |id: &str, text: &str| crate::bd::note(id, text).map(|_| ());
-    let filed = file_and_bind(&filing, file, note, register, crate::bd::label_add, crate::bd::add_blocker);
+    let filed = file_and_bind(
+        &filing,
+        file,
+        note,
+        register,
+        crate::bd::label_add,
+        crate::bd::add_blocker,
+    );
     let priority = filing.priority.map(|p| p.to_string());
-    review_filed(&filing, filed, || lane_requires_skuld(&persona), |t, b| crate::bd::file_child(t, SKULD_PERSONA, &repo, None, Some(b), None, priority.as_deref()), crate::bd::add_blocker)
+    review_filed(
+        &filing,
+        filed,
+        || lane_requires_skuld(&persona),
+        |t, b| {
+            crate::bd::file_child(
+                t,
+                SKULD_PERSONA,
+                &repo,
+                None,
+                Some(b),
+                None,
+                priority.as_deref(),
+            )
+        },
+        crate::bd::add_blocker,
+    )
 }
 
 /// Sends a successful filing to Skuld review when its lane requires one.
@@ -1675,27 +2398,51 @@ const FOLLOWUP_PRIORITY: i64 = 3;
 const STATED_PRIORITY: i64 = 2;
 
 /// `None` for any other verb: a `split` files at the store's default.
-fn followup_rank(verb: &str, args: &[String], prefix: impl FnOnce() -> Result<String, String>) -> Result<Option<Rank>, (i32, String)> {
+fn followup_rank(
+    verb: &str,
+    args: &[String],
+    prefix: impl FnOnce() -> Result<String, String>,
+) -> Result<Option<Rank>, (i32, String)> {
     if verb != "file-followup" {
         return Ok(None);
     }
-    let refuse = |why: String| Err((REFUSED, format!("refused: work file-followup: {why}; nothing was filed")));
+    let refuse = |why: String| {
+        Err((
+            REFUSED,
+            format!("refused: work file-followup: {why}; nothing was filed"),
+        ))
+    };
     let value = |name: &str| match args.iter().position(|a| a == name) {
         None => Ok(None),
         Some(i) => match args.get(i + 1).map(|v| v.trim()) {
             Some(v) if !v.is_empty() && !v.starts_with("--") => Ok(Some(v.to_string())),
-            _ => Err((REFUSED, format!("refused: work file-followup: {name} needs a value; nothing was filed"))),
+            _ => Err((
+                REFUSED,
+                format!("refused: work file-followup: {name} needs a value; nothing was filed"),
+            )),
         },
     };
     let (blocks, defect) = (value("--blocks")?, value("--defect")?);
     if let Some(b) = &blocks {
-        let prefix = prefix().map_err(|e| (CANNOT_TELL, format!("cannot tell: work file-followup: {e}; nothing was filed")))?;
-        let names_a_bead = b.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).any(|w| is_bead_id(&prefix, w.trim_end_matches('.')));
+        let prefix = prefix().map_err(|e| {
+            (
+                CANNOT_TELL,
+                format!("cannot tell: work file-followup: {e}; nothing was filed"),
+            )
+        })?;
+        let names_a_bead = b
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+            .any(|w| is_bead_id(&prefix, w.trim_end_matches('.')));
         if !names_a_bead {
-            return refuse(format!("--blocks {b:?} names no bead id; name the work it blocks"));
+            return refuse(format!(
+                "--blocks {b:?} names no bead id; name the work it blocks"
+            ));
         }
     }
-    let said: Vec<String> = [("blocks", blocks), ("defect", defect)].into_iter().filter_map(|(k, v)| v.map(|v| format!("{k}: {v}"))).collect();
+    let said: Vec<String> = [("blocks", blocks), ("defect", defect)]
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|v| format!("{k}: {v}")))
+        .collect();
     let statement = (!said.is_empty()).then(|| said.join("; "));
     let priority = match value("--priority")? {
         None if statement.is_some() => STATED_PRIORITY,
@@ -1708,13 +2455,25 @@ fn followup_rank(verb: &str, args: &[String], prefix: impl FnOnce() -> Result<St
     if priority < FOLLOWUP_PRIORITY && statement.is_none() {
         return refuse(format!("P{priority} needs --blocks \"<the work it blocks>\" or --defect \"<what is broken for a user now>\"; without one the item files at P{FOLLOWUP_PRIORITY}"));
     }
-    Ok(Some(Rank { priority, statement }))
+    Ok(Some(Rank {
+        priority,
+        statement,
+    }))
 }
 
 /// Notes the filer's statement on the new item: a Skuld draft replaces the body and keeps the notes.
-fn record_statement(f: &Filing, new_id: &str, note: impl FnOnce(&str, &str) -> Result<(), String>) -> Result<(), String> {
-    let (Some(priority), Some(statement)) = (f.priority, f.statement) else { return Ok(()) };
-    let text = format!("Filed at P{priority} by {} from {}: {statement}", f.actor, f.bound);
+fn record_statement(
+    f: &Filing,
+    new_id: &str,
+    note: impl FnOnce(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let (Some(priority), Some(statement)) = (f.priority, f.statement) else {
+        return Ok(());
+    };
+    let text = format!(
+        "Filed at P{priority} by {} from {}: {statement}",
+        f.actor, f.bound
+    );
     note(new_id, &text).map_err(|e| format!("{new_id} was filed but its statement was not recorded (do not file it again; note it with: {text}): {e}"))
 }
 
@@ -1746,7 +2505,16 @@ fn review_followup(
     wait: impl FnOnce(&str, &str) -> Result<(), String>,
 ) -> (i32, String) {
     let request_title = format!("Draft {followup}: {}", f.title);
-    let request_body = ::bead::review_request_body(f.verb, followup, f.title, f.repo, f.actor, f.bound, f.body.unwrap_or(""), (f.priority, f.statement));
+    let request_body = ::bead::review_request_body(
+        f.verb,
+        followup,
+        f.title,
+        f.repo,
+        f.actor,
+        f.bound,
+        f.body.unwrap_or(""),
+        (f.priority, f.statement),
+    );
     let request = match file(&request_title, &request_body) {
         Ok(r) => r,
         Err(e) => return (CANNOT_TELL, format!("{followup} was filed but its Skuld review could not be filed (do not file it again; file the review and make {followup} wait on it): {e}")),
@@ -1774,7 +2542,8 @@ struct Filing<'a> {
 
 /// A pilgrim files what its walk found; a defect against a repo that does not meet the landing
 /// contract is exactly what must be queued, so the broker states the reason the guard asks for.
-const PILGRIM_CONTRACT_REASON: &str = "filed from a pilgrimage: the defect is the finding, whatever state the repo is in";
+const PILGRIM_CONTRACT_REASON: &str =
+    "filed from a pilgrimage: the defect is the finding, whatever state the repo is in";
 
 /// One side of a filing's blocks edge: the new bead has no id until it is filed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1802,7 +2571,11 @@ fn binding<'a>(f: &Filing<'a>) -> Binding<'a> {
         blocking_edge(f.verb, f.actor, End::Bound, End::New)
     };
     let parent = edge.is_none().then_some(f.bound);
-    Binding { parent, split_label: parent.is_some() && f.verb == "split", edge }
+    Binding {
+        parent,
+        split_label: parent.is_some() && f.verb == "split",
+        edge,
+    }
 }
 
 fn file_and_bind(
@@ -1880,7 +2653,11 @@ fn filed_as(verb: &str, filer: &str) -> Result<String, String> {
 
 /// The tips a submit's branch rules subtract: the recorded stack's prerequisites' current tips. A
 /// stack naming a tip its prerequisite no longer stands behind is refused.
-fn stack_evidence(bead_id: &str, row: &bead::LifecycleRow, read: &dyn Fn(&str) -> Result<Option<bead::LifecycleRow>, String>) -> Result<Vec<String>, (i32, String)> {
+fn stack_evidence(
+    bead_id: &str,
+    row: &bead::LifecycleRow,
+    read: &dyn Fn(&str) -> Result<Option<bead::LifecycleRow>, String>,
+) -> Result<Vec<String>, (i32, String)> {
     if row.stack.is_empty() {
         return Ok(Vec::new());
     }
@@ -1891,20 +2668,29 @@ fn stack_evidence(bead_id: &str, row: &bead::LifecycleRow, read: &dyn Fn(&str) -
             Err(e) => return Err((CANNOT_TELL, format!("cannot tell: {e}"))),
         }
     }
-    if let Some(lifecycle::Refusal::StackStale { prereqs: stale }) = bead::submit_refusal_for_stale_stack(row, &prereqs) {
+    if let Some(lifecycle::Refusal::StackStale { prereqs: stale }) =
+        bead::submit_refusal_for_stale_stack(row, &prereqs)
+    {
         return Err((REFUSED, base_withdrawn_refusal(bead_id, &stale)));
     }
     Ok(prereqs.iter().filter_map(|p| p.tip.clone()).collect())
 }
 
 fn base_withdrawn_refusal(bead_id: &str, stale: &[String]) -> String {
-    let fix = stale.iter().map(|p| format!("`work stack-on {p}` follows its current tip once it has resubmitted")).collect::<Vec<_>>().join("; ");
+    let fix = stale
+        .iter()
+        .map(|p| format!("`work stack-on {p}` follows its current tip once it has resubmitted"))
+        .collect::<Vec<_>>()
+        .join("; ");
     format!("refused: base_withdrawn on {} — the stack {bead_id} recorded names a tip it no longer stands behind; {fix}, or rebase {bead_id} onto the landing ref", stale.join(", "))
 }
 
 /// One deeper than the deepest prerequisite; 0 with none.
 fn depth_over(prereq_depths: impl IntoIterator<Item = u32>) -> u32 {
-    prereq_depths.into_iter().max().map_or(0, |deepest| deepest + 1)
+    prereq_depths
+        .into_iter()
+        .max()
+        .map_or(0, |deepest| deepest + 1)
 }
 
 /// The stack a WORKING row has after adopting `sibling` at its current tip, and its depth: the
@@ -1918,11 +2704,19 @@ fn stack_after_adopting(
     depth_of: &dyn Fn(&str) -> Option<u32>,
     max: u32,
 ) -> Result<(bead::Stack, u32), (i32, String)> {
-    if let Some(lifecycle::Refusal::StackTarget { prereq, why }) = bead::stack_target_refusal(sibling, sibling_repo, own_repo) {
+    if let Some(lifecycle::Refusal::StackTarget { prereq, why }) =
+        bead::stack_target_refusal(sibling, sibling_repo, own_repo)
+    {
         return Err((REFUSED, format!("refused: work stack-on: {prereq}: {why}")));
     }
     let Some(tip) = sibling.tip.clone() else {
-        return Err((REFUSED, format!("refused: work stack-on: {} has no tip to stack on", sibling.bead_id)));
+        return Err((
+            REFUSED,
+            format!(
+                "refused: work stack-on: {} has no tip to stack on",
+                sibling.bead_id
+            ),
+        ));
     };
     let mut stack = row.stack.clone();
     stack.insert(sibling.bead_id.clone(), tip);
@@ -1947,8 +2741,18 @@ fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
     const USAGE: &str = "usage: work stack-on <sibling-id>";
     let sibling = match args.first() {
         Some(id) if is_bead_id(prefix, id) && id != bead_id => id.clone(),
-        Some(other) => return (REFUSED, format!("refused: work stack-on: {other:?} is not another bead's id; {USAGE}")),
-        None => return (CANNOT_TELL, format!("work stack-on: missing <sibling-id>; {USAGE}")),
+        Some(other) => {
+            return (
+                REFUSED,
+                format!("refused: work stack-on: {other:?} is not another bead's id; {USAGE}"),
+            )
+        }
+        None => {
+            return (
+                CANNOT_TELL,
+                format!("work stack-on: missing <sibling-id>; {USAGE}"),
+            )
+        }
     };
     let actor = match require_actor(args) {
         Ok(a) => a,
@@ -1956,7 +2760,10 @@ fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
     };
     let read = |id: &str| match crate::plane::bead(id) {
         Ok(Some(r)) => Ok((r, crate::plane::repo(id).ok().flatten())),
-        Ok(None) => Err((REFUSED, format!("refused: work stack-on: {id} has no lifecycle row"))),
+        Ok(None) => Err((
+            REFUSED,
+            format!("refused: work stack-on: {id} has no lifecycle row"),
+        )),
         Err(e) => Err((CANNOT_TELL, format!("cannot tell: {e:?}"))),
     };
     let ((row, own_repo), (sib_row, sib_repo)) = match (read(bead_id), read(&sibling)) {
@@ -1964,14 +2771,27 @@ fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
         (Err(e), _) | (_, Err(e)) => return e,
     };
     if row.state != bead::BeadState::Working {
-        return (REFUSED, format!("refused: work stack-on: {bead_id} is {}; only a WORKING item adopts a stack", row.state.as_str()));
+        return (
+            REFUSED,
+            format!(
+                "refused: work stack-on: {bead_id} is {}; only a WORKING item adopts a stack",
+                row.state.as_str()
+            ),
+        );
     }
     let max = match <crate::control::claimable::Pinned<crate::control::claimable::Live> as crate::control::claimable::Inputs>::config(&crate::control::claimable::LIVE) {
         Ok(c) => c.stack_max,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: work stack-on: {e}")),
     };
     let depth_of = |id: &str| crate::plane::bead(id).ok().flatten().map(|r| r.stack_depth);
-    let (stack, depth) = match stack_after_adopting(&row, own_repo.as_deref(), &sib_row, sib_repo.as_deref(), &depth_of, max) {
+    let (stack, depth) = match stack_after_adopting(
+        &row,
+        own_repo.as_deref(),
+        &sib_row,
+        sib_repo.as_deref(),
+        &depth_of,
+        max,
+    ) {
         Ok(planned) => planned,
         Err(refusal) => return refusal,
     };
@@ -1985,12 +2805,19 @@ fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
     if let Some(refusal) = unmerged_refusal(bead_id, &sibling, &sibling_tip) {
         return refusal;
     }
-    let event = BeadEventKind::StackOn { stack, stack_depth: depth, stack_max_depth: max };
+    let event = BeadEventKind::StackOn {
+        stack,
+        stack_depth: depth,
+        stack_max_depth: max,
+    };
     let (code, out) = crate::plane::apply(bead_id, &actor, event);
     if code != 0 {
         return (code, format!("refused: work stack-on: {}", out.trim()));
     }
-    (0, format!("{bead_id} is stacked on {sibling} at {sibling_tip} (depth {depth})\n"))
+    (
+        0,
+        format!("{bead_id} is stacked on {sibling} at {sibling_tip} (depth {depth})\n"),
+    )
 }
 
 /// The refusal for a branch that does not hold the sibling's tip, or `None` when it does.
@@ -2035,13 +2862,30 @@ fn cmd_superseded_by(prefix: &str, bead_id: &str, args: &[String]) -> (i32, Stri
     let landing = landing_commit(&successor);
     let subject = format!("Retire as superseded by {successor}?");
     let default = format!("supersede {bead_id} by {successor}");
-    let body = supersede_ask_body(bead_id, &own_title, &successor, &successor_title, landing.as_deref());
-    if let Err(e) = crate::bd::ask_operator_classed(&format!("{actor} <{actor}@spira>"), &subject, &default, Some(SUPERSEDE_CLASS), bead_id, &body) {
+    let body = supersede_ask_body(
+        bead_id,
+        &own_title,
+        &successor,
+        &successor_title,
+        landing.as_deref(),
+    );
+    if let Err(e) = crate::bd::ask_operator_classed(
+        &format!("{actor} <{actor}@spira>"),
+        &subject,
+        &default,
+        Some(SUPERSEDE_CLASS),
+        bead_id,
+        &body,
+    ) {
         return (REFUSED, format!("refused: work superseded-by: the confirmation ask could not be delivered, so no hold was applied: {e}"));
     }
     // Not BeadEventKind::Supersede: that terminal transition is the confirmation, never the
     // dwarf's request.
-    let hold = BeadEventKind::Hold { kind: HoldKind::Manual, cause: HoldCause::SupersedeRequest, detail: Some(successor.clone()) };
+    let hold = BeadEventKind::Hold {
+        kind: HoldKind::Manual,
+        cause: HoldCause::SupersedeRequest,
+        detail: Some(successor.clone()),
+    };
     let (code, out) = crate::plane::apply(bead_id, &actor, hold);
     let recorded = matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Manual) && r.reason.as_deref() == Some(successor.as_str()));
     match (code, recorded) {
@@ -2059,7 +2903,11 @@ fn supersede_needs_ask(successor: Option<&bead::LifecycleRow>) -> bool {
 }
 
 fn hold_for_the_supersede_duty(bead_id: &str, actor: &str, successor: &str) -> (i32, String) {
-    let hold = BeadEventKind::Hold { kind: HoldKind::Manual, cause: HoldCause::SupersedeRequest, detail: Some(successor.to_string()) };
+    let hold = BeadEventKind::Hold {
+        kind: HoldKind::Manual,
+        cause: HoldCause::SupersedeRequest,
+        detail: Some(successor.to_string()),
+    };
     let (code, out) = crate::plane::apply(bead_id, actor, hold);
     let recorded = matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Manual) && r.reason.as_deref() == Some(successor));
     match (code, recorded) {
@@ -2071,10 +2919,18 @@ fn hold_for_the_supersede_duty(bead_id: &str, actor: &str, successor: &str) -> (
 
 /// Mail lint refuses a body line that names a bead without saying what the work is, so every
 /// id rides beside its title and, for the successor, where it landed.
-fn supersede_ask_body(bead_id: &str, own_title: &str, successor: &str, successor_title: &str, landing: Option<&str>) -> String {
+fn supersede_ask_body(
+    bead_id: &str,
+    own_title: &str,
+    successor: &str,
+    successor_title: &str,
+    landing: Option<&str>,
+) -> String {
     let landed = match landing {
         Some(l) => format!("It landed in commit {l}."),
-        None => "No landing commit naming it was found on its repository's landing ref.".to_string(),
+        None => {
+            "No landing commit naming it was found on its repository's landing ref.".to_string()
+        }
     };
     format!(
         "## Question\n\
@@ -2097,16 +2953,28 @@ fn landing_commit(id: &str) -> Option<String> {
     let landref = spira_config::repos::landref(&reg, &root)?;
     let out = state_store::phases::child("git", || {
         crate::git_evidence::git_in(std::path::Path::new(&root))?
-            .args(["log", "-n", "50", "--fixed-strings", &format!("--grep={id}"), "--format=%h%x1f%s%x1f%B%x1e", &landref])
+            .args([
+                "log",
+                "-n",
+                "50",
+                "--fixed-strings",
+                &format!("--grep={id}"),
+                "--format=%h%x1f%s%x1f%B%x1e",
+                &landref,
+            ])
             .output()
     })
     .ok()
-        .filter(|o| o.status.success())?;
-    String::from_utf8_lossy(&out.stdout).split('\x1e').map(|r| r.trim_start_matches('\n')).find_map(|rec| {
-        let mut f = rec.splitn(3, '\x1f');
-        let (sha, subject, message) = (f.next()?, f.next()?, f.next()?);
-        crate::git_evidence::message_names_bead(message, id).then(|| format!("{sha} ({subject})"))
-    })
+    .filter(|o| o.status.success())?;
+    String::from_utf8_lossy(&out.stdout)
+        .split('\x1e')
+        .map(|r| r.trim_start_matches('\n'))
+        .find_map(|rec| {
+            let mut f = rec.splitn(3, '\x1f');
+            let (sha, subject, message) = (f.next()?, f.next()?, f.next()?);
+            crate::git_evidence::message_names_bead(message, id)
+                .then(|| format!("{sha} ({subject})"))
+        })
 }
 
 // ---- the lane verbs and the persona gate (sp-st0mm) --------------------------------------
@@ -2125,11 +2993,45 @@ fn landing_commit(id: &str) -> Option<String> {
 /// Every verb that is not bound to the called bead. The bound verbs above act on the
 /// bead the client is bound to; these name their target (or none) themselves.
 pub const LANE_VERBS: &[&str] = &[
-    "ask", "read", "list", "search", "open-items", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "file", "groom", "incident",
-    "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender",
+    "ask",
+    "read",
+    "list",
+    "search",
+    "open-items",
+    "note-on",
+    "label-add",
+    "label-remove",
+    "dep-add",
+    "relate",
+    "reopen",
+    "close-other",
+    "file",
+    "groom",
+    "incident",
+    "sop",
+    "census",
+    "queue",
+    "landing-pass",
+    "strand",
+    "fence",
+    "hel",
+    "mender",
 ];
 
-const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "stack-on", "ack", "logs", "cite-check"];
+const BOUND_VERBS: &[&str] = &[
+    "show",
+    "note",
+    "submit",
+    "done",
+    "blocked",
+    "file-followup",
+    "split",
+    "superseded-by",
+    "stack-on",
+    "ack",
+    "logs",
+    "cite-check",
+];
 
 /// The tool verbs: `work <verb> <sub> ...` runs `<program> <sub> ...` — a harness tool that
 /// itself reaches bd, with `<sub>` one of the operations [`ALLOW`] names for it. `census`
@@ -2158,21 +3060,36 @@ pub fn is_tool(verb: &str) -> bool {
 /// The verbs that run a brokered tool (lint, testenv, bead.sh, a harness sweep) and so wait on
 /// the client's tool bound, not the store-call deadline; `work`'s client waits the same set.
 pub fn brokers_tool(verb: &str) -> bool {
-    is_tool(verb) || LANE_VERBS.contains(&verb) || matches!(verb, "file-followup" | "split" | "submit" | "ack")
+    is_tool(verb)
+        || LANE_VERBS.contains(&verb)
+        || matches!(verb, "file-followup" | "split" | "submit" | "ack")
 }
 
 /// The brokered verbs that start no program in the scheduler: a content read, a config lookup, or a note or label write the service makes itself.
-const ANSWERED_IN_SERVICE: &[&str] = &["read", "list", "search", "open-items", "fence", "note-on", "label-add", "label-remove"];
+const ANSWERED_IN_SERVICE: &[&str] = &[
+    "read",
+    "list",
+    "search",
+    "open-items",
+    "fence",
+    "note-on",
+    "label-add",
+    "label-remove",
+];
 
 /// The answered-in-service verbs held to the latency limit like any store call, not exempted as
 /// batch jobs: the writes, and `open-items`, which every filing asks.
 pub fn held_to_latency_limit(verb: &str) -> bool {
-    matches!(verb, "note-on" | "label-add" | "label-remove" | "open-items")
+    matches!(
+        verb,
+        "note-on" | "label-add" | "label-remove" | "open-items"
+    )
 }
 
 /// The verbs lc-serve records as a request for the scheduler to run: the brokered tools not answered in the service.
 pub fn exec_verb(verb: &str) -> bool {
-    (brokers_tool(verb) && !ANSWERED_IN_SERVICE.contains(&verb)) || matches!(verb, "blocked" | "superseded-by" | "stack-on")
+    (brokers_tool(verb) && !ANSWERED_IN_SERVICE.contains(&verb))
+        || matches!(verb, "blocked" | "superseded-by" | "stack-on")
 }
 
 /// How long the scheduler lets a recorded verb run: the tool bound every program-running verb keeps.
@@ -2193,25 +3110,51 @@ fn record(bead_id: &str, args: &[String]) -> (i32, String) {
     let call = split_reserved(&args[2..]);
     let mut argv = vec!["work".to_string(), bead_id.to_string(), args[1].clone()];
     argv.extend(call.args.iter().cloned());
-    record_argv(bead_id, call.actor.as_deref().unwrap_or(""), &argv, call.stdin.as_deref(), exec_bound_ms(&args[1]))
+    record_argv(
+        bead_id,
+        call.actor.as_deref().unwrap_or(""),
+        &argv,
+        call.stdin.as_deref(),
+        exec_bound_ms(&args[1]),
+    )
 }
 
 /// Records an `argv` for the scheduler's `work-exec` and answers with the id the store allocated.
-pub fn record_argv(bead: &str, actor: &str, argv: &[String], stdin: Option<&str>, bound_ms: u64) -> (i32, String) {
+pub fn record_argv(
+    bead: &str,
+    actor: &str,
+    argv: &[String],
+    stdin: Option<&str>,
+    bound_ms: u64,
+) -> (i32, String) {
     let store = match crate::control::served::store() {
         Ok(s) => s,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
-    match store.put_work_request(&crate::control::work_requests::NewRequest { bead, actor, argv, stdin, bound_ms }, crate::db::now_epoch(), &crate::control::served::call_request_id()) {
+    match store.put_work_request(
+        &crate::control::work_requests::NewRequest {
+            bead,
+            actor,
+            argv,
+            stdin,
+            bound_ms,
+        },
+        crate::db::now_epoch(),
+        &crate::control::served::call_request_id(),
+    ) {
         Ok(id) => (0, queued_answer(&id)),
-        Err(e) => (CANNOT_TELL, format!("cannot tell: recording the request: {e}")),
+        Err(e) => (
+            CANNOT_TELL,
+            format!("cannot tell: recording the request: {e}"),
+        ),
     }
 }
 
 /// A world's stand-in for the scheduler's `broker.exec`: takes each queued request and runs it
 /// in a thread of this process, until the service stops answering.
 pub fn run_queue() -> (i32, String) {
-    let call = |args: &[&str]| crate::plane::call(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    let call =
+        |args: &[&str]| crate::plane::call(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
     let mut last_failure: Option<String> = None;
     loop {
         let polled = poll_once(&call, |id| {
@@ -2226,9 +3169,14 @@ pub fn run_queue() -> (i32, String) {
 
 /// The line a poll's outcome earns in the log: a failure that differs from the last one, or the
 /// first success after a failure. `last_failure` is the text last reported.
-fn poll_report(last_failure: &mut Option<String>, polled: &Result<usize, String>) -> Option<String> {
+fn poll_report(
+    last_failure: &mut Option<String>,
+    polled: &Result<usize, String>,
+) -> Option<String> {
     match polled {
-        Ok(_) => last_failure.take().map(|_| "the queue answers again".to_string()),
+        Ok(_) => last_failure
+            .take()
+            .map(|_| "the queue answers again".to_string()),
         Err(failure) if last_failure.as_ref() != Some(failure) => {
             *last_failure = Some(failure.clone());
             Some(failure.clone())
@@ -2239,10 +3187,15 @@ fn poll_report(last_failure: &mut Option<String>, polled: &Result<usize, String>
 
 /// One poll of the queue: takes each queued request and hands its id to `start`. A failed list is
 /// an error, never an empty queue; a failed `take` means another runner has it, so it is skipped.
-fn poll_once(call: &dyn Fn(&[&str]) -> (i32, String), start: impl Fn(String)) -> Result<usize, String> {
+fn poll_once(
+    call: &dyn Fn(&[&str]) -> (i32, String),
+    start: impl Fn(String),
+) -> Result<usize, String> {
     let (code, listed) = call(&["work-request", "list", "--state", "queued"]);
     if code != 0 {
-        return Err(format!("listing queued requests failed, code {code}: {listed}"));
+        return Err(format!(
+            "listing queued requests failed, code {code}: {listed}"
+        ));
     }
     let queued: Vec<crate::control::work_requests::WorkRequest> = serde_json::from_str(&listed).map_err(|e| format!("listing queued requests gave an answer that is not the request list ({e}): {listed}"))?;
     let mut taken = 0;
@@ -2258,7 +3211,8 @@ fn poll_once(call: &dyn Fn(&[&str]) -> (i32, String), start: impl Fn(String)) ->
 /// Runs the recorded request `id` in this process and records its exit code and output. This is
 /// `spira-lc work-exec`, started by the scheduler; every store call it makes goes to lc-serve.
 pub fn exec(id: &str) -> (i32, String) {
-    let call = |args: &[&str]| crate::plane::call(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    let call =
+        |args: &[&str]| crate::plane::call(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
     let (code, shown) = call(&["work-request", "show", id]);
     if code != 0 {
         return (code, shown);
@@ -2269,8 +3223,20 @@ pub fn exec(id: &str) -> (i32, String) {
     };
     let (code, out) = run_recorded(&request);
     let code = code.to_string();
-    let (done, said) = crate::plane::call(&["work-request".into(), "finish".into(), id.into(), "--code".into(), code, "--stdin".into(), out]);
-    if done == 0 { (0, String::new()) } else { (done, said) }
+    let (done, said) = crate::plane::call(&[
+        "work-request".into(),
+        "finish".into(),
+        id.into(),
+        "--code".into(),
+        code,
+        "--stdin".into(),
+        out,
+    ]);
+    if done == 0 {
+        (0, String::new())
+    } else {
+        (done, said)
+    }
 }
 
 fn run_recorded(request: &crate::control::work_requests::WorkRequest) -> (i32, String) {
@@ -2282,7 +3248,13 @@ fn run_recorded(request: &crate::control::work_requests::WorkRequest) -> (i32, S
         argv.extend(["--actor".to_string(), request.actor.clone()]);
     }
     let (Some(bead), Some(verb)) = (argv.get(1).cloned(), argv.get(2).cloned()) else {
-        return (CANNOT_TELL, format!("work-exec {}: the recorded request names no verb", request.id));
+        return (
+            CANNOT_TELL,
+            format!(
+                "work-exec {}: the recorded request names no verb",
+                request.id
+            ),
+        );
     };
     run(&bead, &verb, &argv[3..])
 }
@@ -2313,14 +3285,39 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("search", ANY),
     ("open-items", ANY),
     // Writes to other beads.
-    ("note-on", &["groomer", "czar", "mimir", "ops", "batcher", "warden", "reconciler", "strand"]),
+    (
+        "note-on",
+        &[
+            "groomer",
+            "czar",
+            "mimir",
+            "ops",
+            "batcher",
+            "warden",
+            "reconciler",
+            "strand",
+        ],
+    ),
     ("label-add", &["groomer", "batcher", "mimir"]),
     ("label-remove", &["groomer", "batcher"]),
     ("dep-add", &["ops", "groomer", "batcher", "czar", "warden"]),
     ("relate", &["groomer"]),
     ("reopen", &["groomer", "czar", "mimir"]),
     ("close-other", &["czar"]),
-    ("file", &["ops", "spike", "mimir", "czar", "groomer", "batcher", "warden", "reconciler", "strand"]),
+    (
+        "file",
+        &[
+            "ops",
+            "spike",
+            "mimir",
+            "czar",
+            "groomer",
+            "batcher",
+            "warden",
+            "reconciler",
+            "strand",
+        ],
+    ),
     // Tools.
     ("groom sweep", &["groomer"]),
     ("groom split-piece", &["groomer"]),
@@ -2392,13 +3389,20 @@ pub fn split_reserved(rest: &[String]) -> Call {
         args.pop();
     }
     let actors = rest.iter().filter(|a| *a == "--actor").count();
-    Call { args, stdin, actor, actors }
+    Call {
+        args,
+        stdin,
+        actor,
+        actors,
+    }
 }
 
 /// The operation key [`ALLOW`] is read with.
 pub fn op_key(verb: &str, args: &[String]) -> String {
     match TOOLS.iter().find(|(v, _)| *v == verb) {
-        Some(_) if verb != "census" => format!("{verb} {}", args.first().map(String::as_str).unwrap_or("")),
+        Some(_) if verb != "census" => {
+            format!("{verb} {}", args.first().map(String::as_str).unwrap_or(""))
+        }
         _ => verb.to_string(),
     }
 }
@@ -2406,18 +3410,30 @@ pub fn op_key(verb: &str, args: &[String]) -> String {
 /// May `actor` run `op`? `Err` is the refusal to answer with.
 pub fn permitted(op: &str, actor: Option<&str>) -> Result<(), (i32, String)> {
     let Some((_, who)) = ALLOW.iter().find(|(k, _)| *k == op) else {
-        return Err((REFUSED, format!("refused: `work {op}` is not an operation any persona may run")));
+        return Err((
+            REFUSED,
+            format!("refused: `work {op}` is not an operation any persona may run"),
+        ));
     };
     if who.contains(&"*") {
         return Ok(());
     }
     let Some(actor) = actor else {
-        return Err((REFUSED, format!("refused: `work {op}` needs the caller's persona (--actor) and none was sent")));
+        return Err((
+            REFUSED,
+            format!("refused: `work {op}` needs the caller's persona (--actor) and none was sent"),
+        ));
     };
     if who.contains(&actor) {
         Ok(())
     } else {
-        Err((REFUSED, format!("refused: persona {actor} may not run `work {op}` (allowed: {})", who.join(", "))))
+        Err((
+            REFUSED,
+            format!(
+                "refused: persona {actor} may not run `work {op}` (allowed: {})",
+                who.join(", ")
+            ),
+        ))
     }
 }
 
@@ -2438,27 +3454,62 @@ fn gate(verb: &str, rest: &[String]) -> Result<(), (i32, String)> {
 /// question reached the operator — the `ask` hold on the asking session's own bead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    Bd { args: Vec<String>, stdin: Option<String> },
+    Bd {
+        args: Vec<String>,
+        stdin: Option<String>,
+    },
     /// `work list`: the lifecycle rows in these states (every non-terminal state when empty,
     /// every state with `all`), joined to the SQL reader's content rows narrowed by `filters`.
-    LcList { states: Vec<String>, all: bool, filters: Vec<String>, json: bool, full: bool, limit: Option<usize> },
+    LcList {
+        states: Vec<String>,
+        all: bool,
+        filters: Vec<String>,
+        json: bool,
+        full: bool,
+        limit: Option<usize>,
+    },
     /// `work read`: another bead, answered by the SQL reader.
-    Read { id: String, json: bool },
+    Read {
+        id: String,
+        json: bool,
+    },
     /// `work search`: the SQL reader's `search`, ranked as the door ranks it.
-    Search { query: String, limit: Option<String>, json: bool },
+    Search {
+        query: String,
+        limit: Option<String>,
+        json: bool,
+    },
     /// `work open-items`: one repository's READY and REWORK items, or with `in_flight` also WORKING, SUBMITTED and CERTIFIED, each with its `## Outcome` text, and the in-flight ones with the paths their branch has changed against the landing ref.
-    OpenItems { repo: String, exclude: Vec<String>, in_flight: bool, json: bool },
-    Tool { program: &'static str, args: Vec<String>, stdin: Option<String> },
-    CreateRow { repo: String },
+    OpenItems {
+        repo: String,
+        exclude: Vec<String>,
+        in_flight: bool,
+        json: bool,
+    },
+    Tool {
+        program: &'static str,
+        args: Vec<String>,
+        stdin: Option<String>,
+    },
+    CreateRow {
+        repo: String,
+    },
     /// `Hold { Ask, OperatorQuestion }` on `bead`: the bead waits on the question's answer
     /// (only a `Reply` or `AskWithdrawn` lifts it), and dwarf's teardown reads the hold to
     /// release the session operator-wait, uncharged (sp-v62vn follow-up: it replaced the
     /// `<bead>.operator-wait` marker `mail` wrote, which a restricted model cannot run).
-    AskHold { bead: String, question: String },
+    AskHold {
+        bead: String,
+        question: String,
+    },
     /// `mail send operator|concierge ...` for `work ask`, run with `BEAD_ID=<classify_as>`: mail's
     /// escalation-class check (`mail::cmds::class_refusal`) engages only when BEAD_ID is set, and
     /// the broker's own process has none.
-    Ask { args: Vec<String>, stdin: String, classify_as: String },
+    Ask {
+        args: Vec<String>,
+        stdin: String,
+        classify_as: String,
+    },
 }
 
 fn s(x: &str) -> String {
@@ -2470,14 +3521,29 @@ fn usage(verb: &str, msg: &str) -> (i32, String) {
 }
 
 pub(crate) fn is_bead_id(prefix: &str, x: &str) -> bool {
-    let tail = x.split_at_checked(prefix.len()).filter(|(head, _)| head.eq_ignore_ascii_case(prefix)).and_then(|(_, rest)| rest.strip_prefix('-'));
-    !prefix.is_empty() && tail.is_some_and(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'))
+    let tail = x
+        .split_at_checked(prefix.len())
+        .filter(|(head, _)| head.eq_ignore_ascii_case(prefix))
+        .and_then(|(_, rest)| rest.strip_prefix('-'));
+    !prefix.is_empty()
+        && tail.is_some_and(|t| {
+            !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+        })
 }
 
-fn bead_arg(prefix: &str, verb: &str, args: &[String], i: usize, what: &str) -> Result<String, (i32, String)> {
+fn bead_arg(
+    prefix: &str,
+    verb: &str,
+    args: &[String],
+    i: usize,
+    what: &str,
+) -> Result<String, (i32, String)> {
     match args.get(i) {
         Some(id) if is_bead_id(prefix, id) => Ok(id.clone()),
-        Some(other) => Err(usage(verb, &format!("{what} must be a bead id, not {other:?}"))),
+        Some(other) => Err(usage(
+            verb,
+            &format!("{what} must be a bead id, not {other:?}"),
+        )),
         None => Err(usage(verb, &format!("missing {what}"))),
     }
 }
@@ -2485,13 +3551,21 @@ fn bead_arg(prefix: &str, verb: &str, args: &[String], i: usize, what: &str) -> 
 /// `--flag value` pairs and bare switches from `args[from..]`, every token checked against
 /// `values`/`switches`; anything else is refused rather than forwarded.
 #[allow(clippy::type_complexity)]
-fn parse_flags(verb: &str, args: &[String], from: usize, values: &[&str], switches: &[&str]) -> Result<Vec<(String, Option<String>)>, (i32, String)> {
+fn parse_flags(
+    verb: &str,
+    args: &[String],
+    from: usize,
+    values: &[&str],
+    switches: &[&str],
+) -> Result<Vec<(String, Option<String>)>, (i32, String)> {
     let mut out = Vec::new();
     let mut i = from;
     while i < args.len() {
         let a = args[i].as_str();
         if values.contains(&a) {
-            let Some(v) = args.get(i + 1) else { return Err(usage(verb, &format!("{a} needs a value"))) };
+            let Some(v) = args.get(i + 1) else {
+                return Err(usage(verb, &format!("{a} needs a value")));
+            };
             out.push((a.to_string(), Some(v.clone())));
             i += 2;
         } else if switches.contains(&a) {
@@ -2505,11 +3579,17 @@ fn parse_flags(verb: &str, args: &[String], from: usize, values: &[&str], switch
 }
 
 fn get<'a>(flags: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
-    flags.iter().find(|(k, _)| k == name).and_then(|(_, v)| v.as_deref())
+    flags
+        .iter()
+        .find(|(k, _)| k == name)
+        .and_then(|(_, v)| v.as_deref())
 }
 
 fn flatten(flags: &[(String, Option<String>)]) -> Vec<String> {
-    flags.iter().flat_map(|(k, v)| std::iter::once(k.clone()).chain(v.clone())).collect()
+    flags
+        .iter()
+        .flat_map(|(k, v)| std::iter::once(k.clone()).chain(v.clone()))
+        .collect()
 }
 
 /// The mail display name a persona sends as (`From: <name> <persona@spira>`).
@@ -2518,7 +3598,9 @@ pub fn display_name(actor: &str) -> String {
         "batcher" => "Judge".to_string(),
         _ => {
             let mut c = actor.chars();
-            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
         }
     }
 }
@@ -2530,7 +3612,12 @@ const POISON_LABEL: &str = "spira-poison";
 
 /// What a lane verb does, decided from its arguments alone — no I/O, so every rule below is
 /// covered without a fixture. `bound` is the client's called bead (`-` when unbound).
-pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, String)> {
+pub fn plan(
+    prefix: &str,
+    verb: &str,
+    bound: &str,
+    call: &Call,
+) -> Result<Vec<Step>, (i32, String)> {
     let a = &call.args;
     let actor = call.actor.as_deref().unwrap_or("dwarf");
     let bd = |args: Vec<String>| Step::Bd { args, stdin: None };
@@ -2538,23 +3625,38 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
         "read" => {
             let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
             let f = parse_flags(verb, a, 1, &[], &["--json"])?;
-            Ok(vec![Step::Read { id, json: f.iter().any(|(k, _)| k == "--json") }])
+            Ok(vec![Step::Read {
+                id,
+                json: f.iter().any(|(k, _)| k == "--json"),
+            }])
         }
         "list" => {
             if a.iter().any(|x| x == "--status") {
                 return Err(usage(verb, "--status is bd's status; a bead's state is the lifecycle's — use --state <STATE[,STATE]>"));
             }
-            let f = parse_flags(verb, a, 0, &["--state", "--label", "--title-contains", "--limit"], &["--json", "--all", "--full"])?;
+            let f = parse_flags(
+                verb,
+                a,
+                0,
+                &["--state", "--label", "--title-contains", "--limit"],
+                &["--json", "--all", "--full"],
+            )?;
             let mut states = Vec::new();
             for st in get(&f, "--state").into_iter().flat_map(|v| v.split(',')) {
                 let up = st.to_ascii_uppercase();
                 if bead::BeadState::from_str(&up).is_none() {
-                    return Err(usage(verb, &format!("--state {st:?} is not a lifecycle state")));
+                    return Err(usage(
+                        verb,
+                        &format!("--state {st:?} is not a lifecycle state"),
+                    ));
                 }
                 states.push(up);
             }
             let limit = match get(&f, "--limit") {
-                Some(n) => Some(n.parse::<usize>().map_err(|_| usage(verb, &format!("--limit {n:?} is not a number")))?),
+                Some(n) => Some(
+                    n.parse::<usize>()
+                        .map_err(|_| usage(verb, &format!("--limit {n:?} is not a number")))?,
+                ),
                 None => None,
             };
             let mut filters = Vec::new();
@@ -2563,36 +3665,71 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
                     filters.extend([s(k), v.to_string()]);
                 }
             }
-            Ok(vec![Step::LcList { states, all: f.iter().any(|(k, _)| k == "--all"), filters, json: f.iter().any(|(k, _)| k == "--json"), full: f.iter().any(|(k, _)| k == "--full"), limit }])
+            Ok(vec![Step::LcList {
+                states,
+                all: f.iter().any(|(k, _)| k == "--all"),
+                filters,
+                json: f.iter().any(|(k, _)| k == "--json"),
+                full: f.iter().any(|(k, _)| k == "--full"),
+                limit,
+            }])
         }
         "search" => {
             let Some(q) = a.first().filter(|q| !q.is_empty() && !q.starts_with('-')) else {
                 return Err(usage(verb, "missing <query>"));
             };
             let f = parse_flags(verb, a, 1, &["--limit"], &["--json"])?;
-            Ok(vec![Step::Search { query: q.clone(), limit: get(&f, "--limit").map(str::to_string), json: f.iter().any(|(k, _)| k == "--json") }])
+            Ok(vec![Step::Search {
+                query: q.clone(),
+                limit: get(&f, "--limit").map(str::to_string),
+                json: f.iter().any(|(k, _)| k == "--json"),
+            }])
         }
         "open-items" => {
-            const WANT: &str = "work open-items --repo <name> [--exclude <id,…>] [--in-flight] [--json]";
+            const WANT: &str =
+                "work open-items --repo <name> [--exclude <id,…>] [--in-flight] [--json]";
             let refuse = |why: String| usage(verb, &format!("{why}; usage: {WANT}"));
-            let f = parse_flags(verb, a, 0, &["--repo", "--exclude"], &["--in-flight", "--json"]).map_err(|(_, why)| refuse(why))?;
-            let Some(repo) = get(&f, "--repo").filter(|r| !r.is_empty() && !r.starts_with('-')) else {
+            let f = parse_flags(
+                verb,
+                a,
+                0,
+                &["--repo", "--exclude"],
+                &["--in-flight", "--json"],
+            )
+            .map_err(|(_, why)| refuse(why))?;
+            let Some(repo) = get(&f, "--repo").filter(|r| !r.is_empty() && !r.starts_with('-'))
+            else {
                 return Err(refuse("--repo <name> is required".into()));
             };
-            let exclude: Vec<String> = get(&f, "--exclude").into_iter().flat_map(|v| v.split(',')).filter(|x| !x.is_empty()).map(str::to_string).collect();
+            let exclude: Vec<String> = get(&f, "--exclude")
+                .into_iter()
+                .flat_map(|v| v.split(','))
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect();
             if let Some(bad) = exclude.iter().find(|x| !is_bead_id(prefix, x)) {
                 return Err(refuse(format!("--exclude {bad:?} is not a bead id")));
             }
-            Ok(vec![Step::OpenItems { repo: repo.to_string(), exclude, in_flight: f.iter().any(|(k, _)| k == "--in-flight"), json: f.iter().any(|(k, _)| k == "--json") }])
+            Ok(vec![Step::OpenItems {
+                repo: repo.to_string(),
+                exclude,
+                in_flight: f.iter().any(|(k, _)| k == "--in-flight"),
+                json: f.iter().any(|(k, _)| k == "--json"),
+            }])
         }
         "note-on" => {
             let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
             match (a.get(1).map(String::as_str), a.len()) {
                 (Some("-"), 2) => match &call.stdin {
-                    Some(text) => Ok(vec![Step::Bd { args: vec![s("note"), id, s("--stdin")], stdin: Some(text.clone()) }]),
+                    Some(text) => Ok(vec![Step::Bd {
+                        args: vec![s("note"), id, s("--stdin")],
+                        stdin: Some(text.clone()),
+                    }]),
                     None => Err(usage(verb, "`-` given but no text arrived on stdin")),
                 },
-                (Some(text), 2) if !text.is_empty() => Ok(vec![bd(vec![s("note"), id, text.to_string()])]),
+                (Some(text), 2) if !text.is_empty() => {
+                    Ok(vec![bd(vec![s("note"), id, text.to_string()])])
+                }
                 _ => Err(usage(verb, "want <bead-id> \"<text>\" (or - for stdin)")),
             }
         }
@@ -2601,7 +3738,11 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             let Some(label) = a.get(1).filter(|_| a.len() == 2) else {
                 return Err(usage(verb, "want <bead-id> <label>"));
             };
-            if label.is_empty() || label.starts_with('-') || label.contains(',') || label.chars().any(char::is_whitespace) {
+            if label.is_empty()
+                || label.starts_with('-')
+                || label.contains(',')
+                || label.chars().any(char::is_whitespace)
+            {
                 return Err(usage(verb, &format!("{label:?} is not one label")));
             }
             if label == POISON_LABEL {
@@ -2616,12 +3757,21 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             let f = parse_flags(verb, a, 2, &["--type"], &[])?;
             if let Some(t) = get(&f, "--type") {
                 if !["blocks", "related", "parent-child", "discovered-from"].contains(&t) {
-                    return Err(usage(verb, &format!("--type {t:?} (want blocks, related, parent-child, discovered-from)")));
+                    return Err(usage(
+                        verb,
+                        &format!(
+                            "--type {t:?} (want blocks, related, parent-child, discovered-from)"
+                        ),
+                    ));
                 }
             }
             // bead.sh's own wrapper, not raw `bd dep add`: it refuses a blocks edge onto an
             // incident bead, which has no completion path (law-a-refusal-names-its-exit).
-            Ok(vec![Step::Tool { program: "bead.sh", args: [vec![s("dep"), s("add"), id, on], flatten(&f)].concat(), stdin: None }])
+            Ok(vec![Step::Tool {
+                program: "bead.sh",
+                args: [vec![s("dep"), s("add"), id, on], flatten(&f)].concat(),
+                stdin: None,
+            }])
         }
         "relate" => {
             let x = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
@@ -2638,8 +3788,20 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
                 return Err(usage(verb, "--evidence <text> is required: a reopen with no evidence hands the next session nothing"));
             };
             Ok(vec![
-                Step::Tool { program: "spira-lc", args: vec![s("reopen"), id.clone(), s("operator-reopen"), actor.to_string()], stdin: None },
-                Step::Bd { args: vec![s("note"), id, s("--stdin")], stdin: Some(format!("reopened by {actor}: {ev}")) },
+                Step::Tool {
+                    program: "spira-lc",
+                    args: vec![
+                        s("reopen"),
+                        id.clone(),
+                        s("operator-reopen"),
+                        actor.to_string(),
+                    ],
+                    stdin: None,
+                },
+                Step::Bd {
+                    args: vec![s("note"), id, s("--stdin")],
+                    stdin: Some(format!("reopened by {actor}: {ev}")),
+                },
             ])
         }
         "close-other" => {
@@ -2648,16 +3810,39 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             let Some(ev) = get(&f, "--evidence").filter(|e| !e.trim().is_empty()) else {
                 return Err(usage(verb, "--evidence <text> is required"));
             };
-            Ok(vec![Step::Tool { program: "groomer", args: vec![s("close"), id, s("--evidence"), ev.to_string()], stdin: None }])
+            Ok(vec![Step::Tool {
+                program: "groomer",
+                args: vec![s("close"), id, s("--evidence"), ev.to_string()],
+                stdin: None,
+            }])
         }
         "file" => {
-            let Some(title) = a.first().filter(|t| !t.trim().is_empty() && !t.starts_with('-')) else {
+            let Some(title) = a
+                .first()
+                .filter(|t| !t.trim().is_empty() && !t.starts_with('-'))
+            else {
                 return Err(usage(verb, "missing \"<title>\""));
             };
-            let f = parse_flags(verb, a, 1, &["--for", "--kind", "--repo", "--priority", "--parent", "--body-file"], &[])?;
+            let f = parse_flags(
+                verb,
+                a,
+                1,
+                &[
+                    "--for",
+                    "--kind",
+                    "--repo",
+                    "--priority",
+                    "--parent",
+                    "--body-file",
+                ],
+                &[],
+            )?;
             let persona = get(&f, "--for");
             if persona.is_some() == get(&f, "--kind").is_some() {
-                return Err(usage(verb, "exactly one of --for <persona> (work) or --kind <kind> (a record) is required"));
+                return Err(usage(
+                    verb,
+                    "exactly one of --for <persona> (work) or --kind <kind> (a record) is required",
+                ));
             }
             if persona.is_some() && get(&f, "--repo").is_none() {
                 return Err(usage(verb, "--for needs --repo <name>"));
@@ -2668,9 +3853,21 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
                 }
             }
             match get(&f, "--body-file") {
-                Some("-") if call.stdin.is_none() => return Err(usage(verb, "--body-file - given but no body arrived on stdin")),
+                Some("-") if call.stdin.is_none() => {
+                    return Err(usage(
+                        verb,
+                        "--body-file - given but no body arrived on stdin",
+                    ))
+                }
                 Some("-") | None => {}
-                Some(other) => return Err(usage(verb, &format!("--body-file {other:?}: the client sends the body; the broker reads only -"))),
+                Some(other) => {
+                    return Err(usage(
+                        verb,
+                        &format!(
+                        "--body-file {other:?}: the client sends the body; the broker reads only -"
+                    ),
+                    ))
+                }
             }
             let mut steps = vec![Step::Tool {
                 program: "bead.sh",
@@ -2678,21 +3875,44 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
                 stdin: call.stdin.clone(),
             }];
             if persona.is_some() {
-                steps.push(Step::CreateRow { repo: get(&f, "--repo").unwrap_or_default().to_string() });
+                steps.push(Step::CreateRow {
+                    repo: get(&f, "--repo").unwrap_or_default().to_string(),
+                });
             }
             Ok(steps)
         }
         "ask" => {
-            let f = parse_flags(verb, a, 0, &["--subject", "--kind", "--default", "--class", "--to", "--bead", "--body-file"], &["--dry-run"])?;
+            let f = parse_flags(
+                verb,
+                a,
+                0,
+                &[
+                    "--subject",
+                    "--kind",
+                    "--default",
+                    "--class",
+                    "--to",
+                    "--bead",
+                    "--body-file",
+                ],
+                &["--dry-run"],
+            )?;
             let dry_run = f.iter().any(|(k, _)| k == "--dry-run");
-            let (Some(subject), Some(kind), Some(default)) = (get(&f, "--subject"), get(&f, "--kind"), get(&f, "--default")) else {
+            let (Some(subject), Some(kind), Some(default)) = (
+                get(&f, "--subject"),
+                get(&f, "--kind"),
+                get(&f, "--default"),
+            ) else {
                 return Err(usage(verb, "--subject, --kind and --default are all required (an ask without a default is incomplete)"));
             };
             if let Some(e) = not_a_question(subject) {
                 return Err(usage(verb, &format!("{e}; usage: work ask --subject \"<the question>\" --kind question --default \"<what you would do>\"")));
             }
             if !MAIL_KINDS.contains(&kind) {
-                return Err(usage(verb, &format!("--kind {kind:?} (want one of {})", MAIL_KINDS.join(", "))));
+                return Err(usage(
+                    verb,
+                    &format!("--kind {kind:?} (want one of {})", MAIL_KINDS.join(", ")),
+                ));
             }
             let cited = match get(&f, "--bead") {
                 Some(b) if is_bead_id(prefix, b) => Some(b.to_string()),
@@ -2702,13 +3922,21 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             };
             let body = match (get(&f, "--body-file"), &call.stdin) {
                 (Some("-"), Some(text)) => text.clone(),
-                (Some(other), _) => return Err(usage(verb, &format!("--body-file {other:?}: the client sends the body on stdin"))),
+                (Some(other), _) => {
+                    return Err(usage(
+                        verb,
+                        &format!("--body-file {other:?}: the client sends the body on stdin"),
+                    ))
+                }
                 (None, _) => question_body(subject, default),
             };
             let to = AskTo::parse(get(&f, "--to"))
                 .map_err(|e| usage(verb, &format!("{e}; usage: work ask --subject \"<the question>\" --kind question --default \"<what you would do>\" [--to operator|concierge]")))?;
             if to == AskTo::Concierge && get(&f, "--class").is_some() {
-                return Err(usage(verb, "--class is the operator's; a Concierge question has no class"));
+                return Err(usage(
+                    verb,
+                    "--class is the operator's; a Concierge question has no class",
+                ));
             }
             let mut args = vec![
                 s("send"),
@@ -2734,15 +3962,26 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             }
             if dry_run {
                 args.push(s("--dry-run"));
-                return Ok(vec![Step::Ask { args, stdin: body, classify_as }]);
+                return Ok(vec![Step::Ask {
+                    args,
+                    stdin: body,
+                    classify_as,
+                }]);
             }
-            let mut steps = vec![Step::Ask { args, stdin: body, classify_as }];
+            let mut steps = vec![Step::Ask {
+                args,
+                stdin: body,
+                classify_as,
+            }];
             // A bound session's question about its OWN bead is a wait on the answer: that
             // bead is held once the question is delivered (the mail goes first, so a hold
             // never stands without a question behind it). A question citing another bead —
             // the groomer's "Close <id>?" — is not this session's wait, and holds nothing.
             if kind == "question" && own {
-                steps.push(Step::AskHold { bead: bound.to_string(), question: subject.to_string() });
+                steps.push(Step::AskHold {
+                    bead: bound.to_string(),
+                    question: subject.to_string(),
+                });
             }
             Ok(steps)
         }
@@ -2753,13 +3992,22 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             if tool == "census" && !(a.is_empty() || a == &[s("--with-suppressed")]) {
                 return Err(usage(tool, "takes only --with-suppressed"));
             }
-            if tool == "hel" && !matches!(a.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["--dry-run"] | ["--dry-run", "--no-fetch"]) {
+            if tool == "hel"
+                && !matches!(
+                    a.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+                    ["--dry-run"] | ["--dry-run", "--no-fetch"]
+                )
+            {
                 return Err(usage(tool, "takes only --dry-run [--no-fetch]"));
             }
             if tool == "groom" && a.first().map(String::as_str) == Some("split-piece") {
                 split_piece_args(prefix, &a[1..])?;
             }
-            Ok(vec![Step::Tool { program, args: a.clone(), stdin: call.stdin.clone() }])
+            Ok(vec![Step::Tool {
+                program,
+                args: a.clone(),
+                stdin: call.stdin.clone(),
+            }])
         }
     }
 }
@@ -2770,13 +4018,25 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
 /// `SPIRA_CZAR_STAGE_<CLASS>`, resolved by the broker — never the caller's environment.
 pub fn fence_answer(class: &str, stage: Option<&str>) -> (i32, String) {
     if class.is_empty() || !class.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
-        return (2, format!("czar-fence: class {class:?} is not a czar class"));
+        return (
+            2,
+            format!("czar-fence: class {class:?} is not a czar class"),
+        );
     }
-    let var = format!("SPIRA_CZAR_STAGE_{}", class.to_ascii_uppercase().replace('-', "_"));
+    let var = format!(
+        "SPIRA_CZAR_STAGE_{}",
+        class.to_ascii_uppercase().replace('-', "_")
+    );
     match stage.unwrap_or("shadow") {
         "act" => (0, format!("czar-fence: {class} is act")),
-        "shadow" => (1, format!("czar-fence: {class} is shadow — mutation refused ({var}=act to enable)")),
-        other => (2, format!("czar-fence: unknown stage {other} in {var} (shadow or act)")),
+        "shadow" => (
+            1,
+            format!("czar-fence: {class} is shadow — mutation refused ({var}=act to enable)"),
+        ),
+        other => (
+            2,
+            format!("czar-fence: unknown stage {other} in {var} (shadow or act)"),
+        ),
     }
 }
 
@@ -2785,7 +4045,10 @@ fn cmd_fence(rest: &[String]) -> (i32, String) {
     let [class] = call.args.as_slice() else {
         return usage("fence", "want <class>");
     };
-    let var = format!("SPIRA_CZAR_STAGE_{}", class.to_ascii_uppercase().replace('-', "_"));
+    let var = format!(
+        "SPIRA_CZAR_STAGE_{}",
+        class.to_ascii_uppercase().replace('-', "_")
+    );
     // One source of config (per Ryan 2026-10-05): the declared config-file value, never this
     // process's own environment.
     let stage = spira_config::process::cfg(&var).ok();
@@ -2797,7 +4060,17 @@ fn cmd_fence(rest: &[String]) -> (i32, String) {
 fn split_piece_args(prefix: &str, a: &[String]) -> Result<(), (i32, String)> {
     let verb = "groom split-piece";
     bead_arg(prefix, verb, a, 0, "<original-id>")?;
-    const VALUES: &[&str] = &["--title", "-d", "--description", "-p", "--priority", "-t", "--type", "-l", "--labels"];
+    const VALUES: &[&str] = &[
+        "--title",
+        "-d",
+        "--description",
+        "-p",
+        "--priority",
+        "-t",
+        "--type",
+        "-l",
+        "--labels",
+    ];
     let (mut i, mut positional) = (1, 0);
     while i < a.len() {
         let t = a[i].as_str();
@@ -2807,7 +4080,10 @@ fn split_piece_args(prefix: &str, a: &[String]) -> Result<(), (i32, String)> {
             }
             i += 2;
         } else if t.starts_with('-') {
-            return Err(usage(verb, &format!("{t:?} is not a create flag a split piece may pass")));
+            return Err(usage(
+                verb,
+                &format!("{t:?} is not a create flag a split piece may pass"),
+            ));
         } else {
             positional += 1;
             i += 1;
@@ -2836,23 +4112,42 @@ fn lifecycle_list_args(states: &[String], all: bool) -> Vec<String> {
     } else {
         vec![s("--live")]
     };
-    std::iter::once(s("list")).chain(narrowing).chain(std::iter::once(s("--bare"))).collect()
+    std::iter::once(s("list"))
+        .chain(narrowing)
+        .chain(std::iter::once(s("--bare")))
+        .collect()
 }
 
 /// `work list`: lifecycle state decides which beads, the SQL reader supplies what they say. A state
 /// filter is the machine's; `--label`/`--title-contains` narrow by content in the reader, and the
 /// two are intersected here so neither side's idea of "open" is consulted.
 fn list_with_content(reader: &ReadFn, ask: ListAsk) -> (i32, String) {
-    let ListAsk { states, all, filters, json, full, limit } = ask;
+    let ListAsk {
+        states,
+        all,
+        filters,
+        json,
+        full,
+        limit,
+    } = ask;
     let narrowing = lifecycle_list_args(states, all);
     let (rc, rows) = crate::plane::read(&narrowing);
     if rc != 0 {
         return (rc, rows);
     }
     let rows: Vec<serde_json::Value> = serde_json::from_str(&rows).unwrap_or_default();
-    let keep = |st: &str| if !states.is_empty() { states.iter().any(|x| x == st) } else { all || !bead::BeadState::from_str(st).is_some_and(|b| b.is_terminal()) };
-    let by_id: std::collections::HashMap<String, serde_json::Value> =
-        rows.into_iter().filter(|r| keep(r["state"].as_str().unwrap_or(""))).filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), r))).collect();
+    let keep = |st: &str| {
+        if !states.is_empty() {
+            states.iter().any(|x| x == st)
+        } else {
+            all || !bead::BeadState::from_str(st).is_some_and(|b| b.is_terminal())
+        }
+    };
+    let by_id: std::collections::HashMap<String, serde_json::Value> = rows
+        .into_iter()
+        .filter(|r| keep(r["state"].as_str().unwrap_or("")))
+        .filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), r)))
+        .collect();
     let mut ids: Vec<&str> = by_id.keys().map(String::as_str).collect();
     ids.sort_unstable();
     let mut content: Vec<serde_json::Value> = Vec::new();
@@ -2871,7 +4166,9 @@ fn list_with_content(reader: &ReadFn, ask: ListAsk) -> (i32, String) {
     }
     let mut out = Vec::new();
     for mut c in content {
-        let Some(lc) = c["id"].as_str().and_then(|id| by_id.get(id)).cloned() else { continue };
+        let Some(lc) = c["id"].as_str().and_then(|id| by_id.get(id)).cloned() else {
+            continue;
+        };
         c["lifecycle_state"] = lc["state"].clone();
         c["lifecycle_holds"] = lc["holds"].clone();
         if let Some(h) = lc.get("holder").filter(|h| !h.is_null()) {
@@ -2890,47 +4187,111 @@ fn list_with_content(reader: &ReadFn, ask: ListAsk) -> (i32, String) {
         let rows: Vec<serde_json::Value> = out.iter().map(project_row).collect();
         return (0, serde_json::to_string(&rows).unwrap_or_default());
     }
-    let lines: Vec<String> =
-        out.iter().map(|c| format!("{} {} {}", c["id"].as_str().unwrap_or("?"), c["lifecycle_state"].as_str().unwrap_or("?"), c["title"].as_str().unwrap_or(""))).collect();
+    let lines: Vec<String> = out
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {} {}",
+                c["id"].as_str().unwrap_or("?"),
+                c["lifecycle_state"].as_str().unwrap_or("?"),
+                c["title"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
     (0, lines.join("\n"))
 }
 
 /// `work open-items`: the state index names the waiting items, one read by id says what they
 /// are. Neither read walks history, and bd's `status` is never consulted.
-pub(crate) fn open_items(list: &dyn Fn(&[String]) -> (i32, String), content: &ContentFn, changed_on: &ChangedFn, repo: &str, exclude: &[String], in_flight: bool, json: bool) -> (i32, String) {
-    let states = if in_flight { "READY,REWORK,WORKING,SUBMITTED,CERTIFIED" } else { "READY,REWORK" };
-    let (rc, rows) = list(&[s("list"), s("--state"), s(states), s("--repo"), s(repo), s("--bare")]);
+pub(crate) fn open_items(
+    list: &dyn Fn(&[String]) -> (i32, String),
+    content: &ContentFn,
+    changed_on: &ChangedFn,
+    repo: &str,
+    exclude: &[String],
+    in_flight: bool,
+    json: bool,
+) -> (i32, String) {
+    let states = if in_flight {
+        "READY,REWORK,WORKING,SUBMITTED,CERTIFIED"
+    } else {
+        "READY,REWORK"
+    };
+    let (rc, rows) = list(&[
+        s("list"),
+        s("--state"),
+        s(states),
+        s("--repo"),
+        s(repo),
+        s("--bare"),
+    ]);
     if rc != 0 {
         return (rc, rows);
     }
     let rows: Vec<serde_json::Value> = match serde_json::from_str(&rows) {
         Ok(r) => r,
-        Err(e) => return (CANNOT_TELL, format!("cannot tell: the lifecycle list was not JSON: {e}")),
+        Err(e) => {
+            return (
+                CANNOT_TELL,
+                format!("cannot tell: the lifecycle list was not JSON: {e}"),
+            )
+        }
     };
-    let waiting: Vec<(&str, &str)> =
-        rows.iter().filter_map(|r| Some((r["bead_id"].as_str()?, r["state"].as_str()?))).filter(|(id, _)| !exclude.iter().any(|x| x == id)).collect();
+    let waiting: Vec<(&str, &str)> = rows
+        .iter()
+        .filter_map(|r| Some((r["bead_id"].as_str()?, r["state"].as_str()?)))
+        .filter(|(id, _)| !exclude.iter().any(|x| x == id))
+        .collect();
     let ids: Vec<&str> = waiting.iter().map(|(id, _)| *id).collect();
     let found = match content(&ids) {
         Ok(f) => f,
         Err(e) => return (CANNOT_TELL, e),
     };
-    let by_id: std::collections::HashMap<&str, &serde_json::Value> = found.iter().filter_map(|c| Some((c["id"].as_str()?, c))).collect();
+    let by_id: std::collections::HashMap<&str, &serde_json::Value> = found
+        .iter()
+        .filter_map(|c| Some((c["id"].as_str()?, c)))
+        .collect();
     let mut items = Vec::with_capacity(waiting.len());
     for (id, state) in waiting {
         let Some(c) = by_id.get(id) else {
-            return (CANNOT_TELL, format!("cannot tell: {id} is {state} and the content store has no row for it"));
+            return (
+                CANNOT_TELL,
+                format!("cannot tell: {id} is {state} and the content store has no row for it"),
+            );
         };
-        let outcome = c["description"].as_str().and_then(|d| ::bead::section(d, "## Outcome"));
-        let mut item = OpenItem { id, state, priority: c["priority"].as_i64(), title: c["title"].as_str(), outcome, branch: None, changed: None, changed_total: None, changed_error: None };
+        let outcome = c["description"]
+            .as_str()
+            .and_then(|d| ::bead::section(d, "## Outcome"));
+        let mut item = OpenItem {
+            id,
+            state,
+            priority: c["priority"].as_i64(),
+            title: c["title"].as_str(),
+            outcome,
+            branch: None,
+            changed: None,
+            changed_total: None,
+            changed_error: None,
+        };
         if matches!(state, "WORKING" | "SUBMITTED" | "CERTIFIED") {
-            let labels: Vec<String> = c["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
+            let labels: Vec<String> = c["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.as_str().map(str::to_string))
+                .collect();
             match labels.iter().find_map(|l| l.strip_prefix("branch:")) {
                 None => item.changed = Some(None),
                 Some(branch) => {
                     item.branch = Some(branch.to_string());
                     match changed_on(branch) {
-                        ChangedPaths::Paths { shown, total } => (item.changed, item.changed_total) = (Some(Some(shown)), Some(total)),
-                        ChangedPaths::NoRef => item.changed_error = Some(format!("{branch} does not resolve to a commit")),
+                        ChangedPaths::Paths { shown, total } => {
+                            (item.changed, item.changed_total) = (Some(Some(shown)), Some(total))
+                        }
+                        ChangedPaths::NoRef => {
+                            item.changed_error =
+                                Some(format!("{branch} does not resolve to a commit"))
+                        }
                         ChangedPaths::CannotTell(why) => item.changed_error = Some(why),
                     }
                 }
@@ -2961,7 +4322,10 @@ pub(crate) type ChangedFn<'a> = dyn Fn(&str) -> ChangedPaths + 'a;
 
 fn capped(all: Vec<String>) -> ChangedPaths {
     let total = all.len();
-    ChangedPaths::Paths { shown: all.into_iter().take(CHANGED_PATHS_CAP).collect(), total }
+    ChangedPaths::Paths {
+        shown: all.into_iter().take(CHANGED_PATHS_CAP).collect(),
+        total,
+    }
 }
 
 /// What every in-flight row reads its branch against: the checkout, its object store, and the landing commit.
@@ -2973,14 +4337,19 @@ struct Checkout {
 
 /// The landing commit, from ref files: the declared base, else the remote's own default, else the
 /// current branch of a checkout with no remote. Nothing here may start a process.
-fn landing_sha(reg: &spira_config::repos::Registry, repo: &str, root: &std::path::Path) -> Result<String, String> {
+fn landing_sha(
+    reg: &spira_config::repos::Registry,
+    repo: &str,
+    root: &std::path::Path,
+) -> Result<String, String> {
     use spira_config::git_refs::{head_branch, read_ref_in, remotes, Ref};
     let sha = |name: &str| match read_ref_in(root, name) {
         Ref::Sha(s) => Some(s),
         _ => None,
     };
     if let Some(base) = reg.base(repo).filter(|b| !b.is_empty()) {
-        return sha(&base).ok_or_else(|| format!("{repo}'s landing ref {base} does not resolve to a commit"));
+        return sha(&base)
+            .ok_or_else(|| format!("{repo}'s landing ref {base} does not resolve to a commit"));
     }
     let fallback = sha("refs/remotes/origin/HEAD").or_else(|| match remotes(root) {
         Some(none) if none.is_empty() => head_branch(root).and_then(|b| sha(&b)),
@@ -2991,12 +4360,17 @@ fn landing_sha(reg: &spira_config::repos::Registry, repo: &str, root: &std::path
 
 /// The checkout and landing commit in-flight rows read their branches against, or why there are none.
 fn changed_checkout(repo: &str) -> Result<Checkout, String> {
-    let home = spira_config::resolve::locate_home_for_process().map_err(|_| "the harness home could not be resolved".to_string())?;
+    let home = spira_config::resolve::locate_home_for_process()
+        .map_err(|_| "the harness home could not be resolved".to_string())?;
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let reg = spira_config::repos::Registry::from_env(env, std::path::Path::new(&home));
-    let root = std::path::PathBuf::from(reg.root(repo).ok_or_else(|| format!("{repo} has no checkout"))?);
+    let root = std::path::PathBuf::from(
+        reg.root(repo)
+            .ok_or_else(|| format!("{repo} has no checkout"))?,
+    );
     let land = landing_sha(&reg, repo, &root)?;
-    let odb = crate::gitobj::Odb::open(&root).map_err(|e| format!("{repo}'s git objects cannot be read: {e}"))?;
+    let odb = crate::gitobj::Odb::open(&root)
+        .map_err(|e| format!("{repo}'s git objects cannot be read: {e}"))?;
     Ok(Checkout { root, land, odb })
 }
 
@@ -3005,7 +4379,11 @@ fn changed_in(checkout: &Checkout, branch: &str) -> ChangedPaths {
     let tip = match read_ref_in(&checkout.root, branch) {
         Ref::Sha(sha) => sha,
         Ref::Absent => return ChangedPaths::NoRef,
-        Ref::Object(_) | Ref::Unknown => return ChangedPaths::CannotTell(format!("{branch} is not a branch ref whose commit can be read from the ref files")),
+        Ref::Object(_) | Ref::Unknown => {
+            return ChangedPaths::CannotTell(format!(
+                "{branch} is not a branch ref whose commit can be read from the ref files"
+            ))
+        }
     };
     match checkout.odb.changed_since_fork(&checkout.land, &tip) {
         Ok(all) => capped(all),
@@ -3034,13 +4412,29 @@ struct OpenItem<'a> {
 impl OpenItem<'_> {
     fn plain(&self) -> String {
         let priority = self.priority.map_or("?".to_string(), |p| p.to_string());
-        let head = format!("{} {} P{priority} {}", self.id, self.state, self.title.unwrap_or(""));
-        let head = self.outcome.iter().flat_map(|o| o.lines()).fold(head, |out, line| out + "\n    " + line);
+        let head = format!(
+            "{} {} P{priority} {}",
+            self.id,
+            self.state,
+            self.title.unwrap_or("")
+        );
+        let head = self
+            .outcome
+            .iter()
+            .flat_map(|o| o.lines())
+            .fold(head, |out, line| out + "\n    " + line);
         let line = match (&self.branch, &self.changed, &self.changed_error) {
             (_, _, Some(why)) => format!("Changed: cannot tell: {why}"),
-            (Some(branch), Some(Some(paths)), _) if paths.is_empty() => format!("Changed on {branch}: nothing yet"),
+            (Some(branch), Some(Some(paths)), _) if paths.is_empty() => {
+                format!("Changed on {branch}: nothing yet")
+            }
             (Some(branch), Some(Some(paths)), _) => {
-                let more = self.changed_total.filter(|t| *t > paths.len()).map_or(String::new(), |t| format!(" … and {} more", t - paths.len()));
+                let more = self
+                    .changed_total
+                    .filter(|t| *t > paths.len())
+                    .map_or(String::new(), |t| {
+                        format!(" … and {} more", t - paths.len())
+                    });
                 format!("Changed on {branch}: {}{more}", paths.join(", "))
             }
             (None, Some(_), _) => "Changed: no branch".to_string(),
@@ -3051,21 +4445,36 @@ impl OpenItem<'_> {
 }
 
 /// One id chunk of `work list`'s content rows, read as SQL on the reader's held connection.
-fn content_chunk(reader: &ReadFn, chunk: &[&str], filters: &[String], full: bool) -> Result<Vec<serde_json::Value>, String> {
-    let mut args = vec![s("list"), s("--all"), s("--limit"), s("0"), s("--id"), chunk.join(",")];
+fn content_chunk(
+    reader: &ReadFn,
+    chunk: &[&str],
+    filters: &[String],
+    full: bool,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut args = vec![
+        s("list"),
+        s("--all"),
+        s("--limit"),
+        s("0"),
+        s("--id"),
+        chunk.join(","),
+    ];
     args.extend(filters.iter().cloned());
     if !full {
         args.push(s("--brief"));
     }
     let rows = reader(&args).map_err(|e| format!("cannot tell: {}", e.text()))?;
-    serde_json::from_str(rows.trim()).map_err(|e| format!("cannot tell: the reader's list was not JSON: {e}"))
+    serde_json::from_str(rows.trim())
+        .map_err(|e| format!("cannot tell: the reader's list was not JSON: {e}"))
 }
 
 /// The content reader a read step asks: production's is the one held SQL connection.
 type ReadFn<'a> = dyn Fn(&[String]) -> Result<String, content_sql::Failure> + 'a;
 
 fn served_read(args: &[String]) -> Result<String, content_sql::Failure> {
-    content_sql::served().map_err(content_sql::Failure::Store)?.read(args)
+    content_sql::served()
+        .map_err(content_sql::Failure::Store)?
+        .read(args)
 }
 
 /// The steps that read bead content, answered by `reader`; no `bd` process, no fallback to one.
@@ -3087,23 +4496,69 @@ fn run_read(step: Step, reader: &ReadFn) -> (i32, String) {
                 return (0, rows);
             }
             let Ok(found) = serde_json::from_str::<Vec<serde_json::Value>>(rows.trim()) else {
-                return (CANNOT_TELL, "cannot tell: the reader's search was not JSON".to_string());
+                return (
+                    CANNOT_TELL,
+                    "cannot tell: the reader's search was not JSON".to_string(),
+                );
             };
             let lines: Vec<String> = found
                 .iter()
-                .map(|b| format!("{} P{} {}", b["id"].as_str().unwrap_or("?"), b["priority"].as_i64().map_or("?".to_string(), |p| p.to_string()), b["title"].as_str().unwrap_or("")))
+                .map(|b| {
+                    format!(
+                        "{} P{} {}",
+                        b["id"].as_str().unwrap_or("?"),
+                        b["priority"]
+                            .as_i64()
+                            .map_or("?".to_string(), |p| p.to_string()),
+                        b["title"].as_str().unwrap_or("")
+                    )
+                })
                 .collect();
             (0, lines.join("\n"))
         }
-        Step::OpenItems { repo, exclude, in_flight, json } => {
+        Step::OpenItems {
+            repo,
+            exclude,
+            in_flight,
+            json,
+        } => {
             let checkout = match in_flight.then(|| changed_checkout(&repo)).transpose() {
                 Ok(c) => c,
                 Err(why) => return (CANNOT_TELL, format!("cannot tell: {why}")),
             };
-            let changed = |branch: &str| checkout.as_ref().map_or(ChangedPaths::NoRef, |c| changed_in(c, branch));
-            open_items(&crate::plane::read, &crate::plan::fetch_described, &changed, &repo, &exclude, in_flight, json)
+            let changed = |branch: &str| {
+                checkout
+                    .as_ref()
+                    .map_or(ChangedPaths::NoRef, |c| changed_in(c, branch))
+            };
+            open_items(
+                &crate::plane::read,
+                &crate::plan::fetch_described,
+                &changed,
+                &repo,
+                &exclude,
+                in_flight,
+                json,
+            )
         }
-        Step::LcList { states, all, filters, json, full, limit } => list_with_content(reader, ListAsk { states: &states, all, filters: &filters, json, full, limit }),
+        Step::LcList {
+            states,
+            all,
+            filters,
+            json,
+            full,
+            limit,
+        } => list_with_content(
+            reader,
+            ListAsk {
+                states: &states,
+                all,
+                filters: &filters,
+                json,
+                full,
+                limit,
+            },
+        ),
         other => (CANNOT_TELL, format!("work: {other:?} is not a read")),
     }
 }
@@ -3111,10 +4566,23 @@ fn run_read(step: Step, reader: &ReadFn) -> (i32, String) {
 /// What `work list --json` carries per bead unless `--full`: the fields a lister decides on.
 /// Descriptions, notes and comments are `work read`'s; a whole-store dump of them is what
 /// made the reply cost dolt time for every caller.
-const LIST_PROJECTION: &[&str] = &["id", "title", "priority", "issue_type", "labels", "assignee", "lifecycle_state", "lifecycle_holds"];
+const LIST_PROJECTION: &[&str] = &[
+    "id",
+    "title",
+    "priority",
+    "issue_type",
+    "labels",
+    "assignee",
+    "lifecycle_state",
+    "lifecycle_holds",
+];
 
 fn project_row(row: &serde_json::Value) -> serde_json::Value {
-    LIST_PROJECTION.iter().filter_map(|k| row.get(*k).map(|v| (k.to_string(), v.clone()))).collect::<serde_json::Map<_, _>>().into()
+    LIST_PROJECTION
+        .iter()
+        .filter_map(|k| row.get(*k).map(|v| (k.to_string(), v.clone())))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// Ids per reader `list --id`: it is asked only for the beads the lifecycle kept, never the whole store.
@@ -3132,8 +4600,14 @@ fn uncited_bead(args: &[String]) -> Option<(i32, String)> {
     let bead = args.get(at + 1)?;
     match crate::plane::bead(bead) {
         Ok(Some(_)) => None,
-        Ok(None) => Some((REFUSED, format!("refused: work ask --bead {bead}: no such bead; nothing was sent"))),
-        Err(e) => Some((CANNOT_TELL, format!("cannot tell: whether {bead} exists ({e:?}); nothing was sent"))),
+        Ok(None) => Some((
+            REFUSED,
+            format!("refused: work ask --bead {bead}: no such bead; nothing was sent"),
+        )),
+        Err(e) => Some((
+            CANNOT_TELL,
+            format!("cannot tell: whether {bead} exists ({e:?}); nothing was sent"),
+        )),
     }
 }
 
@@ -3155,21 +4629,47 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
                 Ok(t) => (0, t),
                 Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
             },
-            read @ (Step::Read { .. } | Step::Search { .. } | Step::LcList { .. } | Step::OpenItems { .. }) => run_read(read, &served_read),
-            Step::Tool { program, args, stdin } => {
+            read @ (Step::Read { .. }
+            | Step::Search { .. }
+            | Step::LcList { .. }
+            | Step::OpenItems { .. }) => run_read(read, &served_read),
+            Step::Tool {
+                program,
+                args,
+                stdin,
+            } => {
                 // mail, by name; SPIRA_MAIL_SH is the harness-wide binary-override seam.
-                let prog = if program == "mail" { std::env::var("SPIRA_MAIL_SH").unwrap_or_else(|_| s("mail")) } else { s(program) };
+                let prog = if program == "mail" {
+                    std::env::var("SPIRA_MAIL_SH").unwrap_or_else(|_| s("mail"))
+                } else {
+                    s(program)
+                };
                 crate::bd::tool(&prog, &args, stdin.as_deref(), actor, TOOL_SECS)
             }
-            Step::Ask { args, stdin, classify_as } => {
+            Step::Ask {
+                args,
+                stdin,
+                classify_as,
+            } => {
                 if let Some(refusal) = uncited_bead(&args) {
                     return (refusal.0, out + &refusal.1);
                 }
                 let prog = std::env::var("SPIRA_MAIL_SH").unwrap_or_else(|_| s("mail"));
-                crate::bd::tool_env_noisy(&prog, &args, Some(&stdin), actor, TOOL_SECS, &[("BEAD_ID", &classify_as)])
+                crate::bd::tool_env_noisy(
+                    &prog,
+                    &args,
+                    Some(&stdin),
+                    actor,
+                    TOOL_SECS,
+                    &[("BEAD_ID", &classify_as)],
+                )
             }
             Step::AskHold { bead, question } => {
-                let hold = BeadEventKind::Hold { kind: HoldKind::Ask, cause: HoldCause::OperatorQuestion, detail: Some(question) };
+                let hold = BeadEventKind::Hold {
+                    kind: HoldKind::Ask,
+                    cause: HoldCause::OperatorQuestion,
+                    detail: Some(question),
+                };
                 match apply_ask_hold(&bead, actor, hold) {
                     (0, _) => (0, format!("question delivered; {bead} is held (ask) until it is answered\n")),
                     (code, e) => (
@@ -3201,17 +4701,47 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
 mod tests {
 
     fn filing<'a>() -> super::Filing<'a> {
-        super::Filing { verb: "file-followup", actor: "builder", title: "Fix x", persona: "builder", repo: "spira", bound: "sp-b0", after_landing: false, prerequisite: false, body: Some("## Build\nthe thing\n"), priority: Some(3), statement: None }
+        super::Filing {
+            verb: "file-followup",
+            actor: "builder",
+            title: "Fix x",
+            persona: "builder",
+            repo: "spira",
+            bound: "sp-b0",
+            after_landing: false,
+            prerequisite: false,
+            body: Some("## Build\nthe thing\n"),
+            priority: Some(3),
+            statement: None,
+        }
     }
 
     /// The priority the injected filer receives when `args` are filed, and the note recorded after.
     fn filed_with(verb: &'static str, args: &[&str]) -> Result<(Option<i64>, Vec<String>), String> {
         let args: Vec<String> = args.iter().map(|x| x.to_string()).collect();
         let rank = super::followup_rank(verb, &args, || Ok("sp".into())).map_err(|(_, why)| why)?;
-        let f = super::Filing { verb, priority: rank.as_ref().map(|r| r.priority), statement: rank.as_ref().and_then(|r| r.statement.as_deref()), ..filing() };
+        let f = super::Filing {
+            verb,
+            priority: rank.as_ref().map(|r| r.priority),
+            statement: rank.as_ref().and_then(|r| r.statement.as_deref()),
+            ..filing()
+        };
         let seen = std::cell::Cell::new(None);
         let mut notes = vec![];
-        let (code, id) = super::file_and_bind(&f, |f, _, _| { seen.set(f.priority); Ok("sp-new".to_string()) }, |on, text| { notes.push(format!("{on}: {text}")); Ok(()) }, |_| (0, String::new()), |_, _| Ok(()), |_, _| Ok(()));
+        let (code, id) = super::file_and_bind(
+            &f,
+            |f, _, _| {
+                seen.set(f.priority);
+                Ok("sp-new".to_string())
+            },
+            |on, text| {
+                notes.push(format!("{on}: {text}"));
+                Ok(())
+            },
+            |_| (0, String::new()),
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+        );
         assert_eq!(code, 0, "{id}");
         Ok((seen.get(), notes))
     }
@@ -3220,16 +4750,31 @@ mod tests {
     #[test]
     fn a_followup_with_no_statement_files_at_p3_and_p4_needs_none() {
         assert_eq!(filed_with("file-followup", &["t"]), Ok((Some(3), vec![])));
-        assert_eq!(filed_with("file-followup", &["t", "--priority", "3"]), Ok((Some(3), vec![])));
-        assert_eq!(filed_with("file-followup", &["t", "--priority", "4"]), Ok((Some(4), vec![])));
+        assert_eq!(
+            filed_with("file-followup", &["t", "--priority", "3"]),
+            Ok((Some(3), vec![]))
+        );
+        assert_eq!(
+            filed_with("file-followup", &["t", "--priority", "4"]),
+            Ok((Some(4), vec![]))
+        );
     }
 
     #[test_id(tlwok9q)]
     #[test]
     fn a_statement_without_a_priority_files_at_p2_and_is_noted_on_the_new_item() {
         let noted = |s: &str| vec![format!("sp-new: Filed at P2 by builder from sp-b0: {s}")];
-        assert_eq!(filed_with("file-followup", &["t", "--blocks", "blocks sp-b9, from landing"]), Ok((Some(2), noted("blocks: blocks sp-b9, from landing"))));
-        assert_eq!(filed_with("file-followup", &["t", "--defect", "login fails"]), Ok((Some(2), noted("defect: login fails"))));
+        assert_eq!(
+            filed_with(
+                "file-followup",
+                &["t", "--blocks", "blocks sp-b9, from landing"]
+            ),
+            Ok((Some(2), noted("blocks: blocks sp-b9, from landing")))
+        );
+        assert_eq!(
+            filed_with("file-followup", &["t", "--defect", "login fails"]),
+            Ok((Some(2), noted("defect: login fails")))
+        );
     }
 
     #[test_id(t5kv179)]
@@ -3237,9 +4782,19 @@ mod tests {
     fn a_priority_above_p3_without_a_statement_is_refused_naming_both_flags_and_the_default() {
         for p in ["0", "1", "P2"] {
             let why = filed_with("file-followup", &["t", "--priority", p]).unwrap_err();
-            assert!(why.contains("--blocks") && why.contains("--defect") && why.contains("files at P3") && why.contains("nothing was filed"), "{why}");
+            assert!(
+                why.contains("--blocks")
+                    && why.contains("--defect")
+                    && why.contains("files at P3")
+                    && why.contains("nothing was filed"),
+                "{why}"
+            );
         }
-        let (code, out) = super::cmd_file("sp-b0", &["t".to_string(), "--priority".into(), "1".into()], "file-followup");
+        let (code, out) = super::cmd_file(
+            "sp-b0",
+            &["t".to_string(), "--priority".into(), "1".into()],
+            "file-followup",
+        );
         assert_eq!(code, super::REFUSED, "{out}");
     }
 
@@ -3249,7 +4804,12 @@ mod tests {
         let why = filed_with("file-followup", &["t", "--blocks", "the landing pass"]).unwrap_err();
         assert!(why.contains("names no bead id"), "{why}");
         for args in [["t", "--defect"], ["t", "--blocks"], ["t", "--priority"]] {
-            assert!(filed_with("file-followup", &args).unwrap_err().contains("needs a value"), "{args:?}");
+            assert!(
+                filed_with("file-followup", &args)
+                    .unwrap_err()
+                    .contains("needs a value"),
+                "{args:?}"
+            );
         }
         assert!(filed_with("file-followup", &["t", "--priority", "9"]).is_err());
     }
@@ -3259,43 +4819,104 @@ mod tests {
     fn a_blocks_statement_is_judged_by_the_configured_prefix_which_only_it_reads() {
         let rank = |args: &[&str], prefix: Result<&str, &str>| {
             let args: Vec<String> = args.iter().map(|x| x.to_string()).collect();
-            super::followup_rank("file-followup", &args, || prefix.map(str::to_string).map_err(str::to_string))
+            super::followup_rank("file-followup", &args, || {
+                prefix.map(str::to_string).map_err(str::to_string)
+            })
         };
         assert!(rank(&["t", "--blocks", "blocks zz-b9."], Ok("zz")).is_ok());
         let (code, why) = rank(&["t", "--blocks", "blocks sp-b9"], Ok("zz")).unwrap_err();
-        assert!(code == super::REFUSED && why.contains("names no bead id"), "({code}) {why}");
-        let (code, why) = rank(&["t", "--blocks", "blocks zz-b9"], Err("spira.id_prefix is unreadable")).unwrap_err();
-        assert!(code == super::CANNOT_TELL && why.contains("spira.id_prefix"), "({code}) {why}");
-        assert!(rank(&["t", "--defect", "login fails"], Err("spira.id_prefix is unreadable")).is_ok());
+        assert!(
+            code == super::REFUSED && why.contains("names no bead id"),
+            "({code}) {why}"
+        );
+        let (code, why) = rank(
+            &["t", "--blocks", "blocks zz-b9"],
+            Err("spira.id_prefix is unreadable"),
+        )
+        .unwrap_err();
+        assert!(
+            code == super::CANNOT_TELL && why.contains("spira.id_prefix"),
+            "({code}) {why}"
+        );
+        assert!(rank(
+            &["t", "--defect", "login fails"],
+            Err("spira.id_prefix is unreadable")
+        )
+        .is_ok());
     }
 
     #[test_id(tlxnxhu)]
     #[test]
     fn a_split_takes_no_priority_and_none_of_the_followup_rules() {
         assert_eq!(filed_with("split", &["t"]), Ok((None, vec![])));
-        assert_eq!(filed_with("split", &["t", "--priority", "1", "--blocks", "nothing"]), Ok((None, vec![])));
+        assert_eq!(
+            filed_with("split", &["t", "--priority", "1", "--blocks", "nothing"]),
+            Ok((None, vec![]))
+        );
     }
 
     #[test_id(tyb9457)]
     #[test]
     fn a_followup_whose_binding_fails_after_filing_still_carries_its_statement() {
-        let f = super::Filing { actor: "pilgrim", priority: Some(1), statement: Some("defect: x"), ..filing() };
-        for (registered, edge) in [((2, "down".to_string()), Ok(())), ((0, String::new()), Err("no".to_string()))] {
+        let f = super::Filing {
+            actor: "pilgrim",
+            priority: Some(1),
+            statement: Some("defect: x"),
+            ..filing()
+        };
+        for (registered, edge) in [
+            ((2, "down".to_string()), Ok(())),
+            ((0, String::new()), Err("no".to_string())),
+        ] {
             let mut notes = vec![];
-            let (code, out) = super::file_and_bind(&f, |_, _, _| Ok("sp-new".to_string()), |on, text| { notes.push(format!("{on}: {text}")); Ok(()) }, |_| registered, |_, _| Ok(()), |_, _| edge);
+            let (code, out) = super::file_and_bind(
+                &f,
+                |_, _, _| Ok("sp-new".to_string()),
+                |on, text| {
+                    notes.push(format!("{on}: {text}"));
+                    Ok(())
+                },
+                |_| registered,
+                |_, _| Ok(()),
+                |_, _| edge,
+            );
             assert_eq!(code, super::CANNOT_TELL, "{out}");
-            assert_eq!(notes, ["sp-new: Filed at P1 by pilgrim from sp-b0: defect: x"], "{out}");
+            assert_eq!(
+                notes,
+                ["sp-new: Filed at P1 by pilgrim from sp-b0: defect: x"],
+                "{out}"
+            );
         }
     }
 
     #[test_id(tt65k9o)]
     #[test]
     fn a_statement_that_cannot_be_noted_still_binds_the_item_and_says_not_to_file_again() {
-        let f = super::Filing { priority: Some(1), statement: Some("defect: x"), ..filing() };
+        let f = super::Filing {
+            priority: Some(1),
+            statement: Some("defect: x"),
+            ..filing()
+        };
         let mut registered = false;
-        let (code, out) = super::file_and_bind(&f, |_, _, _| Ok("sp-new".to_string()), |_, _| Err("boom".into()), |_| { registered = true; (0, String::new()) }, |_, _| Ok(()), |_, _| Ok(()));
+        let (code, out) = super::file_and_bind(
+            &f,
+            |_, _, _| Ok("sp-new".to_string()),
+            |_, _| Err("boom".into()),
+            |_| {
+                registered = true;
+                (0, String::new())
+            },
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+        );
         assert_eq!(code, super::CANNOT_TELL);
-        assert!(registered && out.starts_with("sp-new\n") && out.contains("do not file it again") && out.contains("boom"), "{out}");
+        assert!(
+            registered
+                && out.starts_with("sp-new\n")
+                && out.contains("do not file it again")
+                && out.contains("boom"),
+            "{out}"
+        );
     }
 
     #[test_id(t8eduz9)]
@@ -3311,7 +4932,9 @@ mod tests {
                 Ok("sp-r1".to_string())
             },
             |blocked, blocker| {
-                edges.borrow_mut().push((blocked.to_string(), blocker.to_string()));
+                edges
+                    .borrow_mut()
+                    .push((blocked.to_string(), blocker.to_string()));
                 Ok(())
             },
         );
@@ -3319,8 +4942,13 @@ mod tests {
         assert_eq!(out.lines().next(), Some("sp-f1"));
         assert!(out.lines().nth(1).unwrap().contains("sp-r1"));
         assert!(filed.borrow()[0].1.contains("### Draft: Fix x\n\n"));
-        assert!(filed.borrow()[0].1.contains("work open-items --repo spira --in-flight --exclude sp-f1\n"));
-        assert_eq!(*edges.borrow(), vec![("sp-f1".to_string(), "sp-r1".to_string())]);
+        assert!(filed.borrow()[0]
+            .1
+            .contains("work open-items --repo spira --in-flight --exclude sp-f1\n"));
+        assert_eq!(
+            *edges.borrow(),
+            vec![("sp-f1".to_string(), "sp-r1".to_string())]
+        );
     }
 
     struct Reviewed {
@@ -3352,8 +4980,17 @@ mod tests {
     #[test]
     fn a_split_in_a_skuld_lane_files_one_skuld_request_and_the_piece_waits_on_it() {
         for prerequisite in [false, true] {
-            let f = super::Filing { verb: "split", prerequisite, priority: None, ..filing() };
-            let Reviewed { out: (code, out), titles, edges } = reviewed(&f, true);
+            let f = super::Filing {
+                verb: "split",
+                prerequisite,
+                priority: None,
+                ..filing()
+            };
+            let Reviewed {
+                out: (code, out),
+                titles,
+                edges,
+            } = reviewed(&f, true);
             assert_eq!(code, 0, "{out}");
             assert_eq!(out.lines().next(), Some("sp-f1"));
             assert_eq!(titles, ["Draft sp-f1: Fix x"], "{out}");
@@ -3364,25 +5001,51 @@ mod tests {
     #[test_id(t3lhkbc)]
     #[test]
     fn a_split_in_a_lane_without_the_skuld_requirement_files_no_review() {
-        let Reviewed { out, titles, edges } = reviewed(&super::Filing { verb: "split", priority: None, ..filing() }, false);
+        let Reviewed { out, titles, edges } = reviewed(
+            &super::Filing {
+                verb: "split",
+                priority: None,
+                ..filing()
+            },
+            false,
+        );
         assert_eq!(out, (0, "sp-f1".to_string()));
-        assert!(titles.is_empty() && edges.is_empty(), "{titles:?} {edges:?}");
+        assert!(
+            titles.is_empty() && edges.is_empty(),
+            "{titles:?} {edges:?}"
+        );
     }
 
     #[test_id(tlksdsa)]
     #[test]
     fn a_filing_that_did_not_succeed_is_answered_unchanged_and_files_no_review() {
-        let failed = (super::CANNOT_TELL, "sp-f1 was filed but has NO lifecycle row".to_string());
-        let out = super::review_filed(&super::Filing { verb: "split", ..filing() }, failed.clone(), || true, |_, _| panic!("no review"), |_, _| panic!("no edge"));
+        let failed = (
+            super::CANNOT_TELL,
+            "sp-f1 was filed but has NO lifecycle row".to_string(),
+        );
+        let out = super::review_filed(
+            &super::Filing {
+                verb: "split",
+                ..filing()
+            },
+            failed.clone(),
+            || true,
+            |_, _| panic!("no review"),
+            |_, _| panic!("no edge"),
+        );
         assert_eq!(out, failed);
     }
 
     #[test_id(tuc3jn0)]
     #[test]
     fn a_failed_review_filing_names_the_followup_and_says_not_to_file_it_again() {
-        let (code, out) = super::review_followup(&filing(), "sp-f1", |_, _| Err("boom".into()), |_, _| Ok(()));
+        let (code, out) =
+            super::review_followup(&filing(), "sp-f1", |_, _| Err("boom".into()), |_, _| Ok(()));
         assert_eq!(code, super::CANNOT_TELL);
-        assert!(out.contains("sp-f1") && out.contains("do not file it again"), "{out}");
+        assert!(
+            out.contains("sp-f1") && out.contains("do not file it again"),
+            "{out}"
+        );
     }
 
     #[test_id(tp9c9mm)]
@@ -3405,9 +5068,25 @@ mod tests {
     #[test_id(t3yn5fy)]
     #[test]
     fn done_on_a_review_refuses_with_the_exit_when_no_draft_matches() {
-        let (code, out) = super::apply_reviews("sp-r1", None, &deps(), "### Draft: Other\n\nbody\n", no_item, |_, _| panic!("no amend"), |_, _| panic!("no note"), no_supersede, |_, _| panic!("no record")).unwrap();
+        let (code, out) = super::apply_reviews(
+            "sp-r1",
+            None,
+            &deps(),
+            "### Draft: Other\n\nbody\n",
+            no_item,
+            |_, _| panic!("no amend"),
+            |_, _| panic!("no note"),
+            no_supersede,
+            |_, _| panic!("no record"),
+        )
+        .unwrap();
         assert_eq!(code, super::REFUSED);
-        assert!(out.contains("### Draft: Fix x") && out.contains("### Amend <survivor-id>: Fix x") && out.contains("work note -"), "{out}");
+        assert!(
+            out.contains("### Draft: Fix x")
+                && out.contains("### Amend <survivor-id>: Fix x")
+                && out.contains("work note -"),
+            "{out}"
+        );
     }
 
     #[test_id(tx6bpmv)]
@@ -3438,10 +5117,22 @@ mod tests {
             },
         );
         assert!(out.is_none());
-        let key = format!("{}=sp-f1", ::bead::draft_key(::bead::DraftMark::Filed, "Fix x"));
+        let key = format!(
+            "{}=sp-f1",
+            ::bead::draft_key(::bead::DraftMark::Filed, "Fix x")
+        );
         assert_eq!(*recorded.borrow(), vec![("sp-r1".to_string(), key)]);
-        assert_eq!(*amended.borrow(), vec![("sp-f1".to_string(), "Drafted by Skuld: sp-r1\n\n## Build\nbetter\n".to_string())]);
-        assert_eq!(*noted.borrow(), vec![("sp-f1".to_string(), "Open: which?; default: a".to_string())]);
+        assert_eq!(
+            *amended.borrow(),
+            vec![(
+                "sp-f1".to_string(),
+                "Drafted by Skuld: sp-r1\n\n## Build\nbetter\n".to_string()
+            )]
+        );
+        assert_eq!(
+            *noted.borrow(),
+            vec![("sp-f1".to_string(), "Open: which?; default: a".to_string())]
+        );
     }
 
     #[test_id(tb2g1xm)]
@@ -3465,13 +5156,30 @@ mod tests {
         .unwrap();
         assert_eq!(code, super::CANNOT_TELL);
         assert!(out.contains("WORKING") && out.contains("busy"), "{out}");
-        assert_eq!(*replaced.borrow(), vec![("sp-f1".to_string(), "Drafted by Skuld: sp-r1\n\nb\n".to_string())]);
+        assert_eq!(
+            *replaced.borrow(),
+            vec![(
+                "sp-f1".to_string(),
+                "Drafted by Skuld: sp-r1\n\nb\n".to_string()
+            )]
+        );
     }
 
     #[test_id(tv5jvx6)]
     #[test]
     fn done_on_a_review_whose_amend_fails_leaves_the_request_working() {
-        let (code, out) = super::apply_reviews("sp-r1", None, &deps(), "### Draft: Fix x\n\nb\n", no_item, |_, _| Err("no".into()), |_, _| Ok(()), no_supersede, |_, _| panic!("no record")).unwrap();
+        let (code, out) = super::apply_reviews(
+            "sp-r1",
+            None,
+            &deps(),
+            "### Draft: Fix x\n\nb\n",
+            no_item,
+            |_, _| Err("no".into()),
+            |_, _| Ok(()),
+            no_supersede,
+            |_, _| panic!("no record"),
+        )
+        .unwrap();
         assert_eq!(code, super::CANNOT_TELL);
         assert!(out.contains("WORKING"), "{out}");
     }
@@ -3485,10 +5193,23 @@ mod tests {
     }
 
     /// A plane where the follow-up and the request are spira's, and `sp-x` is `state` in `repo`.
-    fn plane(state: bead::BeadState, repo: &'static str) -> impl Fn(&str) -> Result<super::Item, String> {
+    fn plane(
+        state: bead::BeadState,
+        repo: &'static str,
+    ) -> impl Fn(&str) -> Result<super::Item, String> {
         move |id| {
-            let (state, repo) = if id == "sp-x" { (state, repo) } else { (bead::BeadState::Ready, "spira") };
-            Ok(super::Item { state: Some(state), superseded_by: None, repo: Some(repo.to_string()), title: format!("title of {id}"), waits_on: Vec::new() })
+            let (state, repo) = if id == "sp-x" {
+                (state, repo)
+            } else {
+                (bead::BeadState::Ready, "spira")
+            };
+            Ok(super::Item {
+                state: Some(state),
+                superseded_by: None,
+                repo: Some(repo.to_string()),
+                title: format!("title of {id}"),
+                waits_on: Vec::new(),
+            })
         }
     }
 
@@ -3496,9 +5217,16 @@ mod tests {
 
     type Effect = (&'static str, String, String);
 
-    fn amend_review(item: impl Fn(&str) -> Result<super::Item, String>, supersede: Result<(), String>) -> (Option<(i32, String)>, Vec<Effect>) {
+    fn amend_review(
+        item: impl Fn(&str) -> Result<super::Item, String>,
+        supersede: Result<(), String>,
+    ) -> (Option<(i32, String)>, Vec<Effect>) {
         let effects = std::cell::RefCell::new(Vec::new());
-        let log = |what, a: &str, b: &str| effects.borrow_mut().push((what, a.to_string(), b.to_string()));
+        let log = |what, a: &str, b: &str| {
+            effects
+                .borrow_mut()
+                .push((what, a.to_string(), b.to_string()))
+        };
         let filed = ("builder".to_string(), "sp-b0".to_string());
         let out = super::apply_reviews(
             "sp-r1",
@@ -3526,7 +5254,8 @@ mod tests {
 
     #[test_id(tfkfl8x)]
     #[test]
-    fn done_on_a_review_that_amends_notes_the_survivor_supersedes_the_followup_and_tells_the_filer() {
+    fn done_on_a_review_that_amends_notes_the_survivor_supersedes_the_followup_and_tells_the_filer()
+    {
         for state in [bead::BeadState::Ready, bead::BeadState::Rework] {
             let (out, effects) = amend_review(plane(state, "spira"), Ok(()));
             assert_eq!(out, None);
@@ -3544,7 +5273,11 @@ mod tests {
     #[test_id(t0gwg4h)]
     #[test]
     fn an_amendment_of_an_item_that_is_not_waiting_in_that_repo_is_refused_and_changes_nothing() {
-        for (state, repo) in [(bead::BeadState::Working, "spira"), (bead::BeadState::Landed, "spira"), (bead::BeadState::Ready, "deck")] {
+        for (state, repo) in [
+            (bead::BeadState::Working, "spira"),
+            (bead::BeadState::Landed, "spira"),
+            (bead::BeadState::Ready, "deck"),
+        ] {
             let (out, effects) = amend_review(plane(state, repo), Ok(()));
             let (code, out) = out.unwrap();
             assert_eq!(code, super::REFUSED);
@@ -3554,7 +5287,11 @@ mod tests {
     }
 
     /// A plane after `sp-f1` ended as `state`, by `successor`, with `sp-x` claimed since.
-    fn ended(state: bead::BeadState, successor: Option<&'static str>, survivor: bead::BeadState) -> impl Fn(&str) -> Result<super::Item, String> {
+    fn ended(
+        state: bead::BeadState,
+        successor: Option<&'static str>,
+        survivor: bead::BeadState,
+    ) -> impl Fn(&str) -> Result<super::Item, String> {
         move |id| {
             let mut item = plane(survivor, "spira")(id)?;
             if id == "sp-f1" {
@@ -3569,24 +5306,73 @@ mod tests {
     #[test]
     fn a_repeat_after_the_filers_note_failed_tells_the_filer_even_when_the_survivor_has_moved_on() {
         let filed = ("builder".to_string(), "sp-b0".to_string());
-        let (code, out) = super::apply_reviews("sp-r1", Some(&filed), &deps(), AMEND, plane(bead::BeadState::Ready, "spira"), |_, _| panic!("no replace"), |id, _| if id == "sp-b0" { Err("no".into()) } else { Ok(()) }, |_, _| Ok(()), |_, _| panic!("no record")).unwrap();
+        let (code, out) = super::apply_reviews(
+            "sp-r1",
+            Some(&filed),
+            &deps(),
+            AMEND,
+            plane(bead::BeadState::Ready, "spira"),
+            |_, _| panic!("no replace"),
+            |id, _| {
+                if id == "sp-b0" {
+                    Err("no".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_, _| Ok(()),
+            |_, _| panic!("no record"),
+        )
+        .unwrap();
         assert_eq!(code, super::CANNOT_TELL);
-        assert!(out.contains("sp-b0 was not told") && out.contains("run work done again"), "{out}");
-        let (out, effects) = amend_review(ended(bead::BeadState::Superseded, Some("sp-x"), bead::BeadState::Working), Ok(()));
+        assert!(
+            out.contains("sp-b0 was not told") && out.contains("run work done again"),
+            "{out}"
+        );
+        let (out, effects) = amend_review(
+            ended(
+                bead::BeadState::Superseded,
+                Some("sp-x"),
+                bead::BeadState::Working,
+            ),
+            Ok(()),
+        );
         assert_eq!(out, None);
-        assert_eq!(effects.iter().map(|e| (e.0, e.1.as_str())).collect::<Vec<_>>(), [("note", "sp-x"), ("supersede", "sp-f1"), ("note", "sp-b0")]);
+        assert_eq!(
+            effects
+                .iter()
+                .map(|e| (e.0, e.1.as_str()))
+                .collect::<Vec<_>>(),
+            [("note", "sp-x"), ("supersede", "sp-f1"), ("note", "sp-b0")]
+        );
     }
 
     #[test_id(thoy7gy)]
     #[test]
     fn a_followup_that_ended_another_way_still_has_its_evidence_moved_and_is_not_retired() {
-        for (state, successor) in [(bead::BeadState::Dropped, None), (bead::BeadState::Superseded, Some("sp-other"))] {
-            let (out, effects) = amend_review(ended(state, successor, bead::BeadState::Ready), Ok(()));
+        for (state, successor) in [
+            (bead::BeadState::Dropped, None),
+            (bead::BeadState::Superseded, Some("sp-other")),
+        ] {
+            let (out, effects) =
+                amend_review(ended(state, successor, bead::BeadState::Ready), Ok(()));
             assert_eq!(out, None);
-            assert_eq!(effects.iter().map(|e| (e.0, e.1.as_str())).collect::<Vec<_>>(), [("note", "sp-x"), ("note", "sp-b0")]);
-            assert_eq!(effects[1].2, "sp-x (\"title of sp-x\") took the evidence of sp-f1");
+            assert_eq!(
+                effects
+                    .iter()
+                    .map(|e| (e.0, e.1.as_str()))
+                    .collect::<Vec<_>>(),
+                [("note", "sp-x"), ("note", "sp-b0")]
+            );
+            assert_eq!(
+                effects[1].2,
+                "sp-x (\"title of sp-x\") took the evidence of sp-f1"
+            );
         }
-        let (out, effects) = amend_review(ended(bead::BeadState::Dropped, None, bead::BeadState::Landed), Ok(()));
+        let (out, effects) = amend_review(
+            ended(bead::BeadState::Dropped, None, bead::BeadState::Landed),
+            Ok(()),
+        );
         assert_eq!(out.unwrap().0, super::REFUSED);
         assert!(effects.is_empty(), "{effects:?}");
     }
@@ -3604,14 +5390,19 @@ mod tests {
         let (out, effects) = amend_review(ordered, Ok(()));
         let (code, out) = out.unwrap();
         assert_eq!(code, super::REFUSED);
-        assert!(out.contains("sp-f1 waits on sp-b0,") && out.contains("draft sp-f1 instead"), "{out}");
+        assert!(
+            out.contains("sp-f1 waits on sp-b0,") && out.contains("draft sp-f1 instead"),
+            "{out}"
+        );
         assert!(effects.is_empty(), "{effects:?}");
     }
 
     #[test_id(tlkgx8o)]
     #[test]
     fn an_amendment_that_would_move_no_evidence_is_refused_at_done() {
-        let (code, out) = super::skuld_draft_notes_refusal("sp-r1", "### Amend sp-x: Fix x\nno blank line\n").unwrap();
+        let (code, out) =
+            super::skuld_draft_notes_refusal("sp-r1", "### Amend sp-x: Fix x\nno blank line\n")
+                .unwrap();
         assert_eq!(code, super::REFUSED);
         assert!(out.contains("Fix x") && out.contains("work note"), "{out}");
     }
@@ -3619,7 +5410,18 @@ mod tests {
     #[test_id(tfzotau)]
     #[test]
     fn an_amendment_naming_the_followup_it_would_retire_is_refused() {
-        let (code, out) = super::apply_reviews("sp-r1", None, &deps(), "### Amend sp-f1: Fix x\n\ne\n", no_item, |_, _| panic!("no replace"), |_, _| panic!("no note"), no_supersede, |_, _| panic!("no record")).unwrap();
+        let (code, out) = super::apply_reviews(
+            "sp-r1",
+            None,
+            &deps(),
+            "### Amend sp-f1: Fix x\n\ne\n",
+            no_item,
+            |_, _| panic!("no replace"),
+            |_, _| panic!("no note"),
+            no_supersede,
+            |_, _| panic!("no record"),
+        )
+        .unwrap();
         assert_eq!(code, super::REFUSED, "{out}");
     }
 
@@ -3629,8 +5431,14 @@ mod tests {
         let (out, effects) = amend_review(plane(bead::BeadState::Ready, "spira"), Err("no".into()));
         let (code, out) = out.unwrap();
         assert_eq!(code, super::CANNOT_TELL);
-        assert!(out.contains("WORKING") && out.contains("the evidence note was written on sp-x"), "{out}");
-        assert_eq!(effects.iter().map(|e| e.0).collect::<Vec<_>>(), ["note", "supersede"]);
+        assert!(
+            out.contains("WORKING") && out.contains("the evidence note was written on sp-x"),
+            "{out}"
+        );
+        assert_eq!(
+            effects.iter().map(|e| e.0).collect::<Vec<_>>(),
+            ["note", "supersede"]
+        );
     }
 
     #[test_id(tocrefe)]
@@ -3641,9 +5449,23 @@ mod tests {
             noted.borrow_mut().push((id.to_string(), t.to_string()));
             Ok(())
         };
-        assert_eq!(super::apply_amends("sp-r1", AMEND, plane(bead::BeadState::Ready, "spira"), note), None);
-        assert_eq!(*noted.borrow(), [("sp-x".to_string(), "Amended by Skuld: sp-r1\n\nnew evidence".to_string())]);
-        assert_eq!(super::apply_amends("sp-r1", "### Draft: New\n\nbody\n", no_item, |_, _| panic!("a draft files nothing")), None);
+        assert_eq!(
+            super::apply_amends("sp-r1", AMEND, plane(bead::BeadState::Ready, "spira"), note),
+            None
+        );
+        assert_eq!(
+            *noted.borrow(),
+            [(
+                "sp-x".to_string(),
+                "Amended by Skuld: sp-r1\n\nnew evidence".to_string()
+            )]
+        );
+        assert_eq!(
+            super::apply_amends("sp-r1", "### Draft: New\n\nbody\n", no_item, |_, _| panic!(
+                "a draft files nothing"
+            )),
+            None
+        );
         assert_eq!(super::skuld_draft_notes_refusal("sp-r1", AMEND), None);
     }
 
@@ -3651,12 +5473,35 @@ mod tests {
     #[test]
     fn a_request_amending_an_item_that_is_not_waiting_notes_none_of_them() {
         let notes = "### Amend sp-y: One\n\ne\n### Amend sp-x: Two\n\ne\n";
-        let (code, out) = super::apply_amends("sp-r1", notes, plane(bead::BeadState::Landed, "spira"), |_, _| panic!("no note")).unwrap();
+        let (code, out) = super::apply_amends(
+            "sp-r1",
+            notes,
+            plane(bead::BeadState::Landed, "spira"),
+            |_, _| panic!("no note"),
+        )
+        .unwrap();
         assert_eq!(code, super::REFUSED);
-        assert!(out.contains("sp-x is LANDED, not a waiting item of spira"), "{out}");
+        assert!(
+            out.contains("sp-x is LANDED, not a waiting item of spira"),
+            "{out}"
+        );
     }
     fn queued_json(id: &str) -> String {
-        let r = crate::control::work_requests::WorkRequest { id: id.into(), bead: "sp-x".into(), actor: "a".into(), argv: vec![], stdin: None, bound_ms: 1, state: "queued".into(), code: None, output: String::new(), truncated: false, queued_at: 0, started_at: None, finished_at: None };
+        let r = crate::control::work_requests::WorkRequest {
+            id: id.into(),
+            bead: "sp-x".into(),
+            actor: "a".into(),
+            argv: vec![],
+            stdin: None,
+            bound_ms: 1,
+            state: "queued".into(),
+            code: None,
+            output: String::new(),
+            truncated: false,
+            queued_at: 0,
+            started_at: None,
+            finished_at: None,
+        };
         serde_json::to_string(&vec![r]).unwrap()
     }
 
@@ -3668,7 +5513,15 @@ mod tests {
             match args[1] {
                 "list" => {
                     lists.set(lists.get() + 1);
-                    if lists.get() == 1 { (2, "cannot tell: Backend(\"read ended: held past max_read_ms (100 ms)\")".into()) } else { (0, queued_json("wr-1")) }
+                    if lists.get() == 1 {
+                        (
+                            2,
+                            "cannot tell: Backend(\"read ended: held past max_read_ms (100 ms)\")"
+                                .into(),
+                        )
+                    } else {
+                        (0, queued_json("wr-1"))
+                    }
                 }
                 _ => (0, String::new()),
             }
@@ -3679,7 +5532,10 @@ mod tests {
             results.push(super::poll_once(&call, |id| started.borrow_mut().push(id)));
         }
         let err = results[0].clone().unwrap_err();
-        assert!(err.contains("code 2") && err.contains("max_read_ms"), "{err}");
+        assert!(
+            err.contains("code 2") && err.contains("max_read_ms"),
+            "{err}"
+        );
         assert_eq!(results[1], Ok(1));
         assert_eq!(*started.borrow(), vec!["wr-1".to_string()]);
     }
@@ -3689,10 +5545,19 @@ mod tests {
     fn a_failure_is_logged_once_until_it_changes_and_recovery_is_logged_once() {
         let mut last = None;
         let down = Err("code 2: down".to_string());
-        assert_eq!(super::poll_report(&mut last, &down).as_deref(), Some("code 2: down"));
+        assert_eq!(
+            super::poll_report(&mut last, &down).as_deref(),
+            Some("code 2: down")
+        );
         assert_eq!(super::poll_report(&mut last, &down), None);
-        assert_eq!(super::poll_report(&mut last, &Err("code 3: other".to_string())).as_deref(), Some("code 3: other"));
-        assert_eq!(super::poll_report(&mut last, &Ok(0)).as_deref(), Some("the queue answers again"));
+        assert_eq!(
+            super::poll_report(&mut last, &Err("code 3: other".to_string())).as_deref(),
+            Some("code 3: other")
+        );
+        assert_eq!(
+            super::poll_report(&mut last, &Ok(0)).as_deref(),
+            Some("the queue answers again")
+        );
         assert_eq!(super::poll_report(&mut last, &Ok(1)), None);
     }
 
@@ -3701,31 +5566,85 @@ mod tests {
     fn an_unparseable_list_is_a_failed_poll_not_an_empty_queue() {
         let call = |_: &[&str]| (0, "not json".to_string());
         let err = super::poll_once(&call, |_| {}).unwrap_err();
-        assert!(err.contains("not the request list") && err.contains("not json"), "{err}");
+        assert!(
+            err.contains("not the request list") && err.contains("not json"),
+            "{err}"
+        );
     }
 
     #[test_id(toxrvud)]
     #[test]
     fn a_failed_take_is_skipped() {
-        let call = |args: &[&str]| if args[1] == "list" { (0, queued_json("wr-2")) } else { (1, "not queued".into()) };
+        let call = |args: &[&str]| {
+            if args[1] == "list" {
+                (0, queued_json("wr-2"))
+            } else {
+                (1, "not queued".into())
+            }
+        };
         assert_eq!(super::poll_once(&call, |_| panic!("not ours")), Ok(0));
     }
     #[test_id(tz7tibq)]
     #[test]
     fn every_verb_that_starts_a_program_is_recorded_and_the_reads_stay_in_the_service() {
-        for verb in ["submit", "ack", "file-followup", "split", "blocked", "superseded-by", "groom", "incident", "sop", "census", "queue", "landing-pass", "strand", "hel", "mender", "file", "ask"] {
-            assert!(super::exec_verb(verb), "{verb} starts a program, so the scheduler runs it");
+        for verb in [
+            "submit",
+            "ack",
+            "file-followup",
+            "split",
+            "blocked",
+            "superseded-by",
+            "groom",
+            "incident",
+            "sop",
+            "census",
+            "queue",
+            "landing-pass",
+            "strand",
+            "hel",
+            "mender",
+            "file",
+            "ask",
+        ] {
+            assert!(
+                super::exec_verb(verb),
+                "{verb} starts a program, so the scheduler runs it"
+            );
         }
-        for verb in ["show", "note", "done", "logs", "cite-check", "read", "list", "search", "open-items", "fence", "note-on", "label-add", "label-remove", "no-such-verb"] {
-            assert!(!super::exec_verb(verb), "{verb} starts no program in the service");
+        for verb in [
+            "show",
+            "note",
+            "done",
+            "logs",
+            "cite-check",
+            "read",
+            "list",
+            "search",
+            "open-items",
+            "fence",
+            "note-on",
+            "label-add",
+            "label-remove",
+            "no-such-verb",
+        ] {
+            assert!(
+                !super::exec_verb(verb),
+                "{verb} starts no program in the service"
+            );
         }
-        assert!(super::exec_bound_ms("groom") >= super::exec_bound_ms("submit") && super::exec_bound_ms("submit") == super::TOOL_SECS * 1000);
+        assert!(
+            super::exec_bound_ms("groom") >= super::exec_bound_ms("submit")
+                && super::exec_bound_ms("submit") == super::TOOL_SECS * 1000
+        );
     }
 
     #[test_id(t92nlou)]
     #[test]
     fn work_forge_is_an_unknown_verb_that_no_persona_may_run() {
-        let args: Vec<String> = ["ami-push", "cand", "x", "--actor", "builder"].iter().map(|a| a.to_string()).collect();
+        let args: Vec<String> = ["ami-push", "cand", "x", "--actor", "builder"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
         assert!(super::permitted(&super::op_key("forge", &args[..3]), Some("builder")).is_err());
         let mut argv = vec!["sp-me1".to_string(), "forge".to_string()];
         argv.extend(args);
@@ -3736,8 +5655,24 @@ mod tests {
 
     fn cite_check_of(msg: &str, held: &[&str], store_down: bool) -> (i32, String) {
         let held: Vec<String> = held.iter().map(|h| h.to_string()).collect();
-        let mut known = |ids: &[String]| if store_down { Err("down".to_string()) } else { Ok(ids.iter().filter(|i| held.contains(i)).cloned().collect()) };
-        super::cmd_cite_check("sp-me1", &["-".into(), "--stdin".into(), msg.into(), "--actor".into(), "builder".into()], &mut known)
+        let mut known = |ids: &[String]| {
+            if store_down {
+                Err("down".to_string())
+            } else {
+                Ok(ids.iter().filter(|i| held.contains(i)).cloned().collect())
+            }
+        };
+        super::cmd_cite_check(
+            "sp-me1",
+            &[
+                "-".into(),
+                "--stdin".into(),
+                msg.into(),
+                "--actor".into(),
+                "builder".into(),
+            ],
+            &mut known,
+        )
     }
 
     #[test_id(t5mljbr)]
@@ -3745,7 +5680,10 @@ mod tests {
     fn cite_check_refuses_a_phantom_naming_the_id_and_the_fix() {
         let (code, out) = cite_check_of("sp-me1: x\n\nsee sp-zzzzzz", &["sp-me1"], false);
         assert_eq!(code, REFUSED);
-        assert!(out.contains("this message cites sp-zzzzzz") && out.contains("reword"), "{out}");
+        assert!(
+            out.contains("this message cites sp-zzzzzz") && out.contains("reword"),
+            "{out}"
+        );
     }
 
     #[test_id(to3z58j)]
@@ -3769,8 +5707,16 @@ mod tests {
             assert!(permitted("stack-on", Some(other)).is_err(), "{other}");
         }
         assert!(permitted("stack-on", None).is_err());
-        assert!(super::gate("stack-on", &["sp-sib".into(), "--actor".into(), "groomer".into()]).is_err());
-        assert!(super::gate("stack-on", &["sp-sib".into(), "--actor".into(), "builder".into()]).is_ok());
+        assert!(super::gate(
+            "stack-on",
+            &["sp-sib".into(), "--actor".into(), "groomer".into()]
+        )
+        .is_err());
+        assert!(super::gate(
+            "stack-on",
+            &["sp-sib".into(), "--actor".into(), "builder".into()]
+        )
+        .is_ok());
     }
 
     fn stacked_row(id: &str, state: bead::BeadState, tip: &str, depth: u32) -> bead::LifecycleRow {
@@ -3786,18 +5732,43 @@ mod tests {
     fn adopting_a_submitted_sibling_records_its_tip_and_one_more_than_its_depth() {
         let own = stacked_row("sp-own", bead::BeadState::Working, "t", 0);
         let sib = stacked_row("sp-sib", bead::BeadState::Submitted, "s1", 1);
-        let (stack, depth) = super::stack_after_adopting(&own, Some("spira"), &sib, Some("spira"), &|_| None, 4).unwrap();
-        assert_eq!((stack, depth), (bead::Stack::from([("sp-sib".to_string(), "s1".to_string())]), 2));
+        let (stack, depth) =
+            super::stack_after_adopting(&own, Some("spira"), &sib, Some("spira"), &|_| None, 4)
+                .unwrap();
+        assert_eq!(
+            (stack, depth),
+            (
+                bead::Stack::from([("sp-sib".to_string(), "s1".to_string())]),
+                2
+            )
+        );
     }
 
     #[test_id(t6jusbd)]
     #[test]
     fn adopting_again_replaces_the_moved_tip_and_keeps_the_other_prerequisites() {
         let mut own = stacked_row("sp-own", bead::BeadState::Working, "t", 1);
-        own.stack = bead::Stack::from([("sp-sib".to_string(), "old".to_string()), ("sp-other".to_string(), "o1".to_string())]);
+        own.stack = bead::Stack::from([
+            ("sp-sib".to_string(), "old".to_string()),
+            ("sp-other".to_string(), "o1".to_string()),
+        ]);
         let sib = stacked_row("sp-sib", bead::BeadState::Certified, "new", 0);
-        let (stack, depth) = super::stack_after_adopting(&own, Some("spira"), &sib, Some("spira"), &|id| (id == "sp-other").then_some(2), 4).unwrap();
-        assert_eq!(stack, bead::Stack::from([("sp-sib".to_string(), "new".to_string()), ("sp-other".to_string(), "o1".to_string())]));
+        let (stack, depth) = super::stack_after_adopting(
+            &own,
+            Some("spira"),
+            &sib,
+            Some("spira"),
+            &|id| (id == "sp-other").then_some(2),
+            4,
+        )
+        .unwrap();
+        assert_eq!(
+            stack,
+            bead::Stack::from([
+                ("sp-sib".to_string(), "new".to_string()),
+                ("sp-other".to_string(), "o1".to_string())
+            ])
+        );
         assert_eq!(depth, 3);
     }
 
@@ -3805,56 +5776,123 @@ mod tests {
     #[test]
     fn adoption_is_refused_naming_the_exit_for_a_working_sibling_another_repository_or_the_cap() {
         let own = stacked_row("sp-own", bead::BeadState::Working, "t", 0);
-        let adopt = |sib: &bead::LifecycleRow, repo: &str, max: u32| super::stack_after_adopting(&own, Some("spira"), sib, Some(repo), &|_| None, max);
-        let (code, out) = adopt(&stacked_row("sp-sib", bead::BeadState::Working, "s", 0), "spira", 4).unwrap_err();
+        let adopt = |sib: &bead::LifecycleRow, repo: &str, max: u32| {
+            super::stack_after_adopting(&own, Some("spira"), sib, Some(repo), &|_| None, max)
+        };
+        let (code, out) = adopt(
+            &stacked_row("sp-sib", bead::BeadState::Working, "s", 0),
+            "spira",
+            4,
+        )
+        .unwrap_err();
         assert_eq!(code, REFUSED);
-        assert!(out.contains("WORKING") && out.contains("once it has submitted"), "{out}");
-        let (code, out) = adopt(&stacked_row("sp-sib", bead::BeadState::Submitted, "s", 0), "elsewhere", 4).unwrap_err();
+        assert!(
+            out.contains("WORKING") && out.contains("once it has submitted"),
+            "{out}"
+        );
+        let (code, out) = adopt(
+            &stacked_row("sp-sib", bead::BeadState::Submitted, "s", 0),
+            "elsewhere",
+            4,
+        )
+        .unwrap_err();
         assert_eq!(code, REFUSED);
         assert!(out.contains("another repository"), "{out}");
-        let (code, out) = adopt(&stacked_row("sp-sib", bead::BeadState::Submitted, "s", 4), "spira", 4).unwrap_err();
+        let (code, out) = adopt(
+            &stacked_row("sp-sib", bead::BeadState::Submitted, "s", 4),
+            "spira",
+            4,
+        )
+        .unwrap_err();
         assert_eq!(code, REFUSED);
         assert!(out.contains("5 deep") && out.contains("cap is 4"), "{out}");
     }
 
-
     #[test_id(tklizzr)]
     #[test]
-    fn an_adopted_branch_whose_merged_commits_name_the_submitted_sibling_is_not_refused_at_submit() {
+    fn an_adopted_branch_whose_merged_commits_name_the_submitted_sibling_is_not_refused_at_submit()
+    {
         let commits = vec![
-            ("a1".repeat(20), "sp-sib: the sibling's work".to_string(), "sp-sib: the sibling's work".to_string()),
-            ("b2".repeat(20), "sp-own: mine".to_string(), "sp-own: mine".to_string()),
+            (
+                "a1".repeat(20),
+                "sp-sib: the sibling's work".to_string(),
+                "sp-sib: the sibling's work".to_string(),
+            ),
+            (
+                "b2".repeat(20),
+                "sp-own: mine".to_string(),
+                "sp-own: mine".to_string(),
+            ),
         ];
         let go = |state, repo: &str| {
             let sibling = stacked_row("sp-sib", state, "s1", 0);
-            let in_flight = |id: &str| id == "sp-sib" && super::row_in_flight(Some(repo), Some(&sibling), "spira");
-            finishing_refusal("local/main", "tip1", "sp-own", Some("fork1"), Some(&commits), &in_flight)
+            let in_flight = |id: &str| {
+                id == "sp-sib" && super::row_in_flight(Some(repo), Some(&sibling), "spira")
+            };
+            finishing_refusal(
+                "local/main",
+                "tip1",
+                "sp-own",
+                Some("fork1"),
+                Some(&commits),
+                &in_flight,
+            )
         };
-        for state in [bead::BeadState::Submitted, bead::BeadState::Certified, bead::BeadState::InDelivery] {
+        for state in [
+            bead::BeadState::Submitted,
+            bead::BeadState::Certified,
+            bead::BeadState::InDelivery,
+        ] {
             assert_eq!(go(state, "spira"), None, "{state:?}");
         }
-        let refused = go(bead::BeadState::Working, "spira").expect("a WORKING sibling's commits are not in flight");
+        let refused = go(bead::BeadState::Working, "spira")
+            .expect("a WORKING sibling's commits are not in flight");
         assert!(refused.contains("sp-sib: the sibling's work"), "{refused}");
-        assert!(go(bead::BeadState::Submitted, "elsewhere").is_some(), "nor is a sibling of another repository");
+        assert!(
+            go(bead::BeadState::Submitted, "elsewhere").is_some(),
+            "nor is a sibling of another repository"
+        );
     }
 
     #[test_id(tt5xh2s)]
     #[test]
-    fn a_submit_on_an_adopted_stack_is_refused_once_the_sibling_was_sent_back_and_passes_while_it_waits() {
+    fn a_submit_on_an_adopted_stack_is_refused_once_the_sibling_was_sent_back_and_passes_while_it_waits(
+    ) {
         let mut own = stacked_row("sp-own", bead::BeadState::Working, "t", 1);
         own.stack = bead::Stack::from([("sp-sib".to_string(), "s1".to_string())]);
         let at = |state, tip: &str| {
             let sibling = stacked_row("sp-sib", state, tip, 0);
             super::stack_evidence("sp-own", &own, &|_| Ok(Some(sibling.clone())))
         };
-        assert_eq!(at(bead::BeadState::Submitted, "s1"), Ok(vec!["s1".to_string()]));
-        for sent_back in [at(bead::BeadState::Rework, "s1"), at(bead::BeadState::Submitted, "s2")] {
+        assert_eq!(
+            at(bead::BeadState::Submitted, "s1"),
+            Ok(vec!["s1".to_string()])
+        );
+        for sent_back in [
+            at(bead::BeadState::Rework, "s1"),
+            at(bead::BeadState::Submitted, "s2"),
+        ] {
             let (code, text) = sent_back.unwrap_err();
             assert_eq!(code, REFUSED);
-            assert!(text.contains("base_withdrawn on sp-sib") && text.contains("work stack-on sp-sib"), "{text}");
+            assert!(
+                text.contains("base_withdrawn on sp-sib") && text.contains("work stack-on sp-sib"),
+                "{text}"
+            );
         }
-        assert_eq!(super::stack_evidence("sp-own", &own, &|_| Err("store down".into())).unwrap_err().0, CANNOT_TELL);
-        assert_eq!(super::stack_evidence("sp-own", &stacked_row("sp-own", bead::BeadState::Working, "t", 0), &|_| panic!("no stack, no reads")), Ok(vec![]));
+        assert_eq!(
+            super::stack_evidence("sp-own", &own, &|_| Err("store down".into()))
+                .unwrap_err()
+                .0,
+            CANNOT_TELL
+        );
+        assert_eq!(
+            super::stack_evidence(
+                "sp-own",
+                &stacked_row("sp-own", bead::BeadState::Working, "t", 0),
+                &|_| panic!("no stack, no reads")
+            ),
+            Ok(vec![])
+        );
     }
 
     const SIB_OWN: &str = "sp-own";
@@ -3875,25 +5913,89 @@ mod tests {
         fn new(stack: &[(&str, char)], siblings: &[(&str, bead::BeadState, char)]) -> Stacked {
             use runtime::ports::VirtualClock;
             use state_store::{Config, Contract, MemBackend, Ports, Request};
-            let store = crate::control::store::Store::new(Contract::open(MemBackend::new(), Ports::virtual_clock(&VirtualClock::new(0)), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000);
-            let world = Stacked { store, git_calls: Default::default() };
+            let store = crate::control::store::Store::new(
+                Contract::open(
+                    MemBackend::new(),
+                    Ports::virtual_clock(&VirtualClock::new(0)),
+                    Config {
+                        min_lock_ttl_ms: 1_000,
+                    },
+                )
+                .unwrap(),
+                1_000,
+            );
+            let world = Stacked {
+                store,
+                git_calls: Default::default(),
+            };
             let create = |id: &str, stack: bead::Stack| {
-                assert!(!world.store.create(id, Some("harness"), None, 100, &Request::new(&format!("c-{id}"), "test", "t")).unwrap());
+                assert!(!world
+                    .store
+                    .create(
+                        id,
+                        Some("harness"),
+                        None,
+                        100,
+                        &Request::new(&format!("c-{id}"), "test", "t")
+                    )
+                    .unwrap());
                 let stack_depth = u32::from(!stack.is_empty());
-                world.apply(id, BeadEventKind::Claim { holder: "dwarf-1".into(), lease_until: crate::db::now_epoch() + 3_600, stack: bead::Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None });
+                world.apply(
+                    id,
+                    BeadEventKind::Claim {
+                        holder: "dwarf-1".into(),
+                        lease_until: crate::db::now_epoch() + 3_600,
+                        stack: bead::Stack::new(),
+                        stack_depth: 0,
+                        stack_max_depth: 4,
+                        persona: None,
+                        directed: None,
+                        account: None,
+                    },
+                );
                 if stack_depth > 0 {
-                    world.apply(id, BeadEventKind::StackOn { stack, stack_depth, stack_max_depth: 4 });
+                    world.apply(
+                        id,
+                        BeadEventKind::StackOn {
+                            stack,
+                            stack_depth,
+                            stack_max_depth: 4,
+                        },
+                    );
                 }
             };
             for (id, _, tip) in siblings {
                 create(id, bead::Stack::new());
-                let recorded = stack.iter().find(|(s, _)| s == id).map_or(*tip, |(_, t)| *t);
-                world.apply(id, BeadEventKind::Submit { tip: tip_of(recorded) });
+                let recorded = stack
+                    .iter()
+                    .find(|(s, _)| s == id)
+                    .map_or(*tip, |(_, t)| *t);
+                world.apply(
+                    id,
+                    BeadEventKind::Submit {
+                        tip: tip_of(recorded),
+                    },
+                );
             }
-            create(SIB_OWN, stack.iter().map(|(id, tip)| (id.to_string(), tip_of(*tip))).collect());
+            create(
+                SIB_OWN,
+                stack
+                    .iter()
+                    .map(|(id, tip)| (id.to_string(), tip_of(*tip)))
+                    .collect(),
+            );
             for (id, state, tip) in siblings {
                 if *state == bead::BeadState::Rework {
-                    world.apply(id, BeadEventKind::GateRed { tip: tip_of(*tip), reason: lifecycle::reason::GateRedReason::SuitesFailed, step: None, message: None, deny: None });
+                    world.apply(
+                        id,
+                        BeadEventKind::GateRed {
+                            tip: tip_of(*tip),
+                            reason: lifecycle::reason::GateRedReason::SuitesFailed,
+                            step: None,
+                            message: None,
+                            deny: None,
+                        },
+                    );
                 } else {
                     world.apply(id, BeadEventKind::Submit { tip: tip_of(*tip) });
                 }
@@ -3914,15 +6016,28 @@ mod tests {
             self.submit_gated(held, ancestry_exit, None)
         }
 
-        fn submit_gated(&self, held: &[char], ancestry_exit: Option<i32>, gate: Option<(i32, String)>) -> (i32, String) {
+        fn submit_gated(
+            &self,
+            held: &[char],
+            ancestry_exit: Option<i32>,
+            gate: Option<(i32, String)>,
+        ) -> (i32, String) {
             let calls = self.git_calls.clone();
             let held: Vec<String> = held.iter().map(|c| tip_of(*c)).collect();
             let git = move |a: &[&str]| -> (i32, String) {
-                calls.borrow_mut().push(a.iter().map(|s| s.to_string()).collect());
+                calls
+                    .borrow_mut()
+                    .push(a.iter().map(|s| s.to_string()).collect());
                 match a {
-                    ["merge-base", "--is-ancestor", recorded, _] => (ancestry_exit.unwrap_or(i32::from(!held.iter().any(|h| h == recorded))), String::new()),
+                    ["merge-base", "--is-ancestor", recorded, _] => (
+                        ancestry_exit.unwrap_or(i32::from(!held.iter().any(|h| h == recorded))),
+                        String::new(),
+                    ),
                     ["merge-base", ..] => (0, "fork\n".into()),
-                    ["log", ..] => (0, format!("{SUBMITTED_TIP}\x1fsp-own: mine\x1fsp-own: mine\x1e")),
+                    ["log", ..] => (
+                        0,
+                        format!("{SUBMITTED_TIP}\x1fsp-own: mine\x1fsp-own: mine\x1e"),
+                    ),
                     _ => (0, format!("{TREE}\n")),
                 }
             };
@@ -3951,38 +6066,74 @@ mod tests {
         }
 
         fn merge_checked(&self) -> bool {
-            self.git_calls.borrow().iter().any(|c| c.iter().any(|w| w == "merge-tree"))
+            self.git_calls
+                .borrow()
+                .iter()
+                .any(|c| c.iter().any(|w| w == "merge-tree"))
         }
     }
 
     #[test_id(tz0esft)]
     #[test]
     fn a_branch_rebased_off_a_sent_back_prerequisite_submits_unstacked() {
-        for (state, tip) in [(bead::BeadState::Rework, 'a'), (bead::BeadState::Submitted, 'b')] {
+        for (state, tip) in [
+            (bead::BeadState::Rework, 'a'),
+            (bead::BeadState::Submitted, 'b'),
+        ] {
             let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", state, tip)]);
             let (code, text) = w.submit(&[], None);
             assert_eq!(code, 0, "{state:?}: {text}");
-            assert_eq!(w.recorded(), (bead::BeadState::Submitted, vec![], 0), "{state:?}");
+            assert_eq!(
+                w.recorded(),
+                (bead::BeadState::Submitted, vec![], 0),
+                "{state:?}"
+            );
         }
     }
 
     #[test_id(tbls9pu)]
     #[test]
     fn a_submit_keeps_only_the_prerequisites_its_branch_holds() {
-        let w = Stacked::new(&[("sp-kept", 'c'), ("sp-sib", 'a')], &[("sp-kept", bead::BeadState::Submitted, 'c'), ("sp-sib", bead::BeadState::Rework, 'a')]);
+        let w = Stacked::new(
+            &[("sp-kept", 'c'), ("sp-sib", 'a')],
+            &[
+                ("sp-kept", bead::BeadState::Submitted, 'c'),
+                ("sp-sib", bead::BeadState::Rework, 'a'),
+            ],
+        );
         let (code, text) = w.submit(&['c'], None);
         assert_eq!(code, 0, "{text}");
-        assert_eq!(w.recorded(), (bead::BeadState::Submitted, vec![("sp-kept".to_string(), tip_of('c'))], 1));
+        assert_eq!(
+            w.recorded(),
+            (
+                bead::BeadState::Submitted,
+                vec![("sp-kept".to_string(), tip_of('c'))],
+                1
+            )
+        );
         assert!(!w.merge_checked(), "a stack remains");
-        let log = w.git_calls.borrow().iter().find(|c| c[0] == "log").cloned().unwrap();
-        assert!(log.contains(&format!("^{}", tip_of('c'))) && !log.contains(&format!("^{}", tip_of('a'))), "{log:?}");
+        let log = w
+            .git_calls
+            .borrow()
+            .iter()
+            .find(|c| c[0] == "log")
+            .cloned()
+            .unwrap();
+        assert!(
+            log.contains(&format!("^{}", tip_of('c')))
+                && !log.contains(&format!("^{}", tip_of('a'))),
+            "{log:?}"
+        );
     }
 
     #[test_id(t5c8izq)]
     #[test]
     fn the_recorded_depth_is_one_over_the_deepest_prerequisite_kept() {
         let mut own = stacked_row(SIB_OWN, bead::BeadState::Working, "t", 3);
-        own.stack = bead::Stack::from([("sp-kept".to_string(), tip_of('c')), ("sp-sib".to_string(), tip_of('a'))]);
+        own.stack = bead::Stack::from([
+            ("sp-kept".to_string(), tip_of('c')),
+            ("sp-sib".to_string(), tip_of('a')),
+        ]);
         let read = |id: &str| Ok(Some(stacked_row(id, bead::BeadState::Submitted, "t", 1)));
         let git = |a: &[&str]| (i32::from(a[2] != tip_of('c')), String::new());
         let held = held_stack(&own, SUBMITTED_TIP, Some(&git), &read).unwrap();
@@ -3992,7 +6143,10 @@ mod tests {
     #[test_id(ttejc6m)]
     #[test]
     fn a_submit_a_later_check_refuses_keeps_the_recorded_stack() {
-        let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", bead::BeadState::Rework, 'a')]);
+        let w = Stacked::new(
+            &[("sp-sib", 'a')],
+            &[("sp-sib", bead::BeadState::Rework, 'a')],
+        );
         let before = w.row(SIB_OWN);
         let refusal = (REFUSED, "refused: lint".to_string());
         assert_eq!(w.submit_gated(&[], None, Some(refusal.clone())), refusal);
@@ -4002,7 +6156,10 @@ mod tests {
     #[test_id(tdnm8yj)]
     #[test]
     fn a_current_prerequisite_the_branch_does_not_hold_is_dropped_and_the_merge_check_runs() {
-        let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", bead::BeadState::Submitted, 'a')]);
+        let w = Stacked::new(
+            &[("sp-sib", 'a')],
+            &[("sp-sib", bead::BeadState::Submitted, 'a')],
+        );
         let (code, text) = w.submit(&[], None);
         assert_eq!(code, 0, "{text}");
         assert_eq!(w.recorded(), (bead::BeadState::Submitted, vec![], 0));
@@ -4012,20 +6169,35 @@ mod tests {
     #[test_id(tvzzdnq)]
     #[test]
     fn a_submit_whose_ancestry_cannot_be_read_cannot_tell_and_leaves_the_row() {
-        let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", bead::BeadState::Rework, 'a')]);
+        let w = Stacked::new(
+            &[("sp-sib", 'a')],
+            &[("sp-sib", bead::BeadState::Rework, 'a')],
+        );
         let before = w.row(SIB_OWN);
         let (code, text) = w.submit(&[], Some(128));
         assert_eq!(code, CANNOT_TELL, "{text}");
-        assert!(text.starts_with("cannot tell:") && text.contains("128"), "{text}");
+        assert!(
+            text.starts_with("cannot tell:") && text.contains("128"),
+            "{text}"
+        );
         assert_eq!(w.row(SIB_OWN), before);
     }
 
     #[test_id(t7ppg3a)]
     #[test]
     fn a_branch_that_still_holds_a_withdrawn_tip_is_refused_base_withdrawn() {
-        let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", bead::BeadState::Rework, 'a')]);
+        let w = Stacked::new(
+            &[("sp-sib", 'a')],
+            &[("sp-sib", bead::BeadState::Rework, 'a')],
+        );
         let before = w.row(SIB_OWN);
-        assert_eq!(w.submit(&['a'], None), (REFUSED, base_withdrawn_refusal(SIB_OWN, &["sp-sib".to_string()])));
+        assert_eq!(
+            w.submit(&['a'], None),
+            (
+                REFUSED,
+                base_withdrawn_refusal(SIB_OWN, &["sp-sib".to_string()])
+            )
+        );
         assert_eq!(w.row(SIB_OWN), before);
     }
 
@@ -4038,7 +6210,9 @@ mod tests {
     #[test_id(trazvhp)]
     #[test]
     fn a_pilgrims_follow_up_is_filed_into_the_builder_partition_but_a_split_stays_put() {
-        let runes = spira_config::resolve::locate_home_for_process().unwrap().join("runes");
+        let runes = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("runes");
         let at = |p: &str| spira_config::runes::followup_persona_in(&runes, p).unwrap();
         assert_eq!(at("pilgrim"), "builder");
         assert_eq!(at("builder"), "builder");
@@ -4049,30 +6223,73 @@ mod tests {
     #[test_id(t7mz1cy)]
     #[test]
     fn a_prerequisite_split_is_filed_unparented_and_the_bound_bead_waits_on_it() {
-        let tie = super::binding(&super::Filing { verb: "split", prerequisite: true, ..filing() });
-        assert_eq!(tie, super::Binding { parent: None, split_label: false, edge: Some((super::End::Bound, super::End::New)) });
+        let tie = super::binding(&super::Filing {
+            verb: "split",
+            prerequisite: true,
+            ..filing()
+        });
+        assert_eq!(
+            tie,
+            super::Binding {
+                parent: None,
+                split_label: false,
+                edge: Some((super::End::Bound, super::End::New))
+            }
+        );
     }
 
     #[test_id(t7mbnih)]
     #[test]
     fn a_plain_split_is_a_parented_split_child_with_no_edge() {
-        let tie = super::binding(&super::Filing { verb: "split", ..filing() });
-        assert_eq!(tie, super::Binding { parent: Some("sp-b0"), split_label: true, edge: None });
+        let tie = super::binding(&super::Filing {
+            verb: "split",
+            ..filing()
+        });
+        assert_eq!(
+            tie,
+            super::Binding {
+                parent: Some("sp-b0"),
+                split_label: true,
+                edge: None
+            }
+        );
     }
 
     #[test_id(tdun5mw)]
     #[test]
     fn a_pilgrims_follow_up_is_bound_unparented_with_the_bound_bead_waiting() {
-        let tie = super::binding(&super::Filing { actor: "pilgrim", ..filing() });
-        assert_eq!(tie, super::Binding { parent: None, split_label: false, edge: Some((super::End::Bound, super::End::New)) });
+        let tie = super::binding(&super::Filing {
+            actor: "pilgrim",
+            ..filing()
+        });
+        assert_eq!(
+            tie,
+            super::Binding {
+                parent: None,
+                split_label: false,
+                edge: Some((super::End::Bound, super::End::New))
+            }
+        );
     }
 
     #[test_id(ta6ed0r)]
     #[test]
     fn an_after_landing_filing_is_unparented_and_waits_on_the_bound_bead() {
         for verb in ["split", "file-followup"] {
-            let tie = super::binding(&super::Filing { verb, after_landing: true, ..filing() });
-            assert_eq!(tie, super::Binding { parent: None, split_label: false, edge: Some((super::End::New, super::End::Bound)) }, "{verb}");
+            let tie = super::binding(&super::Filing {
+                verb,
+                after_landing: true,
+                ..filing()
+            });
+            assert_eq!(
+                tie,
+                super::Binding {
+                    parent: None,
+                    split_label: false,
+                    edge: Some((super::End::New, super::End::Bound))
+                },
+                "{verb}"
+            );
         }
     }
 
@@ -4103,33 +6320,75 @@ mod tests {
     #[test_id(tdx8kfm)]
     #[test]
     fn a_filing_makes_exactly_the_store_calls_its_binding_names() {
-        let split = || super::Filing { verb: "split", ..filing() };
-        let (out, calls) = bound_calls(&super::Filing { prerequisite: true, ..split() }, Ok(()));
+        let split = || super::Filing {
+            verb: "split",
+            ..filing()
+        };
+        let (out, calls) = bound_calls(
+            &super::Filing {
+                prerequisite: true,
+                ..split()
+            },
+            Ok(()),
+        );
         assert_eq!(out, (0, "sp-new".to_string()));
         assert_eq!(calls, ["file parent=None", "block sp-b0 on sp-new"]);
         let (_, calls) = bound_calls(&split(), Ok(()));
-        assert_eq!(calls, ["file parent=Some(\"sp-b0\")", "label sp-new split-child"]);
-        let (_, calls) = bound_calls(&super::Filing { after_landing: true, ..split() }, Ok(()));
+        assert_eq!(
+            calls,
+            ["file parent=Some(\"sp-b0\")", "label sp-new split-child"]
+        );
+        let (_, calls) = bound_calls(
+            &super::Filing {
+                after_landing: true,
+                ..split()
+            },
+            Ok(()),
+        );
         assert_eq!(calls, ["file parent=None", "block sp-new on sp-b0"]);
     }
 
     #[test_id(t69k3ex)]
     #[test]
     fn a_refused_edge_says_which_bead_could_not_be_made_to_wait() {
-        let split = || super::Filing { verb: "split", ..filing() };
-        let ((code, out), _) = bound_calls(&super::Filing { prerequisite: true, ..split() }, Err("no".into()));
+        let split = || super::Filing {
+            verb: "split",
+            ..filing()
+        };
+        let ((code, out), _) = bound_calls(
+            &super::Filing {
+                prerequisite: true,
+                ..split()
+            },
+            Err("no".into()),
+        );
         assert_eq!(code, super::CANNOT_TELL);
         assert!(out.contains("sp-new was filed but sp-b0 could not be made to wait on it (do not file it again; add the dependency): no"), "{out}");
-        let ((_, out), _) = bound_calls(&super::Filing { after_landing: true, ..split() }, Err("no".into()));
-        assert!(out.contains("sp-new was filed but could not be made to wait on sp-b0"), "{out}");
+        let ((_, out), _) = bound_calls(
+            &super::Filing {
+                after_landing: true,
+                ..split()
+            },
+            Err("no".into()),
+        );
+        assert!(
+            out.contains("sp-new was filed but could not be made to wait on sp-b0"),
+            "{out}"
+        );
     }
 
     #[test_id(tnohsgp)]
     #[test]
     fn a_prerequisite_from_an_incident_lane_is_refused_with_a_way_through() {
         let why = super::incident_lane_refusal("ops", "scope,incident-x", "incident-x").unwrap();
-        assert!(why.contains("nothing was filed") && why.contains("work blocked"), "{why}");
-        assert_eq!(super::incident_lane_refusal("builder", "scope,plan", "incident-x"), None);
+        assert!(
+            why.contains("nothing was filed") && why.contains("work blocked"),
+            "{why}"
+        );
+        assert_eq!(
+            super::incident_lane_refusal("builder", "scope,plan", "incident-x"),
+            None
+        );
         assert_eq!(super::incident_lane_refusal("builder", "", ""), None);
     }
 
@@ -4138,9 +6397,16 @@ mod tests {
     #[test]
     fn contradictory_or_misplaced_prerequisite_flags_are_refused_before_anything_is_filed() {
         let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let (code, out) = super::cmd_file("sp-b0", &v(&["t", "--prerequisite", "--after-landing"]), "split");
+        let (code, out) = super::cmd_file(
+            "sp-b0",
+            &v(&["t", "--prerequisite", "--after-landing"]),
+            "split",
+        );
         assert_eq!(code, super::REFUSED, "{out}");
-        assert!(out.contains("--prerequisite") && out.contains("--after-landing"), "{out}");
+        assert!(
+            out.contains("--prerequisite") && out.contains("--after-landing"),
+            "{out}"
+        );
         let (code, out) = super::cmd_file("sp-b0", &v(&["t", "--prerequisite"]), "file-followup");
         assert_eq!(code, super::REFUSED, "{out}");
         assert!(out.contains("work split --prerequisite"), "{out}");
@@ -4149,15 +6415,26 @@ mod tests {
     #[test_id(t6kzjhm)]
     #[test]
     fn a_pilgrims_follow_up_blocks_the_bound_bead_on_the_new_one_and_a_builders_does_not() {
-        assert_eq!(super::blocking_edge("file-followup", "pilgrim", "sp-walk", "sp-new"), Some(("sp-walk", "sp-new")));
-        assert_eq!(super::blocking_edge("file-followup", "builder", "sp-b", "sp-new"), None);
-        assert_eq!(super::blocking_edge("split", "pilgrim", "sp-walk", "sp-new"), None);
+        assert_eq!(
+            super::blocking_edge("file-followup", "pilgrim", "sp-walk", "sp-new"),
+            Some(("sp-walk", "sp-new"))
+        );
+        assert_eq!(
+            super::blocking_edge("file-followup", "builder", "sp-b", "sp-new"),
+            None
+        );
+        assert_eq!(
+            super::blocking_edge("split", "pilgrim", "sp-walk", "sp-new"),
+            None
+        );
     }
 
     #[test_id(tiifcmo)]
     #[test]
     fn every_work_verb_a_persona_prompt_names_is_in_that_personas_allow_row() {
-        let runes = spira_config::resolve::locate_home_for_process().unwrap().join("runes");
+        let runes = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("runes");
         let mut bad = vec![];
         for e in std::fs::read_dir(&runes).unwrap().flatten() {
             let path = e.path();
@@ -4166,7 +6443,9 @@ mod tests {
             }
             let persona = path.file_stem().unwrap().to_string_lossy().into_owned();
             for line in std::fs::read_to_string(&path).unwrap().lines() {
-                let mut words = line.split_whitespace().map(|w| w.trim_matches(|c: char| "`'\"(),.:;".contains(c)));
+                let mut words = line
+                    .split_whitespace()
+                    .map(|w| w.trim_matches(|c: char| "`'\"(),.:;".contains(c)));
                 while let Some(w) = words.next() {
                     if w != "work" {
                         continue;
@@ -4176,9 +6455,17 @@ mod tests {
                     if !is_verb {
                         continue;
                     }
-                    let sub: Vec<String> = words.clone().next().map(|x| vec![x.to_string()]).unwrap_or_default();
+                    let sub: Vec<String> = words
+                        .clone()
+                        .next()
+                        .map(|x| vec![x.to_string()])
+                        .unwrap_or_default();
                     let op = super::op_key(verb, &sub);
-                    let op = if ALLOW.iter().any(|(k, _)| *k == op) { op } else { verb.to_string() };
+                    let op = if ALLOW.iter().any(|(k, _)| *k == op) {
+                        op
+                    } else {
+                        verb.to_string()
+                    };
                     if super::permitted(&op, Some(&persona)).is_err() {
                         bad.push(format!("{persona}.md: `work {op}`"));
                     }
@@ -4187,15 +6474,25 @@ mod tests {
         }
         bad.sort();
         bad.dedup();
-        assert!(bad.is_empty(), "prompt names verbs its persona may not run: {bad:?}");
+        assert!(
+            bad.is_empty(),
+            "prompt names verbs its persona may not run: {bad:?}"
+        );
     }
 
     #[test_id(trq4c92)]
     #[test]
     fn the_pilgrims_contract_files_defects_with_the_verb_the_broker_admits() {
-        let md = std::fs::read_to_string(spira_config::resolve::locate_home_for_process().unwrap().join("runes/pilgrim.md")).unwrap();
+        let md = std::fs::read_to_string(
+            spira_config::resolve::locate_home_for_process()
+                .unwrap()
+                .join("runes/pilgrim.md"),
+        )
+        .unwrap();
         assert!(md.contains("work file-followup \""));
-        assert!(!md.lines().any(|l| l.trim_start().starts_with("work file \"")));
+        assert!(!md
+            .lines()
+            .any(|l| l.trim_start().starts_with("work file \"")));
     }
 
     #[test_id(ttsc70u)]
@@ -4203,33 +6500,79 @@ mod tests {
     fn a_unit_red_on_base_must_name_a_bead_that_exists_and_leaves_a_note_line() {
         let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let has = |known: &'static str| move |id: &str| Ok(id == known);
-        let args = v(&["--unit-red-on-base", "sp-base1", "--unit-red-tests", "a::bad,b::worse"]);
-        let line = super::unit_red_line(&args, "sp-me", &has("sp-base1")).unwrap().unwrap();
-        assert!(line.contains("sp-base1") && line.contains("a::bad,b::worse"), "{line}");
-        let err = super::unit_red_line(&v(&["--unit-red-on-base", "sp-ghost"]), "sp-me", &has("sp-base1")).unwrap_err();
-        assert!(matches!(&err, super::UnitRedError::Refused(m) if m.contains("sp-ghost") && m.contains("does not exist")), "{err:?}");
-        assert!(super::unit_red_line(&v(&["--unit-red-on-base", "sp-me"]), "sp-me", &has("sp-me")).is_err());
-        assert!(super::unit_red_line(&v(&["--unit-red-on-base"]), "sp-me", &has("sp-base1")).is_err());
-        assert_eq!(super::unit_red_line(&v(&["--met", "x"]), "sp-me", &has("sp-base1")), Ok(None));
+        let args = v(&[
+            "--unit-red-on-base",
+            "sp-base1",
+            "--unit-red-tests",
+            "a::bad,b::worse",
+        ]);
+        let line = super::unit_red_line(&args, "sp-me", &has("sp-base1"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            line.contains("sp-base1") && line.contains("a::bad,b::worse"),
+            "{line}"
+        );
+        let err = super::unit_red_line(
+            &v(&["--unit-red-on-base", "sp-ghost"]),
+            "sp-me",
+            &has("sp-base1"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, super::UnitRedError::Refused(m) if m.contains("sp-ghost") && m.contains("does not exist")),
+            "{err:?}"
+        );
+        assert!(
+            super::unit_red_line(&v(&["--unit-red-on-base", "sp-me"]), "sp-me", &has("sp-me"))
+                .is_err()
+        );
+        assert!(
+            super::unit_red_line(&v(&["--unit-red-on-base"]), "sp-me", &has("sp-base1")).is_err()
+        );
+        assert_eq!(
+            super::unit_red_line(&v(&["--met", "x"]), "sp-me", &has("sp-base1")),
+            Ok(None)
+        );
     }
 
     #[test_id(t53i73c)]
     #[test]
     fn a_calls_body_names_its_failure() {
         let body = "  spec: /x/y.json\n  Batch: r-1\n  Pass: 2\n  Suite: test-a.sh\n";
-        assert_eq!(super::calls_failure(body), Some(("r-1".into(), 2, "test-a.sh".into())));
+        assert_eq!(
+            super::calls_failure(body),
+            Some(("r-1".into(), 2, "test-a.sh".into()))
+        );
         assert_eq!(super::calls_failure("an integrate calls"), None);
     }
 
     #[test_id(t2oncv2)]
     #[test]
     fn a_release_after_an_ask_is_seen_and_a_plain_release_is_not() {
-        let h = |xs: &[(&str, &str)]| xs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let h = |xs: &[(&str, &str)]| {
+            xs.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect::<Vec<_>>()
+        };
         let ask = r#"{"Hold":{"cause":"operator-question","detail":"q"}}"#;
-        assert!(released_on_ask(&h(&[("Claim", "{}"), ("Hold", ask), ("Release", "\"Release\"")])));
-        assert!(!released_on_ask(&h(&[("Claim", "{}"), ("Release", "\"Release\"")])));
-        assert!(!released_on_ask(&h(&[("Claim", "{}"), ("Hold", ask)])), "an ask still held is refused by the machine itself");
-        assert!(!released_on_ask(&h(&[("Release", "\"Release\""), ("Hold", ask)])));
+        assert!(released_on_ask(&h(&[
+            ("Claim", "{}"),
+            ("Hold", ask),
+            ("Release", "\"Release\"")
+        ])));
+        assert!(!released_on_ask(&h(&[
+            ("Claim", "{}"),
+            ("Release", "\"Release\"")
+        ])));
+        assert!(
+            !released_on_ask(&h(&[("Claim", "{}"), ("Hold", ask)])),
+            "an ask still held is refused by the machine itself"
+        );
+        assert!(!released_on_ask(&h(&[
+            ("Release", "\"Release\""),
+            ("Hold", ask)
+        ])));
     }
 
     #[test_id(t5nfw7o)]
@@ -4239,13 +6582,26 @@ mod tests {
         assert!(child_repo(&v(&["dumpstar browse tiles"])).is_err());
         assert!(child_repo(&v(&["t", "--repo"])).is_err());
         assert!(child_repo(&v(&["t", "--repo", "--after-landing"])).is_err());
-        assert_eq!(child_repo(&v(&["t", "--repo", "dumpstar"])).unwrap(), "dumpstar");
+        assert_eq!(
+            child_repo(&v(&["t", "--repo", "dumpstar"])).unwrap(),
+            "dumpstar"
+        );
     }
 
     #[test_id(tag3p83)]
     #[test]
     fn a_line_of_prose_or_a_truncated_prefix_is_not_a_bead_id() {
-        for bad in ["SPIRA_BEAD_LANE_OVERRIDE=1", "bead:", "override:", "sp-", "sp", "", "sp-a b", "sp-x/y", "x-abc"] {
+        for bad in [
+            "SPIRA_BEAD_LANE_OVERRIDE=1",
+            "bead:",
+            "override:",
+            "sp-",
+            "sp",
+            "",
+            "sp-a b",
+            "sp-x/y",
+            "x-abc",
+        ] {
             assert!(!is_bead_id("sp", bad), "{bad:?}");
         }
         for ok in ["sp-b411iv", "sp-b411iv.1"] {
@@ -4256,13 +6612,46 @@ mod tests {
     #[test_id(t4dm530)]
     #[test]
     fn a_lane_verb_judges_bead_ids_by_the_configured_prefix() {
-        assert_eq!(plan("zz", "dep-add", "-", &call(&["zz-a1", "zz-b2"], "pilgrim")).unwrap(), vec![tool("bead.sh", &["dep", "add", "zz-a1", "zz-b2"])]);
+        assert_eq!(
+            plan("zz", "dep-add", "-", &call(&["zz-a1", "zz-b2"], "pilgrim")).unwrap(),
+            vec![tool("bead.sh", &["dep", "add", "zz-a1", "zz-b2"])]
+        );
         assert!(plan("zz", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "pilgrim")).is_err());
-        let asked = plan("zz", "ask", "zz-q1", &call(&["--subject", "May I?", "--kind", "question", "--default", "no"], "builder")).unwrap();
-        let Step::Ask { args, classify_as, .. } = &asked[0] else { panic!("not an ask: {asked:?}") };
-        assert!(args.windows(2).any(|w| w == ["--bead", "zz-q1"]), "{args:?}");
+        let asked = plan(
+            "zz",
+            "ask",
+            "zz-q1",
+            &call(
+                &[
+                    "--subject",
+                    "May I?",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "no",
+                ],
+                "builder",
+            ),
+        )
+        .unwrap();
+        let Step::Ask {
+            args, classify_as, ..
+        } = &asked[0]
+        else {
+            panic!("not an ask: {asked:?}")
+        };
+        assert!(
+            args.windows(2).any(|w| w == ["--bead", "zz-q1"]),
+            "{args:?}"
+        );
         assert_eq!(classify_as, "zz-q1");
-        assert_eq!(asked[1], Step::AskHold { bead: s("zz-q1"), question: s("May I?") });
+        assert_eq!(
+            asked[1],
+            Step::AskHold {
+                bead: s("zz-q1"),
+                question: s("May I?")
+            }
+        );
     }
 
     #[test_id(tsay6eg)]
@@ -4278,7 +6667,15 @@ mod tests {
     fn bare_id_lines(body: &str) -> Vec<String> {
         body.lines()
             .filter(|l| l.contains("sp-"))
-            .filter(|l| l.split_whitespace().filter(|w| !w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-').starts_with("sp-")).count() < 4)
+            .filter(|l| {
+                l.split_whitespace()
+                    .filter(|w| {
+                        !w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                            .starts_with("sp-")
+                    })
+                    .count()
+                    < 4
+            })
             .map(str::to_string)
             .collect()
     }
@@ -4286,15 +6683,31 @@ mod tests {
     #[test_id(t3a3vvw)]
     #[test]
     fn a_supersede_ask_describes_each_bead_it_names_and_argues_its_class() {
-        let body = supersede_ask_body("sp-old1", "fix the gate", "sp-new2", "the gate rewrite", Some("abc1234 (spira: land sp-new2)"));
+        let body = supersede_ask_body(
+            "sp-old1",
+            "fix the gate",
+            "sp-new2",
+            "the gate rewrite",
+            Some("abc1234 (spira: land sp-new2)"),
+        );
         assert_eq!(bare_id_lines(&body), Vec::<String>::new(), "{body}");
-        for want in ["fix the gate", "the gate rewrite", "abc1234", "## Question\n", "## Default\n", "## Class basis\n"] {
+        for want in [
+            "fix the gate",
+            "the gate rewrite",
+            "abc1234",
+            "## Question\n",
+            "## Default\n",
+            "## Class basis\n",
+        ] {
             assert!(body.contains(want), "{want:?} missing from {body}");
         }
         let unlanded = supersede_ask_body("sp-old1", "", "sp-new2", "t", None);
         assert_eq!(bare_id_lines(&unlanded), Vec::<String>::new(), "{unlanded}");
         assert!(unlanded.contains("No landing commit"));
-        assert!(!bare_id_lines("## Question\nsp-old1 sp-new2?\n").is_empty(), "POSITIVE CONTROL: the lint shape catches a bare-id line");
+        assert!(
+            !bare_id_lines("## Question\nsp-old1 sp-new2?\n").is_empty(),
+            "POSITIVE CONTROL: the lint shape catches a bare-id line"
+        );
     }
 
     #[test_id(tf7n4ar)]
@@ -4306,7 +6719,10 @@ mod tests {
             r.state = state;
             r
         };
-        assert!(!supersede_needs_ask(Some(&row(Landed))), "LANDED: the supersede duty confirms it");
+        assert!(
+            !supersede_needs_ask(Some(&row(Landed))),
+            "LANDED: the supersede duty confirms it"
+        );
         for state in [Ready, Working, Submitted, Superseded, Dropped] {
             assert!(supersede_needs_ask(Some(&row(state))), "{state:?}");
         }
@@ -4318,23 +6734,58 @@ mod tests {
     fn a_blocked_ask_is_one_mail_delivers_to_the_operator() {
         let (question, default) = ("Has the Control run passed?", "wait for it");
         let body = super::blocked_ask_body(question, default, "retiring a running unit is policy");
-        assert_eq!(mail::cmds::operator_refusal("question", default, "policy", &body, ""), None, "{body}");
-        let kinds = spira_config::resolve::locate_home_for_process().unwrap().join("mail/kinds");
-        let input = mail::lint::LintInput { kind: "question", subject: question, default, from: "builder <builder@spira>", urgent: false, body: &body, digest: false };
-        assert_eq!(mail::lint::lint_check(&input, &kinds, "sp"), Ok(()), "{body}");
-        let led = mail::lint::LintInput { subject: "sp-abcd1 has the Control run passed?", ..input };
+        assert_eq!(
+            mail::cmds::operator_refusal("question", default, "policy", &body, ""),
+            None,
+            "{body}"
+        );
+        let kinds = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("mail/kinds");
+        let input = mail::lint::LintInput {
+            kind: "question",
+            subject: question,
+            default,
+            from: "builder <builder@spira>",
+            urgent: false,
+            body: &body,
+            digest: false,
+        };
+        assert_eq!(
+            mail::lint::lint_check(&input, &kinds, "sp"),
+            Ok(()),
+            "{body}"
+        );
+        let led = mail::lint::LintInput {
+            subject: "sp-abcd1 has the Control run passed?",
+            ..input
+        };
         let refused = mail::lint::lint_check(&led, &kinds, "sp").unwrap_err();
-        assert!(refused.contains("Subject leads with a bead id"), "POSITIVE CONTROL: {refused}");
+        assert!(
+            refused.contains("Subject leads with a bead id"),
+            "POSITIVE CONTROL: {refused}"
+        );
     }
 
     #[test_id(txxgymk)]
     #[test]
     fn a_blocked_call_without_its_question_or_default_is_refused_with_the_usage() {
         let dir = testkit::TempDir::new("blocked-no-question");
-        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&dir.path().join("mail").to_string_lossy()))]);
-        let calls: [&[&str]; 3] = [&[""], &["--default", "wait for it"], &["Has the Control run passed?"]];
+        let _env = testkit::env(&[(
+            "SPIRA_MAIL_SH",
+            Some(&dir.path().join("mail").to_string_lossy()),
+        )]);
+        let calls: [&[&str]; 3] = [
+            &[""],
+            &["--default", "wait for it"],
+            &["Has the Control run passed?"],
+        ];
         for call in calls {
-            let args: Vec<String> = call.iter().chain(&["--actor", "builder"]).map(|a| a.to_string()).collect();
+            let args: Vec<String> = call
+                .iter()
+                .chain(&["--actor", "builder"])
+                .map(|a| a.to_string())
+                .collect();
             let (code, out) = super::cmd_blocked("sp-x", &args);
             assert_eq!(code, super::CANNOT_TELL, "{call:?}: {out}");
             assert!(out.ends_with(super::BLOCKED_USAGE), "{call:?}: {out}");
@@ -4345,13 +6796,26 @@ mod tests {
     #[test]
     fn an_untriggered_groom_ask_passes_mails_lint() {
         let (subject, default, body) = super::untriggered_groom_ask("sp-abc123");
-        let kinds = spira_config::resolve::locate_home_for_process().unwrap().join("mail/kinds");
+        let kinds = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("mail/kinds");
         let lint = |subject: &str| {
-            let input = mail::lint::LintInput { from: "groomer <groomer@spira>", subject, kind: "question", default: &default, urgent: false, body: &body, digest: false };
+            let input = mail::lint::LintInput {
+                from: "groomer <groomer@spira>",
+                subject,
+                kind: "question",
+                default: &default,
+                urgent: false,
+                body: &body,
+                digest: false,
+            };
             mail::lint::lint_check(&input, &kinds, "sp")
         };
         let refused = lint("sp-abc123 was claimed by the groomer").unwrap_err();
-        assert!(refused.contains("Subject leads with a bead id"), "POSITIVE CONTROL: {refused}");
+        assert!(
+            refused.contains("Subject leads with a bead id"),
+            "POSITIVE CONTROL: {refused}"
+        );
         assert_eq!(lint(&subject), Ok(()), "{body}");
         assert!(!subject.starts_with("sp-abc123"), "{subject}");
         assert!(body.contains("sp-abc123"), "{body}");
@@ -4361,23 +6825,38 @@ mod tests {
     #[test]
     fn a_blocked_call_without_its_class_or_basis_is_refused_before_anything_is_sent() {
         let dir = testkit::TempDir::new("blocked-no-mail");
-        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&dir.path().join("mail").to_string_lossy()))]);
+        let _env = testkit::env(&[(
+            "SPIRA_MAIL_SH",
+            Some(&dir.path().join("mail").to_string_lossy()),
+        )]);
         let base = ["Has the Control run passed?", "--default", "wait for it"];
         let calls: [(&[&str], &str); 7] = [
             (&[], "--class"),
             (&["--class", "policy"], "--class-basis"),
             (&["--class-basis", "it is policy"], "--class"),
             (&["--class", "", "--class-basis", "it is policy"], "--class"),
-            (&["--class", "policy", "--class-basis", " "], "--class-basis"),
+            (
+                &["--class", "policy", "--class-basis", " "],
+                "--class-basis",
+            ),
             (&["--class", "policy", "--class-basis"], "--class-basis"),
             (&["--class", "--class-basis", "it is policy"], "--class"),
         ];
         for (extra, missing) in calls {
             // The client appends --actor after the caller's own arguments.
-            let args: Vec<String> = base.iter().chain(extra).chain(&["--actor", "builder"]).map(|a| a.to_string()).collect();
+            let args: Vec<String> = base
+                .iter()
+                .chain(extra)
+                .chain(&["--actor", "builder"])
+                .map(|a| a.to_string())
+                .collect();
             let (code, out) = super::cmd_blocked("sp-x", &args);
             assert_eq!(code, super::CANNOT_TELL, "{extra:?}: {out}");
-            assert!(out.contains(&format!("{missing} is required;")) && out.ends_with(super::BLOCKED_USAGE), "{extra:?}: {out}");
+            assert!(
+                out.contains(&format!("{missing} is required;"))
+                    && out.ends_with(super::BLOCKED_USAGE),
+                "{extra:?}: {out}"
+            );
         }
     }
 
@@ -4387,10 +6866,20 @@ mod tests {
         let dir = testkit::TempDir::new("blocked-concierge-refused");
         let sent = dir.path().join("sent");
         let mail = dir.path().join("mail");
-        testkit::write_exe(&mail, &format!("#!/bin/sh\necho \"$@\" > '{}'\n", sent.display()));
+        testkit::write_exe(
+            &mail,
+            &format!("#!/bin/sh\necho \"$@\" > '{}'\n", sent.display()),
+        );
         let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
         let calls: [&[&str]; 6] = [
-            &["--to", "concierge", "--class", "policy", "--class-basis", "it is policy"],
+            &[
+                "--to",
+                "concierge",
+                "--class",
+                "policy",
+                "--class-basis",
+                "it is policy",
+            ],
             &["--to", "concierge", "--class", "policy"],
             &["--to", "concierge", "--class-basis", "it is policy"],
             &["--to", "concierge", "--class"],
@@ -4398,7 +6887,12 @@ mod tests {
             &["--to"],
         ];
         for extra in calls {
-            let args: Vec<String> = ["Dispatch the run?", "--default", "wait"].iter().chain(extra).chain(&["--actor", "builder"]).map(|a| a.to_string()).collect();
+            let args: Vec<String> = ["Dispatch the run?", "--default", "wait"]
+                .iter()
+                .chain(extra)
+                .chain(&["--actor", "builder"])
+                .map(|a| a.to_string())
+                .collect();
             let (code, out) = super::cmd_blocked("sp-x", &args);
             assert_eq!(code, super::CANNOT_TELL, "{extra:?}: {out}");
             assert!(out.ends_with(super::BLOCKED_USAGE), "{extra:?}: {out}");
@@ -4419,21 +6913,44 @@ mod tests {
     #[test_id(theaybd)]
     #[test]
     fn a_content_write_recorded_by_the_previous_release_is_answered_and_runs_nothing() {
-        let argv = ["content-write", "", "gate", "discover", "--branch", "b"].map(String::from).to_vec();
-        let row = crate::control::work_requests::WorkRequest { id: "wr-1".into(), bead: "-".into(), actor: "content".into(), argv, stdin: None, bound_ms: 1, state: "running".into(), code: None, output: String::new(), truncated: false, queued_at: 0, started_at: None, finished_at: None };
+        let argv = ["content-write", "", "gate", "discover", "--branch", "b"]
+            .map(String::from)
+            .to_vec();
+        let row = crate::control::work_requests::WorkRequest {
+            id: "wr-1".into(),
+            bead: "-".into(),
+            actor: "content".into(),
+            argv,
+            stdin: None,
+            bound_ms: 1,
+            state: "running".into(),
+            code: None,
+            output: String::new(),
+            truncated: false,
+            queued_at: 0,
+            started_at: None,
+            finished_at: None,
+        };
         let (code, out) = super::run_recorded(&row);
         assert_eq!(code, crate::CANNOT_TELL, "{out}");
         assert!(out.contains("unknown verb \"gate\""), "{out}");
     }
 
     fn commit(sha: &str, message: &str) -> (String, String, String) {
-        (sha.into(), message.lines().next().unwrap_or("").into(), message.into())
+        (
+            sha.into(),
+            message.lines().next().unwrap_or("").into(),
+            message.into(),
+        )
     }
 
     #[test_id(t3bv515)]
     #[test]
     fn a_branch_rebased_onto_a_submitted_siblings_commits_submits() {
-        let commits = [commit("aaa1", "sp-sib: the sibling's change\n"), commit("bbb2", "sp-own: my change\n")];
+        let commits = [
+            commit("aaa1", "sp-sib: the sibling's change\n"),
+            commit("bbb2", "sp-own: my change\n"),
+        ];
         let in_flight = |id: &str| id == "sp-sib";
         assert!(unnamed_commits(&commits, "sp-own", &in_flight).is_empty());
     }
@@ -4441,17 +6958,26 @@ mod tests {
     #[test_id(t6xza0e)]
     #[test]
     fn a_commit_naming_a_bead_not_in_flight_still_refuses() {
-        let commits = [commit("aaa1", "sp-gone: a dropped bead's change\n"), commit("bbb2", "sp-own: my change\n")];
+        let commits = [
+            commit("aaa1", "sp-gone: a dropped bead's change\n"),
+            commit("bbb2", "sp-own: my change\n"),
+        ];
         let in_flight = |id: &str| id == "sp-sib";
         let refused = unnamed_commits(&commits, "sp-own", &in_flight);
         assert_eq!(refused.len(), 1, "{refused:?}");
-        assert!(refused[0].contains("aaa1") && refused[0].contains("sp-gone"), "{refused:?}");
+        assert!(
+            refused[0].contains("aaa1") && refused[0].contains("sp-gone"),
+            "{refused:?}"
+        );
     }
 
     #[test_id(ti44hol)]
     #[test]
     fn a_commit_naming_no_bead_still_refuses() {
-        let commits = [commit("ccc3", "fix the thing\n"), commit("bbb2", "sp-own: my change\n")];
+        let commits = [
+            commit("ccc3", "fix the thing\n"),
+            commit("bbb2", "sp-own: my change\n"),
+        ];
         let in_flight = |_: &str| true;
         let refused = unnamed_commits(&commits, "sp-own", &in_flight);
         assert_eq!(refused.len(), 1, "{refused:?}");
@@ -4462,15 +6988,26 @@ mod tests {
         (sha.into(), message.into())
     }
 
-    fn fake_store(held: &'static [&'static str]) -> impl FnMut(&[String]) -> Result<Vec<String>, String> {
-        move |ids| Ok(ids.iter().filter(|i| held.contains(&i.as_str())).cloned().collect())
+    fn fake_store(
+        held: &'static [&'static str],
+    ) -> impl FnMut(&[String]) -> Result<Vec<String>, String> {
+        move |ids| {
+            Ok(ids
+                .iter()
+                .filter(|i| held.contains(&i.as_str()))
+                .cloned()
+                .collect())
+        }
     }
 
     #[test_id(tq7r8iz)]
     #[test]
     fn fixture_ids_in_a_commit_body_do_not_refuse_submit() {
         let commits = [pair("aaa1bbb2ccc3", "sp-own: x\n\nanswers sp-a and sp-b\n")];
-        assert_eq!(phantom_refusal(&commits, "sp", &mut fake_store(&["sp-own"])), None);
+        assert_eq!(
+            phantom_refusal(&commits, "sp", &mut fake_store(&["sp-own"])),
+            None
+        );
     }
 
     #[test_id(tn225xn)]
@@ -4479,7 +7016,10 @@ mod tests {
         let commits = [pair("aaa1bbb2ccc3", "sp-own: x\n\nsee sp-zzzzzz\n")];
         let (code, text) = phantom_refusal(&commits, "sp", &mut fake_store(&["sp-own"])).unwrap();
         assert_eq!(code, REFUSED);
-        assert!(text.contains("aaa1bbb2c") && text.contains("sp-zzzzzz") && text.contains("Reword"), "{text}");
+        assert!(
+            text.contains("aaa1bbb2c") && text.contains("sp-zzzzzz") && text.contains("Reword"),
+            "{text}"
+        );
     }
 
     #[test_id(tff0i7a)]
@@ -4494,7 +7034,10 @@ mod tests {
     #[test_id(tnlz0ou)]
     #[test]
     fn a_sibling_named_with_trailing_punctuation_or_as_a_child_submits() {
-        let commits = [commit("aaa1", "fix for sp-sib.\n"), commit("ddd4", "sp-sib.1: the child\n")];
+        let commits = [
+            commit("aaa1", "fix for sp-sib.\n"),
+            commit("ddd4", "sp-sib.1: the child\n"),
+        ];
         let in_flight = |id: &str| id == "sp-sib" || id == "sp-sib.1";
         assert!(unnamed_commits(&commits, "sp-own", &in_flight).is_empty());
     }
@@ -4512,7 +7055,17 @@ mod tests {
     fn a_tip_behind_the_landing_ref_submits() {
         let commits = [commit("bbb2", "sp-own: my change\n")];
         let in_flight = |_: &str| false;
-        assert_eq!(finishing_refusal("local/main", "tip1", "sp-own", Some("fork1"), Some(&commits), &in_flight), None);
+        assert_eq!(
+            finishing_refusal(
+                "local/main",
+                "tip1",
+                "sp-own",
+                Some("fork1"),
+                Some(&commits),
+                &in_flight
+            ),
+            None
+        );
     }
 
     fn no_fetch(_: &str, _: &str) -> (i32, String) {
@@ -4523,30 +7076,72 @@ mod tests {
     #[test]
     fn a_tip_that_conflicts_with_the_landing_ref_is_refused_naming_the_paths() {
         let out = "t\nCONFLICT (content): Merge conflict in a/one.rs\nCONFLICT (content): Merge conflict in b/two.rs\n";
-        let (code, msg) = merge_refusal(&|_| (1, out.to_string()), &no_fetch, None, "sp", "local/main", "local/main", "tip1").expect("refused");
+        let (code, msg) = merge_refusal(
+            &|_| (1, out.to_string()),
+            &no_fetch,
+            None,
+            "sp",
+            "local/main",
+            "local/main",
+            "tip1",
+        )
+        .expect("refused");
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("a/one.rs, b/two.rs") && msg.contains("local/main") && msg.contains("work submit"), "{msg}");
+        assert!(
+            msg.contains("a/one.rs, b/two.rs")
+                && msg.contains("local/main")
+                && msg.contains("work submit"),
+            "{msg}"
+        );
     }
 
     #[test_id(tgf1hkb)]
     #[test]
     fn a_tip_behind_the_landing_ref_that_merges_cleanly_submits() {
-        assert_eq!(merge_refusal(&|_| (0, "tree\n".to_string()), &no_fetch, None, "sp", "local/main", "local/main", "tip1"), None);
+        assert_eq!(
+            merge_refusal(
+                &|_| (0, "tree\n".to_string()),
+                &no_fetch,
+                None,
+                "sp",
+                "local/main",
+                "local/main",
+                "tip1"
+            ),
+            None
+        );
     }
 
     #[test_id(t9yosdd)]
     #[test]
     fn a_merge_check_that_cannot_run_cannot_tell() {
-        let (code, msg) = merge_refusal(&|_| (128, "fatal: x\n\n".to_string()), &no_fetch, None, "sp", "local/main", "base", "tip1").expect("refused");
+        let (code, msg) = merge_refusal(
+            &|_| (128, "fatal: x\n\n".to_string()),
+            &no_fetch,
+            None,
+            "sp",
+            "local/main",
+            "base",
+            "tip1",
+        )
+        .expect("refused");
         assert_eq!(code, CANNOT_TELL);
         assert!(msg.contains("onto base failed: fatal: x"), "{msg}");
     }
 
-    fn conflict_git<'a>(log: (i32, &'static str), calls: &'a std::cell::RefCell<Vec<Vec<String>>>) -> impl Fn(&[&str]) -> (i32, String) + 'a {
+    fn conflict_git<'a>(
+        log: (i32, &'static str),
+        calls: &'a std::cell::RefCell<Vec<Vec<String>>>,
+    ) -> impl Fn(&[&str]) -> (i32, String) + 'a {
         move |a: &[&str]| {
-            calls.borrow_mut().push(a.iter().map(|s| s.to_string()).collect());
+            calls
+                .borrow_mut()
+                .push(a.iter().map(|s| s.to_string()).collect());
             if a.contains(&"merge-tree") {
-                (1, "t\nCONFLICT (content): Merge conflict in a/one.rs\n".to_string())
+                (
+                    1,
+                    "t\nCONFLICT (content): Merge conflict in a/one.rs\n".to_string(),
+                )
             } else {
                 (log.0, log.1.to_string())
             }
@@ -4557,14 +7152,29 @@ mod tests {
     #[test]
     fn a_conflicting_tip_names_the_landed_beads() {
         let calls = std::cell::RefCell::new(Vec::new());
-        let git = conflict_git((0, "aaa\tspira: land sp-pz98pw — x\nbbb\tsp-pz98pw: y\n"), &calls);
-        let (code, msg) = merge_refusal(&git, &no_fetch, None, "sp", "local/main", "base", "tip1").expect("refused");
+        let git = conflict_git(
+            (0, "aaa\tspira: land sp-pz98pw — x\nbbb\tsp-pz98pw: y\n"),
+            &calls,
+        );
+        let (code, msg) = merge_refusal(&git, &no_fetch, None, "sp", "local/main", "base", "tip1")
+            .expect("refused");
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("a/one.rs") && msg.contains("work test") && msg.contains("work submit"), "{msg}");
+        assert!(
+            msg.contains("a/one.rs") && msg.contains("work test") && msg.contains("work submit"),
+            "{msg}"
+        );
         assert_eq!(msg.matches("sp-pz98pw").count(), 1, "{msg}");
-        let log = calls.borrow().iter().find(|c| c.contains(&"log".to_string())).cloned().expect("log called");
+        let log = calls
+            .borrow()
+            .iter()
+            .find(|c| c.contains(&"log".to_string()))
+            .cloned()
+            .expect("log called");
         assert!(log.contains(&"tip1..base".to_string()), "{log:?}");
-        assert!(log.ends_with(&["--".to_string(), "a/one.rs".to_string()]), "{log:?}");
+        assert!(
+            log.ends_with(&["--".to_string(), "a/one.rs".to_string()]),
+            "{log:?}"
+        );
     }
 
     #[test_id(tem24jh)]
@@ -4572,9 +7182,13 @@ mod tests {
     fn a_log_that_cannot_be_read_still_refuses() {
         let calls = std::cell::RefCell::new(Vec::new());
         let git = conflict_git((128, "fatal: x\n"), &calls);
-        let (code, msg) = merge_refusal(&git, &no_fetch, None, "sp", "local/main", "base", "tip1").expect("refused");
+        let (code, msg) = merge_refusal(&git, &no_fetch, None, "sp", "local/main", "base", "tip1")
+            .expect("refused");
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("landed since your branch forked: unknown"), "{msg}");
+        assert!(
+            msg.contains("landed since your branch forked: unknown"),
+            "{msg}"
+        );
     }
 
     #[test_id(tyqad8v)]
@@ -4582,10 +7196,15 @@ mod tests {
     fn a_clean_tip_runs_only_the_trial_merge() {
         let calls = std::cell::RefCell::new(Vec::<Vec<String>>::new());
         let git = |a: &[&str]| {
-            calls.borrow_mut().push(a.iter().map(|s| s.to_string()).collect());
+            calls
+                .borrow_mut()
+                .push(a.iter().map(|s| s.to_string()).collect());
             (0, "tree\n".to_string())
         };
-        assert_eq!(merge_refusal(&git, &no_fetch, None, "sp", "local/main", "base", "tip1"), None);
+        assert_eq!(
+            merge_refusal(&git, &no_fetch, None, "sp", "local/main", "base", "tip1"),
+            None
+        );
         let calls = calls.borrow();
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].contains(&"merge-tree".to_string()), "{calls:?}");
@@ -4595,7 +7214,9 @@ mod tests {
     #[test]
     fn changed_paths_shows_thirty_of_thirty_one_and_keeps_the_total() {
         let all: Vec<String> = (0..31).map(|i| format!("f{i}.rs")).collect();
-        let ChangedPaths::Paths { shown, total } = capped(all) else { panic!("not paths") };
+        let ChangedPaths::Paths { shown, total } = capped(all) else {
+            panic!("not paths")
+        };
         assert_eq!((shown.len(), total), (30, 31));
     }
 
@@ -4613,7 +7234,18 @@ mod tests {
             }
             (0, "tree\n".to_string())
         };
-        assert_eq!(merge_refusal(&git, &fetch, Some("origin"), "sp", "origin/main", "refs/remotes/origin/main", "tip1"), None);
+        assert_eq!(
+            merge_refusal(
+                &git,
+                &fetch,
+                Some("origin"),
+                "sp",
+                "origin/main",
+                "refs/remotes/origin/main",
+                "tip1"
+            ),
+            None
+        );
         assert_eq!(*order.borrow(), ["fetch origin main", "merge-tree"]);
     }
 
@@ -4622,15 +7254,38 @@ mod tests {
     fn a_failed_fetch_cannot_tell_and_skips_the_trial_merge() {
         let git = |_: &[&str]| -> (i32, String) { panic!("merge-tree called") };
         let fetch = |_: &str, _: &str| (128, "fatal: unable to access\n".to_string());
-        let (code, msg) = merge_refusal(&git, &fetch, Some("origin"), "sp", "origin/main", "origin/main", "tip1").expect("refused");
+        let (code, msg) = merge_refusal(
+            &git,
+            &fetch,
+            Some("origin"),
+            "sp",
+            "origin/main",
+            "origin/main",
+            "tip1",
+        )
+        .expect("refused");
         assert_eq!(code, CANNOT_TELL);
-        assert!(msg.contains("could not fetch origin main") && msg.contains("unable to access"), "{msg}");
+        assert!(
+            msg.contains("could not fetch origin main") && msg.contains("unable to access"),
+            "{msg}"
+        );
     }
 
     #[test_id(txxmegl)]
     #[test]
     fn a_local_landing_ref_is_not_fetched() {
-        assert_eq!(merge_refusal(&|_| (0, "tree\n".to_string()), &no_fetch, None, "sp", "local/main", "local/main", "tip1"), None);
+        assert_eq!(
+            merge_refusal(
+                &|_| (0, "tree\n".to_string()),
+                &no_fetch,
+                None,
+                "sp",
+                "local/main",
+                "local/main",
+                "tip1"
+            ),
+            None
+        );
     }
 
     const TREE: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -4648,11 +7303,29 @@ mod tests {
             let has = |w: &str| a.contains(&w);
             match (&shape, a.first().copied()) {
                 (Shape::GitDown, _) => (128, "fatal: broken repository\n".into()),
-                (_, Some("merge-base")) if has("--is-ancestor") => (if matches!(shape, Shape::Contained) { 0 } else { 1 }, String::new()),
+                (_, Some("merge-base")) if has("--is-ancestor") => (
+                    if matches!(shape, Shape::Contained) {
+                        0
+                    } else {
+                        1
+                    },
+                    String::new(),
+                ),
                 (_, Some("merge-base")) => (0, "fork\n".into()),
-                (_, Some("diff")) => (0, if a.last() == Some(&"tip2") && matches!(shape, Shape::Disjoint) { "b.rs\n" } else { "a.rs\n" }.into()),
+                (_, Some("diff")) => (
+                    0,
+                    if a.last() == Some(&"tip2") && matches!(shape, Shape::Disjoint) {
+                        "b.rs\n"
+                    } else {
+                        "a.rs\n"
+                    }
+                    .into(),
+                ),
                 (_, _) if has("commit-tree") => (0, "pairc\n".into()),
-                (Shape::Conflict, _) if has("merge-tree") && has("pairc") => (1, format!("{TREE}\n\nCONFLICT (content): Merge conflict in a.rs\n")),
+                (Shape::Conflict, _) if has("merge-tree") && has("pairc") => (
+                    1,
+                    format!("{TREE}\n\nCONFLICT (content): Merge conflict in a.rs\n"),
+                ),
                 _ => (0, format!("{TREE}\n")),
             }
         }
@@ -4666,26 +7339,65 @@ mod tests {
     #[test]
     fn a_conflicting_waiting_row_is_named_with_its_state_and_paths() {
         let rows = [waiting("sp-other", "CERTIFIED", "tip2")];
-        let text = pair_advice(&pair_git(Shape::Conflict), &rows, "base", "tip1", "sp-own", &[]);
-        assert!(text.contains("sp-other") && text.contains("CERTIFIED") && text.contains("a.rs"), "{text}");
-        assert!(text.contains("advice") && !text.contains("compared)"), "{text}");
+        let text = pair_advice(
+            &pair_git(Shape::Conflict),
+            &rows,
+            "base",
+            "tip1",
+            "sp-own",
+            &[],
+        );
+        assert!(
+            text.contains("sp-other") && text.contains("CERTIFIED") && text.contains("a.rs"),
+            "{text}"
+        );
+        assert!(
+            text.contains("advice") && !text.contains("compared)"),
+            "{text}"
+        );
     }
 
     #[test_id(tpavq96)]
     #[test]
     fn a_contained_waiting_row_is_named_as_contained_and_a_container_as_containing() {
         let rows = [waiting("sp-other", "SUBMITTED", "tip2")];
-        let text = pair_advice(&pair_git(Shape::Contained), &rows, "base", "tip1", "sp-own", &[]);
-        assert!(text.contains("sp-other (SUBMITTED) contains this branch"), "{text}");
+        let text = pair_advice(
+            &pair_git(Shape::Contained),
+            &rows,
+            "base",
+            "tip1",
+            "sp-own",
+            &[],
+        );
+        assert!(
+            text.contains("sp-other (SUBMITTED) contains this branch"),
+            "{text}"
+        );
     }
 
     #[test_id(tb44jo4)]
     #[test]
     fn merging_and_disjoint_rows_give_only_the_compared_count() {
-        let rows = [waiting("sp-m", "SUBMITTED", "tip2"), waiting("sp-own", "SUBMITTED", "tip1"), waiting("sp-pre", "CERTIFIED", "tip3"), waiting("sp-w", "WORKING", "tip4"), waiting("sp-n", "SUBMITTED", "")];
+        let rows = [
+            waiting("sp-m", "SUBMITTED", "tip2"),
+            waiting("sp-own", "SUBMITTED", "tip1"),
+            waiting("sp-pre", "CERTIFIED", "tip3"),
+            waiting("sp-w", "WORKING", "tip4"),
+            waiting("sp-n", "SUBMITTED", ""),
+        ];
         for shape in [Shape::Merge, Shape::Disjoint] {
-            let text = pair_advice(&pair_git(shape), &rows, "base", "tip1", "sp-own", &["sp-pre".to_string()]);
-            assert!(text.contains("no waiting item's branch conflicts with this one (1 compared)"), "{text}");
+            let text = pair_advice(
+                &pair_git(shape),
+                &rows,
+                "base",
+                "tip1",
+                "sp-own",
+                &["sp-pre".to_string()],
+            );
+            assert!(
+                text.contains("no waiting item's branch conflicts with this one (1 compared)"),
+                "{text}"
+            );
         }
     }
 
@@ -4693,8 +7405,18 @@ mod tests {
     #[test]
     fn a_failing_git_call_gives_the_error_and_never_the_none_line() {
         let rows = [waiting("sp-other", "SUBMITTED", "tip2")];
-        let text = pair_advice(&pair_git(Shape::GitDown), &rows, "base", "tip1", "sp-own", &[]);
-        assert!(text.contains("sp-other") && text.contains("broken repository"), "{text}");
+        let text = pair_advice(
+            &pair_git(Shape::GitDown),
+            &rows,
+            "base",
+            "tip1",
+            "sp-own",
+            &[],
+        );
+        assert!(
+            text.contains("sp-other") && text.contains("broken repository"),
+            "{text}"
+        );
         assert!(!text.contains("compared)"), "{text}");
     }
 
@@ -4705,37 +7427,103 @@ mod tests {
         use lifecycle::bead::{BeadState, Stack};
         use runtime::ports::VirtualClock;
         use state_store::{Config, Contract, MemBackend, Ports, Request};
-        let store = Store::new(Contract::open(MemBackend::new(), Ports::virtual_clock(&VirtualClock::new(0)), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000);
+        let store = Store::new(
+            Contract::open(
+                MemBackend::new(),
+                Ports::virtual_clock(&VirtualClock::new(0)),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+            1_000,
+        );
         let plane = crate::plane::Plane(&store);
-        let (own, other, own_tip, other_tip) = ("sp-own111", "sp-other22", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222");
+        let (own, other, own_tip, other_tip) = (
+            "sp-own111",
+            "sp-other22",
+            "1111111111111111111111111111111111111111",
+            "2222222222222222222222222222222222222222",
+        );
         for (id, tip) in [(own, own_tip), (other, other_tip)] {
-            assert!(!store.create(id, Some("harness"), None, 100, &Request::new(&format!("c-{id}"), "test", "t")).unwrap());
-            let claim = BeadEventKind::Claim { holder: "dwarf-1".into(), lease_until: crate::db::now_epoch() + 3_600, stack: Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None };
+            assert!(!store
+                .create(
+                    id,
+                    Some("harness"),
+                    None,
+                    100,
+                    &Request::new(&format!("c-{id}"), "test", "t")
+                )
+                .unwrap());
+            let claim = BeadEventKind::Claim {
+                holder: "dwarf-1".into(),
+                lease_until: crate::db::now_epoch() + 3_600,
+                stack: Stack::new(),
+                stack_depth: 0,
+                stack_max_depth: 4,
+                persona: None,
+                directed: None,
+                account: None,
+            };
             assert_eq!(plane.apply(id, "dwarf-1", &claim).0, 0);
             if id == other {
-                assert_eq!(plane.apply(id, "dwarf-1", &BeadEventKind::Submit { tip: tip.into() }).0, 0);
+                assert_eq!(
+                    plane
+                        .apply(id, "dwarf-1", &BeadEventKind::Submit { tip: tip.into() })
+                        .0,
+                    0
+                );
             }
         }
-        let done = plane.apply(own, "dwarf-1", &BeadEventKind::Submit { tip: own_tip.into() });
+        let done = plane.apply(
+            own,
+            "dwarf-1",
+            &BeadEventKind::Submit {
+                tip: own_tip.into(),
+            },
+        );
         let git = pair_git(Shape::Conflict);
-        let (code, answer) = with_pair_advice(done, || waiting_pair_advice(&|a| plane.read(a), &git, "harness", "base", own_tip, own, &[]));
+        let (code, answer) = with_pair_advice(done, || {
+            waiting_pair_advice(
+                &|a| plane.read(a),
+                &git,
+                "harness",
+                "base",
+                own_tip,
+                own,
+                &[],
+            )
+        });
         assert_eq!(code, 0, "{answer}");
-        assert!(answer.contains(other) && answer.contains("a.rs"), "{answer}");
+        assert!(
+            answer.contains(other) && answer.contains("a.rs"),
+            "{answer}"
+        );
         let row = plane.bead(own).unwrap().unwrap();
-        assert_eq!((row.state, row.tip.as_deref()), (BeadState::Submitted, Some(own_tip)));
+        assert_eq!(
+            (row.state, row.tip.as_deref()),
+            (BeadState::Submitted, Some(own_tip))
+        );
     }
 
     #[test_id(t4nz7hd)]
     #[test]
     fn advice_never_changes_a_refused_or_failed_submit() {
-        assert_eq!(with_pair_advice((REFUSED, "refused".into()), || panic!("no advice on a refusal")), (REFUSED, "refused".into()));
+        assert_eq!(
+            with_pair_advice((REFUSED, "refused".into()), || panic!(
+                "no advice on a refusal"
+            )),
+            (REFUSED, "refused".into())
+        );
     }
 
     #[test_id(tc66zy2)]
     #[test]
     fn a_tip_sharing_no_history_with_the_landing_ref_refuses() {
         let in_flight = |_: &str| false;
-        let refused = finishing_refusal("local/main", "tip1", "sp-own", None, Some(&[]), &in_flight).expect("refused");
+        let refused =
+            finishing_refusal("local/main", "tip1", "sp-own", None, Some(&[]), &in_flight)
+                .expect("refused");
         assert!(refused.contains("shares no history"), "{refused}");
     }
 
@@ -4745,7 +7533,10 @@ mod tests {
         for st in [bead::BeadState::Dropped, bead::BeadState::Done] {
             let (code, msg) = already_finished_noop("sp-x", st).unwrap();
             assert_eq!(code, 0);
-            assert_eq!(msg, format!("sp-x is already {}; nothing to do", st.as_str()));
+            assert_eq!(
+                msg,
+                format!("sp-x is already {}; nothing to do", st.as_str())
+            );
         }
         assert!(already_finished_noop("sp-x", bead::BeadState::Working).is_none());
         assert!(already_finished_noop("sp-x", bead::BeadState::Landed).is_none());
@@ -4757,8 +7548,14 @@ mod tests {
         let prose = "### Draft: Fix it\n\nDepends: none. Related: sp-7gyqqy (rollback) and sp-0khlo0 (hotfix). Both touch `activate.rs`; sequence them, do not merge them.\n";
         let (code, msg) = skuld_draft_notes_refusal("sp-r", prose).expect("refused");
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("Fix it") && msg.contains("work note") && msg.contains("Context"), "{msg}");
-        assert!(skuld_draft_notes_refusal("sp-r", "### Draft: Fix it\n\nDepends: sp-a, draft 1\n").is_none());
+        assert!(
+            msg.contains("Fix it") && msg.contains("work note") && msg.contains("Context"),
+            "{msg}"
+        );
+        assert!(
+            skuld_draft_notes_refusal("sp-r", "### Draft: Fix it\n\nDepends: sp-a, draft 1\n")
+                .is_none()
+        );
     }
 
     #[test_id(t8lhrc6)]
@@ -4767,7 +7564,12 @@ mod tests {
         let notes = "### Draft: First\n\nbody\nOpen: q; default: d\nCorrection to \"First\": twelve, not eleven.\n### Draft: Second\n\nbody2\n";
         let (code, msg) = skuld_draft_notes_refusal("sp-r", notes).expect("refused");
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("draft \"First\"") && msg.contains("Correction to") && msg.contains("work done"), "{msg}");
+        assert!(
+            msg.contains("draft \"First\"")
+                && msg.contains("Correction to")
+                && msg.contains("work done"),
+            "{msg}"
+        );
         assert!(!msg.contains("Second"), "{msg}");
     }
 
@@ -4777,12 +7579,25 @@ mod tests {
         let draft = "### Draft: T\n\nbody\nOpen: q; default: d";
         let info = "### Request notes: x\n\nrow a\nrow b";
         let first = format!("{draft}\n");
-        let notes = [info.to_string(), draft.replace("body", "corrected")].iter().fold(first, |held, text| ::bead::with_drafts(&held, text).unwrap_or_else(|| format!("{held}\n{text}")));
+        let notes = [info.to_string(), draft.replace("body", "corrected")]
+            .iter()
+            .fold(first, |held, text| {
+                ::bead::with_drafts(&held, text).unwrap_or_else(|| format!("{held}\n{text}"))
+            });
         assert!(notes.ends_with(info), "{notes}");
         assert_eq!(skuld_draft_notes_refusal("sp-r", &notes), None);
-        let (code, msg) = skuld_draft_notes_refusal("sp-r", &format!("{draft}\nCorrection: twelve, not eleven.\n")).expect("refused");
+        let (code, msg) = skuld_draft_notes_refusal(
+            "sp-r",
+            &format!("{draft}\nCorrection: twelve, not eleven.\n"),
+        )
+        .expect("refused");
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("after its Open: line comes `Correction: twelve, not eleven.`") && msg.contains("Resend the whole draft") && msg.contains("### <name>"), "{msg}");
+        assert!(
+            msg.contains("after its Open: line comes `Correction: twelve, not eleven.`")
+                && msg.contains("Resend the whole draft")
+                && msg.contains("### <name>"),
+            "{msg}"
+        );
     }
 
     #[test_id(tn2wq8d)]
@@ -4798,19 +7613,46 @@ mod tests {
         let exits = v(&["DONE", "ask", "park", "hold"]);
         let (code, msg) = working_exit_check("submit", "SUBMITTED", "spike", &exits).unwrap();
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("spike") && msg.contains("SUBMITTED") && msg.contains("DONE ask park hold"), "{msg}");
+        assert!(
+            msg.contains("spike")
+                && msg.contains("SUBMITTED")
+                && msg.contains("DONE ask park hold"),
+            "{msg}"
+        );
         assert!(working_exit_check("done", "DONE", "spike", &exits).is_none());
-        assert!(working_exit_check("submit", "SUBMITTED", "builder", &v(&["SUBMITTED", "ask"])).is_none());
+        assert!(
+            working_exit_check("submit", "SUBMITTED", "builder", &v(&["SUBMITTED", "ask"]))
+                .is_none()
+        );
     }
 
     #[test_id(tfq5imr)]
     #[test]
     fn a_refused_working_exit_names_the_next_step_the_rune_does_declare() {
-        let refusal = |verb: &str, exit: &str, rune: &str, exits: &[&str]| working_exit_check(verb, exit, rune, &v(exits)).unwrap().1;
-        let builder = refusal("done", "DONE", "builder", &["SUBMITTED", "ask", "park", "hold"]);
-        assert!(builder.contains("run `work submit`") && builder.contains("ask with `work blocked` that this bead be closed"), "{builder}");
-        let spike = refusal("submit", "SUBMITTED", "spike", &["DONE", "ask", "park", "hold"]);
-        assert!(spike.contains("close it with `work done --delivers"), "{spike}");
+        let refusal = |verb: &str, exit: &str, rune: &str, exits: &[&str]| {
+            working_exit_check(verb, exit, rune, &v(exits)).unwrap().1
+        };
+        let builder = refusal(
+            "done",
+            "DONE",
+            "builder",
+            &["SUBMITTED", "ask", "park", "hold"],
+        );
+        assert!(
+            builder.contains("run `work submit`")
+                && builder.contains("ask with `work blocked` that this bead be closed"),
+            "{builder}"
+        );
+        let spike = refusal(
+            "submit",
+            "SUBMITTED",
+            "spike",
+            &["DONE", "ask", "park", "hold"],
+        );
+        assert!(
+            spike.contains("close it with `work done --delivers"),
+            "{spike}"
+        );
         for (verb, exit) in [("done", "DONE"), ("submit", "SUBMITTED")] {
             let neither = refusal(verb, exit, "asker", &["ask", "hold"]);
             assert!(neither.ends_with("ask with `work blocked`"), "{neither}");
@@ -4825,14 +7667,27 @@ mod tests {
         row.state = bead::BeadState::Ready;
         let (code, msg) = submit_state_refusal(&row, &tip).expect("a READY submit is refused");
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("sp-x is READY, not WORKING") && msg.contains("claim it first"), "{msg}");
+        assert!(
+            msg.contains("sp-x is READY, not WORKING") && msg.contains("claim it first"),
+            "{msg}"
+        );
         row.state = bead::BeadState::Rework;
         let (_, msg) = submit_state_refusal(&row, &tip).unwrap();
-        assert!(msg.contains("REWORK") && msg.contains("claim it first"), "{msg}");
+        assert!(
+            msg.contains("REWORK") && msg.contains("claim it first"),
+            "{msg}"
+        );
         row.state = bead::BeadState::Landed;
         let (_, msg) = submit_state_refusal(&row, &tip).unwrap();
-        assert!(msg.contains("LANDED") && !msg.contains("claim it first"), "{msg}");
-        for legal in [bead::BeadState::Working, bead::BeadState::Submitted, bead::BeadState::Certified] {
+        assert!(
+            msg.contains("LANDED") && !msg.contains("claim it first"),
+            "{msg}"
+        );
+        for legal in [
+            bead::BeadState::Working,
+            bead::BeadState::Submitted,
+            bead::BeadState::Certified,
+        ] {
             row.state = legal;
             assert!(submit_state_refusal(&row, &tip).is_none(), "{legal:?}");
         }
@@ -4848,17 +7703,28 @@ mod tests {
     #[test_id(t99l63s)]
     #[test]
     fn the_shipped_runes_send_a_spike_to_done_and_a_builder_to_submitted() {
-        let runes = spira_config::resolve::locate_home_for_process().unwrap().join("runes");
-        let go = |persona: &str, verb: &str, exit: &str| working_exit_refusal_in(&runes, verb, exit, &working_row(persona), persona);
+        let runes = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("runes");
+        let go = |persona: &str, verb: &str, exit: &str| {
+            working_exit_refusal_in(&runes, verb, exit, &working_row(persona), persona)
+        };
         let (code, msg) = go("spike", "submit", "SUBMITTED").unwrap();
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("spike") && msg.contains("SUBMITTED") && msg.contains("DONE ask park hold"), "{msg}");
+        assert!(
+            msg.contains("spike")
+                && msg.contains("SUBMITTED")
+                && msg.contains("DONE ask park hold"),
+            "{msg}"
+        );
         assert!(go("spike", "done", "DONE").is_none());
         assert!(go("builder", "submit", "SUBMITTED").is_none());
         assert!(go("builder", "done", "DONE").is_some());
         let mut submitted = working_row("spike");
         submitted.state = bead::BeadState::Submitted;
-        assert!(working_exit_refusal_in(&runes, "submit", "SUBMITTED", &submitted, "spike").is_none());
+        assert!(
+            working_exit_refusal_in(&runes, "submit", "SUBMITTED", &submitted, "spike").is_none()
+        );
     }
 
     fn v(xs: &[&str]) -> Vec<String> {
@@ -4870,7 +7736,11 @@ mod tests {
     }
 
     fn tool(program: &'static str, args: &[&str]) -> Step {
-        Step::Tool { program, args: v(args), stdin: None }
+        Step::Tool {
+            program,
+            args: v(args),
+            stdin: None,
+        }
     }
 
     // ---- the gate ----
@@ -4883,22 +7753,45 @@ mod tests {
 
     #[test_id(tuoi53k)]
     #[test]
-    fn a_gate_red_tip_is_refused_saying_gate_with_the_step_and_message_and_a_round_eject_still_says_round() {
-        let gate = super::GateRedAt { step: Some("fixture-config".into()), message: Some("SPIRA_X is not declared".into()) };
+    fn a_gate_red_tip_is_refused_saying_gate_with_the_step_and_message_and_a_round_eject_still_says_round(
+    ) {
+        let gate = super::GateRedAt {
+            step: Some("fixture-config".into()),
+            message: Some("SPIRA_X is not declared".into()),
+        };
         let said = super::red_tip_refusal("sp-a", "abc", None, Some(&gate));
-        assert!(said.contains("the gate") && said.contains("fixture-config") && said.contains("SPIRA_X is not declared") && !said.contains("round"), "{said}");
+        assert!(
+            said.contains("the gate")
+                && said.contains("fixture-config")
+                && said.contains("SPIRA_X is not declared")
+                && !said.contains("round"),
+            "{said}"
+        );
         let round = super::red_tip_refusal("sp-a", "abc", Some("unit-tests"), Some(&gate));
-        assert!(round.contains("a round ejected") && round.contains("unit-tests") && !round.contains("fixture-config"), "{round}");
+        assert!(
+            round.contains("a round ejected")
+                && round.contains("unit-tests")
+                && !round.contains("fixture-config"),
+            "{round}"
+        );
         assert!(super::red_tip_refusal("sp-a", "abc", None, None).contains("a round ejected"));
     }
 
     #[test_id(t7xsykf)]
     #[test]
-    fn a_stored_gate_red_reads_back_its_step_and_message_and_a_stepless_one_still_reads_as_a_gate_red() {
-        let row = serde_json::json!({"step": "fixture-config", "message": "SPIRA_X is not declared"});
+    fn a_stored_gate_red_reads_back_its_step_and_message_and_a_stepless_one_still_reads_as_a_gate_red(
+    ) {
+        let row =
+            serde_json::json!({"step": "fixture-config", "message": "SPIRA_X is not declared"});
         let got = super::gate_red_from(&row).unwrap();
-        assert_eq!((got.step.as_deref(), got.message.as_deref()), (Some("fixture-config"), Some("SPIRA_X is not declared")));
-        assert!(super::gate_red_from(&serde_json::json!({"step": "", "message": null})).is_some_and(|g| g.step.is_none() && g.message.is_none()));
+        assert_eq!(
+            (got.step.as_deref(), got.message.as_deref()),
+            (Some("fixture-config"), Some("SPIRA_X is not declared"))
+        );
+        assert!(
+            super::gate_red_from(&serde_json::json!({"step": "", "message": null}))
+                .is_some_and(|g| g.step.is_none() && g.message.is_none())
+        );
     }
 
     #[test_id(twxem95)]
@@ -4908,11 +7801,15 @@ mod tests {
         let run = dir.path().to_path_buf();
         spira_config::proof::record_failing(&run, "sp-a", &["test-x.sh".into()]).unwrap();
         let red = |_: &str, _: u64| (1, "test-x: 2 failed\n".to_string());
-        let (code, msg) = proof_refusal(&run, "sp-a", TIP, &[], 60, &red).expect("a red run must not prove");
+        let (code, msg) =
+            proof_refusal(&run, "sp-a", TIP, &[], 60, &red).expect("a red run must not prove");
         assert_eq!(code, REFUSED);
         assert!(msg.contains("test-x.sh") && msg.contains("FAILED"), "{msg}");
         let broken = |_: &str, _: u64| (2, "no container".to_string());
-        assert!(proof_refusal(&run, "sp-a", TIP, &[], 60, &broken).is_some(), "a check that could not run is unproven");
+        assert!(
+            proof_refusal(&run, "sp-a", TIP, &[], 60, &broken).is_some(),
+            "a check that could not run is unproven"
+        );
     }
 
     #[test_id(to1yrlj)]
@@ -4923,12 +7820,16 @@ mod tests {
         spira_config::proof::record_failing(&run, "sp-a", &["test-x.sh".into()]).unwrap();
         let green = |c: &str, _: u64| (0, format!("{c}: 12 passed\n"));
         assert!(proof_refusal(&run, "sp-a", TIP, &[], 60, &green).is_none());
-        let rec = std::fs::read_to_string(run.join("proof/sp-a/pass").join(TIP).join("test-x.sh")).unwrap();
+        let rec = std::fs::read_to_string(run.join("proof/sp-a/pass").join(TIP).join("test-x.sh"))
+            .unwrap();
         assert_eq!(rec, "exit=0\nsummary=test-x.sh: 12 passed\n");
         let never = |_: &str, _: u64| -> (i32, String) { panic!("a proven check is not re-run") };
         assert!(proof_refusal(&run, "sp-a", TIP, &[], 60, &never).is_none());
         let other = "4444444444444444444444444444444444444444";
-        assert!(proof_refusal(&run, "sp-a", other, &[], 60, &green).is_none(), "a new tip is proven afresh");
+        assert!(
+            proof_refusal(&run, "sp-a", other, &[], 60, &green).is_none(),
+            "a new tip is proven afresh"
+        );
     }
 
     #[test_id(t77h9i1)]
@@ -4938,12 +7839,22 @@ mod tests {
         let run = dir.path().to_path_buf();
         let owed = vec!["frontend".to_string()];
         let red = |_: &str, _: u64| (1, "svelte-check found 1 error\n".to_string());
-        let (code, msg) = proof_refusal(&run, "sp-a", TIP, &owed, 60, &red).expect("an unproven owed tier refuses");
+        let (code, msg) = proof_refusal(&run, "sp-a", TIP, &owed, 60, &red)
+            .expect("an unproven owed tier refuses");
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("frontend") && msg.contains("FAILED") && msg.contains("the runner that owns it"), "{msg}");
+        assert!(
+            msg.contains("frontend")
+                && msg.contains("FAILED")
+                && msg.contains("the runner that owns it"),
+            "{msg}"
+        );
         let green = |c: &str, _: u64| (0, format!("{c}: ok\n"));
         assert!(proof_refusal(&run, "sp-a", TIP, &owed, 60, &green).is_none());
-        assert!(run.join("proof/sp-a/pass").join(TIP).join("frontend").is_file());
+        assert!(run
+            .join("proof/sp-a/pass")
+            .join(TIP)
+            .join("frontend")
+            .is_file());
     }
 
     #[test_id(th1cib1)]
@@ -4952,15 +7863,27 @@ mod tests {
         let dir = proof_dir("round-proven");
         let run = dir.path().to_path_buf();
         spira_config::proof::record_failing(&run, "sp-a", &["unit-tests".into()]).unwrap();
-        let never = |_: &str, _: u64| -> (i32, String) { panic!("unit-tests is the round's to run") };
-        assert!(proof_refusal(&run, "sp-a", TIP, &["unit-tests".to_string()], 60, &never).is_none());
+        let never =
+            |_: &str, _: u64| -> (i32, String) { panic!("unit-tests is the round's to run") };
+        assert!(
+            proof_refusal(&run, "sp-a", TIP, &["unit-tests".to_string()], 60, &never).is_none()
+        );
         for step in ["bare-suites", "image", "config-delta", "release-verify"] {
             spira_config::proof::record_failing(&run, "sp-a", &[step.into()]).unwrap();
-            assert!(proof_refusal(&run, "sp-a", TIP, &[step.to_string()], 60, &never).is_none(), "{step}");
+            assert!(
+                proof_refusal(&run, "sp-a", TIP, &[step.to_string()], 60, &never).is_none(),
+                "{step}"
+            );
         }
         let red = |_: &str, _: u64| (1, "test-x: 1 failed\n".to_string());
-        spira_config::proof::record_failing(&run, "sp-a", &["unit-tests".into(), "test-x.sh".into()]).unwrap();
-        let (_, msg) = proof_refusal(&run, "sp-a", TIP, &[], 60, &red).expect("a cheap check still proves in band");
+        spira_config::proof::record_failing(
+            &run,
+            "sp-a",
+            &["unit-tests".into(), "test-x.sh".into()],
+        )
+        .unwrap();
+        let (_, msg) = proof_refusal(&run, "sp-a", TIP, &[], 60, &red)
+            .expect("a cheap check still proves in band");
         assert!(msg.contains("test-x.sh"), "{msg}");
     }
 
@@ -4969,11 +7892,35 @@ mod tests {
     fn each_forced_check_is_run_by_the_runner_that_owns_it() {
         let ck = Some(("repo", "local/main"));
         let inv = |c: &str| check_invocation(c, TIP, "spira", ck).unwrap();
-        assert_eq!(inv("test-x.sh"), ("testenv", v(&["--suites", "test-x.sh", TIP, "spira"])));
+        assert_eq!(
+            inv("test-x.sh"),
+            ("testenv", v(&["--suites", "test-x.sh", TIP, "spira"]))
+        );
         assert_eq!(inv("spira-lint"), ("testenv", v(&["lint", TIP, "spira"])));
-        assert_eq!(inv("workspace-build"), ("testenv", v(&["lint", TIP, "spira"])));
-        assert_eq!(inv("fence-lifecycle-guard"), ("gate", v(&["fence-run", "lifecycle-guard", "--repo", "repo", "--tip", TIP, "--base", "local/main"])));
-        assert!(check_invocation("fence-lifecycle-guard", TIP, "spira", None).is_none(), "a fence with no checkout cannot be run, and is not handed to testenv");
+        assert_eq!(
+            inv("workspace-build"),
+            ("testenv", v(&["lint", TIP, "spira"]))
+        );
+        assert_eq!(
+            inv("fence-lifecycle-guard"),
+            (
+                "gate",
+                v(&[
+                    "fence-run",
+                    "lifecycle-guard",
+                    "--repo",
+                    "repo",
+                    "--tip",
+                    TIP,
+                    "--base",
+                    "local/main"
+                ])
+            )
+        );
+        assert!(
+            check_invocation("fence-lifecycle-guard", TIP, "spira", None).is_none(),
+            "a fence with no checkout cannot be run, and is not handed to testenv"
+        );
     }
 
     #[test_id(te4x4hs)]
@@ -4981,29 +7928,49 @@ mod tests {
     fn a_resubmit_after_an_eject_naming_a_fence_runs_the_fence_and_passes_when_it_passes() {
         let dir = proof_dir("fence");
         let run = dir.path().to_path_buf();
-        spira_config::proof::record_failing(&run, "sp-a", &["fence-lifecycle-guard".into()]).unwrap();
+        spira_config::proof::record_failing(&run, "sp-a", &["fence-lifecycle-guard".into()])
+            .unwrap();
         let ck = Some(("repo", "local/main"));
         let seen = std::cell::RefCell::new(Vec::new());
         let runner = |c: &str, _: u64| {
             let (program, args) = check_invocation(c, TIP, "spira", ck).unwrap();
             seen.borrow_mut().push((program, args));
-            if program == "gate" { (0, "fence: lifecycle-guard checked 9 files\n".to_string()) } else { (2, "batch: unknown suite\n".to_string()) }
+            if program == "gate" {
+                (0, "fence: lifecycle-guard checked 9 files\n".to_string())
+            } else {
+                (2, "batch: unknown suite\n".to_string())
+            }
         };
         assert!(proof_refusal(&run, "sp-a", TIP, &[], 60, &runner).is_none());
         assert_eq!(seen.borrow().len(), 1);
         assert_eq!(seen.borrow()[0].0, "gate");
-        assert!(spira_config::proof::proven(&run, "sp-a", TIP, "fence-lifecycle-guard"));
+        assert!(spira_config::proof::proven(
+            &run,
+            "sp-a",
+            TIP,
+            "fence-lifecycle-guard"
+        ));
     }
 
     #[test_id(tnt855t)]
     #[test]
-    fn a_resubmit_after_an_eject_forcing_a_declared_tier_runs_that_tier_through_testenv_and_passes() {
+    fn a_resubmit_after_an_eject_forcing_a_declared_tier_runs_that_tier_through_testenv_and_passes()
+    {
         let dir = proof_dir("declared-tier");
         let run = dir.path().to_path_buf();
         spira_config::proof::record_failing(&run, "sp-a", &["gate".into()]).unwrap();
         let runner = |c: &str, _: u64| {
             let (program, args) = check_invocation(c, TIP, "remarkable-pipeline", None).unwrap();
-            if (program, args.clone()) == ("testenv", v(&["--suites", "gate", TIP, "remarkable-pipeline"])) { (0, "gate: ok\n".to_string()) } else { (2, "batch: unknown suite: testenv\n".to_string()) }
+            if (program, args.clone())
+                == (
+                    "testenv",
+                    v(&["--suites", "gate", TIP, "remarkable-pipeline"]),
+                )
+            {
+                (0, "gate: ok\n".to_string())
+            } else {
+                (2, "batch: unknown suite: testenv\n".to_string())
+            }
         };
         assert!(proof_refusal(&run, "sp-a", TIP, &[], 60, &runner).is_none());
         assert!(spira_config::proof::proven(&run, "sp-a", TIP, "gate"));
@@ -5014,7 +7981,9 @@ mod tests {
     fn a_diff_that_owes_nothing_runs_nothing() {
         let dir = proof_dir("owes-nothing");
         let run = dir.path().to_path_buf();
-        let never = |_: &str, _: u64| -> (i32, String) { panic!("a backend-only diff owes no frontend run") };
+        let never = |_: &str, _: u64| -> (i32, String) {
+            panic!("a backend-only diff owes no frontend run")
+        };
         assert!(proof_refusal(&run, "sp-a", TIP, &[], 60, &never).is_none());
     }
 
@@ -5032,7 +8001,10 @@ mod tests {
     fn every_allow_row_names_a_known_verb() {
         for (op, who) in ALLOW {
             let verb = op.split(' ').next().unwrap();
-            assert!(BOUND_VERBS.contains(&verb) || LANE_VERBS.contains(&verb), "{op}");
+            assert!(
+                BOUND_VERBS.contains(&verb) || LANE_VERBS.contains(&verb),
+                "{op}"
+            );
             assert!(!who.is_empty(), "{op}");
         }
     }
@@ -5042,21 +8014,72 @@ mod tests {
     fn a_persona_may_not_run_a_verb_it_is_not_allowed() {
         let (code, msg) = permitted("groom close", Some("builder")).unwrap_err();
         assert_eq!(code, REFUSED);
-        assert!(msg.contains("builder") && msg.contains("groom close"), "{msg}");
-        assert_eq!(gate("note-on", &v(&["sp-x1", "hi", "--actor", "builder"])).unwrap_err().0, REFUSED);
-        assert_eq!(gate("queue", &v(&["eject", "sp-x1", "--actor", "groomer"])).unwrap_err().0, REFUSED);
+        assert!(
+            msg.contains("builder") && msg.contains("groom close"),
+            "{msg}"
+        );
+        assert_eq!(
+            gate("note-on", &v(&["sp-x1", "hi", "--actor", "builder"]))
+                .unwrap_err()
+                .0,
+            REFUSED
+        );
+        assert_eq!(
+            gate("queue", &v(&["eject", "sp-x1", "--actor", "groomer"]))
+                .unwrap_err()
+                .0,
+            REFUSED
+        );
     }
 
     #[test_id(t2m4mga)]
     #[test]
     fn only_the_mender_runs_the_mender_tool_and_it_forwards_verbatim() {
-        for sub in ["start", "pack", "diff", "bead", "paths", "attribution", "rerun", "members", "failures", "passes", "verdicts", "landing", "triaged", "diagnose", "outcome", "death"] {
-            assert!(gate("mender", &v(&[sub, "s", "--actor", "mender"])).is_ok(), "{sub}");
-            assert_eq!(gate("mender", &v(&[sub, "s", "--actor", "builder"])).unwrap_err().0, REFUSED, "{sub}");
+        for sub in [
+            "start",
+            "pack",
+            "diff",
+            "bead",
+            "paths",
+            "attribution",
+            "rerun",
+            "members",
+            "failures",
+            "passes",
+            "verdicts",
+            "landing",
+            "triaged",
+            "diagnose",
+            "outcome",
+            "death",
+        ] {
+            assert!(
+                gate("mender", &v(&[sub, "s", "--actor", "mender"])).is_ok(),
+                "{sub}"
+            );
+            assert_eq!(
+                gate("mender", &v(&[sub, "s", "--actor", "builder"]))
+                    .unwrap_err()
+                    .0,
+                REFUSED,
+                "{sub}"
+            );
         }
-        assert_eq!(gate("mender", &v(&["delete", "s", "--actor", "mender"])).unwrap_err().0, REFUSED, "an operation the table does not name is refused");
         assert_eq!(
-            plan("sp", "mender", "-", &call(&["outcome", "s", "return", "--checks", "x"], "mender")).unwrap(),
+            gate("mender", &v(&["delete", "s", "--actor", "mender"]))
+                .unwrap_err()
+                .0,
+            REFUSED,
+            "an operation the table does not name is refused"
+        );
+        assert_eq!(
+            plan(
+                "sp",
+                "mender",
+                "-",
+                &call(&["outcome", "s", "return", "--checks", "x"], "mender")
+            )
+            .unwrap(),
             vec![tool("mender", &["outcome", "s", "return", "--checks", "x"])]
         );
     }
@@ -5065,22 +8088,68 @@ mod tests {
     #[test]
     fn the_hold_diagnosis_verbs_are_the_wardens_and_the_sweep_may_file_and_note_but_not_run_them() {
         for sub in ["read", "verdict"] {
-            assert!(gate("mender", &v(&["hold", sub, "s", "--actor", "warden"])).is_ok(), "{sub}");
+            assert!(
+                gate("mender", &v(&["hold", sub, "s", "--actor", "warden"])).is_ok(),
+                "{sub}"
+            );
             for other in ["mender", "builder", "reconciler"] {
-                assert_eq!(gate("mender", &v(&["hold", sub, "s", "--actor", other])).unwrap_err().0, REFUSED, "{sub} by {other}");
+                assert_eq!(
+                    gate("mender", &v(&["hold", sub, "s", "--actor", other]))
+                        .unwrap_err()
+                        .0,
+                    REFUSED,
+                    "{sub} by {other}"
+                );
             }
         }
-        assert!(gate("file", &v(&["t", "--for", "groomer", "--repo", "r", "--actor", "reconciler"])).is_ok());
+        assert!(gate(
+            "file",
+            &v(&[
+                "t",
+                "--for",
+                "groomer",
+                "--repo",
+                "r",
+                "--actor",
+                "reconciler"
+            ])
+        )
+        .is_ok());
         assert!(gate("note-on", &v(&["sp-x1", "n", "--actor", "reconciler"])).is_ok());
-        assert!(gate("file", &v(&["t", "--for", "warden", "--repo", "r", "--body-file", "-", "--stdin", "b", "--actor", "strand"])).is_ok());
+        assert!(gate(
+            "file",
+            &v(&[
+                "t",
+                "--for",
+                "warden",
+                "--repo",
+                "r",
+                "--body-file",
+                "-",
+                "--stdin",
+                "b",
+                "--actor",
+                "strand"
+            ])
+        )
+        .is_ok());
         assert!(gate("note-on", &v(&["sp-x1", "n", "--actor", "strand"])).is_ok());
-        assert_eq!(gate("reopen", &v(&["sp-x1", "--actor", "reconciler"])).unwrap_err().0, REFUSED);
+        assert_eq!(
+            gate("reopen", &v(&["sp-x1", "--actor", "reconciler"]))
+                .unwrap_err()
+                .0,
+            REFUSED
+        );
     }
 
     #[test_id(tkt551o)]
     #[test]
     fn the_allowed_persona_passes() {
-        assert!(gate("groom", &v(&["close", "sp-x1", "--evidence", "e", "--actor", "groomer"])).is_ok());
+        assert!(gate(
+            "groom",
+            &v(&["close", "sp-x1", "--evidence", "e", "--actor", "groomer"])
+        )
+        .is_ok());
         assert!(gate("queue", &v(&["eject", "sp-x1", "--actor", "czar"])).is_ok());
         assert!(gate("census", &v(&["--with-suppressed", "--actor", "mimir"])).is_ok());
     }
@@ -5088,20 +8157,42 @@ mod tests {
     #[test_id(t502y9y)]
     #[test]
     fn a_tool_subcommand_absent_from_the_table_is_refused_for_everyone() {
-        assert_eq!(gate("queue", &v(&["flush", "--actor", "czar"])).unwrap_err().0, REFUSED);
-        assert_eq!(gate("groom", &v(&["--actor", "groomer"])).unwrap_err().0, REFUSED);
+        assert_eq!(
+            gate("queue", &v(&["flush", "--actor", "czar"]))
+                .unwrap_err()
+                .0,
+            REFUSED
+        );
+        assert_eq!(
+            gate("groom", &v(&["--actor", "groomer"])).unwrap_err().0,
+            REFUSED
+        );
     }
 
     #[test_id(t5zv3nl)]
     #[test]
     fn hel_is_a_read_only_dry_run_for_ops_alone() {
         let ok = |xs: &[&str], who: &str| plan("sp", "hel", "-", &call(xs, who));
-        assert_eq!(ok(&["--dry-run"], "ops").unwrap(), vec![tool("hel", &["--dry-run"])]);
+        assert_eq!(
+            ok(&["--dry-run"], "ops").unwrap(),
+            vec![tool("hel", &["--dry-run"])]
+        );
         assert!(ok(&["--dry-run", "--no-fetch"], "ops").is_ok());
-        for bad in [&["--all"][..], &[][..], &["sp-x1"][..], &["--dry-run", "--all"][..], &["reap-stale"][..]] {
+        for bad in [
+            &["--all"][..],
+            &[][..],
+            &["sp-x1"][..],
+            &["--dry-run", "--all"][..],
+            &["reap-stale"][..],
+        ] {
             assert!(ok(bad, "ops").is_err(), "{bad:?}");
         }
-        assert_eq!(gate("hel", &v(&["--dry-run", "--actor", "builder"])).unwrap_err().0, REFUSED);
+        assert_eq!(
+            gate("hel", &v(&["--dry-run", "--actor", "builder"]))
+                .unwrap_err()
+                .0,
+            REFUSED
+        );
         assert!(gate("hel", &v(&["--dry-run", "--actor", "ops"])).is_ok());
     }
 
@@ -5115,7 +8206,15 @@ mod tests {
     #[test_id(te6euu6)]
     #[test]
     fn a_second_actor_is_refused() {
-        assert_eq!(gate("note-on", &v(&["sp-x1", "--actor", "czar", "--actor", "builder"])).unwrap_err().0, REFUSED);
+        assert_eq!(
+            gate(
+                "note-on",
+                &v(&["sp-x1", "--actor", "czar", "--actor", "builder"])
+            )
+            .unwrap_err()
+            .0,
+            REFUSED
+        );
     }
 
     #[test_id(tvktxfp)]
@@ -5132,36 +8231,87 @@ mod tests {
     #[test_id(t8s63l8)]
     #[test]
     fn read_shows_another_bead() {
-        assert_eq!(plan("sp", "read", "sp-me", &call(&["sp-x1", "--json"], "spike")).unwrap(), vec![Step::Read { id: s("sp-x1"), json: true }]);
-        assert_eq!(plan("sp", "read", "sp-me", &call(&["sp-x1"], "spike")).unwrap(), vec![Step::Read { id: s("sp-x1"), json: false }]);
+        assert_eq!(
+            plan("sp", "read", "sp-me", &call(&["sp-x1", "--json"], "spike")).unwrap(),
+            vec![Step::Read {
+                id: s("sp-x1"),
+                json: true
+            }]
+        );
+        assert_eq!(
+            plan("sp", "read", "sp-me", &call(&["sp-x1"], "spike")).unwrap(),
+            vec![Step::Read {
+                id: s("sp-x1"),
+                json: false
+            }]
+        );
         assert!(plan("sp", "read", "sp-me", &call(&["not-an-id"], "spike")).is_err());
-        assert!(plan("sp", "read", "sp-me", &call(&["sp-x1", "-C", "elsewhere"], "spike")).is_err());
+        assert!(plan(
+            "sp",
+            "read",
+            "sp-me",
+            &call(&["sp-x1", "-C", "elsewhere"], "spike")
+        )
+        .is_err());
     }
 
     #[test_id(tbaq31l)]
     #[test]
     fn a_work_list_asks_the_store_for_bare_lifecycle_rows() {
-        assert_eq!(lifecycle_list_args(&[], false), ["list", "--live", "--bare"]);
-        assert_eq!(lifecycle_list_args(&["READY".into()], false), ["list", "--state", "READY", "--cached", "--bare"]);
-        assert_eq!(lifecycle_list_args(&[], true), ["list", "--cached", "--bare"]);
+        assert_eq!(
+            lifecycle_list_args(&[], false),
+            ["list", "--live", "--bare"]
+        );
+        assert_eq!(
+            lifecycle_list_args(&["READY".into()], false),
+            ["list", "--state", "READY", "--cached", "--bare"]
+        );
+        assert_eq!(
+            lifecycle_list_args(&[], true),
+            ["list", "--cached", "--bare"]
+        );
     }
 
     #[test_id(tm79n13)]
     #[test]
     fn list_filters_by_lifecycle_state_and_content() {
         assert_eq!(
-            plan("sp", "list", "-", &call(&["--state", "ready,rework", "--label", "plan", "--json"], "warden")).unwrap(),
-            vec![Step::LcList { states: v(&["READY", "REWORK"]), all: false, filters: v(&["--label", "plan"]), json: true, full: false, limit: None }]
+            plan(
+                "sp",
+                "list",
+                "-",
+                &call(
+                    &["--state", "ready,rework", "--label", "plan", "--json"],
+                    "warden"
+                )
+            )
+            .unwrap(),
+            vec![Step::LcList {
+                states: v(&["READY", "REWORK"]),
+                all: false,
+                filters: v(&["--label", "plan"]),
+                json: true,
+                full: false,
+                limit: None
+            }]
         );
         assert!(plan("sp", "list", "-", &call(&["--db", "x"], "warden")).is_err());
-        assert!(plan("sp", "list", "-", &call(&["--state", "closed"], "warden")).is_err(), "a bd status word is not a lifecycle state");
+        assert!(
+            plan("sp", "list", "-", &call(&["--state", "closed"], "warden")).is_err(),
+            "a bd status word is not a lifecycle state"
+        );
         assert!(plan("sp", "list", "-", &call(&["--limit", "many"], "warden")).is_err());
     }
 
     #[test_id(tq54smt)]
     #[test]
     fn list_json_projects_unless_full() {
-        let Ok(Step::LcList { full, .. }) = plan("sp", "list", "-", &call(&["--json", "--full"], "groomer")).map(|mut p| p.remove(0)) else { panic!("not a list") };
+        let Ok(Step::LcList { full, .. }) =
+            plan("sp", "list", "-", &call(&["--json", "--full"], "groomer"))
+                .map(|mut p| p.remove(0))
+        else {
+            panic!("not a list")
+        };
         assert!(full);
         let row = serde_json::json!({"id": "sp-a", "title": "t", "description": "d".repeat(5000), "notes": "n", "labels": ["x"], "lifecycle_state": "READY", "lifecycle_holds": []});
         let p = project_row(&row);
@@ -5169,8 +8319,14 @@ mod tests {
         assert_eq!(p["lifecycle_state"], "READY");
         assert!(p.get("description").is_none() && p.get("notes").is_none());
         let many: Vec<_> = (0..400).map(|_| project_row(&row)).collect();
-        assert!(serde_json::to_string(&many).unwrap().len() <= 64 * 1024, "four hundred open beads must still fit the 64 KiB reply bound");
-        assert!(serde_json::to_string(&row).unwrap().len() * 400 > 64 * 1024, "the fixture's full list must exceed the bound");
+        assert!(
+            serde_json::to_string(&many).unwrap().len() <= 64 * 1024,
+            "four hundred open beads must still fit the 64 KiB reply bound"
+        );
+        assert!(
+            serde_json::to_string(&row).unwrap().len() * 400 > 64 * 1024,
+            "the fixture's full list must exceed the bound"
+        );
     }
 
     #[test_id(t9brk7a)]
@@ -5186,13 +8342,15 @@ mod tests {
         let bd = "○ sp-1 · title   [P2 · OPEN]\nOwner: x\n";
         let row = r#"{"bead":{"state":"SUBMITTED","holds":"[\"wait\"]","reason":"snooze-until:9","holder":null},"delivery":null}"#;
         let out = with_lifecycle(bd, row);
-        assert!(out.starts_with("○ sp-1 · title   [P2 · SUBMITTED]\n"), "{out}");
+        assert!(
+            out.starts_with("○ sp-1 · title   [P2 · SUBMITTED]\n"),
+            "{out}"
+        );
         assert!(!out.contains("OPEN"), "{out}");
         assert!(out.contains("LIFECYCLE: SUBMITTED\n  holds:"), "{out}");
         assert!(out.contains("  reason: snooze-until:9\n"), "{out}");
         assert!(!out.contains("holder"), "{out}");
     }
-
 
     fn red_row(at: &str, digest: &str) -> serde_json::Value {
         serde_json::json!({"issue_id": "sp-1", "event_type": "eject-failure", "new_value": digest, "actor": "batcher", "created_at": at})
@@ -5202,7 +8360,13 @@ mod tests {
     #[test]
     fn last_red_prints_only_the_newest_digest_verbatim_after_the_lifecycle_block() {
         let shown = "t\n\nLIFECYCLE: SUBMITTED\n  tip: bbb\n";
-        let rows = [red_row("2026-01-01 00:00:00", "tip aaa\nFAIL old"), red_row("2026-01-02 00:00:00", "tip bbb\nFAIL new_test at x.rs:1\n  boom")];
+        let rows = [
+            red_row("2026-01-01 00:00:00", "tip aaa\nFAIL old"),
+            red_row(
+                "2026-01-02 00:00:00",
+                "tip bbb\nFAIL new_test at x.rs:1\n  boom",
+            ),
+        ];
         let out = with_last_red(shown, &rows, Some("bbb"));
         assert!(out.starts_with(shown), "{out}");
         assert!(out.contains("LAST RED (eject-failure, 2026-01-02 00:00:00 by batcher)\n  tip bbb\n  FAIL new_test at x.rs:1\n    boom\n"), "{out}");
@@ -5219,7 +8383,8 @@ mod tests {
     #[test]
     fn last_red_says_when_the_judged_tip_is_not_the_beads_tip() {
         let rows = [red_row("2026-01-02 00:00:00", "tip aaa\nFAIL t")];
-        assert!(with_last_red("t\n", &rows, Some("bbb")).contains("judged tip aaa; the bead's tip is now bbb\n"));
+        assert!(with_last_red("t\n", &rows, Some("bbb"))
+            .contains("judged tip aaa; the bead's tip is now bbb\n"));
         assert!(!with_last_red("t\n", &rows, Some("aaa")).contains("judged tip"));
     }
 
@@ -5229,9 +8394,18 @@ mod tests {
         let row = r#"{"bead":{"state":"SUBMITTED","tip":"bbb"},"delivery":null}"#;
         let red = [red_row("2026-01-02 00:00:00", "tip aaa\nFAIL t")];
         let out = show_text("○ sp-1 · t   [P2 · OPEN]\n", row, Ok(red.to_vec()));
-        let (life, last) = (out.find("LIFECYCLE: SUBMITTED").unwrap(), out.find("LAST RED (").unwrap());
-        assert!(life < last && out.contains("judged tip aaa; the bead's tip is now bbb"), "{out}");
-        assert_eq!(show_text("t\n", row, Ok(vec![])), with_lifecycle("t\n", row));
+        let (life, last) = (
+            out.find("LIFECYCLE: SUBMITTED").unwrap(),
+            out.find("LAST RED (").unwrap(),
+        );
+        assert!(
+            life < last && out.contains("judged tip aaa; the bead's tip is now bbb"),
+            "{out}"
+        );
+        assert_eq!(
+            show_text("t\n", row, Ok(vec![])),
+            with_lifecycle("t\n", row)
+        );
     }
 
     #[test_id(t3dj6n2)]
@@ -5239,13 +8413,26 @@ mod tests {
     fn show_survives_a_failed_fact_read_with_one_line() {
         let row = r#"{"bead":{"state":"SUBMITTED"},"delivery":null}"#;
         let out = show_text("t\n", row, Err("db\n down".into()));
-        assert!(out.starts_with(&with_lifecycle("t\n", row)) && out.ends_with("LAST RED: cannot tell: db down\n"), "{out}");
+        assert!(
+            out.starts_with(&with_lifecycle("t\n", row))
+                && out.ends_with("LAST RED: cannot tell: db down\n"),
+            "{out}"
+        );
     }
 
     fn logs_fixture() -> (testkit::TempDir, Vec<serde_json::Value>) {
         let run = testkit::TempDir::new("work-logs");
-        let id = spira_config::sendback::keep(run.path(), "gate", &[("trial.out".to_string(), b"FAIL test-b".to_vec())], 7, 1000).unwrap();
-        let rows = vec![serde_json::json!({"issue_id": "sp-1", "event_type": LOGS_KIND, "new_value": id, "actor": "gate", "at": "1000"})];
+        let id = spira_config::sendback::keep(
+            run.path(),
+            "gate",
+            &[("trial.out".to_string(), b"FAIL test-b".to_vec())],
+            7,
+            1000,
+        )
+        .unwrap();
+        let rows = vec![
+            serde_json::json!({"issue_id": "sp-1", "event_type": LOGS_KIND, "new_value": id, "actor": "gate", "at": "1000"}),
+        ];
         (run, rows)
     }
 
@@ -5255,15 +8442,28 @@ mod tests {
         let (run, rows) = logs_fixture();
         let (code, out) = logs_out(&rows, run.path(), &[]);
         assert_eq!(code, 0);
-        assert!(out.contains("gate gate-1000-0") && out.contains("trial.out 11 bytes"), "{out}");
-        assert_eq!(logs_out(&rows, run.path(), &[s("gate-1000-0"), s("trial.out")]), (0, s("FAIL test-b")));
+        assert!(
+            out.contains("gate gate-1000-0") && out.contains("trial.out 11 bytes"),
+            "{out}"
+        );
+        assert_eq!(
+            logs_out(&rows, run.path(), &[s("gate-1000-0"), s("trial.out")]),
+            (0, s("FAIL test-b"))
+        );
     }
 
     #[test_id(tcy4iaf)]
     #[test]
     fn logs_refuses_an_entry_the_bead_has_no_fact_for() {
         let (run, rows) = logs_fixture();
-        let other = spira_config::sendback::keep(run.path(), "gate", &[("trial.out".to_string(), b"x".to_vec())], 7, 2000).unwrap();
+        let other = spira_config::sendback::keep(
+            run.path(),
+            "gate",
+            &[("trial.out".to_string(), b"x".to_vec())],
+            7,
+            2000,
+        )
+        .unwrap();
         let (code, out) = logs_out(&rows, run.path(), &[other, s("trial.out")]);
         assert_eq!(code, REFUSED, "{out}");
     }
@@ -5286,7 +8486,10 @@ mod tests {
         assert_eq!(with_logs(s("T\n"), 0), "T\n");
     }
 
-    fn scripted<'a>(answer: &str, seen: &'a std::cell::RefCell<Vec<Vec<String>>>) -> impl Fn(&[String]) -> Result<String, content_sql::Failure> + 'a {
+    fn scripted<'a>(
+        answer: &str,
+        seen: &'a std::cell::RefCell<Vec<Vec<String>>>,
+    ) -> impl Fn(&[String]) -> Result<String, content_sql::Failure> + 'a {
         let answer = answer.to_string();
         move |a: &[String]| {
             seen.borrow_mut().push(a.to_vec());
@@ -5298,11 +8501,24 @@ mod tests {
     #[test]
     fn search_asks_the_reader_once_and_prints_id_priority_title_without_a_status_word() {
         let seen = std::cell::RefCell::new(Vec::new());
-        let reader = scripted(r#"[{"id":"sp-a1","title":"merge queue stalls","priority":1,"status":"open"},{"id":"sp-b2","title":"queue docs","priority":3,"status":"closed"}]"#, &seen);
-        let step = Step::Search { query: s("merge queue"), limit: Some(s("7")), json: false };
+        let reader = scripted(
+            r#"[{"id":"sp-a1","title":"merge queue stalls","priority":1,"status":"open"},{"id":"sp-b2","title":"queue docs","priority":3,"status":"closed"}]"#,
+            &seen,
+        );
+        let step = Step::Search {
+            query: s("merge queue"),
+            limit: Some(s("7")),
+            json: false,
+        };
         let (code, out) = run_read(step, &reader);
-        assert_eq!((code, out.as_str()), (0, "sp-a1 P1 merge queue stalls\nsp-b2 P3 queue docs"));
-        assert_eq!(*seen.borrow(), vec![v(&["search", "merge queue", "--limit", "7"])]);
+        assert_eq!(
+            (code, out.as_str()),
+            (0, "sp-a1 P1 merge queue stalls\nsp-b2 P3 queue docs")
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![v(&["search", "merge queue", "--limit", "7"])]
+        );
     }
 
     #[test_id(t24aagw)]
@@ -5310,18 +8526,48 @@ mod tests {
     fn search_json_passes_the_readers_rows_through_and_a_read_json_is_the_readers_show() {
         let seen = std::cell::RefCell::new(Vec::new());
         let reader = scripted(r#"[{"id":"sp-a1"}]"#, &seen);
-        let (_, out) = run_read(Step::Search { query: s("q"), limit: None, json: true }, &reader);
+        let (_, out) = run_read(
+            Step::Search {
+                query: s("q"),
+                limit: None,
+                json: true,
+            },
+            &reader,
+        );
         assert_eq!(out, r#"[{"id":"sp-a1"}]"#);
-        let (_, out) = run_read(Step::Read { id: s("sp-a1"), json: true }, &reader);
+        let (_, out) = run_read(
+            Step::Read {
+                id: s("sp-a1"),
+                json: true,
+            },
+            &reader,
+        );
         assert_eq!(out, r#"[{"id":"sp-a1"}]"#);
-        assert_eq!(*seen.borrow(), vec![v(&["search", "q"]), v(&["show", "sp-a1"])]);
+        assert_eq!(
+            *seen.borrow(),
+            vec![v(&["search", "q"]), v(&["show", "sp-a1"])]
+        );
     }
 
     #[test_id(ts6ojdw)]
     #[test]
     fn a_reader_failure_is_cannot_tell_with_its_text_and_nothing_else_is_tried() {
-        let reader = |_: &[String]| -> Result<String, content_sql::Failure> { Err(content_sql::Failure::Store("the held connection is gone".into())) };
-        for step in [Step::Search { query: s("q"), limit: None, json: false }, Step::Read { id: s("sp-a1"), json: true }] {
+        let reader = |_: &[String]| -> Result<String, content_sql::Failure> {
+            Err(content_sql::Failure::Store(
+                "the held connection is gone".into(),
+            ))
+        };
+        for step in [
+            Step::Search {
+                query: s("q"),
+                limit: None,
+                json: false,
+            },
+            Step::Read {
+                id: s("sp-a1"),
+                json: true,
+            },
+        ] {
             let (code, out) = run_read(step, &reader);
             assert_eq!(code, CANNOT_TELL);
             assert!(out.contains("the held connection is gone"), "{out}");
@@ -5332,7 +8578,11 @@ mod tests {
     #[test]
     fn a_search_reply_that_is_not_json_is_cannot_tell_and_a_missing_priority_is_a_question_mark() {
         let seen = std::cell::RefCell::new(Vec::new());
-        let step = || Step::Search { query: s("q"), limit: None, json: false };
+        let step = || Step::Search {
+            query: s("q"),
+            limit: None,
+            json: false,
+        };
         let (code, _) = run_read(step(), &scripted("not json", &seen));
         assert_eq!(code, CANNOT_TELL);
         let (code, out) = run_read(step(), &scripted(r#"[{"id":"sp-a1","title":"t"}]"#, &seen));
@@ -5342,7 +8592,9 @@ mod tests {
     #[test_id(t50m1us)]
     #[test]
     fn a_filtered_list_asks_the_reader_once_per_id_chunk_and_never_forks_bd() {
-        let ids: Vec<String> = (0..LIST_ID_CHUNK + 1).map(|i| format!("sp-{i:04}")).collect();
+        let ids: Vec<String> = (0..LIST_ID_CHUNK + 1)
+            .map(|i| format!("sp-{i:04}"))
+            .collect();
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
         let seen = std::cell::RefCell::new(Vec::new());
         let reader = scripted("[]", &seen);
@@ -5351,7 +8603,17 @@ mod tests {
         }
         let seen = seen.borrow();
         assert_eq!(seen.len(), 2, "401 ids are two requests");
-        assert_eq!(seen[0][..6], v(&["list", "--all", "--limit", "0", "--id", &ids[..LIST_ID_CHUNK].join(",")])[..]);
+        assert_eq!(
+            seen[0][..6],
+            v(&[
+                "list",
+                "--all",
+                "--limit",
+                "0",
+                "--id",
+                &ids[..LIST_ID_CHUNK].join(",")
+            ])[..]
+        );
         assert_eq!(seen[0][6..], v(&["--label", "repo:spira", "--brief"])[..]);
         assert_eq!(seen[1][5], ids[LIST_ID_CHUNK]);
     }
@@ -5368,10 +8630,27 @@ mod tests {
     #[test_id(tvxk8ky)]
     #[test]
     fn search_needs_a_query() {
-        assert_eq!(plan("sp", "search", "-", &call(&["merge queue"], "groomer")).unwrap(), vec![Step::Search { query: s("merge queue"), limit: None, json: false }]);
         assert_eq!(
-            plan("sp", "search", "-", &call(&["merge queue", "--limit", "5", "--json"], "groomer")).unwrap(),
-            vec![Step::Search { query: s("merge queue"), limit: Some(s("5")), json: true }]
+            plan("sp", "search", "-", &call(&["merge queue"], "groomer")).unwrap(),
+            vec![Step::Search {
+                query: s("merge queue"),
+                limit: None,
+                json: false
+            }]
+        );
+        assert_eq!(
+            plan(
+                "sp",
+                "search",
+                "-",
+                &call(&["merge queue", "--limit", "5", "--json"], "groomer")
+            )
+            .unwrap(),
+            vec![Step::Search {
+                query: s("merge queue"),
+                limit: Some(s("5")),
+                json: true
+            }]
         );
         assert!(plan("sp", "search", "-", &call(&["--status", "open"], "groomer")).is_err());
     }
@@ -5380,23 +8659,75 @@ mod tests {
     #[test]
     fn open_items_names_its_repo_and_refuses_without_one_with_the_usage_line() {
         assert_eq!(
-            plan("sp", "open-items", "-", &call(&["--repo", "spira", "--exclude", "sp-a"], "skuld")).unwrap(),
-            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a"]), in_flight: false, json: false }]
+            plan(
+                "sp",
+                "open-items",
+                "-",
+                &call(&["--repo", "spira", "--exclude", "sp-a"], "skuld")
+            )
+            .unwrap(),
+            vec![Step::OpenItems {
+                repo: s("spira"),
+                exclude: v(&["sp-a"]),
+                in_flight: false,
+                json: false
+            }]
         );
         assert_eq!(
-            plan("sp", "open-items", "-", &call(&["--json", "--exclude", "sp-a1,sp-b2", "--repo", "spira"], "skuld")).unwrap(),
-            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a1", "sp-b2"]), in_flight: false, json: true }]
+            plan(
+                "sp",
+                "open-items",
+                "-",
+                &call(
+                    &["--json", "--exclude", "sp-a1,sp-b2", "--repo", "spira"],
+                    "skuld"
+                )
+            )
+            .unwrap(),
+            vec![Step::OpenItems {
+                repo: s("spira"),
+                exclude: v(&["sp-a1", "sp-b2"]),
+                in_flight: false,
+                json: true
+            }]
         );
         assert_eq!(
-            plan("sp", "open-items", "-", &call(&["--repo", "spira", "--in-flight"], "skuld")).unwrap(),
-            vec![Step::OpenItems { repo: s("spira"), exclude: vec![], in_flight: true, json: false }]
+            plan(
+                "sp",
+                "open-items",
+                "-",
+                &call(&["--repo", "spira", "--in-flight"], "skuld")
+            )
+            .unwrap(),
+            vec![Step::OpenItems {
+                repo: s("spira"),
+                exclude: vec![],
+                in_flight: true,
+                json: false
+            }]
         );
-        for args in [&[][..], &["--exclude", "sp-a"], &["--repo", ""], &["--repo", "--json"]] {
+        for args in [
+            &[][..],
+            &["--exclude", "sp-a"],
+            &["--repo", ""],
+            &["--repo", "--json"],
+        ] {
             let (code, out) = plan("sp", "open-items", "-", &call(args, "skuld")).unwrap_err();
             assert_eq!(code, CANNOT_TELL, "{args:?}");
-            assert!(out.contains("work open-items --repo <name> [--exclude <id,…>] [--in-flight] [--json]"), "{args:?}: {out}");
+            assert!(
+                out.contains(
+                    "work open-items --repo <name> [--exclude <id,…>] [--in-flight] [--json]"
+                ),
+                "{args:?}: {out}"
+            );
         }
-        assert!(plan("sp", "open-items", "-", &call(&["--repo", "spira", "--exclude", "nope"], "skuld")).is_err());
+        assert!(plan(
+            "sp",
+            "open-items",
+            "-",
+            &call(&["--repo", "spira", "--exclude", "nope"], "skuld")
+        )
+        .is_err());
     }
 
     // ---- writes ----
@@ -5404,37 +8735,105 @@ mod tests {
     #[test_id(tysrdp8)]
     #[test]
     fn note_on_takes_text_or_stdin() {
-        assert_eq!(plan("sp", "note-on", "-", &call(&["sp-x1", "hi"], "czar")).unwrap(), vec![Step::Bd { args: v(&["note", "sp-x1", "hi"]), stdin: None }]);
-        let c = split_reserved(&v(&["sp-x1", "-", "--stdin", "long `prose`", "--actor", "czar"]));
-        assert_eq!(plan("sp", "note-on", "-", &c).unwrap(), vec![Step::Bd { args: v(&["note", "sp-x1", "--stdin"]), stdin: Some("long `prose`".into()) }]);
-        assert!(plan("sp", "note-on", "-", &call(&["sp-x1", "-"], "czar")).is_err(), "- with nothing on stdin");
+        assert_eq!(
+            plan("sp", "note-on", "-", &call(&["sp-x1", "hi"], "czar")).unwrap(),
+            vec![Step::Bd {
+                args: v(&["note", "sp-x1", "hi"]),
+                stdin: None
+            }]
+        );
+        let c = split_reserved(&v(&[
+            "sp-x1",
+            "-",
+            "--stdin",
+            "long `prose`",
+            "--actor",
+            "czar",
+        ]));
+        assert_eq!(
+            plan("sp", "note-on", "-", &c).unwrap(),
+            vec![Step::Bd {
+                args: v(&["note", "sp-x1", "--stdin"]),
+                stdin: Some("long `prose`".into())
+            }]
+        );
+        assert!(
+            plan("sp", "note-on", "-", &call(&["sp-x1", "-"], "czar")).is_err(),
+            "- with nothing on stdin"
+        );
         assert!(plan("sp", "note-on", "-", &call(&["sp-x1"], "czar")).is_err());
     }
 
     #[test_id(tq950mj)]
     #[test]
     fn labels_are_one_label_and_never_poison() {
-        assert_eq!(plan("sp", "label-add", "-", &call(&["sp-x1", "overseer"], "groomer")).unwrap(), vec![Step::Bd { args: v(&["label", "add", "sp-x1", "overseer"]), stdin: None }]);
         assert_eq!(
-            plan("sp", "label-remove", "-", &call(&["sp-x1", "lane:foo"], "groomer")).unwrap(),
-            vec![Step::Bd { args: v(&["label", "remove", "sp-x1", "lane:foo"]), stdin: None }]
+            plan(
+                "sp",
+                "label-add",
+                "-",
+                &call(&["sp-x1", "overseer"], "groomer")
+            )
+            .unwrap(),
+            vec![Step::Bd {
+                args: v(&["label", "add", "sp-x1", "overseer"]),
+                stdin: None
+            }]
+        );
+        assert_eq!(
+            plan(
+                "sp",
+                "label-remove",
+                "-",
+                &call(&["sp-x1", "lane:foo"], "groomer")
+            )
+            .unwrap(),
+            vec![Step::Bd {
+                args: v(&["label", "remove", "sp-x1", "lane:foo"]),
+                stdin: None
+            }]
         );
         assert!(plan("sp", "label-add", "-", &call(&["sp-x1", "a,b"], "groomer")).is_err());
-        assert_eq!(plan("sp", "label-remove", "-", &call(&["sp-x1", POISON_LABEL], "groomer")).unwrap_err().0, REFUSED);
+        assert_eq!(
+            plan(
+                "sp",
+                "label-remove",
+                "-",
+                &call(&["sp-x1", POISON_LABEL], "groomer")
+            )
+            .unwrap_err()
+            .0,
+            REFUSED
+        );
     }
 
     #[test_id(tbp8xhr)]
     #[test]
     fn dep_add_goes_through_bead_sh_and_checks_the_type() {
-        assert_eq!(plan("sp", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "ops")).unwrap(), vec![tool("bead.sh", &["dep", "add", "sp-a1", "sp-b2"])]);
-        assert!(plan("sp", "dep-add", "-", &call(&["sp-a1", "sp-b2", "--type", "weird"], "ops")).is_err());
+        assert_eq!(
+            plan("sp", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "ops")).unwrap(),
+            vec![tool("bead.sh", &["dep", "add", "sp-a1", "sp-b2"])]
+        );
+        assert!(plan(
+            "sp",
+            "dep-add",
+            "-",
+            &call(&["sp-a1", "sp-b2", "--type", "weird"], "ops")
+        )
+        .is_err());
         assert!(plan("sp", "dep-add", "-", &call(&["sp-a1"], "ops")).is_err());
     }
 
     #[test_id(tz7vej0)]
     #[test]
     fn relate_is_a_relates_edge() {
-        assert_eq!(plan("sp", "relate", "-", &call(&["sp-a1", "sp-b2"], "groomer")).unwrap(), vec![Step::Bd { args: v(&["dep", "relate", "sp-a1", "sp-b2"]), stdin: None }]);
+        assert_eq!(
+            plan("sp", "relate", "-", &call(&["sp-a1", "sp-b2"], "groomer")).unwrap(),
+            vec![Step::Bd {
+                args: v(&["dep", "relate", "sp-a1", "sp-b2"]),
+                stdin: None
+            }]
+        );
     }
 
     #[test_id(tyxocpp)]
@@ -5442,63 +8841,241 @@ mod tests {
     fn reopen_and_close_other_need_evidence() {
         assert!(plan("sp", "reopen", "-", &call(&["sp-a1"], "czar")).is_err());
         assert_eq!(
-            plan("sp", "reopen", "-", &call(&["sp-a1", "--evidence", "red on main"], "czar")).unwrap(),
+            plan(
+                "sp",
+                "reopen",
+                "-",
+                &call(&["sp-a1", "--evidence", "red on main"], "czar")
+            )
+            .unwrap(),
             vec![
-                Step::Tool { program: "spira-lc", args: v(&["reopen", "sp-a1", "operator-reopen", "czar"]), stdin: None },
-                Step::Bd { args: v(&["note", "sp-a1", "--stdin"]), stdin: Some("reopened by czar: red on main".into()) },
+                Step::Tool {
+                    program: "spira-lc",
+                    args: v(&["reopen", "sp-a1", "operator-reopen", "czar"]),
+                    stdin: None
+                },
+                Step::Bd {
+                    args: v(&["note", "sp-a1", "--stdin"]),
+                    stdin: Some("reopened by czar: red on main".into())
+                },
             ]
         );
         assert!(plan("sp", "close-other", "-", &call(&["sp-a1"], "czar")).is_err());
         assert_eq!(
-            plan("sp", "close-other", "-", &call(&["sp-a1", "--evidence", "duplicate of sp-b2"], "czar")).unwrap(),
-            vec![tool("groomer", &["close", "sp-a1", "--evidence", "duplicate of sp-b2"])]
+            plan(
+                "sp",
+                "close-other",
+                "-",
+                &call(&["sp-a1", "--evidence", "duplicate of sp-b2"], "czar")
+            )
+            .unwrap(),
+            vec![tool(
+                "groomer",
+                &["close", "sp-a1", "--evidence", "duplicate of sp-b2"]
+            )]
         );
     }
 
     #[test_id(thqvfs1)]
     #[test]
     fn file_for_a_persona_also_creates_the_lifecycle_row() {
-        let c = split_reserved(&v(&["a title", "--for", "builder", "--repo", "spira", "--body-file", "-", "--stdin", "body", "--actor", "warden"]));
+        let c = split_reserved(&v(&[
+            "a title",
+            "--for",
+            "builder",
+            "--repo",
+            "spira",
+            "--body-file",
+            "-",
+            "--stdin",
+            "body",
+            "--actor",
+            "warden",
+        ]));
         assert_eq!(
             plan("sp", "file", "-", &c).unwrap(),
             vec![
-                Step::Tool { program: "bead.sh", args: v(&["file", "a title", "--for", "builder", "--repo", "spira", "--body-file", "-"]), stdin: Some("body".into()) },
-                Step::CreateRow { repo: "spira".into() }
+                Step::Tool {
+                    program: "bead.sh",
+                    args: v(&[
+                        "file",
+                        "a title",
+                        "--for",
+                        "builder",
+                        "--repo",
+                        "spira",
+                        "--body-file",
+                        "-"
+                    ]),
+                    stdin: Some("body".into())
+                },
+                Step::CreateRow {
+                    repo: "spira".into()
+                }
             ]
         );
-        let rec = plan("sp", "file", "-", &call(&["a finding", "--kind", "insight", "--repo", "spira"], "groomer")).unwrap();
+        let rec = plan(
+            "sp",
+            "file",
+            "-",
+            &call(
+                &["a finding", "--kind", "insight", "--repo", "spira"],
+                "groomer",
+            ),
+        )
+        .unwrap();
         assert_eq!(rec.len(), 1, "a record is no work: no lifecycle row");
     }
 
     #[test_id(t9ya7lu)]
     #[test]
     fn file_refuses_a_bad_shape() {
-        assert!(plan("sp", "file", "-", &call(&["t"], "ops")).is_err(), "neither --for nor --kind");
-        assert!(plan("sp", "file", "-", &call(&["t", "--for", "builder", "--kind", "insight", "--repo", "r"], "ops")).is_err());
-        assert!(plan("sp", "file", "-", &call(&["t", "--for", "builder"], "ops")).is_err(), "no repo");
-        assert!(plan("sp", "file", "-", &call(&["t", "--for", "builder", "--repo", "r", "--body-file", system_paths::ETC_PASSWD], "ops")).is_err());
-        assert!(plan("sp", "file", "-", &call(&["t", "--for", "builder", "--repo", "r", "-l", "x"], "ops")).is_err());
+        assert!(
+            plan("sp", "file", "-", &call(&["t"], "ops")).is_err(),
+            "neither --for nor --kind"
+        );
+        assert!(plan(
+            "sp",
+            "file",
+            "-",
+            &call(
+                &["t", "--for", "builder", "--kind", "insight", "--repo", "r"],
+                "ops"
+            )
+        )
+        .is_err());
+        assert!(
+            plan("sp", "file", "-", &call(&["t", "--for", "builder"], "ops")).is_err(),
+            "no repo"
+        );
+        assert!(plan(
+            "sp",
+            "file",
+            "-",
+            &call(
+                &[
+                    "t",
+                    "--for",
+                    "builder",
+                    "--repo",
+                    "r",
+                    "--body-file",
+                    system_paths::ETC_PASSWD
+                ],
+                "ops"
+            )
+        )
+        .is_err());
+        assert!(plan(
+            "sp",
+            "file",
+            "-",
+            &call(&["t", "--for", "builder", "--repo", "r", "-l", "x"], "ops")
+        )
+        .is_err());
     }
 
     #[test_id(tkq5m9f)]
     #[test]
     fn a_dry_run_ask_forwards_the_flag_and_places_no_hold() {
-        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--dry-run"], "builder")).unwrap();
+        let p = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "q",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "d",
+                    "--dry-run",
+                ],
+                "builder",
+            ),
+        )
+        .unwrap();
         assert_eq!(p.len(), 1, "no AskHold: {p:?}");
-        let Step::Ask { args, .. } = &p[0] else { panic!() };
+        let Step::Ask { args, .. } = &p[0] else {
+            panic!()
+        };
         assert!(args.contains(&s("--dry-run")), "{args:?}");
     }
 
     #[test_id(tym9jwa)]
     #[test]
     fn a_concierge_ask_takes_no_class_and_holds_the_bound_bead() {
-        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "May I submit?", "--kind", "question", "--default", "d", "--to", "concierge"], "builder")).unwrap();
-        let Step::Ask { args, .. } = &p[0] else { panic!("{p:?}") };
+        let p = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "May I submit?",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "d",
+                    "--to",
+                    "concierge",
+                ],
+                "builder",
+            ),
+        )
+        .unwrap();
+        let Step::Ask { args, .. } = &p[0] else {
+            panic!("{p:?}")
+        };
         assert_eq!(args[..2], v(&["send", "concierge"])[..], "{args:?}");
-        assert!(!args.contains(&s("--class")) && !args.contains(&s("--to")), "{args:?}");
-        assert_eq!(p[1..], [Step::AskHold { bead: s("sp-me1"), question: s("May I submit?") }]);
-        let named = plan("sp", "ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "d", "--to", "operator"], "builder")).unwrap();
-        let unnamed = plan("sp", "ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "d"], "builder")).unwrap();
+        assert!(
+            !args.contains(&s("--class")) && !args.contains(&s("--to")),
+            "{args:?}"
+        );
+        assert_eq!(
+            p[1..],
+            [Step::AskHold {
+                bead: s("sp-me1"),
+                question: s("May I submit?")
+            }]
+        );
+        let named = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "May I?",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "d",
+                    "--to",
+                    "operator",
+                ],
+                "builder",
+            ),
+        )
+        .unwrap();
+        let unnamed = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "May I?",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "d",
+                ],
+                "builder",
+            ),
+        )
+        .unwrap();
         assert_eq!(named, unnamed);
     }
 
@@ -5506,23 +9083,67 @@ mod tests {
     #[test]
     fn a_concierge_ask_with_a_class_or_an_unknown_recipient_is_refused() {
         let ask = |extra: &[&str]| {
-            let args = [&["--subject", "May I?", "--kind", "question", "--default", "d"][..], extra].concat();
-            plan("sp", "ask", "sp-me1", &call(&args, "builder")).unwrap_err().1
+            let args = [
+                &[
+                    "--subject",
+                    "May I?",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "d",
+                ][..],
+                extra,
+            ]
+            .concat();
+            plan("sp", "ask", "sp-me1", &call(&args, "builder"))
+                .unwrap_err()
+                .1
         };
         let classed = ask(&["--to", "concierge", "--class", "policy"]);
-        assert!(classed.contains("--class is the operator's; a Concierge question has no class"), "{classed}");
+        assert!(
+            classed.contains("--class is the operator's; a Concierge question has no class"),
+            "{classed}"
+        );
         let elsewhere = ask(&["--to", "elsewhere"]);
-        assert!(elsewhere.contains("elsewhere") && elsewhere.contains("usage: work ask --subject"), "{elsewhere}");
+        assert!(
+            elsewhere.contains("elsewhere") && elsewhere.contains("usage: work ask --subject"),
+            "{elsewhere}"
+        );
     }
 
     #[test_id(tbrg284)]
     #[test]
     fn an_ask_whose_question_is_a_flag_name_is_refused_with_the_usage() {
         for subject in ["--default", "", "  "] {
-            let e = plan("sp", "ask", "sp-me1", &call(&["--subject", subject, "--kind", "question", "--default", "x"], "mender")).unwrap_err();
+            let e = plan(
+                "sp",
+                "ask",
+                "sp-me1",
+                &call(
+                    &["--subject", subject, "--kind", "question", "--default", "x"],
+                    "mender",
+                ),
+            )
+            .unwrap_err();
             assert!(e.1.contains("usage: work ask --subject"), "{e:?}");
         }
-        assert!(plan("sp", "ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "x"], "mender")).is_ok());
+        assert!(plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "May I?",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "x"
+                ],
+                "mender"
+            )
+        )
+        .is_ok());
     }
 
     #[test_id(tmrko1u)]
@@ -5537,15 +9158,83 @@ mod tests {
     #[test_id(tucck2n)]
     #[test]
     fn ask_builds_the_mail_with_the_persona_as_sender() {
-        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "Close sp-a1?", "--kind", "question", "--default", "yes"], "groomer")).unwrap();
-        let Step::Ask { args, stdin, classify_as } = &p[0] else { panic!() };
-        assert_eq!(args[..4], v(&["send", "operator", "--from", "Groomer <groomer@spira>"])[..]);
-        assert!(args.ends_with(&v(&["--bead", "sp-me1"])), "cites the bound bead by default: {args:?}");
+        let p = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "Close sp-a1?",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "yes",
+                ],
+                "groomer",
+            ),
+        )
+        .unwrap();
+        let Step::Ask {
+            args,
+            stdin,
+            classify_as,
+        } = &p[0]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            args[..4],
+            v(&["send", "operator", "--from", "Groomer <groomer@spira>"])[..]
+        );
+        assert!(
+            args.ends_with(&v(&["--bead", "sp-me1"])),
+            "cites the bound bead by default: {args:?}"
+        );
         assert!(stdin.contains("## Question\nClose sp-a1?") && stdin.contains("## Default\nyes"));
         assert_eq!(classify_as, "sp-me1");
-        assert!(plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "question"], "ops")).is_err(), "no default");
-        assert!(plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "bogus", "--default", "d"], "ops")).is_err());
-        assert!(plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "fyi", "--default", "d", "--from", "Ryan"], "ops")).is_err(), "the sender is the broker's");
+        assert!(
+            plan(
+                "sp",
+                "ask",
+                "-",
+                &call(&["--subject", "q", "--kind", "question"], "ops")
+            )
+            .is_err(),
+            "no default"
+        );
+        assert!(plan(
+            "sp",
+            "ask",
+            "-",
+            &call(
+                &["--subject", "q", "--kind", "bogus", "--default", "d"],
+                "ops"
+            )
+        )
+        .is_err());
+        assert!(
+            plan(
+                "sp",
+                "ask",
+                "-",
+                &call(
+                    &[
+                        "--subject",
+                        "q",
+                        "--kind",
+                        "fyi",
+                        "--default",
+                        "d",
+                        "--from",
+                        "Ryan"
+                    ],
+                    "ops"
+                )
+            )
+            .is_err(),
+            "the sender is the broker's"
+        );
         assert_eq!(display_name("batcher"), "Judge");
     }
 
@@ -5555,20 +9244,115 @@ mod tests {
     #[test_id(t9gxrmw)]
     #[test]
     fn a_bound_question_holds_the_bound_bead_after_the_mail() {
-        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "no"], "builder")).unwrap();
+        let p = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "May I?",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "no",
+                ],
+                "builder",
+            ),
+        )
+        .unwrap();
         assert_eq!(p.len(), 2, "{p:?}");
-        assert!(matches!(&p[0], Step::Ask { .. }), "the question is delivered first: {p:?}");
-        assert_eq!(p[1], Step::AskHold { bead: s("sp-me1"), question: s("May I?") });
-        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--bead", "sp-me1"], "builder")).unwrap();
-        assert_eq!(p.last(), Some(&Step::AskHold { bead: s("sp-me1"), question: s("q") }), "citing its own bead explicitly");
+        assert!(
+            matches!(&p[0], Step::Ask { .. }),
+            "the question is delivered first: {p:?}"
+        );
+        assert_eq!(
+            p[1],
+            Step::AskHold {
+                bead: s("sp-me1"),
+                question: s("May I?")
+            }
+        );
+        let p = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "q",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "d",
+                    "--bead",
+                    "sp-me1",
+                ],
+                "builder",
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            p.last(),
+            Some(&Step::AskHold {
+                bead: s("sp-me1"),
+                question: s("q")
+            }),
+            "citing its own bead explicitly"
+        );
         // No hold for a question about another bead (the groomer's "Close <id>?"), for an
         // fyi, nor for an unbound caller (nothing of its own to wait on).
-        let other = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--bead", "sp-other"], "groomer")).unwrap();
-        assert!(!other.iter().any(|x| matches!(x, Step::AskHold { .. })), "{other:?}");
-        let fyi = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "note", "--default", "d"], "builder")).unwrap();
-        assert!(!fyi.iter().any(|x| matches!(x, Step::AskHold { .. })), "{fyi:?}");
-        let unbound = plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "question", "--default", "d"], "groomer")).unwrap();
-        assert!(!unbound.iter().any(|x| matches!(x, Step::AskHold { .. })), "{unbound:?}");
+        let other = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "q",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "d",
+                    "--bead",
+                    "sp-other",
+                ],
+                "groomer",
+            ),
+        )
+        .unwrap();
+        assert!(
+            !other.iter().any(|x| matches!(x, Step::AskHold { .. })),
+            "{other:?}"
+        );
+        let fyi = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &["--subject", "q", "--kind", "note", "--default", "d"],
+                "builder",
+            ),
+        )
+        .unwrap();
+        assert!(
+            !fyi.iter().any(|x| matches!(x, Step::AskHold { .. })),
+            "{fyi:?}"
+        );
+        let unbound = plan(
+            "sp",
+            "ask",
+            "-",
+            &call(
+                &["--subject", "q", "--kind", "question", "--default", "d"],
+                "groomer",
+            ),
+        )
+        .unwrap();
+        assert!(
+            !unbound.iter().any(|x| matches!(x, Step::AskHold { .. })),
+            "{unbound:?}"
+        );
     }
 
     /// sp-v62vn follow-up: the broker's `mail` ran without BEAD_ID, which mail reads as "not
@@ -5579,7 +9363,11 @@ mod tests {
     #[test]
     fn every_ask_is_sent_for_classification() {
         let classify = |bound: &str, extra: &[&str]| {
-            let args = [&["--subject", "q", "--kind", "question", "--default", "d"][..], extra].concat();
+            let args = [
+                &["--subject", "q", "--kind", "question", "--default", "d"][..],
+                extra,
+            ]
+            .concat();
             match &plan("sp", "ask", bound, &call(&args, "builder")).unwrap()[0] {
                 Step::Ask { classify_as, .. } => classify_as.clone(),
                 other => panic!("{other:?}"),
@@ -5587,25 +9375,73 @@ mod tests {
         };
         assert_eq!(classify("sp-me1", &[]), "sp-me1");
         assert_eq!(classify("sp-me1", &["--bead", "sp-other"]), "sp-other");
-        assert_eq!(classify("-", &[]), "-", "an unbound caller is a persona asking too");
+        assert_eq!(
+            classify("-", &[]),
+            "-",
+            "an unbound caller is a persona asking too"
+        );
         // and --class rides through for mail to judge, never decided here
-        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--class", "policy"], "builder")).unwrap();
-        let Step::Ask { args, .. } = &p[0] else { panic!() };
-        assert!(args.windows(2).any(|w| w == v(&["--class", "policy"])), "{args:?}");
+        let p = plan(
+            "sp",
+            "ask",
+            "sp-me1",
+            &call(
+                &[
+                    "--subject",
+                    "q",
+                    "--kind",
+                    "question",
+                    "--default",
+                    "d",
+                    "--class",
+                    "policy",
+                ],
+                "builder",
+            ),
+        )
+        .unwrap();
+        let Step::Ask { args, .. } = &p[0] else {
+            panic!()
+        };
+        assert!(
+            args.windows(2).any(|w| w == v(&["--class", "policy"])),
+            "{args:?}"
+        );
     }
 
     #[test_id(tqcggaa)]
     #[test]
     fn ask_kinds_are_the_kinds_mail_can_deliver() {
-        let dir = spira_config::resolve::locate_home_for_process().unwrap().join("mail/kinds");
+        let dir = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("mail/kinds");
         let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
-            .map(|e| e.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned())
+            .map(|e| {
+                e.unwrap()
+                    .path()
+                    .file_stem()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .filter(|k| k != "report")
             .collect();
         on_disk.sort();
         assert_eq!(on_disk, MAIL_KINDS);
-        assert!(plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "fyi", "--default", "d"], "ops")).is_err(), "fyi has no template");
+        assert!(
+            plan(
+                "sp",
+                "ask",
+                "-",
+                &call(
+                    &["--subject", "q", "--kind", "fyi", "--default", "d"],
+                    "ops"
+                )
+            )
+            .is_err(),
+            "fyi has no template"
+        );
     }
 
     // ---- tools ----
@@ -5613,22 +9449,75 @@ mod tests {
     #[test_id(tbdhlys)]
     #[test]
     fn tools_forward_their_subcommand_and_stdin() {
-        let c = split_reserved(&v(&["file", "a finding", "-", "--stdin", "payload", "--actor", "ops"]));
-        assert_eq!(plan("sp", "incident", "-", &c).unwrap(), vec![Step::Tool { program: "incident.sh", args: v(&["file", "a finding", "-"]), stdin: Some("payload".into()) }]);
-        assert_eq!(plan("sp", "groom", "-", &call(&["sweep"], "groomer")).unwrap(), vec![tool("groomer", &["sweep"])]);
-        assert_eq!(plan("sp", "queue", "-", &call(&["eject", "sp-a1", "--red"], "czar")).unwrap(), vec![tool("queue", &["eject", "sp-a1", "--red"])]);
-        assert_eq!(plan("sp", "strand", "-", &call(&["detect-livelocked"], "groomer")).unwrap(), vec![tool("strand", &["detect-livelocked"])]);
-        assert_eq!(plan("sp", "sop", "-", &call(&["show", "x"], "ops")).unwrap(), vec![tool("sop", &["show", "x"])]);
+        let c = split_reserved(&v(&[
+            "file",
+            "a finding",
+            "-",
+            "--stdin",
+            "payload",
+            "--actor",
+            "ops",
+        ]));
+        assert_eq!(
+            plan("sp", "incident", "-", &c).unwrap(),
+            vec![Step::Tool {
+                program: "incident.sh",
+                args: v(&["file", "a finding", "-"]),
+                stdin: Some("payload".into())
+            }]
+        );
+        assert_eq!(
+            plan("sp", "groom", "-", &call(&["sweep"], "groomer")).unwrap(),
+            vec![tool("groomer", &["sweep"])]
+        );
+        assert_eq!(
+            plan(
+                "sp",
+                "queue",
+                "-",
+                &call(&["eject", "sp-a1", "--red"], "czar")
+            )
+            .unwrap(),
+            vec![tool("queue", &["eject", "sp-a1", "--red"])]
+        );
+        assert_eq!(
+            plan(
+                "sp",
+                "strand",
+                "-",
+                &call(&["detect-livelocked"], "groomer")
+            )
+            .unwrap(),
+            vec![tool("strand", &["detect-livelocked"])]
+        );
+        assert_eq!(
+            plan("sp", "sop", "-", &call(&["show", "x"], "ops")).unwrap(),
+            vec![tool("sop", &["show", "x"])]
+        );
     }
 
     #[test_id(tob6541)]
     #[test]
     fn ops_may_collapse_a_duplicate_incident_and_a_builder_may_not() {
-        assert!(permitted(&op_key("incident", &v(&["collapse", "sp-a1", "--of", "sp-b2"])), Some("ops")).is_ok());
+        assert!(permitted(
+            &op_key("incident", &v(&["collapse", "sp-a1", "--of", "sp-b2"])),
+            Some("ops")
+        )
+        .is_ok());
         assert!(permitted("incident collapse", Some("builder")).is_err());
         assert_eq!(
-            plan("sp", "incident", "-", &call(&["collapse", "sp-a1", "--of", "sp-b2"], "ops")).unwrap(),
-            vec![Step::Tool { program: "incident.sh", args: v(&["collapse", "sp-a1", "--of", "sp-b2"]), stdin: None }]
+            plan(
+                "sp",
+                "incident",
+                "-",
+                &call(&["collapse", "sp-a1", "--of", "sp-b2"], "ops")
+            )
+            .unwrap(),
+            vec![Step::Tool {
+                program: "incident.sh",
+                args: v(&["collapse", "sp-a1", "--of", "sp-b2"]),
+                stdin: None
+            }]
         );
     }
 
@@ -5641,23 +9530,61 @@ mod tests {
         assert!(msg.contains("SPIRA_CZAR_STAGE_CI_RED=act"), "{msg}");
         assert_eq!(fence_answer("ci-red", Some("loud")).0, 2);
         assert_eq!(fence_answer("../x", Some("act")).0, 2);
-        assert_eq!(gate("fence", &v(&["ci-red", "--actor", "groomer"])).unwrap_err().0, REFUSED);
+        assert_eq!(
+            gate("fence", &v(&["ci-red", "--actor", "groomer"]))
+                .unwrap_err()
+                .0,
+            REFUSED
+        );
         assert!(gate("fence", &v(&["ci-red", "--actor", "czar"])).is_ok());
     }
 
     #[test_id(tyn5jnu)]
     #[test]
     fn census_takes_only_its_one_flag() {
-        assert_eq!(plan("sp", "census", "-", &call(&["--with-suppressed"], "mimir")).unwrap(), vec![tool("census", &["--with-suppressed"])]);
+        assert_eq!(
+            plan("sp", "census", "-", &call(&["--with-suppressed"], "mimir")).unwrap(),
+            vec![tool("census", &["--with-suppressed"])]
+        );
         assert!(plan("sp", "census", "-", &call(&["run-events"], "mimir")).is_err());
     }
 
     #[test_id(t0d0nx4)]
     #[test]
     fn split_piece_never_reaches_bd_with_a_foreign_flag() {
-        assert!(plan("sp", "groom", "-", &call(&["split-piece", "sp-a1", "piece one", "-p", "2", "-t", "task"], "groomer")).is_ok());
-        assert!(plan("sp", "groom", "-", &call(&["split-piece", "sp-a1", "piece", "-C", "other/db"], "groomer")).is_err());
-        assert!(plan("sp", "groom", "-", &call(&["split-piece", "sp-a1", "a", "b"], "groomer")).is_err());
-        assert!(plan("sp", "groom", "-", &call(&["split-piece", "nope"], "groomer")).is_err());
+        assert!(plan(
+            "sp",
+            "groom",
+            "-",
+            &call(
+                &["split-piece", "sp-a1", "piece one", "-p", "2", "-t", "task"],
+                "groomer"
+            )
+        )
+        .is_ok());
+        assert!(plan(
+            "sp",
+            "groom",
+            "-",
+            &call(
+                &["split-piece", "sp-a1", "piece", "-C", "other/db"],
+                "groomer"
+            )
+        )
+        .is_err());
+        assert!(plan(
+            "sp",
+            "groom",
+            "-",
+            &call(&["split-piece", "sp-a1", "a", "b"], "groomer")
+        )
+        .is_err());
+        assert!(plan(
+            "sp",
+            "groom",
+            "-",
+            &call(&["split-piece", "nope"], "groomer")
+        )
+        .is_err());
     }
 }

@@ -7,8 +7,18 @@ use steward::git::GitRepo;
 use steward::rule::{self, AskRecord, Failure, Ports, Prepared, Refused};
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
-    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
@@ -28,8 +38,21 @@ fn world(state: &str, by: &str) -> World {
     std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
     git(dir.path(), &["add", "-A"]);
     git(dir.path(), &["commit", "-q", "-m", "base"]);
-    let git = GitRepo { dir: dir.path().to_path_buf(), land_ref: "main".into() };
-    World { git, ask: AskRecord { state: state.into(), closed_by: by.into(), quote: "take your defaults. approved.".into(), channel: "pane".into() }, landed: RefCell::default(), _dir: dir }
+    let git = GitRepo {
+        dir: dir.path().to_path_buf(),
+        land_ref: "main".into(),
+    };
+    World {
+        git,
+        ask: AskRecord {
+            state: state.into(),
+            closed_by: by.into(),
+            quote: "take your defaults. approved.".into(),
+            channel: "pane".into(),
+        },
+        landed: RefCell::default(),
+        _dir: dir,
+    }
 }
 
 impl Ports for World {
@@ -60,14 +83,34 @@ fn an_answered_ask_makes_one_commit_of_the_brief_alone_quoting_the_answer() {
     let w = world("ANSWERED", "pat");
     let branch = rule::run(&w, "sp-ask1", BRIEF).ok().unwrap();
     let dir = w.git.dir.as_path();
-    assert_eq!(git(dir, &["rev-list", "--count", &format!("main..{branch}")]), "1");
-    assert_eq!(git(dir, &["diff", "--name-only", &format!("main..{branch}")]), ".spira/product.md");
+    assert_eq!(
+        git(dir, &["rev-list", "--count", &format!("main..{branch}")]),
+        "1"
+    );
+    assert_eq!(
+        git(dir, &["diff", "--name-only", &format!("main..{branch}")]),
+        ".spira/product.md"
+    );
     let msg = git(dir, &["log", "-1", "--format=%B", &branch]);
-    assert!(msg.contains("sp-ask1") && msg.contains("take your defaults. approved."), "{msg}");
-    assert_eq!(git(dir, &["show", &format!("{branch}:.spira/product.md")]), BRIEF.trim());
+    assert!(
+        msg.contains("sp-ask1") && msg.contains("take your defaults. approved."),
+        "{msg}"
+    );
+    assert_eq!(
+        git(dir, &["show", &format!("{branch}:.spira/product.md")]),
+        BRIEF.trim()
+    );
     assert_eq!(w.landed.borrow().as_slice(), [branch.as_str()]);
-    assert_eq!(git(dir, &["rev-list", "--count", "main"]), "1", "the landing ref is the queue's to move");
-    assert_eq!(git(dir, &["status", "--porcelain"]), "", "the checkout is untouched");
+    assert_eq!(
+        git(dir, &["rev-list", "--count", "main"]),
+        "1",
+        "the landing ref is the queue's to move"
+    );
+    assert_eq!(
+        git(dir, &["status", "--porcelain"]),
+        "",
+        "the checkout is untouched"
+    );
 }
 
 #[test_id(t1tn7oa)]
@@ -76,10 +119,15 @@ fn a_pointer_absent_from_the_landing_ref_refuses_and_makes_no_branch() {
     let w = world("ANSWERED", "pat");
     let bad = BRIEF.replace("`src/a.rs`; code", "`src/gone.rs`; code");
     match rule::run(&w, "sp-ask1", &bad) {
-        Err(Failure::Refused(Refused::BriefFails(f))) => assert!(f.iter().any(|l| l.contains("src/gone.rs")), "{f:?}"),
+        Err(Failure::Refused(Refused::BriefFails(f))) => {
+            assert!(f.iter().any(|l| l.contains("src/gone.rs")), "{f:?}")
+        }
         _ => panic!("expected the brief check to refuse"),
     }
-    assert_eq!(git(w.git.dir.as_path(), &["branch", "--list", "spira/*"]), "");
+    assert_eq!(
+        git(w.git.dir.as_path(), &["branch", "--list", "spira/*"]),
+        ""
+    );
     assert!(w.landed.borrow().is_empty());
 }
 
@@ -87,6 +135,12 @@ fn a_pointer_absent_from_the_landing_ref_refuses_and_makes_no_branch() {
 #[test]
 fn an_unanswered_ask_refuses_before_any_branch_exists() {
     let w = world("OPEN", "");
-    assert!(matches!(rule::run(&w, "sp-ask1", BRIEF), Err(Failure::Refused(Refused::Unanswered { .. }))));
-    assert_eq!(git(w.git.dir.as_path(), &["branch", "--list", "spira/*"]), "");
+    assert!(matches!(
+        rule::run(&w, "sp-ask1", BRIEF),
+        Err(Failure::Refused(Refused::Unanswered { .. }))
+    ));
+    assert_eq!(
+        git(w.git.dir.as_path(), &["branch", "--list", "spira/*"]),
+        ""
+    );
 }

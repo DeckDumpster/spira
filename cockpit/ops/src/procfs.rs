@@ -51,7 +51,10 @@ pub fn all_pids() -> Vec<i32> {
 /// The immediate children of `pid` (what `pgrep -P <pid>` prints), from the pid's own
 /// `task/<tid>/children` lists, not a scan of the process table.
 pub fn children_of(pid: i32) -> Vec<i32> {
-    spira_config::bounded::children(pid as u32).into_iter().map(|c| c as i32).collect()
+    spira_config::bounded::children(pid as u32)
+        .into_iter()
+        .map(|c| c as i32)
+        .collect()
 }
 
 /// How many currently-running processes have `root` anywhere in their ancestor chain. The
@@ -84,7 +87,9 @@ pub fn listening_socket_holder(path: &str) -> Option<i32> {
     let needle = format!("socket:[{inode}]");
     for pid in all_pids() {
         let fd_dir = format!("{}/{pid}/fd", system_paths::PROC);
-        let Ok(rd) = fs::read_dir(&fd_dir) else { continue };
+        let Ok(rd) = fs::read_dir(&fd_dir) else {
+            continue;
+        };
         for ent in rd.flatten() {
             if let Ok(target) = fs::read_link(ent.path()) {
                 if target.to_string_lossy() == needle {
@@ -111,14 +116,21 @@ mod tests {
     #[test_id(ts3bz9q)]
     #[test]
     fn children_of_reads_only_the_pids_own_task_files() {
-        let tasks = || fs::read_dir(format!("{}/self/task", system_paths::PROC)).unwrap().count() as u64;
+        let tasks = || {
+            fs::read_dir(format!("{}/self/task", system_paths::PROC))
+                .unwrap()
+                .count() as u64
+        };
         let ceiling = tasks();
         let before = runtime::ports::thread_read_calls().expect("thread io is readable");
         let _ = children_of(std::process::id() as i32);
         let reads = runtime::ports::read_calls_since(before).unwrap();
         let ceiling = ceiling.max(tasks());
         let bound = 2 * ceiling;
-        assert!(reads <= bound, "{reads} reads, bound {bound} (two per task file: data and EOF)");
+        assert!(
+            reads <= bound,
+            "{reads} reads, bound {bound} (two per task file: data and EOF)"
+        );
     }
 
     #[test_id(t642fw2)]

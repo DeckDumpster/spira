@@ -19,8 +19,16 @@ impl Handler for Poller {
         self.seen.lock().unwrap().push(ev.kind.tag.clone());
         match ev.kind.tag.as_str() {
             "tick" => vec![
-                Command::Probe(EffectSpec { name: "look".into(), input: String::new(), deadline_ms: 500, key: "look".into() }),
-                Command::Timer { at: ev.at + 1000, kind: EventKind::new("tick", "") },
+                Command::Probe(EffectSpec {
+                    name: "look".into(),
+                    input: String::new(),
+                    deadline_ms: 500,
+                    key: "look".into(),
+                }),
+                Command::Timer {
+                    at: ev.at + 1000,
+                    kind: EventKind::new("tick", ""),
+                },
             ],
             EFFECT_SUCCEEDED => vec![Command::Note(EventKind::new("noted", ""))],
             _ => vec![],
@@ -31,12 +39,16 @@ impl Handler for Poller {
 fn engine(journal: &Arc<MemJournal>, clock: &VirtualClock) -> (Engine, Arc<Mutex<Vec<String>>>) {
     let seen = Arc::new(Mutex::new(vec![]));
     let regs = vec![Registration::new("poller", Poller { seen: seen.clone() })];
-    (Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 0).unwrap(), seen)
+    (
+        Engine::open(journal.clone(), Arc::new(clock.clone()), regs, 0).unwrap(),
+        seen,
+    )
 }
 
 fn answer_probes(e: &mut Engine) {
     for p in e.pending_effects() {
-        e.complete(&p.key, Outcome::Succeeded(String::new())).unwrap();
+        e.complete(&p.key, Outcome::Succeeded(String::new()))
+            .unwrap();
     }
     e.run_until_idle().unwrap();
 }
@@ -52,8 +64,15 @@ fn a_probe_and_its_outcome_a_note_and_a_timer_leave_the_journal_empty() {
         answer_probes(&mut e);
         clock.advance(1000);
     }
-    assert_eq!(seen.lock().unwrap().iter().filter(|t| *t == "tick").count(), 3, "the timer re-arms itself");
-    assert!(seen.lock().unwrap().iter().any(|t| t == EFFECT_SUCCEEDED), "the probe's outcome reaches the handler");
+    assert_eq!(
+        seen.lock().unwrap().iter().filter(|t| *t == "tick").count(),
+        3,
+        "the timer re-arms itself"
+    );
+    assert!(
+        seen.lock().unwrap().iter().any(|t| t == EFFECT_SUCCEEDED),
+        "the probe's outcome reaches the handler"
+    );
     assert!(journal.log().is_empty());
     assert!(journal.commits().is_empty() && journal.boot().unwrap().schedules.is_empty());
 }
@@ -68,11 +87,18 @@ fn arming_a_timer_again_replaces_the_one_waiting_and_a_restart_forgets_it() {
     e.run_until_idle().unwrap();
     clock.advance(1000);
     e.run_until_idle().unwrap();
-    assert_eq!(seen.lock().unwrap().iter().filter(|t| *t == "tick").count(), 3, "two starts, then one firing: the chains merged");
+    assert_eq!(
+        seen.lock().unwrap().iter().filter(|t| *t == "tick").count(),
+        3,
+        "two starts, then one firing: the chains merged"
+    );
     let (mut again, seen) = engine(&journal, &clock);
     clock.advance(10_000);
     again.run_until_idle().unwrap();
-    assert!(seen.lock().unwrap().is_empty() && again.next_timer_at().is_none(), "a new process starts with no timers");
+    assert!(
+        seen.lock().unwrap().is_empty() && again.next_timer_at().is_none(),
+        "a new process starts with no timers"
+    );
 }
 
 struct Noter;
@@ -85,8 +111,16 @@ impl Handler for Noter {
     fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
         match ev.kind.tag.as_str() {
             "tick" => vec![
-                Command::Probe(EffectSpec { name: "look".into(), input: String::new(), deadline_ms: 500, key: "look".into() }),
-                Command::Timer { at: ev.at + 1000, kind: EventKind::new("tick", "") },
+                Command::Probe(EffectSpec {
+                    name: "look".into(),
+                    input: String::new(),
+                    deadline_ms: 500,
+                    key: "look".into(),
+                }),
+                Command::Timer {
+                    at: ev.at + 1000,
+                    kind: EventKind::new("tick", ""),
+                },
             ],
             _ => vec![Command::Note(EventKind::new("noted", ""))],
         }
@@ -97,7 +131,13 @@ impl Handler for Noter {
 #[test]
 fn a_probe_still_waiting_keeps_its_request_in_the_projection() {
     let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
-    let mut e = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![Registration::new("noter", Noter)], 0).unwrap();
+    let mut e = Engine::open(
+        journal.clone(),
+        Arc::new(clock.clone()),
+        vec![Registration::new("noter", Noter)],
+        0,
+    )
+    .unwrap();
     e.start("s", EventKind::new("tick", ""));
     e.run_until_idle().unwrap();
     let waiting = e.pending_effects().remove(0).key;
@@ -105,7 +145,13 @@ fn a_probe_still_waiting_keeps_its_request_in_the_projection() {
         e.start("s", EventKind::new("other", &i.to_string()));
         e.run_until_idle().unwrap();
     }
-    assert!(e.projection().events(&StreamKey("s".into())).iter().any(|ev| ev.id.0 == waiting), "the unanswered request was evicted");
+    assert!(
+        e.projection()
+            .events(&StreamKey("s".into()))
+            .iter()
+            .any(|ev| ev.id.0 == waiting),
+        "the unanswered request was evicted"
+    );
 }
 
 struct Keeper {
@@ -121,7 +167,12 @@ impl Handler for Keeper {
         match ev.kind.tag.as_str() {
             "boot" => vec![Command::Note(EventKind::new("state", "carried"))],
             _ => {
-                let state = view.events(&ev.stream).iter().rev().find(|e| e.kind.tag == "state").map(|e| e.kind.body.clone());
+                let state = view
+                    .events(&ev.stream)
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind.tag == "state")
+                    .map(|e| e.kind.body.clone());
                 self.read.lock().unwrap().push(state.unwrap_or_default());
                 vec![]
             }
@@ -134,7 +185,13 @@ impl Handler for Keeper {
 fn the_newest_note_of_a_kind_outlives_any_amount_of_later_local_chatter() {
     let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
     let read = Arc::new(Mutex::new(vec![]));
-    let mut e = Engine::open(journal, Arc::new(clock), vec![Registration::new("keeper", Keeper { read: read.clone() })], 0).unwrap();
+    let mut e = Engine::open(
+        journal,
+        Arc::new(clock),
+        vec![Registration::new("keeper", Keeper { read: read.clone() })],
+        0,
+    )
+    .unwrap();
     e.start("s", EventKind::new("boot", ""));
     e.run_until_idle().unwrap();
     for i in 0..(runtime::engine::LOCAL_KEEP * 3) {
@@ -143,7 +200,10 @@ fn the_newest_note_of_a_kind_outlives_any_amount_of_later_local_chatter() {
     e.run_until_idle().unwrap();
     let read = read.lock().unwrap();
     assert_eq!(read.len(), runtime::engine::LOCAL_KEEP * 3);
-    assert!(read.iter().all(|s| s == "carried"), "a handler's carried state was evicted");
+    assert!(
+        read.iter().all(|s| s == "carried"),
+        "a handler's carried state was evicted"
+    );
 }
 
 struct Emitter {
@@ -159,7 +219,12 @@ impl Handler for Emitter {
         if ev.kind.tag == "boot" {
             return vec![Command::Emit(EventKind::new("state", "journaled"))];
         }
-        let state = view.events(&ev.stream).iter().rev().find(|e| e.kind.tag == "state").map(|e| e.kind.body.clone());
+        let state = view
+            .events(&ev.stream)
+            .iter()
+            .rev()
+            .find(|e| e.kind.tag == "state")
+            .map(|e| e.kind.body.clone());
         self.read.lock().unwrap().push(state.unwrap_or_default());
         vec![]
     }
@@ -170,7 +235,15 @@ impl Handler for Emitter {
 fn a_restarted_engine_shows_a_memory_only_first_event_the_state_the_last_run_journaled() {
     let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
     let read = Arc::new(Mutex::new(vec![]));
-    let open = || Engine::open(journal.clone(), Arc::new(clock.clone()), vec![Registration::new("emitter", Emitter { read: read.clone() })], 0).unwrap();
+    let open = || {
+        Engine::open(
+            journal.clone(),
+            Arc::new(clock.clone()),
+            vec![Registration::new("emitter", Emitter { read: read.clone() })],
+            0,
+        )
+        .unwrap()
+    };
     let mut first = open();
     first.start("s", EventKind::new("boot", ""));
     first.run_until_idle().unwrap();

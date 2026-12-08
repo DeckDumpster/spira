@@ -8,7 +8,11 @@ use std::process::Command;
 
 const SECRET: &str = "wJalrXUtnFEMI-secret-value-0042";
 const UNIT: &str = "[Service]\nEnvironmentFile=-%h/.config/lc-backup.env\n";
-const CALLER: &[(&str, &str)] = &[("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"), ("AWS_SECRET_ACCESS_KEY", SECRET), ("AWS_DEFAULT_REGION", "us-west-2")];
+const CALLER: &[(&str, &str)] = &[
+    ("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"),
+    ("AWS_SECRET_ACCESS_KEY", SECRET),
+    ("AWS_DEFAULT_REGION", "us-west-2"),
+];
 
 /// The script's whole output when run from a caller exporting `caller_env`, with `file` as the
 /// unit's `lc-backup.env` (none when `None`).
@@ -23,7 +27,11 @@ fn registry_run_unit(unit: &str, file: Option<&str>, caller_env: &[(&str, &str)]
     std::fs::create_dir_all(rel.join("systemd")).unwrap();
     std::fs::create_dir_all(home.join(".config")).unwrap();
     std::fs::write(rel.join("systemd/spira-runtime.service"), unit).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("spira-runtime"), rel.join("bin/spira-runtime")).unwrap();
+    std::os::unix::fs::symlink(
+        testkit::bin_exe("spira-runtime"),
+        rel.join("bin/spira-runtime"),
+    )
+    .unwrap();
     let spira_home = spira_config::process::fixture_home();
     std::os::unix::fs::symlink(&spira_home, rel.join("spira")).unwrap();
     if let Some(text) = file {
@@ -31,14 +39,23 @@ fn registry_run_unit(unit: &str, file: Option<&str>, caller_env: &[(&str, &str)]
     }
     let toml = spira_config::process::fixture_toml(
         dir.path(),
-        &[("SPIRA_LC_SOCKET", "fixture/run/lc.sock"), ("SPIRA_LC_BACKUP_URL", "s3://b/p/")],
+        &[
+            ("SPIRA_LC_SOCKET", "fixture/run/lc.sock"),
+            ("SPIRA_LC_BACKUP_URL", "s3://b/p/"),
+        ],
     );
-    let script = testkit::manifest_dir().parent().unwrap().join("spira/pre-activate.sh");
+    let script = testkit::manifest_dir()
+        .parent()
+        .unwrap()
+        .join("spira/pre-activate.sh");
     let mut cmd = Command::new("bash");
     cmd.env_clear()
         .arg(&script)
         .arg(&rel)
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.join("nobin").display()))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", dir.join("nobin").display()),
+        )
         .env("HOME", &home)
         .env("SPIRA_TOML", &toml)
         .env("SPIRA_HOME", &spira_home)
@@ -47,7 +64,11 @@ fn registry_run_unit(unit: &str, file: Option<&str>, caller_env: &[(&str, &str)]
         cmd.env(k, v);
     }
     let out = cmd.output().unwrap();
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
 }
 
 fn keys(secret: &str) -> String {
@@ -66,13 +87,21 @@ fn credentials_only_in_the_units_file_pass_the_registry_check() {
 #[test]
 fn credentials_only_in_the_callers_shell_fail_the_registry_check_naming_the_file() {
     let said = registry_run(None, CALLER);
-    let line = said.lines().find(|l| l.contains("FAIL registry")).unwrap_or_else(|| panic!("registry passed: {said}"));
-    assert!(line.contains("AWS_ACCESS_KEY_ID") && line.contains("lc-backup.env"), "{said}");
+    let line = said
+        .lines()
+        .find(|l| l.contains("FAIL registry"))
+        .unwrap_or_else(|| panic!("registry passed: {said}"));
+    assert!(
+        line.contains("AWS_ACCESS_KEY_ID") && line.contains("lc-backup.env"),
+        "{said}"
+    );
     assert!(!said.contains(SECRET), "{said}");
 }
 
 fn registry_line(said: &str) -> &str {
-    said.lines().find(|l| l.contains("FAIL registry")).unwrap_or_else(|| panic!("registry passed: {said}"))
+    said.lines()
+        .find(|l| l.contains("FAIL registry"))
+        .unwrap_or_else(|| panic!("registry passed: {said}"))
 }
 
 #[test_id(tz3m9ru)]
@@ -80,7 +109,10 @@ fn registry_line(said: &str) -> &str {
 fn a_unit_file_without_the_key_fails_even_when_the_caller_exports_it() {
     let said = registry_run(Some("AWS_DEFAULT_REGION=us-west-2\n"), CALLER);
     let line = registry_line(&said);
-    assert!(line.contains("AWS_ACCESS_KEY_ID") && line.contains("lc-backup.env"), "{said}");
+    assert!(
+        line.contains("AWS_ACCESS_KEY_ID") && line.contains("lc-backup.env"),
+        "{said}"
+    );
     assert!(!said.contains(SECRET), "{said}");
 }
 
@@ -95,7 +127,11 @@ fn a_later_environment_file_of_the_unit_supplies_the_key() {
 #[test_id(tb2h6vc)]
 #[test]
 fn a_required_environment_file_that_is_missing_fails_naming_it() {
-    let said = registry_run_unit("[Service]\nEnvironmentFile=%h/.config/lc-backup.env\n", None, &[]);
+    let said = registry_run_unit(
+        "[Service]\nEnvironmentFile=%h/.config/lc-backup.env\n",
+        None,
+        &[],
+    );
     assert!(registry_line(&said).contains("lc-backup.env"), "{said}");
 }
 

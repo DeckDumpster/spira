@@ -47,15 +47,25 @@ fn digest(bytes: &[u8]) -> u64 {
 
 /// The digest of each content-only file `changes` names, read on the pool: `None` for one that cannot be read now.
 async fn digests_of(changes: &Changes, content: &Content) -> BTreeMap<String, Option<u64>> {
-    let named: Vec<String> = changes.iter().flat_map(|(dir, heard)| heard.iter().map(move |h| dir.join(&h.name))).filter(|p| content.only.contains(p)).map(|p| p.to_string_lossy().into_owned()).collect();
+    let named: Vec<String> = changes
+        .iter()
+        .flat_map(|(dir, heard)| heard.iter().map(move |h| dir.join(&h.name)))
+        .filter(|p| content.only.contains(p))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
     if named.is_empty() {
         return BTreeMap::new();
     }
-    on_pool(FILE_STREAM, Arc::new(move || read_digests(&named))).await.unwrap_or_default()
+    on_pool(FILE_STREAM, Arc::new(move || read_digests(&named)))
+        .await
+        .unwrap_or_default()
 }
 
 fn read_digests(named: &[String]) -> BTreeMap<String, Option<u64>> {
-    named.iter().map(|p| (p.clone(), std::fs::read(p).ok().map(|b| digest(&b)))).collect()
+    named
+        .iter()
+        .map(|p| (p.clone(), std::fs::read(p).ok().map(|b| digest(&b))))
+        .collect()
 }
 
 /// How long the source backs off after its watch fails.
@@ -87,19 +97,32 @@ impl Source for FileChanges {
 }
 
 async fn say(what: String) {
-    let _ = on_pool(FILE_STREAM, Arc::new(move || eprintln!("spira-runtime: source {FILE_STREAM}: {what}"))).await;
+    let _ = on_pool(
+        FILE_STREAM,
+        Arc::new(move || eprintln!("spira-runtime: source {FILE_STREAM}: {what}")),
+    )
+    .await;
 }
 
 /// The directory to watch for `declared`: itself when it is one, else its nearest existing ancestor,
 /// so a path not made yet is heard when it is.
 fn watched_dir(declared: &Path, disk: &dyn Disk) -> Option<PathBuf> {
-    declared.ancestors().find(|p| disk.is_dir(p)).map(Path::to_path_buf)
+    declared
+        .ancestors()
+        .find(|p| disk.is_dir(p))
+        .map(Path::to_path_buf)
 }
 
 /// The change one drained batch is, or `None` when nothing in it was declared or every path
 /// was a rewrite with the content it held. A directory answered with no names lost its events,
 /// so the whole change is an overflow.
-fn batch(changes: Changes, declared: &FileIndex, seq: u64, content: &mut Content, digests: &BTreeMap<String, Option<u64>>) -> Option<FileChanged> {
+fn batch(
+    changes: Changes,
+    declared: &FileIndex,
+    seq: u64,
+    content: &mut Content,
+    digests: &BTreeMap<String, Option<u64>>,
+) -> Option<FileChanged> {
     let overflow = changes.iter().any(|(_, names)| names.is_empty());
     let mut heard: BTreeMap<String, bool> = BTreeMap::new();
     for (dir, names) in changes {
@@ -117,7 +140,9 @@ fn batch(changes: Changes, declared: &FileIndex, seq: u64, content: &mut Content
             gone.push(path.clone());
         } else if content.only.contains(Path::new(path)) {
             match digests.get(path).copied().flatten() {
-                Some(now) if content.seen.insert(path.clone(), now) == Some(now) => unchanged.push(path.clone()),
+                Some(now) if content.seen.insert(path.clone(), now) == Some(now) => {
+                    unchanged.push(path.clone())
+                }
                 Some(_) => {}
                 None => {
                     content.seen.remove(path);
@@ -126,19 +151,34 @@ fn batch(changes: Changes, declared: &FileIndex, seq: u64, content: &mut Content
         }
     }
     let moved = heard.len() > unchanged.len();
-    (overflow || moved).then(|| FileChanged { seq, paths: heard.into_keys().collect(), overflow, unchanged, gone })
+    (overflow || moved).then(|| FileChanged {
+        seq,
+        paths: heard.into_keys().collect(),
+        overflow,
+        unchanged,
+        gone,
+    })
 }
 
 /// Every declared path and each of its ancestors: the paths whose creation, removal or rename
 /// can move a placement.
 fn reaches_of(declared: &[PathBuf]) -> BTreeSet<PathBuf> {
-    declared.iter().flat_map(|d| d.ancestors()).map(Path::to_path_buf).collect()
+    declared
+        .iter()
+        .flat_map(|d| d.ancestors())
+        .map(Path::to_path_buf)
+        .collect()
 }
 
 /// Whether a batch can have moved a placement: an overflow, a nameless event (a watched
 /// directory went away), or a directory entry made, removed or renamed at a path in `reaches`.
 fn moves(changes: &Changes, reaches: &BTreeSet<PathBuf>) -> bool {
-    changes.iter().any(|(dir, heard)| heard.is_empty() || heard.iter().any(|h| h.name.is_empty() || (h.dir && reaches.contains(&dir.join(&h.name)))))
+    changes.iter().any(|(dir, heard)| {
+        heard.is_empty()
+            || heard
+                .iter()
+                .any(|h| h.name.is_empty() || (h.dir && reaches.contains(&dir.join(&h.name))))
+    })
 }
 
 type Shared = Arc<tokio::sync::Mutex<Box<dyn Watch>>>;
@@ -146,14 +186,20 @@ type Shared = Arc<tokio::sync::Mutex<Box<dyn Watch>>>;
 /// Watches `dir` for creations and deletions too; a directory that cannot be watched is said once on stderr.
 async fn add(watch: &Shared, dir: PathBuf) {
     let (w, d) = (watch.clone(), dir.clone());
-    let added = on_pool(FILE_STREAM, Arc::new(move || w.blocking_lock().add_all(&d))).await.map_err(|e| e.to_string()).and_then(|r| r);
+    let added = on_pool(FILE_STREAM, Arc::new(move || w.blocking_lock().add_all(&d)))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
     if let Err(e) = added {
         say(format!("{}: not watched: {e}", dir.display())).await;
     }
 }
 
 fn watching(declared: &[PathBuf], disk: &dyn Disk) -> BTreeMap<PathBuf, PathBuf> {
-    declared.iter().filter_map(|d| watched_dir(d, disk).map(|w| (d.clone(), w))).collect()
+    declared
+        .iter()
+        .filter_map(|d| watched_dir(d, disk).map(|w| (d.clone(), w)))
+        .collect()
 }
 
 /// Runs the source over `declared` on `watch` until `tx` closes. The placement table is rebuilt
@@ -165,13 +211,24 @@ pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<S
 }
 
 /// [`run`] with `content_only` files: a write that leaves one holding the content it held wakes nobody.
-pub async fn run_with(declared: &[PathBuf], content_only: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>) {
+pub async fn run_with(
+    declared: &[PathBuf],
+    content_only: &[PathBuf],
+    watch: Box<dyn Watch>,
+    tx: mpsc::Sender<Submit>,
+) {
     run_on(declared, content_only, watch, tx, &Real).await
 }
 
 /// [`run`] on `disk`. Rebuilds the placement table for an overflow, a nameless event, or a
 /// directory entry created, deleted or renamed at a declared path or one of its ancestors.
-async fn run_on(declared: &[PathBuf], content_only: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>, disk: &dyn Disk) {
+async fn run_on(
+    declared: &[PathBuf],
+    content_only: &[PathBuf],
+    watch: Box<dyn Watch>,
+    tx: mpsc::Sender<Submit>,
+    disk: &dyn Disk,
+) {
     let watch: Shared = Arc::new(tokio::sync::Mutex::new(watch));
     let mut placed = watching(declared, disk);
     for dir in placed.values().collect::<BTreeSet<_>>() {
@@ -179,7 +236,10 @@ async fn run_on(declared: &[PathBuf], content_only: &[PathBuf], watch: Box<dyn W
     }
     let reaches = reaches_of(declared);
     let index = FileIndex::of(declared.iter().cloned());
-    let mut content = Content { only: content_only.iter().cloned().collect(), ..Content::default() };
+    let mut content = Content {
+        only: content_only.iter().cloned().collect(),
+        ..Content::default()
+    };
     let mut seq = 0;
     loop {
         let changed = {
@@ -199,11 +259,19 @@ async fn run_on(declared: &[PathBuf], content_only: &[PathBuf], watch: Box<dyn W
         };
         let (now, arrived) = if moves(&changed, &reaches) {
             let now = watching(declared, disk);
-            let deeper: Vec<&PathBuf> = now.iter().filter(|(d, w)| placed.get(*d) != Some(*w)).map(|(d, _)| d).collect();
+            let deeper: Vec<&PathBuf> = now
+                .iter()
+                .filter(|(d, w)| placed.get(*d) != Some(*w))
+                .map(|(d, _)| d)
+                .collect();
             for dir in deeper.iter().map(|d| &now[*d]).collect::<BTreeSet<_>>() {
                 add(&watch, dir.clone()).await;
             }
-            let arrived: Vec<String> = deeper.iter().filter(|d| disk.exists(d)).map(|d| d.to_string_lossy().into_owned()).collect();
+            let arrived: Vec<String> = deeper
+                .iter()
+                .filter(|d| disk.exists(d))
+                .map(|d| d.to_string_lossy().into_owned())
+                .collect();
             (now, arrived)
         } else {
             (placed, vec![])
@@ -216,7 +284,12 @@ async fn run_on(declared: &[PathBuf], content_only: &[PathBuf], watch: Box<dyn W
                 c.paths.dedup();
                 Some(c)
             }
-            None => (!arrived.is_empty()).then_some(FileChanged { seq, paths: arrived, overflow: false, ..Default::default() }),
+            None => (!arrived.is_empty()).then_some(FileChanged {
+                seq,
+                paths: arrived,
+                overflow: false,
+                ..Default::default()
+            }),
         };
         placed = now;
         if let Some(change) = change {
@@ -241,35 +314,112 @@ mod tests {
     #[test]
     fn a_batch_names_only_declared_paths_and_an_empty_one_is_nothing() {
         let declared = FileIndex::of([p("w/dir"), p("w/other/one.json")]);
-        let changes = vec![(p("w/dir"), vec!["a".into(), "b".into()]), (p("w/other"), vec!["one.json".into(), "noise".into()])];
-        let got = batch(changes, &declared, 4, &mut Content::default(), &BTreeMap::new()).unwrap();
-        assert_eq!(got, FileChanged { seq: 4, paths: vec!["w/dir/a".into(), "w/dir/b".into(), "w/other/one.json".into()], overflow: false, ..Default::default() });
-        assert_eq!(batch(vec![(p("w/other"), vec!["noise".into()])], &declared, 5, &mut Content::default(), &BTreeMap::new()), None, "the matcher must be silent for an undeclared path");
+        let changes = vec![
+            (p("w/dir"), vec!["a".into(), "b".into()]),
+            (p("w/other"), vec!["one.json".into(), "noise".into()]),
+        ];
+        let got = batch(
+            changes,
+            &declared,
+            4,
+            &mut Content::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            FileChanged {
+                seq: 4,
+                paths: vec![
+                    "w/dir/a".into(),
+                    "w/dir/b".into(),
+                    "w/other/one.json".into()
+                ],
+                overflow: false,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            batch(
+                vec![(p("w/other"), vec!["noise".into()])],
+                &declared,
+                5,
+                &mut Content::default(),
+                &BTreeMap::new()
+            ),
+            None,
+            "the matcher must be silent for an undeclared path"
+        );
     }
 
     #[test_id(tqx1w9m)]
     #[test]
-    fn a_content_only_file_rewritten_with_its_content_is_unchanged_and_a_file_only_taken_away_is_gone() {
+    fn a_content_only_file_rewritten_with_its_content_is_unchanged_and_a_file_only_taken_away_is_gone(
+    ) {
         let dir = testkit::TempDir::new("files-batch-content");
         let seen = dir.path().join("seen.json");
         let queue = dir.path().join("queue");
         std::fs::create_dir_all(&queue).unwrap();
-        let (file, shipped) = (seen.to_string_lossy().into_owned(), queue.join("7").to_string_lossy().into_owned());
+        let (file, shipped) = (
+            seen.to_string_lossy().into_owned(),
+            queue.join("7").to_string_lossy().into_owned(),
+        );
         let declared = FileIndex::of([dir.path().to_path_buf(), queue.clone()]);
-        let mut content = Content { only: [seen.clone()].into(), ..Content::default() };
-        let heard = |gone: bool| vec![(dir.path().to_path_buf(), vec!["seen.json".into()]), (queue.clone(), vec![Heard { name: "7".into(), dir: false, gone }])];
-        let read = |what: Option<&str>| BTreeMap::from([(file.clone(), what.map(|c| digest(c.as_bytes())))]);
+        let mut content = Content {
+            only: [seen.clone()].into(),
+            ..Content::default()
+        };
+        let heard = |gone: bool| {
+            vec![
+                (dir.path().to_path_buf(), vec!["seen.json".into()]),
+                (
+                    queue.clone(),
+                    vec![Heard {
+                        name: "7".into(),
+                        dir: false,
+                        gone,
+                    }],
+                ),
+            ]
+        };
+        let read = |what: Option<&str>| {
+            BTreeMap::from([(file.clone(), what.map(|c| digest(c.as_bytes())))])
+        };
         let first = batch(heard(false), &declared, 0, &mut content, &read(Some("a1"))).unwrap();
-        assert_eq!((first.unchanged, first.gone), (vec![], vec![]), "a first sight is a change");
+        assert_eq!(
+            (first.unchanged, first.gone),
+            (vec![], vec![]),
+            "a first sight is a change"
+        );
         let again = batch(heard(true), &declared, 1, &mut content, &read(Some("a1"))).unwrap();
-        assert_eq!((again.unchanged, again.gone), (vec![file.clone()], vec![shipped]), "the same content is no change; a file taken away is gone");
+        assert_eq!(
+            (again.unchanged, again.gone),
+            (vec![file.clone()], vec![shipped]),
+            "the same content is no change; a file taken away is gone"
+        );
         let one = || vec![(dir.path().to_path_buf(), vec!["seen.json".into()])];
         let changed = batch(one(), &declared, 2, &mut content, &read(Some("a2"))).unwrap();
-        assert_eq!(changed.unchanged, Vec::<String>::new(), "other content is a change");
-        assert_eq!(batch(one(), &declared, 3, &mut content, &read(Some("a2"))).map(|c| c.unchanged), None, "a batch of nothing but unchanged rewrites is no event");
+        assert_eq!(
+            changed.unchanged,
+            Vec::<String>::new(),
+            "other content is a change"
+        );
+        assert_eq!(
+            batch(one(), &declared, 3, &mut content, &read(Some("a2"))).map(|c| c.unchanged),
+            None,
+            "a batch of nothing but unchanged rewrites is no event"
+        );
         let unreadable = batch(one(), &declared, 4, &mut content, &read(None)).unwrap();
-        assert_eq!(unreadable.unchanged, Vec::<String>::new(), "a file that cannot be read now is a change, and forgotten");
-        assert_eq!(batch(one(), &declared, 5, &mut content, &read(Some("a2"))).map(|c| c.unchanged), Some(vec![]), "its content after that is a first sight again");
+        assert_eq!(
+            unreadable.unchanged,
+            Vec::<String>::new(),
+            "a file that cannot be read now is a change, and forgotten"
+        );
+        assert_eq!(
+            batch(one(), &declared, 5, &mut content, &read(Some("a2"))).map(|c| c.unchanged),
+            Some(vec![]),
+            "its content after that is a first sight again"
+        );
     }
 
     #[test_id(t5jv7ra)]
@@ -282,7 +432,8 @@ mod tests {
         watch.add_all(dir.path()).unwrap();
         let declared = vec![dir.path().to_path_buf()];
         let content_only = vec![seen.clone()];
-        let running = tokio::spawn(async move { run_with(&declared, &content_only, watch, tx).await });
+        let running =
+            tokio::spawn(async move { run_with(&declared, &content_only, watch, tx).await });
         async fn next(rx: &mut mpsc::Receiver<Submit>) -> FileChanged {
             FileChanged::parse(&rx.recv().await.expect("a file.changed").kind.body).unwrap()
         }
@@ -292,19 +443,33 @@ mod tests {
         std::fs::write(&seen, "{}").unwrap();
         std::fs::write(&marker, "x").unwrap();
         let after = next(&mut rx).await;
-        let (seen_path, marker_path) = (seen.to_string_lossy().into_owned(), marker.to_string_lossy().into_owned());
+        let (seen_path, marker_path) = (
+            seen.to_string_lossy().into_owned(),
+            marker.to_string_lossy().into_owned(),
+        );
         assert!(after.paths.contains(&marker_path), "{after:?}");
         assert_eq!((after.seq, after.paths.contains(&seen_path) == after.unchanged.contains(&seen_path)), (1, true), "the identical rewrite made no event of its own and rides the marker's only as unchanged: {after:?}");
         std::fs::write(&seen, "{\"a\":1}").unwrap();
         let changed = next(&mut rx).await;
-        assert_eq!((changed.seq, changed.unchanged), (2, vec![]), "other bytes are a change");
+        assert_eq!(
+            (changed.seq, changed.unchanged),
+            (2, vec![]),
+            "other bytes are a change"
+        );
         running.abort();
     }
 
     #[test_id(tfs0002)]
     #[test]
     fn a_directory_whose_events_were_lost_is_an_overflow() {
-        let got = batch(vec![(p("w/dir"), vec![])], &FileIndex::of([p("w/dir")]), 0, &mut Content::default(), &BTreeMap::new()).unwrap();
+        let got = batch(
+            vec![(p("w/dir"), vec![])],
+            &FileIndex::of([p("w/dir")]),
+            0,
+            &mut Content::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert!(got.overflow && got.paths.is_empty());
     }
 
@@ -312,9 +477,20 @@ mod tests {
     #[test]
     fn a_batch_of_undeclared_names_among_many_declared_paths_costs_no_pairwise_comparison() {
         let declared = FileIndex::of((0..5_000).map(|i| p(&format!("w/decl/{i}"))));
-        let names = (0..10_000).map(|i| format!("noise{i}").as_str().into()).collect();
+        let names = (0..10_000)
+            .map(|i| format!("noise{i}").as_str().into())
+            .collect();
         let before = runtime::event::declares_calls();
-        assert_eq!(batch(vec![(p("w/run"), names)], &declared, 0, &mut Content::default(), &BTreeMap::new()), None);
+        assert_eq!(
+            batch(
+                vec![(p("w/run"), names)],
+                &declared,
+                0,
+                &mut Content::default(),
+                &BTreeMap::new()
+            ),
+            None
+        );
         assert_eq!(runtime::event::declares_calls(), before);
     }
 
@@ -323,8 +499,20 @@ mod tests {
     fn a_batch_moves_the_table_only_for_a_directory_entry_on_a_declared_path_or_its_ancestor() {
         let declared = [p("w/a/b.json")];
         let reaches = reaches_of(&declared);
-        let heard = |dir: &str, name: &str, is_dir: bool| vec![(p(dir), vec![Heard { name: name.into(), dir: is_dir, gone: false }])];
-        assert!(!moves(&heard("w/a", "b.json", false), &reaches), "a declared file written is not a placement change");
+        let heard = |dir: &str, name: &str, is_dir: bool| {
+            vec![(
+                p(dir),
+                vec![Heard {
+                    name: name.into(),
+                    dir: is_dir,
+                    gone: false,
+                }],
+            )]
+        };
+        assert!(
+            !moves(&heard("w/a", "b.json", false), &reaches),
+            "a declared file written is not a placement change"
+        );
         assert!(!moves(&heard("w", "elsewhere", true), &reaches));
         assert!(moves(&heard("w/a", "b.json", true), &reaches));
         assert!(moves(&heard("w", "a", true), &reaches));
@@ -347,11 +535,33 @@ mod tests {
         let running = tokio::spawn(async move { run(&declared, watch, tx).await });
         let got = rx.recv().await.expect("one file.changed");
         let change = FileChanged::parse(&got.kind.body).unwrap();
-        assert_eq!((got.stream.as_str(), change.paths.as_slice(), change.overflow), (FILE_STREAM, [target.to_string_lossy().into_owned()].as_slice(), false));
+        assert_eq!(
+            (
+                got.stream.as_str(),
+                change.paths.as_slice(),
+                change.overflow
+            ),
+            (
+                FILE_STREAM,
+                [target.to_string_lossy().into_owned()].as_slice(),
+                false
+            )
+        );
         let second = watched.join("y.json");
         std::fs::write(&second, "y").unwrap();
-        let next = FileChanged::parse(&rx.recv().await.expect("the second write's change").kind.body).unwrap();
-        assert_eq!(next.paths, [second.to_string_lossy().into_owned()], "the first write was one change, not two");
+        let next = FileChanged::parse(
+            &rx.recv()
+                .await
+                .expect("the second write's change")
+                .kind
+                .body,
+        )
+        .unwrap();
+        assert_eq!(
+            next.paths,
+            [second.to_string_lossy().into_owned()],
+            "the first write was one change, not two"
+        );
         running.abort();
     }
 
@@ -367,9 +577,13 @@ mod tests {
         std::fs::remove_file(&target).unwrap();
         let declared = vec![target.clone()];
         let running = tokio::spawn(async move { run(&declared, watch, tx).await });
-        let change = FileChanged::parse(&rx.recv().await.expect("one file.changed").kind.body).unwrap();
+        let change =
+            FileChanged::parse(&rx.recv().await.expect("one file.changed").kind.body).unwrap();
         let named = vec![target.to_string_lossy().into_owned()];
-        assert_eq!((change.paths, change.overflow, change.gone), (named.clone(), false, named));
+        assert_eq!(
+            (change.paths, change.overflow, change.gone),
+            (named.clone(), false, named)
+        );
         running.abort();
     }
 
@@ -385,7 +599,8 @@ mod tests {
         watch.add_all(&watched_dir(&made, &Real).unwrap()).unwrap();
         std::fs::create_dir(&made).unwrap();
         let running = tokio::spawn(async move { run(&declared, watch, tx).await });
-        let change = FileChanged::parse(&rx.recv().await.expect("one file.changed").kind.body).unwrap();
+        let change =
+            FileChanged::parse(&rx.recv().await.expect("one file.changed").kind.body).unwrap();
         assert_eq!(change.paths, vec![made.to_string_lossy().into_owned()]);
         running.abort();
     }
@@ -410,19 +625,26 @@ mod tests {
     }
 
     /// Runs `run_on` over `declared` with `counting` as its disk, on a watch already placed on `dirs`.
-    fn start(declared: Vec<PathBuf>, dirs: &[&Path], counting: Arc<Counting>) -> (mpsc::Receiver<Submit>, tokio::task::JoinHandle<()>) {
+    fn start(
+        declared: Vec<PathBuf>,
+        dirs: &[&Path],
+        counting: Arc<Counting>,
+    ) -> (mpsc::Receiver<Submit>, tokio::task::JoinHandle<()>) {
         let (tx, rx) = mpsc::channel(8);
         let mut watch = crate::sources::watch::platform().unwrap();
         for d in dirs {
             watch.add_all(d).unwrap();
         }
-        let running = tokio::spawn(async move { run_on(&declared, &[], watch, tx, &*counting).await });
+        let running =
+            tokio::spawn(async move { run_on(&declared, &[], watch, tx, &*counting).await });
         (rx, running)
     }
 
     async fn next_paths(rx: &mut mpsc::Receiver<Submit>, waiting_for: &str) -> Vec<String> {
         let got = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
-        let got = got.unwrap_or_else(|_| panic!("no file.changed arrived for {waiting_for}")).expect("the source ended");
+        let got = got
+            .unwrap_or_else(|_| panic!("no file.changed arrived for {waiting_for}"))
+            .expect("the source ended");
         FileChanged::parse(&got.kind.body).unwrap().paths
     }
 
@@ -435,7 +657,11 @@ mod tests {
         let f = dir.path().join("f.json");
         std::fs::write(&f, "x").unwrap();
         let counting = Arc::new(Counting(Default::default()));
-        let (mut rx, running) = start(vec![d.clone(), f.clone()], &[&d, dir.path()], counting.clone());
+        let (mut rx, running) = start(
+            vec![d.clone(), f.clone()],
+            &[&d, dir.path()],
+            counting.clone(),
+        );
         std::fs::create_dir(d.join("probe")).unwrap();
         next_paths(&mut rx, "the probe").await;
         let base = counting.calls();
@@ -449,7 +675,11 @@ mod tests {
         let fresh = d.join("new.txt");
         std::fs::write(&fresh, "n").unwrap();
         assert_eq!(next_paths(&mut rx, "the new file").await, want(&fresh));
-        assert_eq!(counting.calls(), base, "a file write must not touch the disk");
+        assert_eq!(
+            counting.calls(),
+            base,
+            "a file write must not touch the disk"
+        );
         running.abort();
     }
 
@@ -468,11 +698,15 @@ mod tests {
         next_paths(&mut rx, "the ready file").await;
         let before = counting.calls();
         std::fs::create_dir(&made).unwrap();
-        assert!(next_paths(&mut rx, "the made directory").await.contains(&want));
+        assert!(next_paths(&mut rx, "the made directory")
+            .await
+            .contains(&want));
         let after_make = counting.calls();
         assert!(after_make > before);
         std::fs::remove_dir(&made).unwrap();
-        assert!(next_paths(&mut rx, "the removed directory").await.contains(&want));
+        assert!(next_paths(&mut rx, "the removed directory")
+            .await
+            .contains(&want));
         assert!(counting.calls() > after_make);
         running.abort();
     }

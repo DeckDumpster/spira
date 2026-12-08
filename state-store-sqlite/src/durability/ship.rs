@@ -91,7 +91,10 @@ struct Held {
 
 impl Held {
     fn new(path: PathBuf) -> Held {
-        Held { path, value: Mutex::new(None) }
+        Held {
+            path,
+            value: Mutex::new(None),
+        }
     }
 
     fn get(&self, fs: &dyn Fs) -> Result<Option<u64>, String> {
@@ -120,7 +123,10 @@ struct Watched {
 
 impl Watched {
     fn new(path: PathBuf) -> Watched {
-        Watched { path, seen: Mutex::new(None) }
+        Watched {
+            path,
+            seen: Mutex::new(None),
+        }
     }
 
     fn get(&self, fs: &dyn Fs) -> Result<Option<u64>, String> {
@@ -200,9 +206,14 @@ impl SnapCore {
         let to = self.queue(SNAPSHOT).join(&name);
         fs.create_dir(&self.queue(SNAPSHOT)).map_err(io(&to))?;
         fs.sync_file(&partial).map_err(io(&partial))?;
-        write_durably(fs, &self.queue(SUM).join(&name), sha256_file(fs, &partial)?.as_bytes())?;
+        write_durably(
+            fs,
+            &self.queue(SUM).join(&name),
+            sha256_file(fs, &partial)?.as_bytes(),
+        )?;
         fs.rename(&partial, &to).map_err(io(&to))?;
-        fs.sync_dir(&self.queue(SNAPSHOT)).map_err(io(&self.queue(SNAPSHOT)))?;
+        fs.sync_dir(&self.queue(SNAPSHOT))
+            .map_err(io(&self.queue(SNAPSHOT)))?;
         self.last_rev.set(fs, rev)?;
         self.last.set(fs, now)?;
         Ok((rev, true))
@@ -288,7 +299,11 @@ pub fn names(fs: &dyn Fs, dir: &Path) -> Result<Vec<String>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(io(dir)(e)),
     };
-    out.retain(|name| ![".tmp", ".part", ".complete"].iter().any(|x| name.ends_with(x)));
+    out.retain(|name| {
+        ![".tmp", ".part", ".complete"]
+            .iter()
+            .any(|x| name.ends_with(x))
+    });
     out.sort();
     Ok(out)
 }
@@ -320,7 +335,11 @@ fn queue_unshipped_sums(fs: &dyn Fs, dir: &Path) -> Result<(), String> {
     for n in names(fs, &old)? {
         let from = old.join(&n);
         match fs.metadata(&dir.join("sent").join(SNAPSHOT).join(&n)) {
-            Ok(_) => write_durably(fs, &dir.join("sent").join(SUM).join(&n), &fs.read(&from).map_err(io(&from))?)?,
+            Ok(_) => write_durably(
+                fs,
+                &dir.join("sent").join(SUM).join(&n),
+                &fs.read(&from).map_err(io(&from))?,
+            )?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io(&from)(e)),
         }
@@ -589,7 +608,11 @@ impl Shipper {
             jumps,
         };
         let name = revlog::run_name(run.from, run.to);
-        write_durably(self.fs.as_ref(), &self.queue(REVLOG).join(&name), &revlog::encode(&run))?;
+        write_durably(
+            self.fs.as_ref(),
+            &self.queue(REVLOG).join(&name),
+            &revlog::encode(&run),
+        )?;
         self.staged_floor = self.staged_floor.max(run.to);
         self.last_run = Some((now, full));
         Ok(Some((run.from, run.to)))

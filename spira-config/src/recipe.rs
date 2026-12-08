@@ -23,7 +23,8 @@ pub const TAG_INPUTS: [&str; 5] = [
 ];
 
 /// The command, run inside a checkout, that builds the image a round will ask for of it.
-pub const HAND_BUILD: &str = "cargo run -q --locked --release -p testenv -- container image --tree .";
+pub const HAND_BUILD: &str =
+    "cargo run -q --locked --release -p testenv -- container image --tree .";
 
 pub fn touches_tag_input<S: AsRef<str>>(changed: &[S]) -> bool {
     changed.iter().any(|p| TAG_INPUTS.contains(&p.as_ref()))
@@ -61,12 +62,16 @@ pub fn image_text(path: &str, text: &str) -> String {
 
 /// True only for the Containerfile with both texts present and equal once comments and blanks go.
 pub fn same_image(path: &str, base: Option<&str>, head: Option<&str>) -> bool {
-    path == CONTAINERFILE && matches!((base, head), (Some(b), Some(h)) if image_text(path, b) == image_text(path, h))
+    path == CONTAINERFILE
+        && matches!((base, head), (Some(b), Some(h)) if image_text(path, b) == image_text(path, h))
 }
 
 /// `changed` without the paths whose edit leaves the image alone; `texts` reads a path's
 /// (base, head) texts, `None` for one it cannot read.
-pub fn drop_same_image<S: AsRef<str>>(changed: Vec<S>, texts: impl Fn(&str) -> (Option<String>, Option<String>)) -> Vec<S> {
+pub fn drop_same_image<S: AsRef<str>>(
+    changed: Vec<S>,
+    texts: impl Fn(&str) -> (Option<String>, Option<String>),
+) -> Vec<S> {
     changed
         .into_iter()
         .filter(|p| {
@@ -83,7 +88,8 @@ pub fn drop_same_image<S: AsRef<str>>(changed: Vec<S>, texts: impl Fn(&str) -> (
 fn is_directive(comment: &str) -> bool {
     let c = comment.trim_start().to_ascii_lowercase();
     ["escape", "syntax", "check"].iter().any(|k| {
-        c.strip_prefix(k).is_some_and(|r| r.trim_start().starts_with('='))
+        c.strip_prefix(k)
+            .is_some_and(|r| r.trim_start().starts_with('='))
     })
 }
 
@@ -96,7 +102,11 @@ mod tests {
     fn same_image_is_true_only_for_a_containerfile_comment_edit_with_both_texts_present() {
         let edited = CF.replace("# top", "# reworded");
         assert!(same_image(CONTAINERFILE, Some(CF), Some(&edited)));
-        assert!(!same_image(CONTAINERFILE, Some(CF), Some(&CF.replace("RUN x", "RUN z"))));
+        assert!(!same_image(
+            CONTAINERFILE,
+            Some(CF),
+            Some(&CF.replace("RUN x", "RUN z"))
+        ));
         assert!(!same_image(CONTAINERFILE, Some(CF), None));
         assert!(!same_image(CONTAINERFILE, None, Some(CF)));
         assert!(!same_image("flake.nix", Some(CF), Some(&edited)));
@@ -110,7 +120,10 @@ mod tests {
         let kept = drop_same_image(vec![CONTAINERFILE, "flake.nix"], both);
         assert_eq!(kept, vec!["flake.nix"]);
         let unreadable = |_: &str| (Some(CF.to_string()), None);
-        assert_eq!(drop_same_image(vec![CONTAINERFILE], unreadable), vec![CONTAINERFILE]);
+        assert_eq!(
+            drop_same_image(vec![CONTAINERFILE], unreadable),
+            vec![CONTAINERFILE]
+        );
     }
 
     const CF: &str = "# top\nFROM a\n\n  # note\nRUN x \\\n  # inner\n  && y\n";
@@ -139,8 +152,13 @@ mod tests {
     fn the_shipped_containerfile_is_normalised_not_returned_whole() {
         let real = include_str!("../../spira/testenv/Containerfile");
         let out = image_text(CONTAINERFILE, real);
-        assert!(out.len() < real.len(), "a heredoc or directive made it opaque");
-        assert!(out.lines().all(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')));
+        assert!(
+            out.len() < real.len(),
+            "a heredoc or directive made it opaque"
+        );
+        assert!(out
+            .lines()
+            .all(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')));
         assert_eq!(image_text(CONTAINERFILE, &out), out);
     }
 
@@ -171,7 +189,11 @@ mod tests {
     #[test_id(t5ebw64)]
     #[test]
     fn unrelated_and_empty_diffs_are_not_recipe_changes() {
-        assert!(!touches(&["spira/queue.sh", "round-vm/src/pool.rs", "flake.nix.bak"]));
+        assert!(!touches(&[
+            "spira/queue.sh",
+            "round-vm/src/pool.rs",
+            "flake.nix.bak"
+        ]));
         assert!(!touches::<&str>(&[]));
     }
 }

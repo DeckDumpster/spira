@@ -16,12 +16,21 @@ fn a_ready_read_with_no_readable_config_prints_the_cause_as_json_and_no_number_a
                 .env("SPIRA_TOML", "nonexistent/unread-config")
                 .output()
                 .unwrap();
-            let (said, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr).into_owned());
+            let (said, err) = (
+                String::from_utf8(out.stdout).unwrap(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            );
             assert_eq!(out.status.code(), Some(1), "{verb} {err}");
             assert!(err.contains("spira-claim: config: "), "{verb} {err}");
             if json {
-                let said: serde_json::Value = serde_json::from_str(&said).unwrap_or_else(|e| panic!("{verb}: {e}: {said:?}"));
-                assert!(said["error"].as_str().is_some_and(|e| e.starts_with("config: ")), "{verb} {said}");
+                let said: serde_json::Value =
+                    serde_json::from_str(&said).unwrap_or_else(|e| panic!("{verb}: {e}: {said:?}"));
+                assert!(
+                    said["error"]
+                        .as_str()
+                        .is_some_and(|e| e.starts_with("config: ")),
+                    "{verb} {said}"
+                );
             } else {
                 assert_eq!(said, "", "{verb}");
             }

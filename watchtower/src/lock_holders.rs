@@ -40,12 +40,16 @@ fn lock_names_in(dir: &Path, out: &mut BTreeSet<PathBuf>, keep: impl Fn(&str) ->
 /// landing-pass lock, gate admission slots, per-tree gate locks, per-repo queue/step locks.
 pub fn lock_files(run: &Path, queue_dir: &Path) -> Vec<PathBuf> {
     let mut set = BTreeSet::new();
-    lock_names_in(run, &mut set, |n| n == "landing.lock" || n == "landing-pass.lock");
+    lock_names_in(run, &mut set, |n| {
+        n == "landing.lock" || n == "landing-pass.lock"
+    });
     lock_names_in(&run.join("gate-admission"), &mut set, |_| true);
     lock_names_in(&run.join("worktree"), &mut set, |n| n.starts_with(".gate."));
     if let Ok(rd) = fs::read_dir(queue_dir) {
         for e in rd.flatten() {
-            lock_names_in(&e.path(), &mut set, |n| n == "lock.lock" || n == "step.lock");
+            lock_names_in(&e.path(), &mut set, |n| {
+                n == "lock.lock" || n == "step.lock"
+            });
             for f in ["lock", "step.lock"] {
                 let p = e.path().join(f);
                 if p.is_file() {
@@ -66,7 +70,13 @@ fn alive(pid: u32) -> bool {
 }
 
 fn is_held(lock: &Path) -> bool {
-    let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_CLOEXEC).open(lock) else { return false };
+    let Ok(f) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC)
+        .open(lock)
+    else {
+        return false;
+    };
     // SAFETY: flock on a descriptor we own.
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
         unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
@@ -77,7 +87,10 @@ fn is_held(lock: &Path) -> bool {
 
 fn record_of(lock: &Path) -> Option<(u32, String)> {
     let name = lock.file_name()?.to_string_lossy().into_owned();
-    if let Some(slot) = name.strip_prefix("slot.").and_then(|n| n.strip_suffix(".lock")) {
+    if let Some(slot) = name
+        .strip_prefix("slot.")
+        .and_then(|n| n.strip_suffix(".lock"))
+    {
         let text = fs::read_to_string(lock.with_file_name(format!("slot.{slot}.holder"))).ok()?;
         let l = admission::Lease::parse(slot.parse().ok()?, &text)?;
         return Some((l.pid, l.who));
@@ -102,8 +115,18 @@ pub fn holders(locks: &[PathBuf]) -> Vec<Holder> {
         .iter()
         .filter(|l| is_held(l))
         .map(|l| match record_of(l) {
-            Some((pid, who)) => Holder { lock: l.clone(), pid: Some(pid), who, alive: alive(pid) },
-            None => Holder { lock: l.clone(), pid: None, who: String::new(), alive: false },
+            Some((pid, who)) => Holder {
+                lock: l.clone(),
+                pid: Some(pid),
+                who,
+                alive: alive(pid),
+            },
+            None => Holder {
+                lock: l.clone(),
+                pid: None,
+                who: String::new(),
+                alive: false,
+            },
         })
         .collect();
     out.sort_by(|a, b| a.lock.cmp(&b.lock));
@@ -140,7 +163,7 @@ pub fn unstalled(run_dir: &Path) {
 
 /// Called only once a stall is established. Files nothing when no lock is held: then the
 /// stall is not a lock stall and the throttle's own finding stands alone.
-pub fn run( stalled_for: &str, ctx: &Ctx) {
+pub fn run(stalled_for: &str, ctx: &Ctx) {
     let locks = lock_files(ctx.run, ctx.queue_dir);
     let hs = holders(&locks);
     if hs.is_empty() {
@@ -166,8 +189,16 @@ mod tests {
     use super::*;
 
     fn hold(path: &Path, record: &str) -> fs::File {
-        let f = fs::OpenOptions::new().create(true).write(true).truncate(false).open(path).unwrap();
-        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(path)
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
         fs::write(path, record).unwrap();
         f
     }
@@ -184,22 +215,39 @@ mod tests {
     #[test]
     fn a_lock_whose_recorded_holder_is_dead_is_a_suspect_and_a_live_holder_is_not() {
         let (_d, run) = run_dir("wt-lock-holders");
-        let _a = hold(&run.join("landing.lock"), &format!("pid={} verb=landing\n", i32::MAX));
-        let _b = hold(&run.join("queue/spira/lock"), &format!("pid={} verb=round open\n", std::process::id()));
+        let _a = hold(
+            &run.join("landing.lock"),
+            &format!("pid={} verb=landing\n", i32::MAX),
+        );
+        let _b = hold(
+            &run.join("queue/spira/lock"),
+            &format!("pid={} verb=round open\n", std::process::id()),
+        );
         fs::write(run.join("gate-admission/slot.1.lock"), "").unwrap();
 
         let locks = lock_files(&run, &run.join("queue"));
         assert_eq!(locks.len(), 3);
         let hs = holders(&locks);
         assert_eq!(hs.len(), 2, "{hs:?}");
-        let leaked = hs.iter().find(|h| h.lock.ends_with("landing.lock")).unwrap();
+        let leaked = hs
+            .iter()
+            .find(|h| h.lock.ends_with("landing.lock"))
+            .unwrap();
         assert_eq!(leaked.pid, Some(i32::MAX as u32));
         assert!(leaked.suspect());
         let live = hs.iter().find(|h| h.lock.ends_with("spira/lock")).unwrap();
-        assert_eq!((live.pid, live.who.as_str()), (Some(std::process::id()), "round open"));
+        assert_eq!(
+            (live.pid, live.who.as_str()),
+            (Some(std::process::id()), "round open")
+        );
         assert!(!live.suspect());
         let text = render(&hs);
-        assert!(text.contains("LEAKED-LOCK SUSPECT") && text.contains(&i32::MAX.to_string()) && text.contains("fuser -v"), "{text}");
+        assert!(
+            text.contains("LEAKED-LOCK SUSPECT")
+                && text.contains(&i32::MAX.to_string())
+                && text.contains("fuser -v"),
+            "{text}"
+        );
         assert_eq!(text.matches("LEAKED-LOCK SUSPECT").count(), 1);
     }
 
@@ -234,10 +282,17 @@ mod tests {
     fn a_gate_slot_is_named_from_its_lease_record() {
         let (_d, run) = run_dir("wt-lock-holders-slot");
         let _a = hold(&run.join("gate-admission/slot.1.lock"), "");
-        fs::write(run.join("gate-admission/slot.1.holder"), admission::gate_holder_line(std::process::id(), 1, "gate-x", 2)).unwrap();
+        fs::write(
+            run.join("gate-admission/slot.1.holder"),
+            admission::gate_holder_line(std::process::id(), 1, "gate-x", 2),
+        )
+        .unwrap();
         let hs = holders(&lock_files(&run, &run.join("queue")));
         assert_eq!(hs.len(), 1);
-        assert_eq!((hs[0].pid, hs[0].who.as_str()), (Some(std::process::id()), "gate-x"));
+        assert_eq!(
+            (hs[0].pid, hs[0].who.as_str()),
+            (Some(std::process::id()), "gate-x")
+        );
         assert!(!hs[0].suspect());
     }
 
@@ -248,7 +303,11 @@ mod tests {
         fs::create_dir_all(run.join("worktree")).unwrap();
         let lock = run.join("worktree/.gate.r.k.lock");
         let _a = hold(&lock, "");
-        fs::write(run.join("worktree/.gate.r.k.lock.holder"), format!("{} 1\n", i32::MAX)).unwrap();
+        fs::write(
+            run.join("worktree/.gate.r.k.lock.holder"),
+            format!("{} 1\n", i32::MAX),
+        )
+        .unwrap();
         let hs = holders(&lock_files(&run, &run.join("queue")));
         assert_eq!(hs.len(), 1);
         assert_eq!(hs[0].pid, Some(i32::MAX as u32));

@@ -16,10 +16,23 @@ fn gate_bin() -> PathBuf {
 fn workspace(root: &Path) {
     let members = "[workspace]\nmembers = [\"spira-otel\", \"user\", \"tester\", \"loner\"]\n";
     std::fs::write(root.join("Cargo.toml"), members).unwrap();
-    for (name, section) in [("spira-otel", ""), ("user", "[dependencies]"), ("tester", "[dev-dependencies]"), ("loner", "")] {
-        let dep = if section.is_empty() { String::new() } else { format!("{section}\nspira-otel = {{ path = \"../spira-otel\" }}\n") };
+    for (name, section) in [
+        ("spira-otel", ""),
+        ("user", "[dependencies]"),
+        ("tester", "[dev-dependencies]"),
+        ("loner", ""),
+    ] {
+        let dep = if section.is_empty() {
+            String::new()
+        } else {
+            format!("{section}\nspira-otel = {{ path = \"../spira-otel\" }}\n")
+        };
         std::fs::create_dir_all(root.join(name).join("src")).unwrap();
-        std::fs::write(root.join(name).join("Cargo.toml"), format!("[package]\nname = \"{name}\"\n{dep}")).unwrap();
+        std::fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n{dep}"),
+        )
+        .unwrap();
     }
 }
 
@@ -33,9 +46,18 @@ fn check_crates(repo: &Path, changed: &str) -> (i32, String, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(changed.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(changed.as_bytes())
+        .unwrap();
     let o = child.wait_with_output().unwrap();
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
 }
 
 #[test_id(tnwg87y)]
@@ -44,7 +66,11 @@ fn check_crates_names_a_changed_crate_and_its_dependents_and_the_workspace_for_a
     let t = TempDir::new("gate-scope");
     workspace(&t);
     let (rc, out, err) = check_crates(&t, "M\tspira-otel/src/lib.rs\n");
-    assert_eq!((rc, out.as_str()), (0, "spira-otel\ntester\nuser\n"), "{err}");
+    assert_eq!(
+        (rc, out.as_str()),
+        (0, "spira-otel\ntester\nuser\n"),
+        "{err}"
+    );
     let (rc, out, err) = check_crates(&t, "spira-otel/src/lib.rs\nCargo.toml\n");
     assert_eq!((rc, out.as_str()), (0, "--workspace\n"), "{err}");
 }
@@ -56,7 +82,12 @@ fn check_crates_refuses_a_tree_with_no_workspace_and_an_unknown_argument() {
     let (rc, out, err) = check_crates(&t, "a/src/lib.rs\n");
     assert_eq!((rc, out.as_str()), (75, ""), "{err}");
     assert!(err.contains("no workspace manifest"), "{err}");
-    let o = Command::new(gate_bin()).args(["check-crates", "--bogus"]).env_clear().stdin(Stdio::null()).output().unwrap();
+    let o = Command::new(gate_bin())
+        .args(["check-crates", "--bogus"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(2));
 }
 
@@ -75,7 +106,10 @@ impl Fence {
         std::fs::copy(script, dir.join("spira/build-fence.sh")).unwrap();
         let bin = dir.join("bin");
         std::fs::create_dir(&bin).unwrap();
-        testkit::write_exe(bin.join("cargo"), "#!/bin/bash\nprintf '%s\\n' \"$*\" > \"$CARGO_ARGS\"\n");
+        testkit::write_exe(
+            bin.join("cargo"),
+            "#!/bin/bash\nprintf '%s\\n' \"$*\" > \"$CARGO_ARGS\"\n",
+        );
         std::fs::write(dir.join("changed"), "M\tspira-otel/src/lib.rs\n").unwrap();
         Fence { dir, bin }
     }
@@ -88,7 +122,11 @@ impl Fence {
     fn scope(&self) -> String {
         self.run_fence();
         let args = std::fs::read_to_string(self.dir.join("cargo.args")).unwrap();
-        let words: Vec<&str> = args.split_whitespace().skip(3).take_while(|w| *w != "--locked").collect();
+        let words: Vec<&str> = args
+            .split_whitespace()
+            .skip(3)
+            .take_while(|w| *w != "--locked")
+            .collect();
         words.join(" ")
     }
 
@@ -96,7 +134,15 @@ impl Fence {
         let o = Command::new("bash")
             .arg(self.dir.join("spira/build-fence.sh"))
             .env_clear()
-            .env("PATH", format!("{}:{}:{}", self.bin.display(), system_paths::USR_BIN, system_paths::BIN))
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}:{}",
+                    self.bin.display(),
+                    system_paths::USR_BIN,
+                    system_paths::BIN
+                ),
+            )
             .env("HOME", &*self.dir)
             .env("CARGO", self.bin.join("cargo"))
             .env("CARGO_ARGS", self.dir.join("cargo.args"))
@@ -123,14 +169,20 @@ fn build_fence_never_hands_the_verb_to_a_gate_without_it() {
     // A gate without the verb reads `check-crates` as a branch to judge.
     f.stub("gate", "[ \"$1\" = --help ] && { echo 'usage: gate <branch>'; exit 0; }\n: > \"$HOME/judged\"; echo not-a-crate");
     assert_eq!(f.scope(), "--workspace");
-    assert!(!f.dir.join("judged").exists(), "the old gate was asked to judge a branch");
+    assert!(
+        !f.dir.join("judged").exists(),
+        "the old gate was asked to judge a branch"
+    );
 }
 
 #[test_id(t67btgo)]
 #[test]
 fn build_fence_checks_the_workspace_when_the_verb_does_not_answer() {
     let f = Fence::new();
-    f.stub("gate", "[ \"$1\" = --help ] && { echo '  gate check-crates'; exit 0; }\nexit 75");
+    f.stub(
+        "gate",
+        "[ \"$1\" = --help ] && { echo '  gate check-crates'; exit 0; }\nexit 75",
+    );
     assert_eq!(f.scope(), "--workspace");
 }
 
@@ -139,9 +191,14 @@ fn build_fence_checks_the_workspace_when_the_verb_does_not_answer() {
 fn build_fence_checks_a_changed_list_past_the_pipe_buffer_whose_first_line_is_a_source_file() {
     let f = Fence::new();
     f.stub("gate", "exit 75");
-    let changed: String = (0..4000).map(|i| format!("M\tspira-otel/src/f{i:05}.rs\n")).collect();
+    let changed: String = (0..4000)
+        .map(|i| format!("M\tspira-otel/src/f{i:05}.rs\n"))
+        .collect();
     assert!(changed.len() > 64 * 1024);
     std::fs::write(f.dir.join("changed"), changed).unwrap();
     f.run_fence();
-    assert!(f.dir.join("cargo.args").exists(), "a build-surface diff past 64 KiB skipped cargo check");
+    assert!(
+        f.dir.join("cargo.args").exists(),
+        "a build-surface diff past 64 KiB skipped cargo check"
+    );
 }

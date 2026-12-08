@@ -100,7 +100,9 @@ impl Duty {
             return None;
         }
         let spec = self.condition.as_deref()?;
-        let (name, arg) = spec.split_once('=').map_or((spec, None), |(n, a)| (n, Some(a)));
+        let (name, arg) = spec
+            .split_once('=')
+            .map_or((spec, None), |(n, a)| (n, Some(a)));
         match (name, arg) {
             ("round-finished", Some(repo)) => Some(Fact::RoundFinished(repo)),
             ("fleet-idle", None) => Some(Fact::FleetIdle),
@@ -160,7 +162,11 @@ pub struct Look {
 
 impl Look {
     fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.duties.is_empty() && self.rounds.is_empty() && !self.link && !self.sessions
+        self.items.is_empty()
+            && self.duties.is_empty()
+            && self.rounds.is_empty()
+            && !self.link
+            && !self.sessions
     }
 }
 
@@ -217,7 +223,11 @@ pub struct Duties {
 
 /// The files the row wakes on: the `current` link.
 pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    s.task_config.get("SPIRA_RELEASES").map(|d| std::path::Path::new(d).join("current")).into_iter().collect()
+    s.task_config
+        .get("SPIRA_RELEASES")
+        .map(|d| std::path::Path::new(d).join("current"))
+        .into_iter()
+        .collect()
 }
 
 /// The active release as its link names it.
@@ -244,18 +254,41 @@ pub struct Disk {
 impl Releases for Disk {
     fn active(&self) -> Option<Active> {
         let link = self.releases.join("current");
-        let name = std::fs::read_link(&link).ok()?.to_string_lossy().trim_end_matches('/').rsplit('/').next()?.to_string();
+        let name = std::fs::read_link(&link)
+            .ok()?
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()?
+            .to_string();
         let commit = release::manifest::Manifest::load(&link).ok()?.commit;
         Some(Active { name, commit })
     }
 
     fn items(&self, commit: &str) -> Result<BTreeSet<String>, String> {
-        let out = crate::wiki_git::git_ok(&self.repo, &["log", &format!("-n{ITEM_WINDOW}"), "--format=%s", commit])?;
-        Ok(String::from_utf8_lossy(&out).split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|t| t.contains('-') && !t.starts_with('-')).map(str::to_string).collect())
+        let out = crate::wiki_git::git_ok(
+            &self.repo,
+            &["log", &format!("-n{ITEM_WINDOW}"), "--format=%s", commit],
+        )?;
+        Ok(String::from_utf8_lossy(&out)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|t| t.contains('-') && !t.starts_with('-'))
+            .map(str::to_string)
+            .collect())
     }
 
     fn names(&self, commit: &str, item: &str) -> Result<bool, String> {
-        let out = crate::wiki_git::git_ok(&self.repo, &["log", "-1", "--fixed-strings", &format!("--grep={item}"), "--format=%H", commit])?;
+        let out = crate::wiki_git::git_ok(
+            &self.repo,
+            &[
+                "log",
+                "-1",
+                "--fixed-strings",
+                &format!("--grep={item}"),
+                "--format=%H",
+                commit,
+            ],
+        )?;
         Ok(!out.is_empty())
     }
 }
@@ -263,35 +296,67 @@ impl Releases for Disk {
 /// The items and duties the delivered keys name; a key of another shape names none.
 pub fn moved_by(delivered: &[String]) -> Look {
     let mut look = Look::default();
-    for k in delivered.iter().filter_map(|d| d.strip_prefix(STORE_KEY_PREFIX)) {
-        if let Some(item) = k.strip_prefix(LIFECYCLE).filter(|i| !i.is_empty() && !i.contains('/')) {
+    for k in delivered
+        .iter()
+        .filter_map(|d| d.strip_prefix(STORE_KEY_PREFIX))
+    {
+        if let Some(item) = k
+            .strip_prefix(LIFECYCLE)
+            .filter(|i| !i.is_empty() && !i.contains('/'))
+        {
             look.items.push(item.to_string());
             look.sessions = true;
-        } else if let Some(id) = k.strip_prefix(DUTIES).filter(|i| !i.is_empty() && !i.contains('/')) {
+        } else if let Some(id) = k
+            .strip_prefix(DUTIES)
+            .filter(|i| !i.is_empty() && !i.contains('/'))
+        {
             look.duties.push(id.to_string());
-        } else if let Some(repo) = k.strip_prefix(BATCHES).filter(|r| !r.ends_with("/progress")).and_then(|r| r.split('/').next()).filter(|r| !r.is_empty()) {
+        } else if let Some(repo) = k
+            .strip_prefix(BATCHES)
+            .filter(|r| !r.ends_with("/progress"))
+            .and_then(|r| r.split('/').next())
+            .filter(|r| !r.is_empty())
+        {
             if !look.rounds.iter().any(|r| r == repo) {
                 look.rounds.push(repo.to_string());
             }
         }
     }
-    look.link = delivered.iter().any(|d| d.ends_with("/current") && !d.starts_with(STORE_KEY_PREFIX));
+    look.link = delivered
+        .iter()
+        .any(|d| d.ends_with("/current") && !d.starts_with(STORE_KEY_PREFIX));
     look
 }
 
 fn spec(name: &str, key: String, input: &impl Serialize, deadline_ms: u64) -> EffectSpec {
-    EffectSpec::keyed(name, key, serde_json::to_string(input).unwrap_or_default(), deadline_ms)
+    EffectSpec::keyed(
+        name,
+        key,
+        serde_json::to_string(input).unwrap_or_default(),
+        deadline_ms,
+    )
 }
 
 fn publish(duty: &Duty, value: Option<Value>, at: u64) -> Command {
     let prefix = format!("duty/{}", duty.owner);
-    let mut change: Change<Value> = Change { prefix: prefix.clone(), set: Default::default(), clear: vec![], seq: duty.version, event: None };
+    let mut change: Change<Value> = Change {
+        prefix: prefix.clone(),
+        set: Default::default(),
+        clear: vec![],
+        seq: duty.version,
+        event: None,
+    };
     match value {
         Some(v) => drop(change.set.insert(duty.duty_id.clone(), v)),
         None => change.clear.push(duty.duty_id.clone()),
     }
     let input = serde_json::to_string(&change).unwrap_or_default();
-    Command::Effect(EffectSpec::keyed(WATCH_PUBLISH, key(&prefix, &input, at), input, PUBLISH_DEADLINE_MS))
+    Command::Effect(EffectSpec::keyed(
+        WATCH_PUBLISH,
+        key(&prefix, &input, at),
+        input,
+        PUBLISH_DEADLINE_MS,
+    ))
 }
 
 #[derive(Default)]
@@ -305,9 +370,15 @@ struct Plan {
 impl Plan {
     fn evaluate(&mut self, d: &Duty, want: &str, holds: bool) {
         self.evaluated.insert(d.duty_id.clone());
-        self.pairs.insert((d.item.clone().unwrap_or_default(), want.to_string()));
+        self.pairs
+            .insert((d.item.clone().unwrap_or_default(), want.to_string()));
         if holds && self.marked.insert(d.duty_id.clone()) {
-            self.cmds.push(Command::Effect(spec(MARK_DUE, format!("{NAME}/{}/due/{}", d.duty_id, d.version), d, ACT_DEADLINE_MS)));
+            self.cmds.push(Command::Effect(spec(
+                MARK_DUE,
+                format!("{NAME}/{}/due/{}", d.duty_id, d.version),
+                d,
+                ACT_DEADLINE_MS,
+            )));
         }
     }
 }
@@ -315,7 +386,11 @@ impl Plan {
 /// What a look calls for: the marks, the topics to clear, the timer, and how many duties and
 /// distinct (item, argument) pairs it evaluated.
 /// `held`: what this task last published on the duty's topic; `Some(None)` is a clear.
-pub fn decide(looked: &Looked, at: u64, held: &dyn Fn(&Duty) -> Option<Option<Value>>) -> (Vec<Command>, usize, usize) {
+pub fn decide(
+    looked: &Looked,
+    at: u64,
+    held: &dyn Fn(&Duty) -> Option<Option<Value>>,
+) -> (Vec<Command>, usize, usize) {
     let mut plan = Plan::default();
     for i in &looked.items {
         for d in &i.waiting {
@@ -325,11 +400,19 @@ pub fn decide(looked: &Looked, at: u64, held: &dyn Fn(&Duty) -> Option<Option<Va
         }
     }
     for j in &looked.judged {
-        plan.evaluate(&j.duty, j.duty.condition.as_deref().unwrap_or_default(), j.holds);
+        plan.evaluate(
+            &j.duty,
+            j.duty.condition.as_deref().unwrap_or_default(),
+            j.holds,
+        );
     }
     for l in &looked.duties {
         let want = l.duty.open_topic();
-        let known = if l.duty.closed() { None } else { held(&l.duty).or_else(|| want.is_none().then_some(None)) };
+        let known = if l.duty.closed() {
+            None
+        } else {
+            held(&l.duty).or_else(|| want.is_none().then_some(None))
+        };
         if known.as_ref() != Some(&want) {
             plan.cmds.push(publish(&l.duty, want, at));
         }
@@ -338,10 +421,18 @@ pub fn decide(looked: &Looked, at: u64, held: &dyn Fn(&Duty) -> Option<Option<Va
         }
     }
     for d in &looked.overdue {
-        plan.cmds.push(Command::Effect(spec(MARK_OVERDUE, format!("{NAME}/{}/overdue/{}", d.duty_id, d.version), d, ACT_DEADLINE_MS)));
+        plan.cmds.push(Command::Effect(spec(
+            MARK_OVERDUE,
+            format!("{NAME}/{}/overdue/{}", d.duty_id, d.version),
+            d,
+            ACT_DEADLINE_MS,
+        )));
     }
     if let Some(next) = looked.next_deadline {
-        plan.cmds.push(Command::Timer { at: (next.max(0) as u64 * 1000).max(at + 1000), kind: EventKind::new(DEADLINE, "") });
+        plan.cmds.push(Command::Timer {
+            at: (next.max(0) as u64 * 1000).max(at + 1000),
+            kind: EventKind::new(DEADLINE, ""),
+        });
     }
     (plan.cmds, plan.evaluated.len(), plan.pairs.len())
 }
@@ -358,16 +449,38 @@ impl Duties {
 
 impl Handler for Duties {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, DEADLINE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[
+            TICK,
+            DEADLINE,
+            EFFECT_SUCCEEDED,
+            EFFECT_FAILED,
+            EFFECT_TIMED_OUT,
+        ]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        let look = |look: Look| vec![Command::Probe(spec(LOOK, format!("{NAME}/look/{}", ev.id.0), &Look { releases: self.releases.clone(), ..look }, LOOK_DEADLINE_MS))];
+        let look = |look: Look| {
+            vec![Command::Probe(spec(
+                LOOK,
+                format!("{NAME}/look/{}", ev.id.0),
+                &Look {
+                    releases: self.releases.clone(),
+                    ..look
+                },
+                LOOK_DEADLINE_MS,
+            ))]
+        };
         let now = Some((ev.at / 1000) as i64);
         match ev.kind.tag.as_str() {
             TICK if ev.stream.0 == STREAM => {
-                if ctx.delivered().is_empty() || ctx.delivered().iter().any(|d| d == STORE_KEYS_OVERFLOW) {
-                    return look(Look { now, catch_up: true, ..Look::default() });
+                if ctx.delivered().is_empty()
+                    || ctx.delivered().iter().any(|d| d == STORE_KEYS_OVERFLOW)
+                {
+                    return look(Look {
+                        now,
+                        catch_up: true,
+                        ..Look::default()
+                    });
                 }
                 let moved = moved_by(ctx.delivered());
                 if moved.is_empty() {
@@ -375,16 +488,22 @@ impl Handler for Duties {
                 }
                 look(moved)
             }
-            DEADLINE if ev.stream.0 == STREAM => look(Look { now, ..Look::default() }),
+            DEADLINE if ev.stream.0 == STREAM => look(Look {
+                now,
+                ..Look::default()
+            }),
             EFFECT_SUCCEEDED => {
-                let Some(asked) = answered_spec(view, ev).filter(|s| s.name == LOOK || s.name == MARK_DUE || s.name == MARK_OVERDUE) else {
+                let Some(asked) = answered_spec(view, ev)
+                    .filter(|s| s.name == LOOK || s.name == MARK_DUE || s.name == MARK_OVERDUE)
+                else {
                     return vec![];
                 };
                 if asked.name == LOOK {
                     let Ok(looked) = serde_json::from_str::<Looked>(&ev.kind.body) else {
                         return vec![];
                     };
-                    let (cmds, evaluated, pairs) = decide(&looked, ev.at, &|d| published(view, ev, d));
+                    let (cmds, evaluated, pairs) =
+                        decide(&looked, ev.at, &|d| published(view, ev, d));
                     ctx.event().set("duties.evaluated", evaluated);
                     ctx.event().set("duties.pairs", pairs);
                     return cmds;
@@ -396,9 +515,25 @@ impl Handler for Duties {
                     return vec![];
                 }
                 if asked.name == MARK_DUE {
-                    return vec![publish(&marked.duty, Some(marked.duty.topic_value("DUE")), ev.at)];
+                    return vec![publish(
+                        &marked.duty,
+                        Some(marked.duty.topic_value("DUE")),
+                        ev.at,
+                    )];
                 }
-                vec![publish(&marked.duty, Some(marked.duty.topic_value("OVERDUE")), ev.at), Command::Effect(spec(MAIL, format!("{NAME}/{}/mail", marked.duty.duty_id), &marked.duty, ACT_DEADLINE_MS))]
+                vec![
+                    publish(
+                        &marked.duty,
+                        Some(marked.duty.topic_value("OVERDUE")),
+                        ev.at,
+                    ),
+                    Command::Effect(spec(
+                        MAIL,
+                        format!("{NAME}/{}/mail", marked.duty.duty_id),
+                        &marked.duty,
+                        ACT_DEADLINE_MS,
+                    )),
+                ]
             }
             _ => vec![],
         }
@@ -408,26 +543,44 @@ impl Handler for Duties {
 /// The latest value this task's stream published on `duty`'s topic, read from its own journal.
 fn published(view: &Projection, ev: &Event, duty: &Duty) -> Option<Option<Value>> {
     let prefix = format!("duty/{}", duty.owner);
-    view.events(&ev.stream).iter().rev().filter(|e| e.kind.tag == EFFECT_REQUESTED).find_map(|e| {
-        let spec: EffectSpec = serde_json::from_value(serde_json::from_str::<Value>(&e.kind.body).ok()?["spec"].clone()).ok()?;
-        if spec.name != WATCH_PUBLISH {
-            return None;
-        }
-        let mut change: Change<Value> = serde_json::from_str(&spec.input).ok()?;
-        if change.prefix != prefix {
-            return None;
-        }
-        change.set.remove(&duty.duty_id).map(Some).or_else(|| change.clear.contains(&duty.duty_id).then_some(None))
-    })
+    view.events(&ev.stream)
+        .iter()
+        .rev()
+        .filter(|e| e.kind.tag == EFFECT_REQUESTED)
+        .find_map(|e| {
+            let spec: EffectSpec = serde_json::from_value(
+                serde_json::from_str::<Value>(&e.kind.body).ok()?["spec"].clone(),
+            )
+            .ok()?;
+            if spec.name != WATCH_PUBLISH {
+                return None;
+            }
+            let mut change: Change<Value> = serde_json::from_str(&spec.input).ok()?;
+            if change.prefix != prefix {
+                return None;
+            }
+            change
+                .set
+                .remove(&duty.duty_id)
+                .map(Some)
+                .or_else(|| change.clear.contains(&duty.duty_id).then_some(None))
+        })
 }
 
 fn answer(lc: &LcClient, argv: &[&str]) -> Result<Value, String> {
-    let out = lc.answer(argv).map_err(|e| format!("{}: {e}", argv.join(" ")))?;
+    let out = lc
+        .answer(argv)
+        .map_err(|e| format!("{}: {e}", argv.join(" ")))?;
     serde_json::from_str(&out).map_err(|e| format!("{}: {e}", argv.join(" ")))
 }
 
 fn duties_of(v: &Value) -> Vec<Duty> {
-    v["duties"].as_array().into_iter().flatten().filter_map(|d| serde_json::from_value(d.clone()).ok()).collect()
+    v["duties"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| serde_json::from_value(d.clone()).ok())
+        .collect()
 }
 
 fn lifecycle_state(lc: &LcClient, item: &str) -> Result<Option<String>, String> {
@@ -439,17 +592,37 @@ fn waiting_on(lc: &LcClient, item: &str) -> Result<ItemLook, String> {
     let mut waiting = Vec::new();
     let mut after: Option<String> = None;
     loop {
-        let mut argv = vec!["list-duties", "--item", item, "--state", "WAITING", "--limit", "500"];
+        let mut argv = vec![
+            "list-duties",
+            "--item",
+            item,
+            "--state",
+            "WAITING",
+            "--limit",
+            "500",
+        ];
         argv.extend(after.as_deref().into_iter().flat_map(|a| ["--after", a]));
         let page = answer(lc, &argv)?;
-        waiting.extend(duties_of(&page).into_iter().filter(|d| d.item_state().is_some()));
+        waiting.extend(
+            duties_of(&page)
+                .into_iter()
+                .filter(|d| d.item_state().is_some()),
+        );
         match page["next"].as_str() {
             Some(next) => after = Some(next.to_string()),
             None => break,
         }
     }
-    let state = if waiting.is_empty() { None } else { lifecycle_state(lc, item)? };
-    Ok(ItemLook { item: item.to_string(), state, waiting })
+    let state = if waiting.is_empty() {
+        None
+    } else {
+        lifecycle_state(lc, item)?
+    };
+    Ok(ItemLook {
+        item: item.to_string(),
+        state,
+        waiting,
+    })
 }
 
 /// What one look has read of the fleet and the release, each at most once.
@@ -471,7 +644,10 @@ impl Facts<'_> {
                 let (Some(repo), Some(state)) = (b["repo"].as_str(), b["state"].as_str()) else {
                     continue;
                 };
-                if matches!(state, "OPEN" | "CI_RUNNING" | "GREEN" | "ATTRIBUTING" | "REBUILDING") {
+                if matches!(
+                    state,
+                    "OPEN" | "CI_RUNNING" | "GREEN" | "ATTRIBUTING" | "REBUILDING"
+                ) {
                     *by.entry(repo.to_string()).or_default() += 1;
                 }
             }
@@ -497,7 +673,9 @@ impl Facts<'_> {
         let Some(active) = self.active() else {
             return Ok(false);
         };
-        let items = self.items.get_or_insert_with(|| self.rel.items(&active.commit));
+        let items = self
+            .items
+            .get_or_insert_with(|| self.rel.items(&active.commit));
         if items.as_ref().map_err(Clone::clone)?.contains(item) {
             return Ok(true);
         }
@@ -512,7 +690,9 @@ impl Facts<'_> {
         Ok(match fact {
             Fact::RoundFinished(repo) => !self.open_rounds()?.contains_key(repo),
             Fact::FleetIdle => self.open_rounds()?.is_empty() && !self.working()?,
-            Fact::ReleaseActive(release) => self.active().is_some_and(|a| a.name == release || a.commit == release),
+            Fact::ReleaseActive(release) => self
+                .active()
+                .is_some_and(|a| a.name == release || a.commit == release),
             Fact::ItemLive(item) => self.item_live(item, deep)?,
         })
     }
@@ -520,9 +700,18 @@ impl Facts<'_> {
 
 /// [`look`] on the scheduler's own store and disk.
 pub fn run_look(e: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
-    let ask: Look = serde_json::from_str(&spec.input).map_err(|e| format!("{LOOK}: bad input: {e}"))?;
-    let repo = crate::tasks::e::watch_transitions::repo_root(&e.world.repo_map, &e.world.home_repo).unwrap_or_default();
-    look(&crate::tasks::b::lc(e), &spec.input, &Disk { releases: ask.releases.into(), repo: repo.into() })
+    let ask: Look =
+        serde_json::from_str(&spec.input).map_err(|e| format!("{LOOK}: bad input: {e}"))?;
+    let repo = crate::tasks::e::watch_transitions::repo_root(&e.world.repo_map, &e.world.home_repo)
+        .unwrap_or_default();
+    look(
+        &crate::tasks::b::lc(e),
+        &spec.input,
+        &Disk {
+            releases: ask.releases.into(),
+            repo: repo.into(),
+        },
+    )
 }
 
 /// Every WAITING duty `list-duties` answers for `extra`, page by page.
@@ -547,7 +736,14 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
     let ask: Look = serde_json::from_str(input).map_err(|e| format!("{LOOK}: bad input: {e}"))?;
     let mut out = Looked::default();
     let mut items: BTreeSet<String> = ask.items.iter().cloned().collect();
-    let mut facts = Facts { lc, rel, rounds: None, working: None, active: None, items: None };
+    let mut facts = Facts {
+        lc,
+        rel,
+        rounds: None,
+        working: None,
+        active: None,
+        items: None,
+    };
     let mut judge: BTreeMap<String, Duty> = BTreeMap::new();
     let mut alone: BTreeSet<String> = BTreeSet::new();
     if ask.catch_up {
@@ -560,14 +756,26 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
         }
     } else {
         for repo in &ask.rounds {
-            judge.extend(waiting(lc, &["--condition", &format!("round-finished={repo}")])?.into_iter().map(|d| (d.duty_id.clone(), d)));
+            judge.extend(
+                waiting(lc, &["--condition", &format!("round-finished={repo}")])?
+                    .into_iter()
+                    .map(|d| (d.duty_id.clone(), d)),
+            );
         }
         if ask.sessions || !ask.rounds.is_empty() {
-            judge.extend(waiting(lc, &["--condition", "fleet-idle"])?.into_iter().map(|d| (d.duty_id.clone(), d)));
+            judge.extend(
+                waiting(lc, &["--condition", "fleet-idle"])?
+                    .into_iter()
+                    .map(|d| (d.duty_id.clone(), d)),
+            );
         }
         if ask.link {
             for name in ["release-active", "item-live"] {
-                judge.extend(waiting(lc, &["--condition", name])?.into_iter().map(|d| (d.duty_id.clone(), d)));
+                judge.extend(
+                    waiting(lc, &["--condition", name])?
+                        .into_iter()
+                        .map(|d| (d.duty_id.clone(), d)),
+                );
             }
         }
     }
@@ -585,7 +793,10 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
         };
         if duty.fact().is_some() {
             alone.insert(duty.duty_id.clone());
-            out.duties.push(DutyLook { duty: duty.clone(), item_state: None });
+            out.duties.push(DutyLook {
+                duty: duty.clone(),
+                item_state: None,
+            });
             judge.insert(duty.duty_id.clone(), duty);
             continue;
         }
@@ -601,10 +812,22 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
         out.judged.push(Judged { duty, holds });
     }
     if let Some(now) = ask.now {
-        let listed = answer(lc, &["duty-deadlines", "--limit", &(OVERDUE_BATCH + 1).to_string()])?;
+        let listed = answer(
+            lc,
+            &[
+                "duty-deadlines",
+                "--limit",
+                &(OVERDUE_BATCH + 1).to_string(),
+            ],
+        )?;
         let all = duties_of(&listed);
-        let (passed, ahead): (Vec<Duty>, Vec<Duty>) = all.into_iter().partition(|d| d.deadline <= now);
-        out.next_deadline = if passed.len() > OVERDUE_BATCH { Some(now) } else { ahead.first().map(|d| d.deadline) };
+        let (passed, ahead): (Vec<Duty>, Vec<Duty>) =
+            all.into_iter().partition(|d| d.deadline <= now);
+        out.next_deadline = if passed.len() > OVERDUE_BATCH {
+            Some(now)
+        } else {
+            ahead.first().map(|d| d.deadline)
+        };
         out.overdue = passed.into_iter().take(OVERDUE_BATCH).collect();
     } else if !ask.duties.is_empty() {
         let listed = answer(lc, &["duty-deadlines", "--limit", "1"])?;
@@ -617,15 +840,46 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
     vec![
-        Declared { delivers: Delivery::Store { write: "marks a duty due", read: &["list-duties", "--state", "DUE"], holds: "composition-due" }, drive: |hosted, drive| open_and_mark(hosted, drive, MARK_DUE, "composition-due") },
-        Declared { delivers: Delivery::Store { write: "marks a duty overdue", read: &["list-duties", "--overdue"], holds: "composition-overdue" }, drive: |hosted, drive| open_and_mark(hosted, drive, MARK_OVERDUE, "composition-overdue") },
+        Declared {
+            delivers: Delivery::Store {
+                write: "marks a duty due",
+                read: &["list-duties", "--state", "DUE"],
+                holds: "composition-due",
+            },
+            drive: |hosted, drive| open_and_mark(hosted, drive, MARK_DUE, "composition-due"),
+        },
+        Declared {
+            delivers: Delivery::Store {
+                write: "marks a duty overdue",
+                read: &["list-duties", "--overdue"],
+                holds: "composition-overdue",
+            },
+            drive: |hosted, drive| {
+                open_and_mark(hosted, drive, MARK_OVERDUE, "composition-overdue")
+            },
+        },
     ]
 }
 
 /// A duty opened at the store the composition's settings name, then marked by `effect`.
-fn open_and_mark(hosted: &crate::compose::Hosted, drive: &crate::compose::Drive, effect: &str, owner: &str) -> Result<(), String> {
+fn open_and_mark(
+    hosted: &crate::compose::Hosted,
+    drive: &crate::compose::Drive,
+    effect: &str,
+    owner: &str,
+) -> Result<(), String> {
     let store = LcClient::socket(drive.settings.lc_socket.clone());
-    let opened = store.call(&["create-duty", "--owner", owner, "--text", "a duty to mark", "--deadline", "1"]).map_err(|e| e.to_string())?;
+    let opened = store
+        .call(&[
+            "create-duty",
+            "--owner",
+            owner,
+            "--text",
+            "a duty to mark",
+            "--deadline",
+            "1",
+        ])
+        .map_err(|e| e.to_string())?;
     if opened.code != 0 {
         return Err(opened.why().to_string());
     }
@@ -643,17 +897,38 @@ pub fn mark_overdue(lc: &LcClient, input: &str) -> Result<String, String> {
 }
 
 /// The runner of [`MAIL`]: `send` is the operator mail.
-pub fn mail(input: &str, send: &dyn Fn(&str, &str) -> Result<String, String>) -> Result<String, String> {
+pub fn mail(
+    input: &str,
+    send: &dyn Fn(&str, &str) -> Result<String, String>,
+) -> Result<String, String> {
     let d: Duty = serde_json::from_str(input).map_err(|e| format!("bad input: {e}"))?;
-    let item = d.item.as_deref().map(|i| format!(" on {i}")).unwrap_or_default();
-    send(&format!("Duty overdue: {}{item}", d.duty_id), &format!("{} owes: {}\nDeadline passed at {}; state {}.\n", d.owner, d.text, duty::instant::utc(d.deadline), d.state))
+    let item = d
+        .item
+        .as_deref()
+        .map(|i| format!(" on {i}"))
+        .unwrap_or_default();
+    send(
+        &format!("Duty overdue: {}{item}", d.duty_id),
+        &format!(
+            "{} owes: {}\nDeadline passed at {}; state {}.\n",
+            d.owner,
+            d.text,
+            duty::instant::utc(d.deadline),
+            d.state
+        ),
+    )
 }
 
 fn mark(lc: &LcClient, input: &str, as_: &str) -> Result<String, String> {
     let duty: Duty = serde_json::from_str(input).map_err(|e| format!("bad input: {e}"))?;
-    let reply = lc.call(&["mark-duty", &duty.duty_id, "--as", as_]).map_err(|e| format!("mark-duty {}: {e}", duty.duty_id))?;
+    let reply = lc
+        .call(&["mark-duty", &duty.duty_id, "--as", as_])
+        .map_err(|e| format!("mark-duty {}: {e}", duty.duty_id))?;
     let (moved, row) = match reply.code {
-        0 => (true, serde_json::from_str::<Duty>(&reply.out).map_err(|e| e.to_string())?),
+        0 => (
+            true,
+            serde_json::from_str::<Duty>(&reply.out).map_err(|e| e.to_string())?,
+        ),
         spira_store::lc_call::REFUSED => (false, duty),
         _ => return Err(format!("mark-duty {}: {}", duty.duty_id, reply.why())),
     };

@@ -109,7 +109,9 @@ pub fn pause_dir(default: &Path) -> PathBuf {
 /// Every file under `<default>.d` that belongs to `rune`: the old `<rune>` name and each
 /// `<rune>@<key>`.
 pub fn rune_files(default: &Path, rune: &str) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(pause_dir(default)) else { return vec![] };
+    let Ok(rd) = std::fs::read_dir(pause_dir(default)) else {
+        return vec![];
+    };
     let mut files: Vec<PathBuf> = rd
         .flatten()
         .filter(|e| {
@@ -128,7 +130,10 @@ pub fn rune_pause_state(default: &Path, rune: &str, dirs: &[PathBuf], now: i64) 
     if dirs.is_empty() {
         return pause_state(default, now);
     }
-    let states: Vec<PauseState> = dirs.iter().map(|d| pause_state_in(&pause_path(default, rune, Some(d)), Some(d), now)).collect();
+    let states: Vec<PauseState> = dirs
+        .iter()
+        .map(|d| pause_state_in(&pause_path(default, rune, Some(d)), Some(d), now))
+        .collect();
     if states.contains(&PauseState::Open) {
         return PauseState::Open;
     }
@@ -142,7 +147,10 @@ pub fn rune_pause_state(default: &Path, rune: &str, dirs: &[PathBuf], now: i64) 
             _ => None,
         })
         .min()
-        .map_or(PauseState::Unknown, |(until, why)| PauseState::Paused { until, why })
+        .map_or(PauseState::Unknown, |(until, why)| PauseState::Paused {
+            until,
+            why,
+        })
 }
 
 /// The directory a pause file was earned on, `none` when it names none: `Some` only for a
@@ -158,14 +166,23 @@ fn earned_elsewhere(pause_file: &Path, dir: &Path) -> Option<String> {
 
 /// The `(rune, until, why, directory)` of each own-directory pause still in force at `now`.
 pub fn rune_pauses(default: &Path, now: i64) -> Vec<(String, i64, String, String)> {
-    let Ok(rd) = std::fs::read_dir(pause_dir(default)) else { return vec![] };
+    let Ok(rd) = std::fs::read_dir(pause_dir(default)) else {
+        return vec![];
+    };
     let mut rows: Vec<_> = rd
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
             let rune = name.split_once('@')?.0.to_string();
-            let PauseState::Paused { until, why } = pause_state(&e.path(), now) else { return None };
-            let dir = std::fs::read_to_string(e.path()).ok()?.lines().nth(1).unwrap_or("").to_string();
+            let PauseState::Paused { until, why } = pause_state(&e.path(), now) else {
+                return None;
+            };
+            let dir = std::fs::read_to_string(e.path())
+                .ok()?
+                .lines()
+                .nth(1)
+                .unwrap_or("")
+                .to_string();
             Some((rune, until, why, dir))
         })
         .collect();
@@ -189,7 +206,11 @@ fn read_pause_file(pause_file: &Path) -> PauseState {
         Err(_) => return PauseState::Unknown,
     };
     let first = text.lines().next().unwrap_or("");
-    let Some(at) = first.split_whitespace().next().and_then(|s| s.parse::<i64>().ok()) else {
+    let Some(at) = first
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+    else {
         return PauseState::Unknown;
     };
     let why = first.splitn(3, ' ').nth(2).unwrap_or("").trim().to_string();
@@ -221,12 +242,27 @@ pub fn pause_why_in(pause_file: &Path, dir: Option<&Path>) -> Option<String> {
 ///
 /// Returns the `CAPACITY: ...` line the caller should log, or `None` when the guard above
 /// left the file untouched (bash's own early `return 0`, silent).
-pub fn pause_set(pause_file: &Path, ledger_file: &Path, now: i64, backoff: i64, at: i64, why: &str) -> Option<String> {
+pub fn pause_set(
+    pause_file: &Path,
+    ledger_file: &Path,
+    now: i64,
+    backoff: i64,
+    at: i64,
+    why: &str,
+) -> Option<String> {
     pause_set_in(pause_file, None, ledger_file, now, backoff, at, why)
 }
 
 /// [`pause_set`] for the pause of a rune on its own directory `dir`, which the file records.
-pub fn pause_set_in(pause_file: &Path, dir: Option<&Path>, ledger_file: &Path, now: i64, backoff: i64, at: i64, why: &str) -> Option<String> {
+pub fn pause_set_in(
+    pause_file: &Path,
+    dir: Option<&Path>,
+    ledger_file: &Path,
+    now: i64,
+    backoff: i64,
+    at: i64,
+    why: &str,
+) -> Option<String> {
     let at = if at > now { at } else { now + backoff };
     let cur = match read_pause_in(pause_file, dir) {
         PauseState::Paused { until, .. } => until,
@@ -241,13 +277,27 @@ pub fn pause_set_in(pause_file: &Path, dir: Option<&Path>, ledger_file: &Path, n
     if let Some(parent) = pause_file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let dir_line = dir.map(|d| format!("{}\n", d.display())).unwrap_or_default();
-    let _ = std::fs::write(pause_file, format!("{at} {} {why}\n{dir_line}", iso_utc(at)));
+    let dir_line = dir
+        .map(|d| format!("{}\n", d.display()))
+        .unwrap_or_default();
+    let _ = std::fs::write(
+        pause_file,
+        format!("{at} {} {why}\n{dir_line}", iso_utc(at)),
+    );
     if let Some(parent) = ledger_file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(ledger_file) {
-        let _ = writeln!(f, "{} CAPACITY paused until {} {why}", iso_utc(now), iso_utc(at));
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ledger_file)
+    {
+        let _ = writeln!(
+            f,
+            "{} CAPACITY paused until {} {why}",
+            iso_utc(now),
+            iso_utc(at)
+        );
     }
     Some(format!(
         "CAPACITY: the account is out until {}Z ({}s) — calling is paused, {why} returned unchanged",
@@ -306,7 +356,11 @@ pub fn paused(pause_file: &Path, now: i64, probe_window: i64, probe: Option<&Pro
     if let Some((d, old)) = dir.and_then(|d| Some((d, earned_elsewhere(pause_file, d)?))) {
         return Verdict {
             state: Paused::Open,
-            log: vec![format!("CAPACITY: {} was earned on {old}, not {} — ignored and removed", pause_file.display(), d.display())],
+            log: vec![format!(
+                "CAPACITY: {} was earned on {old}, not {} — ignored and removed",
+                pause_file.display(),
+                d.display()
+            )],
             clear_file: true,
         };
     }
@@ -373,20 +427,40 @@ pub fn check_and_probe(conf: &Conf, exec: &dyn Exec, now: i64, acct: &Account) -
         config_dir: acct.dir,
     };
     let pause_file = acct.pause_file(conf);
-    let mut v = paused(&pause_file, now, conf.capacity_probe_window(), Some(&probe_cfg));
+    let mut v = paused(
+        &pause_file,
+        now,
+        conf.capacity_probe_window(),
+        Some(&probe_cfg),
+    );
     if v.clear_file {
         let _ = std::fs::remove_file(&pause_file);
     }
     let stale = match acct.dir {
         None => rune_files(&conf.capacity_pause(), acct.rune),
-        Some(_) => Some(pause_dir(&conf.capacity_pause()).join(acct.rune)).filter(|p| p.exists()).into_iter().collect(),
+        Some(_) => Some(pause_dir(&conf.capacity_pause()).join(acct.rune))
+            .filter(|p| p.exists())
+            .into_iter()
+            .collect(),
     };
     for own in stale {
-        let was = std::fs::read_to_string(&own).ok().and_then(|t| t.lines().nth(1).map(str::to_string)).unwrap_or_else(|| "none".into());
+        let was = std::fs::read_to_string(&own)
+            .ok()
+            .and_then(|t| t.lines().nth(1).map(str::to_string))
+            .unwrap_or_else(|| "none".into());
         let _ = std::fs::remove_file(&own);
-        let _ = std::fs::remove_file(pause_dir(&conf.capacity_probe_last()).join(own.file_name().unwrap_or_default()));
-        let why = if acct.dir.is_none() { format!("{} no longer signs in there", acct.rune) } else { "nothing reads that name now".to_string() };
-        v.log.push(format!("CAPACITY: {} was earned on {was}, and {why} — ignored and removed", own.display()));
+        let _ = std::fs::remove_file(
+            pause_dir(&conf.capacity_probe_last()).join(own.file_name().unwrap_or_default()),
+        );
+        let why = if acct.dir.is_none() {
+            format!("{} no longer signs in there", acct.rune)
+        } else {
+            "nothing reads that name now".to_string()
+        };
+        v.log.push(format!(
+            "CAPACITY: {} was earned on {was}, and {why} — ignored and removed",
+            own.display()
+        ));
     }
     v
 }
@@ -400,7 +474,17 @@ pub fn open_across(states: &[Paused]) -> Paused {
     if states.contains(&Paused::Unknown) {
         return Paused::Unknown;
     }
-    states.iter().filter_map(|s| if let Paused::Paused(n) = s { Some(*n) } else { None }).min().map_or(Paused::Open, Paused::Paused)
+    states
+        .iter()
+        .filter_map(|s| {
+            if let Paused::Paused(n) = s {
+                Some(*n)
+            } else {
+                None
+            }
+        })
+        .min()
+        .map_or(Paused::Open, Paused::Paused)
 }
 
 /// `capacity_probe_maybe`: the timestamp is written BEFORE the probe runs, so a process
@@ -409,7 +493,11 @@ pub fn open_across(states: &[Paused]) -> Paused {
 fn probe_maybe(p: &ProbeCfg, now: i64) -> bool {
     let last = std::fs::read_to_string(p.probe_last_file)
         .ok()
-        .and_then(|t| t.split_whitespace().next().and_then(|s| s.parse::<i64>().ok()))
+        .and_then(|t| {
+            t.split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<i64>().ok())
+        })
         .unwrap_or(0);
     if now - last < p.interval_secs {
         return false;
@@ -426,12 +514,30 @@ fn probe_maybe(p: &ProbeCfg, now: i64) -> bool {
 /// Rust-level per-call timeout plumbed through `Exec` (which every other call in this
 /// crate leaves unbounded, `ports::RealExec{timeout: None}`). A timeout or any non-zero
 /// exit is a refusal, never evidence the account is open.
-fn probe(exec: &dyn Exec, agent_bin: &str, model: &str, timeout_secs: u64, config_dir: Option<&Path>) -> bool {
-    let mut argv = vec![timeout_secs.to_string(), agent_bin.to_string(), "-p".to_string(), "--model".to_string(), model.to_string()];
+fn probe(
+    exec: &dyn Exec,
+    agent_bin: &str,
+    model: &str,
+    timeout_secs: u64,
+    config_dir: Option<&Path>,
+) -> bool {
+    let mut argv = vec![
+        timeout_secs.to_string(),
+        agent_bin.to_string(),
+        "-p".to_string(),
+        "--model".to_string(),
+        model.to_string(),
+    ];
     let prog = match config_dir {
         None => "timeout",
         Some(d) => {
-            argv.splice(0..0, [format!("{}={}", crate::restrict::SIGN_IN_VAR, d.display()), "timeout".to_string()]);
+            argv.splice(
+                0..0,
+                [
+                    format!("{}={}", crate::restrict::SIGN_IN_VAR, d.display()),
+                    "timeout".to_string(),
+                ],
+            );
             system_paths::USR_BIN_ENV
         }
     };
@@ -463,7 +569,9 @@ pub fn reset_at(logfile: &Path, mark: &str) -> Option<i64> {
         if !line.starts_with('{') {
             continue;
         }
-        let Ok(d) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(d) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         if !d.is_object() {
             continue;
         }
@@ -472,13 +580,20 @@ pub fn reset_at(logfile: &Path, mark: &str) -> Option<i64> {
                 let info = d.get("rate_limit_info");
                 if info.and_then(|i| i.get("status")).and_then(|s| s.as_str()) == Some("rejected") {
                     hit = true;
-                    if let Some(r) = info.and_then(|i| i.get("resetsAt")).and_then(|v| v.as_i64()) {
+                    if let Some(r) = info
+                        .and_then(|i| i.get("resetsAt"))
+                        .and_then(|v| v.as_i64())
+                    {
                         reset = reset.max(r);
                     }
                 }
             }
             Some("result") if d.get("is_error").and_then(|b| b.as_bool()) == Some(true) => {
-                let text_field = d.get("result").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                let text_field = d
+                    .get("result")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
                 if LIMIT_TEXT.iter().any(|t| text_field.contains(t)) {
                     hit = true;
                 }
@@ -510,11 +625,22 @@ pub fn log_fingerprint(path: &Path) -> Option<String> {
 
 /// `capacity_withdrawn_fp <id>`: the fingerprint already paid back, or `None`.
 pub fn withdrawn_fp(dir: &Path, id: &str) -> Option<String> {
-    std::fs::read_to_string(dir.join(id)).ok().and_then(|t| t.lines().next().and_then(|l| l.split_whitespace().next()).map(str::to_string))
+    std::fs::read_to_string(dir.join(id)).ok().and_then(|t| {
+        t.lines()
+            .next()
+            .and_then(|l| l.split_whitespace().next())
+            .map(str::to_string)
+    })
 }
 
 /// `capacity_withdrawn_mark <id> <fp> <attempt>`: written whole, one line per bead.
-pub fn withdrawn_mark(dir: &Path, id: &str, fp: &str, attempt: i64, now: i64) -> std::io::Result<()> {
+pub fn withdrawn_mark(
+    dir: &Path,
+    id: &str,
+    fp: &str,
+    attempt: i64,
+    now: i64,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join(id), format!("{fp} {attempt} {}\n", iso_utc(now)))
 }
@@ -535,7 +661,10 @@ mod tests {
     #[test]
     fn no_file_is_open() {
         let d = dir();
-        assert_eq!(pause_state(&d.join("capacity-pause"), 1_000), PauseState::Open);
+        assert_eq!(
+            pause_state(&d.join("capacity-pause"), 1_000),
+            PauseState::Open
+        );
     }
 
     #[test_id(tkz7lag)]
@@ -543,8 +672,18 @@ mod tests {
     fn a_parseable_file_is_paused_with_its_reason() {
         let d = dir();
         let p = d.join("capacity-pause");
-        std::fs::write(&p, "1750000000 2025-06-15T16:40:00Z sentinel/sess-1 with spaces\n").unwrap();
-        assert_eq!(pause_state(&p, 1_749_999_999), PauseState::Paused { until: 1_750_000_000, why: "sentinel/sess-1 with spaces".into() });
+        std::fs::write(
+            &p,
+            "1750000000 2025-06-15T16:40:00Z sentinel/sess-1 with spaces\n",
+        )
+        .unwrap();
+        assert_eq!(
+            pause_state(&p, 1_749_999_999),
+            PauseState::Paused {
+                until: 1_750_000_000,
+                why: "sentinel/sess-1 with spaces".into()
+            }
+        );
         assert_eq!(pause_why(&p), Some("sentinel/sess-1 with spaces".into()));
     }
 
@@ -554,7 +693,11 @@ mod tests {
         let d = dir();
         let p = d.join("capacity-pause");
         std::fs::write(&p, "not-a-number why\n").unwrap();
-        assert_eq!(pause_state(&p, 1_000), PauseState::Unknown, "corrupt content must not read as 0/open");
+        assert_eq!(
+            pause_state(&p, 1_000),
+            PauseState::Unknown,
+            "corrupt content must not read as 0/open"
+        );
 
         // A directory where a file was expected: read_to_string fails with something other
         // than NotFound.
@@ -584,7 +727,13 @@ mod tests {
             if open {
                 assert_eq!(got, PauseState::Open, "until={until}");
             } else {
-                assert_eq!(got, PauseState::Paused { until, why: "why".into() });
+                assert_eq!(
+                    got,
+                    PauseState::Paused {
+                        until,
+                        why: "why".into()
+                    }
+                );
             }
         }
         std::fs::write(&p, "").unwrap();
@@ -602,19 +751,41 @@ mod tests {
         let now = 1_000_000i64;
         let line = pause_set(&pause, &ledger, now, 900, now + 1000, "first").unwrap();
         assert!(line.contains("1000s"), "{line}");
-        assert_eq!(pause_state(&pause, now), PauseState::Paused { until: now + 1000, why: "first".into() });
+        assert_eq!(
+            pause_state(&pause, now),
+            PauseState::Paused {
+                until: now + 1000,
+                why: "first".into()
+            }
+        );
 
         // A SHORTER reopening is refused — the existing, later epoch wins.
         assert!(pause_set(&pause, &ledger, now, 900, now + 500, "second").is_none());
-        assert_eq!(pause_state(&pause, now), PauseState::Paused { until: now + 1000, why: "first".into() });
+        assert_eq!(
+            pause_state(&pause, now),
+            PauseState::Paused {
+                until: now + 1000,
+                why: "first".into()
+            }
+        );
 
         // A LATER one extends.
         let line2 = pause_set(&pause, &ledger, now, 900, now + 2000, "third").unwrap();
         assert!(line2.contains("2000s"));
-        assert_eq!(pause_state(&pause, now), PauseState::Paused { until: now + 2000, why: "third".into() });
+        assert_eq!(
+            pause_state(&pause, now),
+            PauseState::Paused {
+                until: now + 2000,
+                why: "third".into()
+            }
+        );
 
         let ledger_text = std::fs::read_to_string(&ledger).unwrap();
-        assert_eq!(ledger_text.lines().count(), 2, "the refused write appends nothing: {ledger_text}");
+        assert_eq!(
+            ledger_text.lines().count(),
+            2,
+            "the refused write appends nothing: {ledger_text}"
+        );
         assert!(ledger_text.contains("CAPACITY paused until"));
     }
 
@@ -628,8 +799,17 @@ mod tests {
         let ledger = d.join("dwarf-ledger.log");
         let now = 1_000_000i64;
         let line = pause_set(&pause, &ledger, now, 900, 0, "unparseable reset").unwrap();
-        assert!(line.contains("900s"), "falls back to the backoff, never 'no limit': {line}");
-        assert_eq!(pause_state(&pause, now), PauseState::Paused { until: now + 900, why: "unparseable reset".into() });
+        assert!(
+            line.contains("900s"),
+            "falls back to the backoff, never 'no limit': {line}"
+        );
+        assert_eq!(
+            pause_state(&pause, now),
+            PauseState::Paused {
+                until: now + 900,
+                why: "unparseable reset".into()
+            }
+        );
     }
 
     // ---- reset_at: the LAST attempt only, and "hit but no resetsAt" is Some(0) -----------
@@ -651,7 +831,11 @@ mod tests {
     fn a_genuine_failure_is_none_not_a_refusal() {
         let d = dir();
         let p = d.join("a.log");
-        std::fs::write(&p, "{\"type\":\"result\",\"is_error\":true,\"result\":\"some other error\"}\n").unwrap();
+        std::fs::write(
+            &p,
+            "{\"type\":\"result\",\"is_error\":true,\"result\":\"some other error\"}\n",
+        )
+        .unwrap();
         assert_eq!(reset_at(&p, MARK), None);
     }
 
@@ -669,8 +853,16 @@ mod tests {
     fn a_refusal_with_no_resets_at_is_some_zero_never_none() {
         let d = dir();
         let p = d.join("a.log");
-        std::fs::write(&p, "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}\n").unwrap();
-        assert_eq!(reset_at(&p, MARK), Some(0), "a refusal with an unparseable/missing resetsAt is still a refusal");
+        std::fs::write(
+            &p,
+            "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            reset_at(&p, MARK),
+            Some(0),
+            "a refusal with an unparseable/missing resetsAt is still a refusal"
+        );
     }
 
     #[test_id(twvae5b)]
@@ -694,7 +886,11 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(reset_at(&p, MARK), None, "attempt 1's refusal must not leak into attempt 2's verdict");
+        assert_eq!(
+            reset_at(&p, MARK),
+            None,
+            "attempt 1's refusal must not leak into attempt 2's verdict"
+        );
     }
 
     #[test_id(tol9cdd)]
@@ -704,7 +900,11 @@ mod tests {
         // for "429"/"503" matches token counts, never an HTTP status.
         let d = dir();
         let p = d.join("a.log");
-        std::fs::write(&p, "{\"type\":\"result\",\"is_error\":false,\"cache_read_input_tokens\":142902}\n").unwrap();
+        std::fs::write(
+            &p,
+            "{\"type\":\"result\",\"is_error\":false,\"cache_read_input_tokens\":142902}\n",
+        )
+        .unwrap();
         assert_eq!(reset_at(&p, MARK), None);
     }
 
@@ -712,14 +912,35 @@ mod tests {
 
     struct FakeExec(Mutex<Vec<String>>, i32);
     impl Exec for FakeExec {
-        fn exec(&self, prog: &str, args: &[String], _stdin: Option<Vec<u8>>, _cwd: Option<&Path>) -> Out {
-            self.0.lock().unwrap().push(format!("{prog} {}", args.join(" ")));
-            if self.1 == 0 { Out::ok("") } else { Out::fail(self.1, "") }
+        fn exec(
+            &self,
+            prog: &str,
+            args: &[String],
+            _stdin: Option<Vec<u8>>,
+            _cwd: Option<&Path>,
+        ) -> Out {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{prog} {}", args.join(" ")));
+            if self.1 == 0 {
+                Out::ok("")
+            } else {
+                Out::fail(self.1, "")
+            }
         }
     }
 
     fn probe_cfg<'a>(exec: &'a FakeExec, probe_last: &'a Path) -> ProbeCfg<'a> {
-        ProbeCfg { exec, agent_bin: "claude", model: "m", timeout_secs: 30, interval_secs: 0, probe_last_file: probe_last, config_dir: None }
+        ProbeCfg {
+            exec,
+            agent_bin: "claude",
+            model: "m",
+            timeout_secs: 30,
+            interval_secs: 0,
+            probe_last_file: probe_last,
+            config_dir: None,
+        }
     }
 
     #[test_id(tl87rmj)]
@@ -728,9 +949,17 @@ mod tests {
         let d = dir();
         let exec = FakeExec(Mutex::new(vec![]), 0);
         let probe_last = d.join("probe-last");
-        let v = paused(&d.join("capacity-pause"), 1000, 300, Some(&probe_cfg(&exec, &probe_last)));
+        let v = paused(
+            &d.join("capacity-pause"),
+            1000,
+            300,
+            Some(&probe_cfg(&exec, &probe_last)),
+        );
         assert_eq!(v.state, Paused::Open);
-        assert!(exec.0.lock().unwrap().is_empty(), "probe must not run when nothing is paused");
+        assert!(
+            exec.0.lock().unwrap().is_empty(),
+            "probe must not run when nothing is paused"
+        );
     }
 
     #[test_id(tdhklvk)]
@@ -774,7 +1003,10 @@ mod tests {
         let probe_last = d.join("probe-last");
         let v = paused(&pause, now, 300, Some(&probe_cfg(&exec, &probe_last))); // window=5min
         assert_eq!(v.state, Paused::Paused(120));
-        assert!(exec.0.lock().unwrap().is_empty(), "probe NOT called — horizon is within the window");
+        assert!(
+            exec.0.lock().unwrap().is_empty(),
+            "probe NOT called — horizon is within the window"
+        );
     }
 
     #[test_id(tr6vgdo)]
@@ -796,7 +1028,11 @@ mod tests {
         let pause = d.join("capacity-pause");
         std::fs::write(&pause, "garbage\n").unwrap();
         let v = paused(&pause, 1000, 300, None);
-        assert_eq!(v.state, Paused::Unknown, "fail closed: never Open on an unreadable file");
+        assert_eq!(
+            v.state,
+            Paused::Unknown,
+            "fail closed: never Open on an unreadable file"
+        );
     }
 
     #[test_id(tta83gm)]
@@ -809,10 +1045,21 @@ mod tests {
         let probe_last = d.join("probe-last");
         std::fs::write(&probe_last, format!("{now}\n")).unwrap(); // just probed
         let exec = FakeExec(Mutex::new(vec![]), 0);
-        let cfg = ProbeCfg { exec: &exec, agent_bin: "claude", model: "m", timeout_secs: 30, interval_secs: 3600, probe_last_file: &probe_last, config_dir: None };
+        let cfg = ProbeCfg {
+            exec: &exec,
+            agent_bin: "claude",
+            model: "m",
+            timeout_secs: 30,
+            interval_secs: 3600,
+            probe_last_file: &probe_last,
+            config_dir: None,
+        };
         let v = paused(&pause, now + 10, 300, Some(&cfg)); // only 10s later, interval is 1h
         assert_eq!(v.state, Paused::Paused(86_390));
-        assert!(exec.0.lock().unwrap().is_empty(), "within the interval — no second probe");
+        assert!(
+            exec.0.lock().unwrap().is_empty(),
+            "within the interval — no second probe"
+        );
     }
 
     // ---- one pause per account ------------------------------------------------------------
@@ -820,9 +1067,21 @@ mod tests {
     fn conf_over(run: &Path) -> Conf {
         let mut vars = crate::tests::complete_vars();
         vars.insert("SPIRA_RUN".into(), run.display().to_string());
-        vars.insert("SPIRA_CAPACITY_PAUSE".into(), run.join("capacity-pause").display().to_string());
-        vars.insert("SPIRA_CAPACITY_PROBE_LAST".into(), run.join("capacity-probe-last").display().to_string());
-        Conf::new(&crate::seam::Snapshot { vars, ..Default::default() }, Path::new("h/spira"))
+        vars.insert(
+            "SPIRA_CAPACITY_PAUSE".into(),
+            run.join("capacity-pause").display().to_string(),
+        );
+        vars.insert(
+            "SPIRA_CAPACITY_PROBE_LAST".into(),
+            run.join("capacity-probe-last").display().to_string(),
+        );
+        Conf::new(
+            &crate::seam::Snapshot {
+                vars,
+                ..Default::default()
+            },
+            Path::new("h/spira"),
+        )
     }
 
     const NOW: i64 = 1_000_000;
@@ -840,14 +1099,35 @@ mod tests {
         let d = dir();
         let conf = conf_over(d.path());
         let exec = FakeExec(Mutex::new(vec![]), 1);
-        let file = pause_path(&d.path().join("capacity-pause"), "builder", Some(Path::new("new/dir")));
+        let file = pause_path(
+            &d.path().join("capacity-pause"),
+            "builder",
+            Some(Path::new("new/dir")),
+        );
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, format!("{} iso why\nold/dir\n", NOW + 864_000)).unwrap();
-        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: Some(Path::new("new/dir")) });
+        let v = check_and_probe(
+            &conf,
+            &exec,
+            NOW,
+            &Account {
+                rune: "builder",
+                dir: Some(Path::new("new/dir")),
+            },
+        );
         assert_eq!(v.state, Paused::Open);
         assert!(!file.exists(), "the stale pause is removed");
-        assert!(v.log.iter().any(|l| l.contains("old/dir") && l.contains("new/dir")), "{:?}", v.log);
-        assert!(exec.0.lock().unwrap().is_empty(), "a stale pause is not probed");
+        assert!(
+            v.log
+                .iter()
+                .any(|l| l.contains("old/dir") && l.contains("new/dir")),
+            "{:?}",
+            v.log
+        );
+        assert!(
+            exec.0.lock().unwrap().is_empty(),
+            "a stale pause is not probed"
+        );
     }
 
     #[test_id(tn1z8bz)]
@@ -857,10 +1137,24 @@ mod tests {
         let conf = conf_over(d.path());
         let exec = FakeExec(Mutex::new(vec![]), 1);
         let file = write_rune_pause(d.path(), "builder", "old/dir");
-        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: None });
+        let v = check_and_probe(
+            &conf,
+            &exec,
+            NOW,
+            &Account {
+                rune: "builder",
+                dir: None,
+            },
+        );
         assert_eq!(v.state, Paused::Open, "the default pause is absent");
         assert!(!file.exists());
-        assert!(v.log.iter().any(|l| l.contains("old/dir") && l.contains("builder")), "{:?}", v.log);
+        assert!(
+            v.log
+                .iter()
+                .any(|l| l.contains("old/dir") && l.contains("builder")),
+            "{:?}",
+            v.log
+        );
     }
 
     #[test_id(twiii8z)]
@@ -870,19 +1164,49 @@ mod tests {
         let conf = conf_over(d.path());
         let exec = FakeExec(Mutex::new(vec![]), 1);
         write_rune_pause(d.path(), "builder", "builder/dir");
-        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: Some(Path::new("builder/dir")) });
+        let v = check_and_probe(
+            &conf,
+            &exec,
+            NOW,
+            &Account {
+                rune: "builder",
+                dir: Some(Path::new("builder/dir")),
+            },
+        );
         assert!(matches!(v.state, Paused::Paused(_)), "{:?}", v.state);
         let ran = exec.0.lock().unwrap().clone();
         assert_eq!(ran.len(), 1, "{ran:?}");
-        assert!(ran[0].starts_with(system_paths::USR_BIN_ENV) && ran[0].contains("CLAUDE_CONFIG_DIR=builder/dir"), "{ran:?}");
-        assert!(d.path().join("capacity-probe-last.d/builder@builder%dir").exists());
+        assert!(
+            ran[0].starts_with(system_paths::USR_BIN_ENV)
+                && ran[0].contains("CLAUDE_CONFIG_DIR=builder/dir"),
+            "{ran:?}"
+        );
+        assert!(d
+            .path()
+            .join("capacity-probe-last.d/builder@builder%dir")
+            .exists());
         assert!(!d.path().join("capacity-probe-last").exists());
 
-        std::fs::write(d.path().join("capacity-pause"), format!("{} iso why\n", NOW + 864_000)).unwrap();
-        check_and_probe(&conf, &exec, NOW, &Account { rune: "ops", dir: None });
+        std::fs::write(
+            d.path().join("capacity-pause"),
+            format!("{} iso why\n", NOW + 864_000),
+        )
+        .unwrap();
+        check_and_probe(
+            &conf,
+            &exec,
+            NOW,
+            &Account {
+                rune: "ops",
+                dir: None,
+            },
+        );
         let ran = exec.0.lock().unwrap().clone();
         assert_eq!(ran.len(), 2, "{ran:?}");
-        assert!(ran[1].starts_with("timeout ") && !ran[1].contains("CLAUDE_CONFIG_DIR"), "{ran:?}");
+        assert!(
+            ran[1].starts_with("timeout ") && !ran[1].contains("CLAUDE_CONFIG_DIR"),
+            "{ran:?}"
+        );
         assert!(d.path().join("capacity-probe-last").exists());
     }
 
@@ -890,12 +1214,30 @@ mod tests {
     #[test]
     fn a_runes_own_pause_records_its_directory_and_leaves_the_default_alone() {
         let d = dir();
-        let file = pause_path(&d.path().join("capacity-pause"), "builder", Some(Path::new("b")));
-        pause_set_in(&file, Some(Path::new("b")), &d.path().join("ledger"), NOW, 60, NOW + 600, "sp-x");
-        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().nth(1), Some("b"));
+        let file = pause_path(
+            &d.path().join("capacity-pause"),
+            "builder",
+            Some(Path::new("b")),
+        );
+        pause_set_in(
+            &file,
+            Some(Path::new("b")),
+            &d.path().join("ledger"),
+            NOW,
+            60,
+            NOW + 600,
+            "sp-x",
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap().lines().nth(1),
+            Some("b")
+        );
         assert!(!d.path().join("capacity-pause").exists());
         assert_eq!(rune_pauses(&d.path().join("capacity-pause"), NOW).len(), 1);
-        assert_eq!(read_pause_in(&file, Some(Path::new("other"))), PauseState::Open);
+        assert_eq!(
+            read_pause_in(&file, Some(Path::new("other"))),
+            PauseState::Open
+        );
     }
 
     #[test_id(tqjvqe2)]
@@ -905,21 +1247,50 @@ mod tests {
         let default = d.path().join("capacity-pause");
         let a = write_rune_pause(d.path(), "builder", "acc/a");
         let b_file = pause_path(&default, "builder", Some(Path::new("acc/b")));
-        pause_set_in(&b_file, Some(Path::new("acc/b")), &d.path().join("ledger"), NOW, 60, NOW + 600, "sp-x");
+        pause_set_in(
+            &b_file,
+            Some(Path::new("acc/b")),
+            &d.path().join("ledger"),
+            NOW,
+            60,
+            NOW + 600,
+            "sp-x",
+        );
         assert!(a.exists() && b_file.exists());
         let dirs = [PathBuf::from("acc/a"), PathBuf::from("acc/b")];
-        assert!(matches!(pause_state_in(&a, Some(&dirs[0]), NOW), PauseState::Paused { .. }), "A's pause survives B's");
-        assert!(matches!(rune_pause_state(&default, "builder", &dirs, NOW), PauseState::Paused { until, .. } if until == NOW + 600), "earliest until");
+        assert!(
+            matches!(
+                pause_state_in(&a, Some(&dirs[0]), NOW),
+                PauseState::Paused { .. }
+            ),
+            "A's pause survives B's"
+        );
+        assert!(
+            matches!(rune_pause_state(&default, "builder", &dirs, NOW), PauseState::Paused { until, .. } if until == NOW + 600),
+            "earliest until"
+        );
         std::fs::remove_file(&b_file).unwrap();
-        assert_eq!(rune_pause_state(&default, "builder", &dirs, NOW), PauseState::Open);
+        assert_eq!(
+            rune_pause_state(&default, "builder", &dirs, NOW),
+            PauseState::Open
+        );
     }
 
     #[test_id(twwe5ai)]
     #[test]
     fn a_rune_on_several_accounts_is_open_when_any_is_and_waits_the_shortest_when_none_is() {
-        assert_eq!(open_across(&[Paused::Paused(60), Paused::Open]), Paused::Open);
-        assert_eq!(open_across(&[Paused::Paused(60), Paused::Unknown]), Paused::Unknown);
-        assert_eq!(open_across(&[Paused::Paused(60), Paused::Paused(30)]), Paused::Paused(30));
+        assert_eq!(
+            open_across(&[Paused::Paused(60), Paused::Open]),
+            Paused::Open
+        );
+        assert_eq!(
+            open_across(&[Paused::Paused(60), Paused::Unknown]),
+            Paused::Unknown
+        );
+        assert_eq!(
+            open_across(&[Paused::Paused(60), Paused::Paused(30)]),
+            Paused::Paused(30)
+        );
     }
 
     #[test_id(tf657tw)]
@@ -931,10 +1302,22 @@ mod tests {
         let old = d.path().join("capacity-pause.d/builder");
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
         std::fs::write(&old, format!("{} iso why\nacc/a\n", NOW + 864_000)).unwrap();
-        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: Some(Path::new("acc/a")) });
+        let v = check_and_probe(
+            &conf,
+            &exec,
+            NOW,
+            &Account {
+                rune: "builder",
+                dir: Some(Path::new("acc/a")),
+            },
+        );
         assert_eq!(v.state, Paused::Open);
         assert!(!old.exists());
-        assert!(v.log.iter().any(|l| l.contains("capacity-pause.d/builder")), "{:?}", v.log);
+        assert!(
+            v.log.iter().any(|l| l.contains("capacity-pause.d/builder")),
+            "{:?}",
+            v.log
+        );
     }
 
     // ---- fingerprint / withdrawal ledger --------------------------------------------------

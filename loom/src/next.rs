@@ -23,7 +23,10 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("working", "dwarves heading (working beads)"),
     ("ceiling", "header and dwarves heading"),
     ("errors", "more › sources failing"),
-    ("gather_ms", "header (age, gather ms) and the More list (clock)"),
+    (
+        "gather_ms",
+        "header (age, gather ms) and the More list (clock)",
+    ),
     ("collect_cpu_ms_s", "header (collect ms/s)"),
     ("failures", "header chip"),
     ("flow", "states › flow"),
@@ -118,7 +121,9 @@ fn linked(text: &str) -> String {
     while let Some(i) = rest.find("sp-") {
         out.push_str(&esc(&rest[..i]));
         let tail = &rest[i..];
-        let end = tail[3..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).map_or(tail.len(), |e| e + 3);
+        let end = tail[3..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+            .map_or(tail.len(), |e| e + 3);
         let id = tail[..end].trim_end_matches('.');
         if id.len() > 3 {
             out.push_str(&bead(id));
@@ -160,7 +165,10 @@ pub fn world_chip(v: &View) -> String {
     } else {
         ("bad", "NOT RUNNING")
     };
-    format!("<span class=\"chip {class}\" title=\"{}\">● {label}</span>", esc(&v.world))
+    format!(
+        "<span class=\"chip {class}\" title=\"{}\">● {label}</span>",
+        esc(&v.world)
+    )
 }
 
 /// One line: world, release, dwarves, data age, and the pane's own diagnostics in grey. Red chips
@@ -169,12 +177,22 @@ pub fn header(p: &Page) -> String {
     let v = p.view;
     let mut chips = String::new();
     if p.age_s > crate::LIFECYCLE_STALE_S {
-        chips.push_str(&format!("<span class=\"chip bad\">stale {}</span>", dur(p.age_s)));
+        chips.push_str(&format!(
+            "<span class=\"chip bad\">stale {}</span>",
+            dur(p.age_s)
+        ));
     }
     if let Some(l) = lcview::failing_label(v, 48) {
-        chips.push_str(&format!("<span class=\"chip bad\" title=\"{}\">{}</span>", esc(&v.failures.join("\n")), esc(&l)));
+        chips.push_str(&format!(
+            "<span class=\"chip bad\" title=\"{}\">{}</span>",
+            esc(&v.failures.join("\n")),
+            esc(&l)
+        ));
     }
-    let week: String = cockpit_ops::lctui::week_lines(v).iter().map(|l| format!("<div class=week>{}</div>", cockpit_ops::lctui::ansi_html(l))).collect();
+    let week: String = cockpit_ops::lctui::week_lines(v)
+        .iter()
+        .map(|l| format!("<div class=week>{}</div>", cockpit_ops::lctui::ansi_html(l)))
+        .collect();
     format!(
         "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}</span><span class=dim>{} · {} ms · {}</span>{chips}{week}</header>",
         world_chip(v),
@@ -199,17 +217,39 @@ fn item_row(i: &Item) -> String {
         meta.push("<span class=amber>REWORK</span>".into());
     }
     if !i.claim.is_empty() {
-        meta.push(if i.claim.starts_with('#') { format!("<span class=green>{}</span>", linked(&i.claim)) } else { format!("<span class=amber>{}</span>", linked(&i.claim)) });
+        meta.push(if i.claim.starts_with('#') {
+            format!("<span class=green>{}</span>", linked(&i.claim))
+        } else {
+            format!("<span class=amber>{}</span>", linked(&i.claim))
+        });
     }
     if !i.holds.is_empty() {
-        meta.push(format!("<span class=red>held {}</span>", esc(&i.holds.join(","))));
+        meta.push(format!(
+            "<span class=red>held {}</span>",
+            esc(&i.holds.join(","))
+        ));
     }
-    let note = if i.note.is_empty() { String::new() } else { format!("<span class=\"t small dim\">{}</span>", linked(&i.note)) };
-    let why = if i.why.is_empty() || i.why == i.note { String::new() } else { format!("<details class=t><summary class=\"small dim\">why ›</summary><pre>{}</pre></details>", linked(&i.why)) };
+    let note = if i.note.is_empty() {
+        String::new()
+    } else {
+        format!("<span class=\"t small dim\">{}</span>", linked(&i.note))
+    };
+    let why = if i.why.is_empty() || i.why == i.note {
+        String::new()
+    } else {
+        format!(
+            "<details class=t><summary class=\"small dim\">why ›</summary><pre>{}</pre></details>",
+            linked(&i.why)
+        )
+    };
     let out = if i.out.is_empty() {
         String::new()
     } else {
-        let level = match i.out_level.as_str() { "bad" => "red", "warn" => "amber", _ => "dim" };
+        let level = match i.out_level.as_str() {
+            "bad" => "red",
+            "warn" => "amber",
+            _ => "dim",
+        };
         format!("<details class=t><summary class=\"small {level}\">output · {} ›</summary><pre>{}</pre></details>", esc(&i.out_age), linked(&i.out.join("\n")))
     };
     format!("<div class=row>{}<span class=\"small dim\">{}</span><span class=t>{}</span>{note}{why}{out}</div>", bead(&i.id), meta.join(" · "), linked(&i.title))
@@ -223,13 +263,29 @@ fn items(list: &[Item]) -> String {
 /// moves; tapping a line opens its edges and beads. Red states say so on the line itself.
 fn pipeline(p: &Page) -> String {
     let v = p.view;
-    let mut b = String::from("<h2>States <span class=dim>count · moves in/out per hour</span></h2>");
+    let mut b =
+        String::from("<h2>States <span class=dim>count · moves in/out per hour</span></h2>");
     for s in &v.machine {
         let out: i64 = s.edges.iter().map(|e| e.rate_1h).sum();
-        let inn: i64 = v.machine.iter().flat_map(|m| m.edges.iter()).filter(|e| e.to == s.name).map(|e| e.rate_1h).sum();
-        let refused: i64 = s.edges.iter().flat_map(|e| e.events.iter()).map(|(_, n, _)| *n).sum();
+        let inn: i64 = v
+            .machine
+            .iter()
+            .flat_map(|m| m.edges.iter())
+            .filter(|e| e.to == s.name)
+            .map(|e| e.rate_1h)
+            .sum();
+        let refused: i64 = s
+            .edges
+            .iter()
+            .flat_map(|e| e.events.iter())
+            .map(|(_, n, _)| *n)
+            .sum();
         let out_chip = format!(" · {inn}/h in · {out}/h out");
-        let refused_chip = if refused > 0 { format!(" · <span class=red>{refused} refused</span>") } else { String::new() };
+        let refused_chip = if refused > 0 {
+            format!(" · <span class=red>{refused} refused</span>")
+        } else {
+            String::new()
+        };
         let summary = format!(
             "<span class=\"n{c}\">{count}</span><span class=\"k{c}\">{name}</span><span class=\"small dim\">{detail}{out}{refused}</span>{dot}",
             c = if s.red { " red" } else { "" },
@@ -248,31 +304,70 @@ fn pipeline(p: &Page) -> String {
                 format!("<div class=\"row small\"><span>{}{}</span><span class=dim>{}/h</span>{refusals}</div>", esc(&e.event), if e.to.is_empty() { String::new() } else { format!(" ▸ {}", esc(&e.to)) }, e.rate_1h)
             })
             .collect();
-        let rework = if s.no_rework_exit { "<div class=\"row small red\">no exit to REWORK ●</div>" } else { "" };
+        let rework = if s.no_rework_exit {
+            "<div class=\"row small red\">no exit to REWORK ●</div>"
+        } else {
+            ""
+        };
         if s.beads.is_empty() && edges.is_empty() {
             b.push_str(&plain(&summary));
         } else {
-            b.push_str(&fold(&format!("st-{}", s.name), false, &summary, &format!("{}{edges}{rework}", items(&s.beads))));
+            b.push_str(&fold(
+                &format!("st-{}", s.name),
+                false,
+                &summary,
+                &format!("{}{edges}{rework}", items(&s.beads)),
+            ));
         }
     }
-    let flow = v.flow.iter().map(|(s, n)| format!("{} {}", esc(s), cockpit_ops::lcview::shown_opt(*n))).collect::<Vec<_>>().join(" → ");
+    let flow = v
+        .flow
+        .iter()
+        .map(|(s, n)| format!("{} {}", esc(s), cockpit_ops::lcview::shown_opt(*n)))
+        .collect::<Vec<_>>()
+        .join(" → ");
     let mut more = format!(
         "<div class=\"row small dim\"><span class=t>{flow}</span><span>ready {} · held {} ({}%) · rework {}</span><span>24 h: dropped {} · superseded {} · landed all-time {}</span><span>terminal 24 h: {}</span></div>",
         v.ready, v.ready_held, v.held_pct, v.rework, cockpit_ops::lcview::shown_opt(v.dropped_24h), cockpit_ops::lcview::shown_opt(v.superseded_24h), cockpit_ops::lcview::shown_opt(v.landed_total), esc(&v.terminal)
     );
     if v.next_unknown {
-        more.push_str("<div class=\"row small amber\">up next: unknown — the claim view is unreadable</div>");
+        more.push_str(
+            "<div class=\"row small amber\">up next: unknown — the claim view is unreadable</div>",
+        );
     } else if !v.next.is_empty() {
-        let cannot_tell = if v.cannot_tell > 0 { format!(" · cannot tell {}", v.cannot_tell) } else { String::new() };
-        more.push_str(&format!("<div class=\"row small dim\">up next · {}{cannot_tell}</div>{}", v.next_count, items(&v.next)));
+        let cannot_tell = if v.cannot_tell > 0 {
+            format!(" · cannot tell {}", v.cannot_tell)
+        } else {
+            String::new()
+        };
+        more.push_str(&format!(
+            "<div class=\"row small dim\">up next · {}{cannot_tell}</div>{}",
+            v.next_count,
+            items(&v.next)
+        ));
     }
     for l in v.pipe.iter().filter(|l| l.count > 0) {
-        more.push_str(&format!("<div class=\"row small dim\">{} {} · oldest {}</div>{}", esc(&l.state), l.count, esc(&l.oldest), items(&l.items)));
+        more.push_str(&format!(
+            "<div class=\"row small dim\">{} {} · oldest {}</div>{}",
+            esc(&l.state),
+            l.count,
+            esc(&l.oldest),
+            items(&l.items)
+        ));
     }
     if !v.rework_items.is_empty() {
-        more.push_str(&format!("<div class=\"row small amber\">rework · {}</div>{}", v.rework_items.len(), items(&v.rework_items)));
+        more.push_str(&format!(
+            "<div class=\"row small amber\">rework · {}</div>{}",
+            v.rework_items.len(),
+            items(&v.rework_items)
+        ));
     }
-    b.push_str(&fold("flow", false, "<span class=\"small dim\">flow · up next · oldest · rework</span>", &more));
+    b.push_str(&fold(
+        "flow",
+        false,
+        "<span class=\"small dim\">flow · up next · oldest · rework</span>",
+        &more,
+    ));
     b
 }
 
@@ -287,8 +382,17 @@ fn progress_names(p: &lcview::PassProgress, r: &RepoRound, only_vm: bool) -> boo
 }
 
 /// One line per round with its single progress bar; members, links and staging open under it.
-fn round_line(r: &RepoRound, prog: Option<&lcview::PassProgress>, now: i64, only_vm: bool) -> String {
-    let link = format!("/rounds/{}/{}", esc(&r.repo), r.batch.rsplit('/').next().map(esc).unwrap_or_default()); // not a path: URL path
+fn round_line(
+    r: &RepoRound,
+    prog: Option<&lcview::PassProgress>,
+    now: i64,
+    only_vm: bool,
+) -> String {
+    let link = format!(
+        "/rounds/{}/{}",
+        esc(&r.repo),
+        r.batch.rsplit('/').next().map(esc).unwrap_or_default()
+    ); // not a path: URL path
     if r.stale {
         return plain(&format!("<a class=id href=\"{link}\">{}</a><span class=\"badge red\">STALE</span><span class=\"small dim\">OPEN {} with no live run and no PR</span>", esc(&r.batch), esc(&r.age)));
     }
@@ -296,41 +400,115 @@ fn round_line(r: &RepoRound, prog: Option<&lcview::PassProgress>, now: i64, only
     let state = match mine {
         Some(p) if p.phase == "suites" || p.tests => {
             let el = now - p.suites_started;
-            let class = if el > p.cap { "red" } else if el > 720 { "amber" } else { "dim" };
-            let counted = if p.tests { format!(" <span class=\"small\">{}/{} tests</span>", p.done, p.total) } else { String::new() };
-            let clock = if p.suites_started > 0 { format!(" <span class=\"small {class}\">{} of {}m</span>", dur(el.max(0)), p.cap / 60) } else { String::new() };
-            format!("{}{counted}{clock}{}", progress_bar(p.done as u64, p.total as u64, !p.red.is_empty()), if p.red.is_empty() { String::new() } else { format!(" <span class=\"small red\">{} red</span>", p.red.len()) })
+            let class = if el > p.cap {
+                "red"
+            } else if el > 720 {
+                "amber"
+            } else {
+                "dim"
+            };
+            let counted = if p.tests {
+                format!(" <span class=\"small\">{}/{} tests</span>", p.done, p.total)
+            } else {
+                String::new()
+            };
+            let clock = if p.suites_started > 0 {
+                format!(
+                    " <span class=\"small {class}\">{} of {}m</span>",
+                    dur(el.max(0)),
+                    p.cap / 60
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "{}{counted}{clock}{}",
+                progress_bar(p.done as u64, p.total as u64, !p.red.is_empty()),
+                if p.red.is_empty() {
+                    String::new()
+                } else {
+                    format!(" <span class=\"small red\">{} red</span>", p.red.len())
+                }
+            )
         }
-        Some(p) => format!("<span class=small>{} {}</span>", esc(&p.phase), dur((now - p.build_started).max(0))),
-        None if r.total > 0 => format!("{}{}{}", progress_bar(r.done as u64, r.total as u64, r.red > 0), if r.tests { format!(" <span class=\"small\">{}/{} tests</span>", r.done, r.total) } else { String::new() }, if r.red > 0 { format!(" <span class=\"small red\">{} red</span>", r.red) } else { String::new() }),
+        Some(p) => format!(
+            "<span class=small>{} {}</span>",
+            esc(&p.phase),
+            dur((now - p.build_started).max(0))
+        ),
+        None if r.total > 0 => format!(
+            "{}{}{}",
+            progress_bar(r.done as u64, r.total as u64, r.red > 0),
+            if r.tests {
+                format!(" <span class=\"small\">{}/{} tests</span>", r.done, r.total)
+            } else {
+                String::new()
+            },
+            if r.red > 0 {
+                format!(" <span class=\"small red\">{} red</span>", r.red)
+            } else {
+                String::new()
+            }
+        ),
         None => format!("<span class=small>{}</span>", esc(&r.phase)),
     };
-    let summary = format!("<span class=s>{}</span><span class=id>{}</span>{state}<span class=s>{}</span>", esc(&r.repo), esc(r.batch.rsplit('/').next().unwrap_or(&r.batch)), esc(&r.age));
+    let summary = format!(
+        "<span class=s>{}</span><span class=id>{}</span>{state}<span class=s>{}</span>",
+        esc(&r.repo),
+        esc(r.batch.rsplit('/').next().unwrap_or(&r.batch)),
+        esc(&r.age)
+    );
     let mut body = format!("<div class=\"row small\"><a class=id href=\"{link}\">{}</a><span class=dim>{} · {}</span></div>", esc(&r.batch), esc(&r.kind), esc(&r.phase));
     let mut links = Vec::new();
     if !r.pr_url.is_empty() {
         links.push(format!("<a class=id href=\"{}\">PR</a>", esc(&r.pr_url)));
     }
     if !r.run_url.is_empty() && r.red > 0 {
-        links.push(format!("<a class=red href=\"{}\">failing run</a>", esc(&r.run_url)));
+        links.push(format!(
+            "<a class=red href=\"{}\">failing run</a>",
+            esc(&r.run_url)
+        ));
     }
     if !r.round_url.is_empty() {
-        links.push(format!("<a class=id href=\"{}\">log</a>", esc(&r.round_url)));
+        links.push(format!(
+            "<a class=id href=\"{}\">log</a>",
+            esc(&r.round_url)
+        ));
     }
     if !links.is_empty() {
-        body.push_str(&format!("<div class=\"row small\">{}</div>", links.join(" · ")));
+        body.push_str(&format!(
+            "<div class=\"row small\">{}</div>",
+            links.join(" · ")
+        ));
     }
     if r.round.members.is_empty() {
-        body.extend(r.members.iter().map(|m| format!("<div class=row>{}</div>", bead(m))));
+        body.extend(
+            r.members
+                .iter()
+                .map(|m| format!("<div class=row>{}</div>", bead(m))),
+        );
     }
     for m in &r.round.members {
         body.push_str(&format!("<div class=row>{}<span class=\"small dim\">{} {}{}</span><span class=t>{}</span></div>", bead(&m.id), esc(&m.prio), esc(&m.repo), if m.ejects > 0 { format!(" · <span class=amber>ejected {}× before</span>", m.ejects) } else { String::new() }, linked(&m.title)));
     }
     if !r.round.ejected.is_empty() {
-        body.push_str(&format!("<div class=\"row small red\">ejected this round: {}</div>", r.round.ejected.iter().map(|e| bead(e)).collect::<Vec<_>>().join(" ")));
+        body.push_str(&format!(
+            "<div class=\"row small red\">ejected this round: {}</div>",
+            r.round
+                .ejected
+                .iter()
+                .map(|e| bead(e))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
     }
     for s in &r.round.staged {
-        body.push_str(&format!("<div class=\"row small dim\">staged behind it: {} · {} · {} members</div>", esc(&s.name), esc(&s.state), s.members.len()));
+        body.push_str(&format!(
+            "<div class=\"row small dim\">staged behind it: {} · {} · {} members</div>",
+            esc(&s.name),
+            esc(&s.state),
+            s.members.len()
+        ));
     }
     fold(&format!("r-{}", r.batch), false, &summary, &body)
 }
@@ -338,8 +516,15 @@ fn round_line(r: &RepoRound, prog: Option<&lcview::PassProgress>, now: i64, only
 fn rounds(p: &Page) -> String {
     let v = p.view;
     let live = v.rounds.iter().filter(|r| !r.stale).count();
-    let only_vm = v.rounds.iter().filter(|r| !r.stale && r.kind == "VM round").count() == 1;
-    let mut b = format!("<h2>Rounds <span class=dim>{live} live · <a href=\"/rounds\">all ›</a></span></h2>");
+    let only_vm = v
+        .rounds
+        .iter()
+        .filter(|r| !r.stale && r.kind == "VM round")
+        .count()
+        == 1;
+    let mut b = format!(
+        "<h2>Rounds <span class=dim>{live} live · <a href=\"/rounds\">all ›</a></span></h2>"
+    );
     for r in &v.rounds {
         b.push_str(&round_line(r, v.progress.as_ref(), p.now, only_vm));
     }
@@ -355,11 +540,34 @@ fn rounds(p: &Page) -> String {
         }
     }
     let mut extra = String::new();
-    extra.extend(v.menders.iter().map(|m| format!("<div class=\"row small{}\">mender · {} pass {} · {} · {}</div>", if m.red { " red" } else { "" }, esc(&m.batch), m.pass, esc(&m.suite), esc(&m.detail))));
-    extra.extend(v.batch.iter().map(|x| format!("<div class=\"row small{}\">batch · {} · {} · {}</div>", if x.red { " red" } else { "" }, esc(&x.name), x.count, esc(&x.detail))));
-    extra.extend(v.vm_runs.iter().map(|r| format!("<div class=\"row small dim\">{}</div>", esc(&r.line()))));
+    extra.extend(v.menders.iter().map(|m| {
+        format!(
+            "<div class=\"row small{}\">mender · {} pass {} · {} · {}</div>",
+            if m.red { " red" } else { "" },
+            esc(&m.batch),
+            m.pass,
+            esc(&m.suite),
+            esc(&m.detail)
+        )
+    }));
+    extra.extend(v.batch.iter().map(|x| {
+        format!(
+            "<div class=\"row small{}\">batch · {} · {} · {}</div>",
+            if x.red { " red" } else { "" },
+            esc(&x.name),
+            x.count,
+            esc(&x.detail)
+        )
+    }));
+    extra.extend(
+        v.vm_runs
+            .iter()
+            .map(|r| format!("<div class=\"row small dim\">{}</div>", esc(&r.line()))),
+    );
     for r in p.flight.rows.iter().filter(|r| r.kind != "round") {
-        let age = r.started.map_or("?".to_string(), |t| dur((p.now - t).max(0)));
+        let age = r
+            .started
+            .map_or("?".to_string(), |t| dur((p.now - t).max(0)));
         let prog = match (r.done, r.total) {
             (Some(d), Some(t)) => progress_bar(d, t, false),
             (Some(d), None) => format!("<span class=small>{d}/?</span>"),
@@ -381,8 +589,18 @@ fn dwarves(p: &Page) -> String {
     }
     for i in &v.now_items {
         let name = i.who.split('@').next().unwrap_or_default();
-        let id = if i.id == "?" { "<span class=dim>?</span>".to_string() } else { bead(&i.id) };
-        let summary = format!("<span class=s><b>{}</b> {}</span>{id}<span class=s>{}</span><span class=t>{}</span>", esc(name), esc(&i.persona), esc(&i.age), linked(&i.title));
+        let id = if i.id == "?" {
+            "<span class=dim>?</span>".to_string()
+        } else {
+            bead(&i.id)
+        };
+        let summary = format!(
+            "<span class=s><b>{}</b> {}</span>{id}<span class=s>{}</span><span class=t>{}</span>",
+            esc(name),
+            esc(&i.persona),
+            esc(&i.age),
+            linked(&i.title)
+        );
         b.push_str(&fold(&format!("a-{}", i.id), false, &summary, &item_row(i)));
     }
     b
@@ -395,15 +613,35 @@ fn below(p: &Page) -> String {
     let mut b = String::from("<h2>More</h2>");
     // Things that are wrong come first among these lines and are red on the line.
     if !v.errors.is_empty() {
-        b.push_str(&fold("errors", true, &format!("<span class=\"n red\">{}</span><span class=\"k red\">sources failing</span>", v.errors.len()), &v.errors.iter().map(|e| format!("<div class=\"row small red\">{}</div>", linked(e))).collect::<String>()));
+        b.push_str(&fold(
+            "errors",
+            true,
+            &format!(
+                "<span class=\"n red\">{}</span><span class=\"k red\">sources failing</span>",
+                v.errors.len()
+            ),
+            &v.errors
+                .iter()
+                .map(|e| format!("<div class=\"row small red\">{}</div>", linked(e)))
+                .collect::<String>(),
+        ));
     }
     if !p.flight.readable || p.flight.unread() {
-        b.push_str(&plain(&format!("<span class=\"k red\">in flight unreadable</span><span class=\"small red\">{}</span>", esc(&p.flight.segment))));
+        b.push_str(&plain(&format!(
+            "<span class=\"k red\">in flight unreadable</span><span class=\"small red\">{}</span>",
+            esc(&p.flight.segment)
+        )));
     }
     if !v.drift.is_empty() {
         b.push_str(&fold("drift", false, &format!("<span class=\"n red\">{}</span><span class=\"k red\">drift</span><span class=\"small dim\">ready or rework but already on {}</span>", v.drift.len(), esc(&v.base)), &v.drift.iter().map(|d| format!("<div class=row>{}</div>", linked(d))).collect::<String>()));
     }
-    let mut past: Vec<(i64, &lcview::DwellRow)> = p.snap.dwell.iter().filter_map(|d| d.p95_s.map(|q| (p.now - d.entered_at - q, d))).filter(|(o, _)| *o > 0).collect();
+    let mut past: Vec<(i64, &lcview::DwellRow)> = p
+        .snap
+        .dwell
+        .iter()
+        .filter_map(|d| d.p95_s.map(|q| (p.now - d.entered_at - q, d)))
+        .filter(|(o, _)| *o > 0)
+        .collect();
     past.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.bead_id.cmp(&b.1.bead_id)));
     if !past.is_empty() {
         let rows: String = past
@@ -415,22 +653,57 @@ fn below(p: &Page) -> String {
             .collect();
         b.push_str(&fold("p95", false, &format!("<span class=\"n red\">{}</span><span class=k>past p95</span><a class=\"small dim\" href=\"/stuck\">stuck ›</a>", past.len()), &rows));
     }
-    if let UnitsState::Held { snap: u, age_s, stale } = p.units {
-        if let Some(why) = u.errors.iter().find(|e| e.starts_with(units::NOT_FOLLOWING)) {
+    if let UnitsState::Held {
+        snap: u,
+        age_s,
+        stale,
+    } = p.units
+    {
+        if let Some(why) = u
+            .errors
+            .iter()
+            .find(|e| e.starts_with(units::NOT_FOLLOWING))
+        {
             b.push_str(&plain(&format!("<span class=\"n dim\">?</span><span class=k>units</span><span class=\"small red\">{}</span>", esc(why))));
         }
-        let mut bad: Vec<&units::Row> = u.rows.iter().filter(|r| r.kind != "system" && matches!(r.verdict, units::Verdict::Failing | units::Verdict::Late)).collect();
+        let mut bad: Vec<&units::Row> = u
+            .rows
+            .iter()
+            .filter(|r| {
+                r.kind != "system"
+                    && matches!(r.verdict, units::Verdict::Failing | units::Verdict::Late)
+            })
+            .collect();
         bad.sort_by(|a, b| (a.verdict as u8, &a.unit).cmp(&(b.verdict as u8, &b.unit)));
         if !bad.is_empty() {
             let mut rows = String::new();
             if *stale {
-                rows.push_str(&format!("<div class=\"row small dim\">unit history is {} old, refreshing</div>", dur(*age_s)));
+                rows.push_str(&format!(
+                    "<div class=\"row small dim\">unit history is {} old, refreshing</div>",
+                    dur(*age_s)
+                ));
             }
             for r in &bad {
-                let why = if r.verdict == units::Verdict::Failing { "failing".to_string() } else { format!("late — last success {}", r.last_success.map_or("never".into(), |t| format!("{} ago", dur(u.now - t)))) };
+                let why = if r.verdict == units::Verdict::Failing {
+                    "failing".to_string()
+                } else {
+                    format!(
+                        "late — last success {}",
+                        r.last_success
+                            .map_or("never".into(), |t| format!("{} ago", dur(u.now - t)))
+                    )
+                };
                 rows.push_str(&format!("<div class=row><a class=id href=\"/units\">{}</a><span class=\"badge red\">{}</span></div>", esc(&r.unit), esc(&why)));
             }
-            b.push_str(&fold("units", false, &format!("<span class=\"n red\">{}</span><span class=k>units failing or late</span>", bad.len()), &rows));
+            b.push_str(&fold(
+                "units",
+                false,
+                &format!(
+                    "<span class=\"n red\">{}</span><span class=k>units failing or late</span>",
+                    bad.len()
+                ),
+                &rows,
+            ));
         }
     } else {
         b.push_str(&plain("<span class=\"n dim\">…</span><span class=k>units</span><span class=\"small dim\">unit history is loading</span>"));
@@ -448,15 +721,55 @@ fn below(p: &Page) -> String {
             format!("<div class=row><span class=t><b>{}</b> <span class=dim>{}</span></span>{}<span class=\"small dim\">{} certified · {} rework · {} building · {} waiting{holds}</span></div>", esc(&e.epic), esc(&e.repo), progress_bar(e.landed as u64, total, false), e.certified, e.rework, e.building, e.waiting)
         })
         .collect();
-    b.push_str(&fold("more › epics", false, &format!("<span class=n>{}</span><span class=k>epics</span>", v.epics.len()), &epics));
-    b.push_str(&fold("more › blocked", false, &format!("<span class=n>{}</span><span class=k>blocked</span>", v.blocked.len()), &items(&v.blocked)));
+    b.push_str(&fold(
+        "more › epics",
+        false,
+        &format!(
+            "<span class=n>{}</span><span class=k>epics</span>",
+            v.epics.len()
+        ),
+        &epics,
+    ));
+    b.push_str(&fold(
+        "more › blocked",
+        false,
+        &format!(
+            "<span class=n>{}</span><span class=k>blocked</span>",
+            v.blocked.len()
+        ),
+        &items(&v.blocked),
+    ));
     let refused_n: i64 = v.refused.iter().map(|r| r.n).sum();
     let refused: String = v.refused.iter().map(|r| format!("<div class=\"row small{}\"><span>{} <b>{}</b></span><span class=dim>{}</span></div>", if r.red { " red" } else { "" }, esc(&r.what), r.n, esc(&r.why))).collect();
     let refused_red = v.refused.iter().any(|r| r.red);
-    b.push_str(&fold("more › refused", false, &format!("<span class=\"n{}\">{refused_n}</span><span class=k>refused (1 h)</span>", if refused_red { " red" } else { "" }), &refused));
+    b.push_str(&fold(
+        "more › refused",
+        false,
+        &format!(
+            "<span class=\"n{}\">{refused_n}</span><span class=k>refused (1 h)</span>",
+            if refused_red { " red" } else { "" }
+        ),
+        &refused,
+    ));
     let holds: String = v.holds.iter().map(|h| format!("<div class=row><b class=\"{}\">{}</b> {}<span class=\"t small dim\">{}</span></div>", if h.kind == "poison" { "red" } else { "amber" }, esc(&h.kind), h.count, h.top.iter().map(|(n, r)| format!("{n}× {}", linked(r))).collect::<Vec<_>>().join(" · "))).collect();
-    b.push_str(&fold("more › holds", false, &format!("<span class=n>{}</span><span class=k>holds</span>", v.holds.iter().map(|h| h.count).sum::<usize>()), &holds));
-    b.push_str(&fold("more › recent", false, &format!("<span class=n>{}</span><span class=k>recent</span>", v.recent.len()), &items(&v.recent)));
+    b.push_str(&fold(
+        "more › holds",
+        false,
+        &format!(
+            "<span class=n>{}</span><span class=k>holds</span>",
+            v.holds.iter().map(|h| h.count).sum::<usize>()
+        ),
+        &holds,
+    ));
+    b.push_str(&fold(
+        "more › recent",
+        false,
+        &format!(
+            "<span class=n>{}</span><span class=k>recent</span>",
+            v.recent.len()
+        ),
+        &items(&v.recent),
+    ));
     b.push_str(&format!("<div class=\"line small dim\">snapshot {} · <a href=\"/api/lifecycle\">raw JSON</a> · <a href=\"/api/ops\">ops JSON</a></div>", esc(&v.clock)));
     b
 }
@@ -465,13 +778,33 @@ pub fn main_html(p: &Page) -> String {
     format!("{}{}{}{}", pipeline(p), rounds(p), dwarves(p), below(p))
 }
 
-pub const TABS: [(&str, &str); 5] = [("overview", "Overview"), ("rounds", "Rounds"), ("dwarves", "Dwarves"), ("stuck", "Stuck"), ("units", "Units")];
+pub const TABS: [(&str, &str); 5] = [
+    ("overview", "Overview"),
+    ("rounds", "Rounds"),
+    ("dwarves", "Dwarves"),
+    ("stuck", "Stuck"),
+    ("units", "Units"),
+];
 
 fn tabs(active: &str) -> String {
-    let href = |k: &str| if k == "overview" { format!("{BASE}/") } else { format!("/{k}") };
+    let href = |k: &str| {
+        if k == "overview" {
+            format!("{BASE}/")
+        } else {
+            format!("/{k}")
+        }
+    };
     let mut t = String::from("<nav class=tabs>");
     for (k, label) in TABS {
-        t.push_str(&format!("<a href=\"{}\"{}>{label}</a>", href(k), if k == active { " class=on aria-current=page" } else { "" }));
+        t.push_str(&format!(
+            "<a href=\"{}\"{}>{label}</a>",
+            href(k),
+            if k == active {
+                " class=on aria-current=page"
+            } else {
+                ""
+            }
+        ));
     }
     t.push_str("</nav>");
     t
@@ -495,11 +828,30 @@ mod tests {
     use super::*;
 
     fn row() -> RepoRound {
-        RepoRound { repo: "r".into(), batch: "r-1".into(), kind: "VM round".into(), phase: "unit-tests".into(), age: "3m".into(), ..Default::default() }
+        RepoRound {
+            repo: "r".into(),
+            batch: "r-1".into(),
+            kind: "VM round".into(),
+            phase: "unit-tests".into(),
+            age: "3m".into(),
+            ..Default::default()
+        }
     }
 
     fn pass(tests: bool, suites_started: i64) -> lcview::PassProgress {
-        lcview::PassProgress { round: "r-1".into(), pass: 1, phase: "unit-tests".into(), done: 3120, total: 11240, tests, build_started: 100, suites_started, cap: 900, updated_at: 990, ..Default::default() }
+        lcview::PassProgress {
+            round: "r-1".into(),
+            pass: 1,
+            phase: "unit-tests".into(),
+            done: 3120,
+            total: 11240,
+            tests,
+            build_started: 100,
+            suites_started,
+            cap: 900,
+            updated_at: 990,
+            ..Default::default()
+        }
     }
 
     #[test_id(tp8v6cy)]
@@ -509,15 +861,26 @@ mod tests {
         assert!(line.contains("3120/11240 tests"), "{line}");
         assert!(!line.contains("of 15m"), "{line}");
         let line = round_line(&row(), Some(&pass(true, 700)), 1000, true);
-        assert!(line.contains("3120/11240 tests") && line.contains("of 15m"), "{line}");
+        assert!(
+            line.contains("3120/11240 tests") && line.contains("of 15m"),
+            "{line}"
+        );
         let line = round_line(&row(), Some(&pass(false, 0)), 1000, true);
-        assert!(!line.contains("3120/11240"), "without tests the row is as before: {line}");
+        assert!(
+            !line.contains("3120/11240"),
+            "without tests the row is as before: {line}"
+        );
     }
 
     #[test_id(tw2n7hs)]
     #[test]
     fn a_tests_row_with_no_live_pass_file_still_says_tests() {
-        let r = RepoRound { done: 30, total: 90, tests: true, ..row() };
+        let r = RepoRound {
+            done: 30,
+            total: 90,
+            tests: true,
+            ..row()
+        };
         assert!(round_line(&r, None, 1000, true).contains("30/90 tests"));
         let r = RepoRound { tests: false, ..r };
         assert!(!round_line(&r, None, 1000, true).contains("30/90 tests"));

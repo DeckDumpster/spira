@@ -96,9 +96,7 @@ pub fn rebase_waiting(w: &World, repo: Option<&str>) -> i32 {
     let rows = match w.lc.bead_rows(None) {
         Ok(r) => r,
         Err(e) => {
-            w.err(format!(
-                "queue {label}: cannot list the waiting beads: {e}"
-            ));
+            w.err(format!("queue {label}: cannot list the waiting beads: {e}"));
             return FAIL;
         }
     };

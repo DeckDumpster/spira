@@ -53,7 +53,10 @@ impl Store {
         let count = |c: &[String]| c.iter().filter(|v| *v == "renew").count();
         let calls = self.calls.lock().unwrap();
         let want = count(&calls) + n;
-        let (_calls, waited) = self.renewed.wait_timeout_while(calls, FAILSAFE, |c| count(c) < want).unwrap();
+        let (_calls, waited) = self
+            .renewed
+            .wait_timeout_while(calls, FAILSAFE, |c| count(c) < want)
+            .unwrap();
         assert!(!waited.timed_out(), "the heartbeat stopped renewing");
     }
 
@@ -138,7 +141,12 @@ struct Outcome {
 
 /// `Run::main` over a fresh run directory and repository, publishing to `socket`;
 /// `during` is the model session.
-fn run(socket: &Path, store: &Store, clock: &AtomicI64, during: impl Fn() + Send + Sync) -> Outcome {
+fn run(
+    socket: &Path,
+    store: &Store,
+    clock: &AtomicI64,
+    during: impl Fn() + Send + Sync,
+) -> Outcome {
     let dir = testkit::TempDir::new("dwarf-pub");
     let run_dir = dir.join("run");
     let repo = dir.join("repo");
@@ -158,9 +166,17 @@ fn run(socket: &Path, store: &Store, clock: &AtomicI64, during: impl Fn() + Send
     let doc = spira_config::validate(&spira_config::process::complete_fixture_text()).unwrap();
     let mut vars: BTreeMap<String, String> = spira_config::spira_string_map(&doc)
         .into_iter()
-        .map(|(k, v)| if k.starts_with("COCKPIT_") { (k, v) } else { (format!("SPIRA_{k}"), v) })
+        .map(|(k, v)| {
+            if k.starts_with("COCKPIT_") {
+                (k, v)
+            } else {
+                (format!("SPIRA_{k}"), v)
+            }
+        })
         .collect();
-    let toml = spira_config::resolve::locate_home_for_process().unwrap().join("testlib/complete.toml");
+    let toml = spira_config::resolve::locate_home_for_process()
+        .unwrap()
+        .join("testlib/complete.toml");
     for (k, v) in [
         ("SPIRA_TOML", toml.display().to_string()),
         ("SPIRA_RUN", run_dir.display().to_string()),
@@ -176,11 +192,25 @@ fn run(socket: &Path, store: &Store, clock: &AtomicI64, during: impl Fn() + Send
     ] {
         vars.insert(k.to_string(), v);
     }
-    let process: BTreeMap<String, String> = std::env::vars().filter(|(k, _)| k == "PATH" || k == "HOME" || k == "TMPDIR").collect();
+    let process: BTreeMap<String, String> = std::env::vars()
+        .filter(|(k, _)| k == "PATH" || k == "HOME" || k == "TMPDIR")
+        .collect();
     let env = Env::new(process.clone(), process);
-    env.set(spira_config::release_env::MODEL_BIN_OVERRIDE_ENV, &bin.display().to_string());
-    let conf = Conf::new(&Snapshot { vars, ..Default::default() }, &home);
-    let mut rune = Rune::from_vars("builder", &BTreeMap::from([("RUNE_LABELS".to_string(), "plan".to_string())]));
+    env.set(
+        spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+        &bin.display().to_string(),
+    );
+    let conf = Conf::new(
+        &Snapshot {
+            vars,
+            ..Default::default()
+        },
+        &home,
+    );
+    let mut rune = Rune::from_vars(
+        "builder",
+        &BTreeMap::from([("RUNE_LABELS".to_string(), "plan".to_string())]),
+    );
     rune.static_prompt = true;
     rune.heartbeat_seconds = 1;
     // Longer than any jump of the clock, so the still trace never lapses the lease.
@@ -199,12 +229,30 @@ fn run(socket: &Path, store: &Store, clock: &AtomicI64, during: impl Fn() + Send
     let git_port = RealGit { env: &env };
     let now = || clock.load(Ordering::SeqCst);
     let mut r = Run {
-        d: Deps { bd: &Beads, seam: store, git: &git_port, exec: store, launcher: &session, sink: &sink, env: &env, clock: &now, sleep: &|_| {} },
-        ledger: Ledger { path: run_dir.join("dwarf-ledger.log"), dry: false },
+        d: Deps {
+            bd: &Beads,
+            seam: store,
+            git: &git_port,
+            exec: store,
+            launcher: &session,
+            sink: &sink,
+            env: &env,
+            clock: &now,
+            sleep: &|_| {},
+        },
+        ledger: Ledger {
+            path: run_dir.join("dwarf-ledger.log"),
+            dry: false,
+        },
         conf,
         rune,
         snap: Snapshot::default(),
-        mode: Mode::Directed(dwarf::direct::Direct { bead: "sp-x".into(), by: "test".into(), reason: "test".into(), replaced: None }),
+        mode: Mode::Directed(dwarf::direct::Direct {
+            bead: "sp-x".into(),
+            by: "test".into(),
+            reason: "test".into(),
+            replaced: None,
+        }),
         pid: std::process::id(),
         own_unit: String::new(),
         t0: NOW,
@@ -224,7 +272,13 @@ fn run(socket: &Path, store: &Store, clock: &AtomicI64, during: impl Fn() + Send
     }
     let session_rc = r.s.session_rc;
     let log = sink.0.lock().unwrap().join("\n");
-    Outcome { exit, session_rc, verbs: store.verbs(), lease_written: lease_written.load(Ordering::SeqCst), log }
+    Outcome {
+        exit,
+        session_rc,
+        verbs: store.verbs(),
+        lease_written: lease_written.load(Ordering::SeqCst),
+        log,
+    }
 }
 
 /// A run moves this process into its worktree, so one at a time.
@@ -238,24 +292,54 @@ fn a_run_publishes_its_session_started_then_ended_and_runs_the_same_with_the_bro
     let watching = Mutex::new(Subscriber::to(broker.socket(), &[STATE]));
     let seen = Mutex::new(Vec::new());
     let clock = AtomicI64::new(NOW);
-    let up = run(broker.socket(), &Store::default(), &clock, || seen.lock().unwrap().push(next(&mut watching.lock().unwrap())));
+    let up = run(broker.socket(), &Store::default(), &clock, || {
+        seen.lock()
+            .unwrap()
+            .push(next(&mut watching.lock().unwrap()))
+    });
     let mut watching = watching.into_inner().unwrap();
-    let started = seen.lock().unwrap().pop().unwrap_or_else(|| panic!("no session ran:\n{}", up.log));
-    assert_eq!(started, json!({"state": "started", "bead": "sp-x", "rune": "builder", "started_at": NOW, "sessions": 4}), "{}", up.log);
-    assert_eq!(next(&mut watching), json!({"state": "ended", "rc": SESSION_RC, "wall_s": 0, "at": NOW}));
-    assert_eq!(broker.retained("session/sp-x/#"), [], "a later subscriber is handed nothing");
-    assert_eq!(up.session_rc, SESSION_RC, "positive control: the session ran\n{}", up.log);
+    let started = seen
+        .lock()
+        .unwrap()
+        .pop()
+        .unwrap_or_else(|| panic!("no session ran:\n{}", up.log));
+    assert_eq!(
+        started,
+        json!({"state": "started", "bead": "sp-x", "rune": "builder", "started_at": NOW, "sessions": 4}),
+        "{}",
+        up.log
+    );
+    assert_eq!(
+        next(&mut watching),
+        json!({"state": "ended", "rc": SESSION_RC, "wall_s": 0, "at": NOW})
+    );
+    assert_eq!(
+        broker.retained("session/sp-x/#"),
+        [],
+        "a later subscriber is handed nothing"
+    );
+    assert_eq!(
+        up.session_rc, SESSION_RC,
+        "positive control: the session ran\n{}",
+        up.log
+    );
 
     broker.stop();
     let down = run(broker.socket(), &Store::default(), &clock, || {});
     assert!(down.lease_written && up.lease_written, "{}", down.log);
-    assert_eq!((down.exit, down.session_rc, &down.verbs), (up.exit, up.session_rc, &up.verbs), "{}", down.log);
+    assert_eq!(
+        (down.exit, down.session_rc, &down.verbs),
+        (up.exit, up.session_rc, &up.verbs),
+        "{}",
+        down.log
+    );
     assert!(down.verbs.iter().any(|v| v == "renew"), "{:?}", down.verbs);
 }
 
 #[test_id(tk4kxi3)]
 #[test]
-fn a_runs_heartbeat_publishes_its_age_and_lingering_the_configured_time_after_the_item_is_first_seen_to_have_left_working() {
+fn a_runs_heartbeat_publishes_its_age_and_lingering_the_configured_time_after_the_item_is_first_seen_to_have_left_working(
+) {
     let _one = ONE_RUN.lock().unwrap_or_else(|e| e.into_inner());
     let broker = Broker::up();
     let socket = broker.socket().to_path_buf();
@@ -295,7 +379,10 @@ fn a_runs_heartbeat_publishes_its_age_and_lingering_the_configured_time_after_th
     assert_eq!(seen.len(), 3, "{}", outcome.log);
     assert_eq!(seen[0], json!({"at": NOW + 900, "sessions": 4}));
     assert_eq!(seen[1]["state"], "started", "not before: {}", seen[1]);
-    assert_eq!(seen[2], json!({"state": "lingering", "at": NOW + left + linger, "sessions": 4}));
+    assert_eq!(
+        seen[2],
+        json!({"state": "lingering", "at": NOW + left + linger, "sessions": 4})
+    );
 }
 
 #[test_id(tgx0nj9)]
@@ -312,9 +399,19 @@ fn a_subscriber_arriving_after_an_aged_session_ended_is_handed_nothing_for_it() 
         next(&mut age);
         *during.lock().unwrap() = broker.retained("session/sp-x/#");
     });
-    let mut during: Vec<String> = during.into_inner().unwrap().into_iter().map(|(topic, _)| topic).collect();
+    let mut during: Vec<String> = during
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|(topic, _)| topic)
+        .collect();
     during.sort();
-    assert_eq!(during, ["session/sp-x/age/15m", STATE], "positive control\n{}", outcome.log);
+    assert_eq!(
+        during,
+        ["session/sp-x/age/15m", STATE],
+        "positive control\n{}",
+        outcome.log
+    );
     assert_eq!(broker.retained("session/#"), [], "{}", outcome.log);
 }
 
@@ -331,7 +428,11 @@ fn a_broker_restarted_during_a_session_is_told_the_session_state_again() {
         let after = retained_state(&socket);
         *told.lock().unwrap() = Some((before, after));
     });
-    let (before, after) = told.lock().unwrap().take().unwrap_or_else(|| panic!("no session ran:\n{}", outcome.log));
+    let (before, after) = told
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap_or_else(|| panic!("no session ran:\n{}", outcome.log));
     assert_eq!(before["state"], "started");
     assert_eq!(after, before);
 }
@@ -341,17 +442,42 @@ const REFUSED: &str = "The work is finished and checked, but work submit refuses
 /// A dwarf over the run directory `dir` at `NOW + at`, publishing on `socket`.
 fn dwarf_at(dir: &Path, socket: &Path, at: i64, act: impl FnOnce(&mut Run)) {
     let doc = spira_config::validate(&spira_config::process::complete_fixture_text()).unwrap();
-    let mut vars: BTreeMap<String, String> = spira_config::spira_string_map(&doc).into_iter().map(|(k, v)| (format!("SPIRA_{k}"), v)).collect();
+    let mut vars: BTreeMap<String, String> = spira_config::spira_string_map(&doc)
+        .into_iter()
+        .map(|(k, v)| (format!("SPIRA_{k}"), v))
+        .collect();
     vars.insert("SPIRA_RUN".into(), dir.display().to_string());
-    let conf = Conf::new(&Snapshot { vars, ..Default::default() }, Path::new("h/spira"));
+    let conf = Conf::new(
+        &Snapshot {
+            vars,
+            ..Default::default()
+        },
+        Path::new("h/spira"),
+    );
     let (store, sink) = (Store::default(), Lines::default());
     let env = Env::new(BTreeMap::new(), BTreeMap::new());
     let git_port = RealGit { env: &env };
-    let session = Session { during: Box::new(|| {}), panicked: Mutex::new(None) };
+    let session = Session {
+        during: Box::new(|| {}),
+        panicked: Mutex::new(None),
+    };
     let now = move || NOW + at;
     let mut r = Run {
-        d: Deps { bd: &Beads, seam: &store, git: &git_port, exec: &store, launcher: &session, sink: &sink, env: &env, clock: &now, sleep: &|_| {} },
-        ledger: Ledger { path: dir.join("dwarf-ledger.log"), dry: true },
+        d: Deps {
+            bd: &Beads,
+            seam: &store,
+            git: &git_port,
+            exec: &store,
+            launcher: &session,
+            sink: &sink,
+            env: &env,
+            clock: &now,
+            sleep: &|_| {},
+        },
+        ledger: Ledger {
+            path: dir.join("dwarf-ledger.log"),
+            dry: true,
+        },
         conf,
         rune: Rune::from_vars("builder", &BTreeMap::new()),
         snap: Snapshot::default(),
@@ -390,20 +516,32 @@ const BLOCKED: &str = "watch/dwarf/submit-blocked";
 
 /// What a subscriber arriving now is handed for the dwarf's conditions.
 fn standing(broker: &Broker) -> Vec<(String, Value)> {
-    broker.retained("watch/dwarf/#").into_iter().map(|(t, v)| (t, serde_json::from_str(&v).unwrap())).collect()
+    broker
+        .retained("watch/dwarf/#")
+        .into_iter()
+        .map(|(t, v)| (t, serde_json::from_str(&v).unwrap()))
+        .collect()
 }
 
 /// What `watch/dwarf/event` carries while `act` runs, closed off by a report of the test's own.
 fn reported(broker: &Broker, act: impl FnOnce()) -> Vec<String> {
     let mut watching = Subscriber::to(broker.socket(), &["watch/dwarf/event"]);
     act();
-    let end = spira_pub::report::Reporter { bus: spira_pub::report::Bus::At(broker.socket().to_path_buf()), name: "dwarf".into() };
+    let end = spira_pub::report::Reporter {
+        bus: spira_pub::report::Bus::At(broker.socket().to_path_buf()),
+        name: "dwarf".into(),
+    };
     end.report("end", 1).unwrap();
-    std::iter::from_fn(|| next(&mut watching)["text"].as_str().map(str::to_string)).take_while(|t| t != "end").collect()
+    std::iter::from_fn(|| next(&mut watching)["text"].as_str().map(str::to_string))
+        .take_while(|t| t != "end")
+        .collect()
 }
 
 fn logged(dir: &Path, bead: &str, ago: i64) {
-    let line = format!("{} SUBMIT REFUSED {bead}: work submit refuses\n", dwarf::util::iso_utc(NOW - ago));
+    let line = format!(
+        "{} SUBMIT REFUSED {bead}: work submit refuses\n",
+        dwarf::util::iso_utc(NOW - ago)
+    );
     std::fs::write(dir.join("dwarf-submit-refused.log"), line).unwrap();
 }
 
@@ -429,7 +567,10 @@ fn a_page_the_broker_missed_is_retained_by_a_later_teardown_with_no_refusal() {
     assert_eq!(standing(&broker), vec![]);
     teardown(dir.path(), broker.socket(), 60);
     let held = standing(&broker);
-    assert!(matches!(held.as_slice(), [(t, v)] if t == BLOCKED && v["since"] == NOW), "{held:?}");
+    assert!(
+        matches!(held.as_slice(), [(t, v)] if t == BLOCKED && v["since"] == NOW),
+        "{held:?}"
+    );
 }
 
 #[test_id(t4a7jrs)]
@@ -439,7 +580,11 @@ fn a_teardown_after_the_window_clears_the_page() {
     refuse(dir.path(), broker.socket(), "sp-a");
     refuse(dir.path(), broker.socket(), "sp-b");
     teardown(dir.path(), broker.socket(), 600);
-    assert_eq!(standing(&broker).len(), 1, "the window's last second still holds it");
+    assert_eq!(
+        standing(&broker).len(),
+        1,
+        "the window's last second still holds it"
+    );
     teardown(dir.path(), broker.socket(), 601);
     assert_eq!(standing(&broker), vec![]);
 }

@@ -54,7 +54,8 @@ pub trait Sql {
 
 impl Sql for Conn {
     fn rows(&self, sql: &str) -> Res<Vec<Value>> {
-        self.query(sql).map_err(|e| Failure::Store(format!("{e:?}")))
+        self.query(sql)
+            .map_err(|e| Failure::Store(format!("{e:?}")))
     }
 }
 
@@ -110,14 +111,25 @@ impl Bead {
         put("status", json!(self.status));
         put("priority", json!(self.priority));
         put("issue_type", json!(self.issue_type));
-        for (k, v) in [("assignee", &self.assignee), ("owner", &self.owner), ("created_by", &self.created_by), ("external_ref", &self.external_ref), ("close_reason", &self.close_reason), ("await_type", &self.await_type), ("await_id", &self.await_id)] {
+        for (k, v) in [
+            ("assignee", &self.assignee),
+            ("owner", &self.owner),
+            ("created_by", &self.created_by),
+            ("external_ref", &self.external_ref),
+            ("close_reason", &self.close_reason),
+            ("await_type", &self.await_type),
+            ("await_id", &self.await_id),
+        ] {
             if let Some(v) = v {
                 put(k, json!(v));
             }
         }
         put("created_at", json!(self.created_at));
         put("updated_at", json!(self.updated_at));
-        for (k, v) in [("closed_at", &self.closed_at), ("defer_until", &self.defer_until)] {
+        for (k, v) in [
+            ("closed_at", &self.closed_at),
+            ("defer_until", &self.defer_until),
+        ] {
             if let Some(v) = v {
                 put(k, json!(v));
             }
@@ -171,14 +183,30 @@ pub enum Read {
     Show(Vec<String>),
     Ref(String),
     Comments(String),
-    Gates { all: bool },
+    Gates {
+        all: bool,
+    },
     Memories,
-    State { id: String, dimension: String },
+    State {
+        id: String,
+        dimension: String,
+    },
     ConfigGet(String),
-    Kv { key: String, json: bool },
+    Kv {
+        key: String,
+        json: bool,
+    },
     Recall(String),
-    Search { query: String, all: bool, limit: Option<u64> },
-    DepList { id: String, up: bool, kind: Option<String> },
+    Search {
+        query: String,
+        all: bool,
+        limit: Option<u64>,
+    },
+    DepList {
+        id: String,
+        up: bool,
+        kind: Option<String>,
+    },
     Labels(String),
     Events(Vec<String>),
 }
@@ -187,8 +215,12 @@ impl Read {
     /// The tables this read selects from: the layout it needs, and no more.
     pub fn tables(&self) -> &'static [&'static str] {
         match self {
-            Read::List(l) if l.changed_after.is_some() => &["issues", "labels", "dependencies", "comments", "events"],
-            Read::List(_) | Read::Show(_) | Read::Search { .. } => &["issues", "labels", "dependencies", "comments"],
+            Read::List(l) if l.changed_after.is_some() => {
+                &["issues", "labels", "dependencies", "comments", "events"]
+            }
+            Read::List(_) | Read::Show(_) | Read::Search { .. } => {
+                &["issues", "labels", "dependencies", "comments"]
+            }
             Read::Ref(_) => &["issues", "labels"],
             Read::Comments(_) => &["comments"],
             Read::Gates { .. } | Read::Memories => &["issues", "labels", "dependencies"],
@@ -201,7 +233,10 @@ impl Read {
 }
 
 fn csv(v: &str) -> impl Iterator<Item = String> + '_ {
-    v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    v.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// `YYYY-MM-DD` or RFC 3339 in UTC, as a DATETIME literal body.
@@ -213,7 +248,11 @@ fn instant(flag: &str, v: &str) -> Result<String, String> {
         None => (v, None),
     };
     let mut d = date.split('-');
-    let (y, mo, da) = (d.next().unwrap_or(""), d.next().unwrap_or(""), d.next().unwrap_or(""));
+    let (y, mo, da) = (
+        d.next().unwrap_or(""),
+        d.next().unwrap_or(""),
+        d.next().unwrap_or(""),
+    );
     if !(digits(y, 4) && digits(mo, 2) && digits(da, 2) && d.next().is_none()) {
         return Err(bad());
     }
@@ -223,7 +262,11 @@ fn instant(flag: &str, v: &str) -> Result<String, String> {
             let r = r.strip_suffix('Z').ok_or_else(bad)?;
             let r = r.split('.').next().unwrap_or("");
             let mut t = r.split(':');
-            let (h, mi, s) = (t.next().unwrap_or(""), t.next().unwrap_or(""), t.next().unwrap_or(""));
+            let (h, mi, s) = (
+                t.next().unwrap_or(""),
+                t.next().unwrap_or(""),
+                t.next().unwrap_or(""),
+            );
             if !(digits(h, 2) && digits(mi, 2) && digits(s, 2) && t.next().is_none()) {
                 return Err(bad());
             }
@@ -247,10 +290,16 @@ fn take<'a>(a: &'a [String], i: &mut usize) -> Result<(&'a str, String), String>
 }
 
 fn parse_list(a: &[String]) -> Result<List, String> {
-    let mut l = List { limit: Some(DEFAULT_LIMIT), ..List::default() };
+    let mut l = List {
+        limit: Some(DEFAULT_LIMIT),
+        ..List::default()
+    };
     let mut i = 0;
     while i < a.len() {
-        let flag = a[i].split_once('=').filter(|(f, _)| f.starts_with("--")).map_or(a[i].as_str(), |(f, _)| f);
+        let flag = a[i]
+            .split_once('=')
+            .filter(|(f, _)| f.starts_with("--"))
+            .map_or(a[i].as_str(), |(f, _)| f);
         match flag {
             "--all" => l.all = true,
             "--brief" => l.brief = true,
@@ -290,7 +339,10 @@ fn parse_list(a: &[String]) -> Result<List, String> {
         i += 1;
     }
     if l.changed_before.is_some() && l.changed_after.is_none() {
-        return Err("--changed-before closes the window --changed-after opens: give --changed-after too".into());
+        return Err(
+            "--changed-before closes the window --changed-after opens: give --changed-after too"
+                .into(),
+        );
     }
     Ok(l)
 }
@@ -306,10 +358,16 @@ fn parse_search(a: &[String]) -> Result<Read, String> {
                 let (f, v) = take(a, &mut i)?;
                 match f {
                     "--limit" | "-n" => {
-                        let n: u64 = v.parse().map_err(|_| format!("--limit takes a count, not {v:?}"))?;
+                        let n: u64 = v
+                            .parse()
+                            .map_err(|_| format!("--limit takes a count, not {v:?}"))?;
                         limit = (n != 0).then_some(n);
                     }
-                    other => return Err(format!("search takes only --all and --limit, not `{other}`")),
+                    other => {
+                        return Err(format!(
+                            "search takes only --all and --limit, not `{other}`"
+                        ))
+                    }
                 }
             }
             w => query.push(w.to_string()),
@@ -319,7 +377,11 @@ fn parse_search(a: &[String]) -> Result<Read, String> {
     if query.is_empty() {
         return Err("search needs a query".into());
     }
-    Ok(Read::Search { query: query.join(" "), all, limit })
+    Ok(Read::Search {
+        query: query.join(" "),
+        all,
+        limit,
+    })
 }
 
 fn parse_dep_list(a: &[String]) -> Result<Read, String> {
@@ -333,9 +395,15 @@ fn parse_dep_list(a: &[String]) -> Result<Read, String> {
                 match (f, v.as_str()) {
                     ("--direction", "up") => up = true,
                     ("--direction", "down") => up = false,
-                    ("--direction", other) => return Err(format!("--direction takes down or up, not {other:?}")),
+                    ("--direction", other) => {
+                        return Err(format!("--direction takes down or up, not {other:?}"))
+                    }
                     ("--type", t) if !t.is_empty() => kind = Some(t.to_string()),
-                    (other, _) => return Err(format!("dep list takes only --direction and --type, not `{other}`")),
+                    (other, _) => {
+                        return Err(format!(
+                            "dep list takes only --direction and --type, not `{other}`"
+                        ))
+                    }
                 }
             }
             w if id.is_none() => id = Some(w.to_string()),
@@ -343,12 +411,26 @@ fn parse_dep_list(a: &[String]) -> Result<Read, String> {
         }
         i += 1;
     }
-    Ok(Read::DepList { id: id.ok_or("dep list needs a bead id")?, up, kind })
+    Ok(Read::DepList {
+        id: id.ok_or("dep list needs a bead id")?,
+        up,
+        kind,
+    })
 }
 
 /// The content args (after `content`) of a read verb, parsed.
 pub fn parse(args: &[String]) -> Result<Read, String> {
-    let words = |a: &[String]| -> Vec<String> { a.iter().filter(|x| !matches!(x.as_str(), "--json" | "--long" | "-q" | "--quiet" | "--no-pager")).cloned().collect() };
+    let words = |a: &[String]| -> Vec<String> {
+        a.iter()
+            .filter(|x| {
+                !matches!(
+                    x.as_str(),
+                    "--json" | "--long" | "-q" | "--quiet" | "--no-pager"
+                )
+            })
+            .cloned()
+            .collect()
+    };
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
         ["list", ..] => parse_list(&args[1..]).map(|l| Read::List(Box::new(l))),
@@ -372,7 +454,9 @@ pub fn parse(args: &[String]) -> Result<Read, String> {
             let rest = words(&rest.iter().map(|s| s.to_string()).collect::<Vec<_>>());
             match rest.iter().find(|f| f.as_str() != "--all") {
                 Some(f) => Err(format!("gate list takes only --all, not `{f}`")),
-                None => Ok(Read::Gates { all: !rest.is_empty() }),
+                None => Ok(Read::Gates {
+                    all: !rest.is_empty(),
+                }),
             }
         }
         ["memories", rest @ ..] => match rest.iter().find(|f| **f != "--json") {
@@ -380,12 +464,21 @@ pub fn parse(args: &[String]) -> Result<Read, String> {
             None => Ok(Read::Memories),
         },
         ["state", ..] => match words(&args[1..]).as_slice() {
-            [id, dim] if !id.starts_with('-') && !dim.starts_with('-') => Ok(Read::State { id: id.clone(), dimension: dim.clone() }),
+            [id, dim] if !id.starts_with('-') && !dim.starts_with('-') => Ok(Read::State {
+                id: id.clone(),
+                dimension: dim.clone(),
+            }),
             _ => Err("state takes a bead id and a dimension".into()),
         },
         ["config", "get", key] if !key.starts_with('-') => Ok(Read::ConfigGet(key.to_string())),
-        ["kv", "get", key] if !key.starts_with('-') => Ok(Read::Kv { key: key.to_string(), json: false }),
-        ["kv", "get", key, "--json"] if !key.starts_with('-') => Ok(Read::Kv { key: key.to_string(), json: true }),
+        ["kv", "get", key] if !key.starts_with('-') => Ok(Read::Kv {
+            key: key.to_string(),
+            json: false,
+        }),
+        ["kv", "get", key, "--json"] if !key.starts_with('-') => Ok(Read::Kv {
+            key: key.to_string(),
+            json: true,
+        }),
         ["recall", key] if !key.starts_with('-') => Ok(Read::Recall(key.to_string())),
         ["search", ..] => parse_search(&args[1..]),
         ["dep", "list", ..] => parse_dep_list(&args[2..]),
@@ -403,7 +496,9 @@ pub fn parse(args: &[String]) -> Result<Read, String> {
                 }
                 match take(args, &mut i)? {
                     ("--id", v) => ids.extend(csv(&v)),
-                    (other, _) => return Err(format!("events takes only --id <a,b,...>, not `{other}`")),
+                    (other, _) => {
+                        return Err(format!("events takes only --id <a,b,...>, not `{other}`"))
+                    }
                 }
                 i += 1;
             }
@@ -414,11 +509,19 @@ pub fn parse(args: &[String]) -> Result<Read, String> {
 }
 
 fn quoted(items: &[String]) -> String {
-    items.iter().map(|i| format!("'{}'", escape(i))).collect::<Vec<_>>().join(",")
+    items
+        .iter()
+        .map(|i| format!("'{}'", escape(i)))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn issue_columns(brief: bool) -> String {
-    let free_text = if brief { "" } else { "description, design, acceptance_criteria, notes, " };
+    let free_text = if brief {
+        ""
+    } else {
+        "description, design, acceptance_criteria, notes, "
+    };
     let metadata = if brief { "" } else { "metadata, " };
     format!(
         "id, title, {free_text}status, priority, issue_type, assignee, owner, created_by, external_ref, close_reason, await_type, await_id, {metadata}\
@@ -445,17 +548,29 @@ impl List {
             w.push(format!("issue_type NOT IN ({})", quoted(&hidden)));
         }
         if !self.exclude_types.is_empty() {
-            w.push(format!("issue_type NOT IN ({})", quoted(&self.exclude_types)));
+            w.push(format!(
+                "issue_type NOT IN ({})",
+                quoted(&self.exclude_types)
+            ));
         }
         w.push("COALESCE(is_template, 0) = 0".into());
         for l in &self.labels_all {
-            w.push(format!("id IN (SELECT issue_id FROM {db}.labels WHERE label = '{}')", escape(l)));
+            w.push(format!(
+                "id IN (SELECT issue_id FROM {db}.labels WHERE label = '{}')",
+                escape(l)
+            ));
         }
         if !self.labels_any.is_empty() {
-            w.push(format!("id IN (SELECT issue_id FROM {db}.labels WHERE label IN ({}))", quoted(&self.labels_any)));
+            w.push(format!(
+                "id IN (SELECT issue_id FROM {db}.labels WHERE label IN ({}))",
+                quoted(&self.labels_any)
+            ));
         }
         if !self.labels_none.is_empty() {
-            w.push(format!("id NOT IN (SELECT issue_id FROM {db}.labels WHERE label IN ({}))", quoted(&self.labels_none)));
+            w.push(format!(
+                "id NOT IN (SELECT issue_id FROM {db}.labels WHERE label IN ({}))",
+                quoted(&self.labels_none)
+            ));
         }
         match (&self.parent, &self.children) {
             (_, Some(children)) => w.push(format!("id IN ({})", quoted(children))),
@@ -463,13 +578,18 @@ impl List {
             (None, None) => {}
         }
         if self.no_parent {
-            w.push(format!("id NOT IN (SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child')"));
+            w.push(format!(
+                "id NOT IN (SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child')"
+            ));
         }
         if let Some(x) = &self.external_ref {
             w.push(format!("external_ref = '{}'", escape(x)));
         }
         if let Some(x) = &self.external_contains {
-            w.push(format!("LOCATE(LOWER('{}'), LOWER(external_ref)) > 0", escape(x)));
+            w.push(format!(
+                "LOCATE(LOWER('{}'), LOWER(external_ref)) > 0",
+                escape(x)
+            ));
         }
         if let Some(x) = &self.title_contains {
             w.push(format!("LOCATE(LOWER('{}'), LOWER(title)) > 0", escape(x)));
@@ -489,11 +609,19 @@ impl List {
     }
 
     pub fn issues_sql(&self, db: &str) -> String {
-        format!("SELECT {} FROM {db}.issues WHERE {}{}", issue_columns(self.brief), self.where_clause(db), Self::order(self.limit))
+        format!(
+            "SELECT {} FROM {db}.issues WHERE {}{}",
+            issue_columns(self.brief),
+            self.where_clause(db),
+            Self::order(self.limit)
+        )
     }
 
     fn order(limit: Option<u64>) -> String {
-        format!(" ORDER BY priority ASC, created_at DESC, id ASC{}", limit.map_or(String::new(), |n| format!(" LIMIT {n}")))
+        format!(
+            " ORDER BY priority ASC, created_at DESC, id ASC{}",
+            limit.map_or(String::new(), |n| format!(" LIMIT {n}"))
+        )
     }
 }
 
@@ -506,7 +634,9 @@ fn present(row: &Value, col: &str) -> Option<String> {
 }
 
 fn priority_of(row: &Value) -> i64 {
-    cell(row, "priority").and_then(|p| p.parse().ok()).unwrap_or(2)
+    cell(row, "priority")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(2)
 }
 
 fn bead_of(row: &Value, brief: bool) -> Option<Bead> {
@@ -535,7 +665,13 @@ fn bead_of(row: &Value, brief: bool) -> Option<Bead> {
         await_type: present(row, "await_type"),
         await_id: present(row, "await_id"),
         text,
-        metadata: if brief { None } else { cell(row, "metadata").and_then(|m| serde_json::from_str::<Value>(m).ok()).filter(|m| m.as_object().is_some_and(|o| !o.is_empty())) },
+        metadata: if brief {
+            None
+        } else {
+            cell(row, "metadata")
+                .and_then(|m| serde_json::from_str::<Value>(m).ok())
+                .filter(|m| m.as_object().is_some_and(|o| !o.is_empty()))
+        },
         ..Bead::default()
     })
 }
@@ -543,23 +679,39 @@ fn bead_of(row: &Value, brief: bool) -> Option<Bead> {
 /// One statement per source: joined by UNION, Dolt scans each table whole. The ORDER BY makes it
 /// take the window column's index on a table it holds no statistics for.
 fn changed_ids_sql(db: &str, after: &str, before: Option<&str>) -> [String; 3] {
-    [("id", "issues", "updated_at"), ("issue_id AS id", "events", "created_at"), ("issue_id AS id", "comments", "created_at")].map(|(id, table, at)| {
+    [
+        ("id", "issues", "updated_at"),
+        ("issue_id AS id", "events", "created_at"),
+        ("issue_id AS id", "comments", "created_at"),
+    ]
+    .map(|(id, table, at)| {
         let end = before.map_or(String::new(), |b| format!(" AND {at} <= '{}'", escape(b)));
-        format!("SELECT {id} FROM {db}.{table} WHERE {at} > '{}'{end} ORDER BY {at}", escape(after))
+        format!(
+            "SELECT {id} FROM {db}.{table} WHERE {at} > '{}'{end} ORDER BY {at}",
+            escape(after)
+        )
     })
 }
 
 /// The `issues` rows `l` selects. A change set is read a chunk at a time: the first `limit` of
 /// all of it are among the first `limit` of each chunk, so the merge only re-applies the order.
 fn list_rows(sql: &dyn Sql, db: &str, mut l: List) -> Res<Vec<Value>> {
-    let Some(changed) = l.changed.take_if(|c| c.len() > ID_CHUNK) else { return sql.rows(&l.issues_sql(db)) };
+    let Some(changed) = l.changed.take_if(|c| c.len() > ID_CHUNK) else {
+        return sql.rows(&l.issues_sql(db));
+    };
     let mut rows = Vec::new();
     for chunk in changed.chunks(ID_CHUNK) {
         l.changed = Some(chunk.to_vec());
         rows.extend(sql.rows(&l.issues_sql(db))?);
     }
     // The key of `List::order`.
-    rows.sort_by_cached_key(|r| (priority_of(r), Reverse(cell(r, "created_at").unwrap_or("").to_string()), cell(r, "id").unwrap_or("").to_string()));
+    rows.sort_by_cached_key(|r| {
+        (
+            priority_of(r),
+            Reverse(cell(r, "created_at").unwrap_or("").to_string()),
+            cell(r, "id").unwrap_or("").to_string(),
+        )
+    });
     if let Some(n) = l.limit {
         rows.truncate(usize::try_from(n).unwrap_or(usize::MAX));
     }
@@ -595,7 +747,11 @@ fn fill(sql: &dyn Sql, db: &str, issues: &[Value], brief: bool) -> Res<Vec<Bead>
         b.comment_count = comments.remove(&b.id).unwrap_or(0);
         b.labels = labels.remove(&b.id).unwrap_or_default();
         b.dependencies = edges.remove(&b.id).unwrap_or_default();
-        b.parent = b.dependencies.iter().find(|e| e.kind == "parent-child").map(|e| e.depends_on_id.clone());
+        b.parent = b
+            .dependencies
+            .iter()
+            .find(|e| e.kind == "parent-child")
+            .map(|e| e.depends_on_id.clone());
     }
     Ok(beads)
 }
@@ -611,7 +767,10 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
             if let Some(parent) = &l.parent {
                 // A subquery here is planned as a walk of every issue once no status narrows it.
                 let edges = sql.rows(&format!("SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child' AND depends_on_issue_id = '{}'", escape(parent)))?;
-                let children: Vec<String> = edges.iter().filter_map(|r| present(r, "issue_id")).collect();
+                let children: Vec<String> = edges
+                    .iter()
+                    .filter_map(|r| present(r, "issue_id"))
+                    .collect();
                 if children.is_empty() {
                     return Ok("[]".to_string());
                 }
@@ -621,7 +780,11 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
                 // Read first for the same reason as the children.
                 let mut changed = BTreeSet::new();
                 for statement in changed_ids_sql(db, at, l.changed_before.as_deref()) {
-                    changed.extend(sql.rows(&statement)?.iter().filter_map(|r| present(r, "id")));
+                    changed.extend(
+                        sql.rows(&statement)?
+                            .iter()
+                            .filter_map(|r| present(r, "id")),
+                    );
                 }
                 if changed.is_empty() {
                     return Ok("[]".to_string());
@@ -633,9 +796,19 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
             Ok(array(fill(sql, db, &issues, brief)?))
         }
         Read::Show(ids) => {
-            let issues = sql.rows(&format!("SELECT {} FROM {db}.issues WHERE id IN ({}) ORDER BY id", issue_columns(false), quoted(&ids)))?;
+            let issues = sql.rows(&format!(
+                "SELECT {} FROM {db}.issues WHERE id IN ({}) ORDER BY id",
+                issue_columns(false),
+                quoted(&ids)
+            ))?;
             if issues.is_empty() {
-                return Err(Failure::Request(format!("no issue found matching {}", ids.iter().map(|i| format!("{i:?}")).collect::<Vec<_>>().join(", "))));
+                return Err(Failure::Request(format!(
+                    "no issue found matching {}",
+                    ids.iter()
+                        .map(|i| format!("{i:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
             }
             Ok(array(fill(sql, db, &issues, false)?))
         }
@@ -645,7 +818,8 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
             for i in &issues {
                 let Some(id) = present(i, "id") else { continue };
                 let labels = sql.rows(&format!("SELECT issue_id, label FROM {db}.labels WHERE issue_id IN ('{}') ORDER BY label", escape(&id)))?;
-                let labels: Vec<String> = labels.iter().filter_map(|r| present(r, "label")).collect();
+                let labels: Vec<String> =
+                    labels.iter().filter_map(|r| present(r, "label")).collect();
                 out.push(json!({ "id": id, "labels": labels, "status": cell(i, "status"), "external_ref": cell(i, "external_ref") }));
             }
             Ok(Value::Array(out).to_string())
@@ -655,7 +829,12 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
             Ok(Value::Array(rows.iter().map(|r| json!({ "id": cell(r, "id"), "issue_id": cell(r, "issue_id"), "author": cell(r, "author"), "text": cell(r, "text"), "created_at": cell(r, "created_at") })).collect()).to_string())
         }
         Read::Gates { all } => {
-            let l = List { all, types: vec!["gate".into()], limit: None, ..List::default() };
+            let l = List {
+                all,
+                types: vec!["gate".into()],
+                limit: None,
+                ..List::default()
+            };
             let issues = sql.rows(&l.issues_sql(db))?;
             Ok(array(fill(sql, db, &issues, false)?))
         }
@@ -678,25 +857,56 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
             })
         }
         Read::Search { query, all, limit } => {
-            let l = List { all, limit, ..List::default() };
+            let l = List {
+                all,
+                limit,
+                ..List::default()
+            };
             let words: Vec<&str> = query.split_whitespace().collect();
             let words = if words.is_empty() { vec![""] } else { words };
-            let hit = words.iter().map(|w| {
-                let q = escape(w);
-                let any = ["id", "title", "description", "notes"].iter().map(|c| format!("LOCATE(LOWER('{q}'), LOWER({c})) > 0")).collect::<Vec<_>>().join(" OR ");
-                format!("({any})")
-            }).collect::<Vec<_>>().join(" AND ");
-            let issues = sql.rows(&format!("SELECT {} FROM {db}.issues WHERE {} AND ({hit}){}", issue_columns(true), l.where_clause(db), List::order(limit)))?;
+            let hit = words
+                .iter()
+                .map(|w| {
+                    let q = escape(w);
+                    let any = ["id", "title", "description", "notes"]
+                        .iter()
+                        .map(|c| format!("LOCATE(LOWER('{q}'), LOWER({c})) > 0"))
+                        .collect::<Vec<_>>()
+                        .join(" OR ");
+                    format!("({any})")
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let issues = sql.rows(&format!(
+                "SELECT {} FROM {db}.issues WHERE {} AND ({hit}){}",
+                issue_columns(true),
+                l.where_clause(db),
+                List::order(limit)
+            ))?;
             Ok(array(fill(sql, db, &issues, true)?))
         }
         Read::DepList { id, up, kind } => {
-            let (near, far) = if up { ("depends_on_issue_id", "issue_id") } else { ("issue_id", "depends_on_issue_id") };
+            let (near, far) = if up {
+                ("depends_on_issue_id", "issue_id")
+            } else {
+                ("issue_id", "depends_on_issue_id")
+            };
             let kind = kind.map_or(String::new(), |t| format!(" AND type = '{}'", escape(&t)));
             let rows = sql.rows(&format!("SELECT issue_id, depends_on_issue_id, `type` FROM {db}.dependencies WHERE {near} = '{}'{kind} ORDER BY {far}", escape(&id)))?;
-            Ok(Value::Array(rows.iter().filter_map(|r| Some(json!({ "id": present(r, far)?, "type": present(r, "type")? }))).collect()).to_string())
+            Ok(Value::Array(
+                rows.iter()
+                    .filter_map(|r| {
+                        Some(json!({ "id": present(r, far)?, "type": present(r, "type")? }))
+                    })
+                    .collect(),
+            )
+            .to_string())
         }
         Read::Labels(id) => {
-            let rows = sql.rows(&format!("SELECT label FROM {db}.labels WHERE issue_id = '{}' ORDER BY label", escape(&id)))?;
+            let rows = sql.rows(&format!(
+                "SELECT label FROM {db}.labels WHERE issue_id = '{}' ORDER BY label",
+                escape(&id)
+            ))?;
             let mut labels: Vec<String> = rows.iter().filter_map(|r| present(r, "label")).collect();
             labels.sort();
             Ok(json!(labels).to_string())
@@ -731,7 +941,10 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
             None => Err(Failure::Request(format!("no memory stored under {key:?}"))),
         },
         Read::ConfigGet(key) => {
-            let rows = sql.rows(&format!("SELECT value FROM {db}.config WHERE `key` = '{}'", escape(&key)))?;
+            let rows = sql.rows(&format!(
+                "SELECT value FROM {db}.config WHERE `key` = '{}'",
+                escape(&key)
+            ))?;
             Ok(match rows.first().and_then(|r| cell(r, "value")) {
                 Some(v) => format!("{v}\n"),
                 None => format!("{key} (not set)\n"),
@@ -741,13 +954,26 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
 }
 
 /// The event types the claim fold reads.
-const EVENT_KINDS: &[&str] = &["claimed", "status_changed", "closed", "requeued", "reopened", "reopen", "reclaimed", "poison.cleared"];
+const EVENT_KINDS: &[&str] = &[
+    "claimed",
+    "status_changed",
+    "closed",
+    "requeued",
+    "reopened",
+    "reopen",
+    "reclaimed",
+    "poison.cleared",
+];
 
 pub(crate) const KV_PREFIX: &str = "kv.";
 
 /// The bead `id` with its labels and edges; `None` when the store holds none.
 pub fn bead(sql: &dyn Sql, db: &str, id: &str) -> Res<Option<Bead>> {
-    let issues = sql.rows(&format!("SELECT {} FROM {db}.issues WHERE id = '{}'", issue_columns(false), escape(id)))?;
+    let issues = sql.rows(&format!(
+        "SELECT {} FROM {db}.issues WHERE id = '{}'",
+        issue_columns(false),
+        escape(id)
+    ))?;
     Ok(fill(sql, db, &issues, false)?.into_iter().next())
 }
 
@@ -755,8 +981,18 @@ pub fn bead(sql: &dyn Sql, db: &str, id: &str) -> Res<Option<Bead>> {
 pub fn statuses(sql: &dyn Sql, db: &str, ids: &[String]) -> Res<Vec<Bead>> {
     let mut found = Vec::new();
     for chunk in ids.chunks(ID_CHUNK) {
-        let l = List { all: true, brief: true, limit: None, ids: chunk.to_vec(), ..List::default() };
-        found.extend(sql.rows(&l.issues_sql(db))?.iter().filter_map(|r| bead_of(r, true)));
+        let l = List {
+            all: true,
+            brief: true,
+            limit: None,
+            ids: chunk.to_vec(),
+            ..List::default()
+        };
+        found.extend(
+            sql.rows(&l.issues_sql(db))?
+                .iter()
+                .filter_map(|r| bead_of(r, true)),
+        );
     }
     Ok(found)
 }
@@ -769,15 +1005,26 @@ pub fn blocked_by(sql: &dyn Sql, db: &str, id: &str) -> Res<Vec<String>> {
 
 /// bd's kv value under `key`; `None` while unset.
 pub fn kv(sql: &dyn Sql, db: &str, key: &str) -> Res<Option<String>> {
-    let rows = sql.rows(&format!("SELECT value FROM {db}.config WHERE `key` = '{KV_PREFIX}{}'", escape(key)))?;
-    Ok(rows.first().and_then(|r| cell(r, "value")).map(str::to_string))
+    let rows = sql.rows(&format!(
+        "SELECT value FROM {db}.config WHERE `key` = '{KV_PREFIX}{}'",
+        escape(key)
+    ))?;
+    Ok(rows
+        .first()
+        .and_then(|r| cell(r, "value"))
+        .map(str::to_string))
 }
 
 /// `work show`'s text for `id`: the head line `work show` rewrites the status word of, the
 /// fields, then the comments. `None` when the store holds no such bead.
 pub fn show_text(sql: &dyn Sql, db: &str, id: &str) -> Res<Option<String>> {
-    let Some(b) = bead(sql, db, id)? else { return Ok(None) };
-    let mut out = format!("○ {} · {}   [P{} · {}]\n", b.id, b.title, b.priority, b.status);
+    let Some(b) = bead(sql, db, id)? else {
+        return Ok(None);
+    };
+    let mut out = format!(
+        "○ {} · {}   [P{} · {}]\n",
+        b.id, b.title, b.priority, b.status
+    );
     let mut field = |k: &str, v: &str| {
         if !v.is_empty() {
             out.push_str(&format!("{k}: {v}\n"));
@@ -789,18 +1036,35 @@ pub fn show_text(sql: &dyn Sql, db: &str, id: &str) -> Res<Option<String>> {
     field("External", b.external_ref.as_deref().unwrap_or(""));
     field("Parent", b.parent.as_deref().unwrap_or(""));
     field("Labels", &b.labels.join(", "));
-    let deps: Vec<String> = b.dependencies.iter().filter(|e| e.kind != "parent-child").map(|e| format!("{} ({})", e.depends_on_id, e.kind)).collect();
+    let deps: Vec<String> = b
+        .dependencies
+        .iter()
+        .filter(|e| e.kind != "parent-child")
+        .map(|e| format!("{} ({})", e.depends_on_id, e.kind))
+        .collect();
     field("Depends on", &deps.join(", "));
-    for (col, head) in [("description", "DESCRIPTION"), ("design", "DESIGN"), ("acceptance_criteria", "ACCEPTANCE CRITERIA"), ("notes", "NOTES")] {
+    for (col, head) in [
+        ("description", "DESCRIPTION"),
+        ("design", "DESIGN"),
+        ("acceptance_criteria", "ACCEPTANCE CRITERIA"),
+        ("notes", "NOTES"),
+    ] {
         if let Some(t) = b.text.get(col).filter(|t| !t.is_empty()) {
             out.push_str(&format!("\n{head}\n{t}\n"));
         }
     }
-    let comments = sql.rows(&format!("SELECT author, text FROM {db}.comments WHERE issue_id = '{}' ORDER BY created_at, id", escape(id)))?;
+    let comments = sql.rows(&format!(
+        "SELECT author, text FROM {db}.comments WHERE issue_id = '{}' ORDER BY created_at, id",
+        escape(id)
+    ))?;
     if !comments.is_empty() {
         out.push_str("\nCOMMENTS\n");
         for c in &comments {
-            out.push_str(&format!("  {}: {}\n", cell(c, "author").unwrap_or(""), cell(c, "text").unwrap_or("")));
+            out.push_str(&format!(
+                "  {}: {}\n",
+                cell(c, "author").unwrap_or(""),
+                cell(c, "text").unwrap_or("")
+            ));
         }
     }
     Ok(Some(out))
@@ -810,7 +1074,10 @@ pub fn show_text(sql: &dyn Sql, db: &str, id: &str) -> Res<Option<String>> {
 pub fn columns(sql: &dyn Sql, db: &str) -> Res<BTreeSet<(String, String)>> {
     let schema = db.trim_matches('`');
     let rows = sql.rows(&format!("SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = '{}'", escape(schema)))?;
-    Ok(rows.iter().filter_map(|r| Some((cell(r, "t")?.to_lowercase(), cell(r, "c")?.to_lowercase()))).collect())
+    Ok(rows
+        .iter()
+        .filter_map(|r| Some((cell(r, "t")?.to_lowercase(), cell(r, "c")?.to_lowercase())))
+        .collect())
 }
 
 /// The layout check: the `table.column` names the reads query that the beads database lacks.
@@ -826,15 +1093,29 @@ pub fn index_gaps(sql: &dyn Sql, db: &str) -> Res<Vec<String>> {
     // (table, column) to the first index by name holding it, and whether that one leads with it.
     let mut first: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
     for r in &rows {
-        let (Some(t), Some(c), Some(i), Some(n)) = (cell(r, "t"), cell(r, "c"), cell(r, "i"), cell(r, "n")) else { continue };
+        let (Some(t), Some(c), Some(i), Some(n)) =
+            (cell(r, "t"), cell(r, "c"), cell(r, "i"), cell(r, "n"))
+        else {
+            continue;
+        };
         let held = (i.to_lowercase(), n == "1");
-        let best = first.entry((t.to_lowercase(), c.to_lowercase())).or_insert_with(|| held.clone());
+        let best = first
+            .entry((t.to_lowercase(), c.to_lowercase()))
+            .or_insert_with(|| held.clone());
         if held.0 < best.0 {
             *best = held;
         }
     }
-    let bounded = |t: &str, c: &str| first.get(&(t.to_string(), c.to_string())).is_some_and(|(_, leads)| *leads);
-    Ok(crate::admin_indexes::WINDOW_INDEXES.iter().filter(|(t, c)| !bounded(t, c)).map(|(t, c)| format!("{t}.{c}")).collect())
+    let bounded = |t: &str, c: &str| {
+        first
+            .get(&(t.to_string(), c.to_string()))
+            .is_some_and(|(_, leads)| *leads)
+    };
+    Ok(crate::admin_indexes::WINDOW_INDEXES
+        .iter()
+        .filter(|(t, c)| !bounded(t, c))
+        .map(|(t, c)| format!("{t}.{c}"))
+        .collect())
 }
 
 fn index_warning(db: &str, gaps: &[String]) -> String {
@@ -847,7 +1128,14 @@ fn index_warning(db: &str, gaps: &[String]) -> String {
 
 /// The gaps in `tables` only: a read is refused for the columns it selects, not for another read's.
 fn gaps_in(gaps: &[String], tables: &[&str]) -> Vec<String> {
-    gaps.iter().filter(|g| tables.iter().any(|t| g.strip_prefix(t).is_some_and(|rest| rest.starts_with('.')))).cloned().collect()
+    gaps.iter()
+        .filter(|g| {
+            tables
+                .iter()
+                .any(|t| g.strip_prefix(t).is_some_and(|rest| rest.starts_with('.')))
+        })
+        .cloned()
+        .collect()
 }
 
 fn refusal(db: &str, gaps: &[String]) -> String {
@@ -870,7 +1158,12 @@ pub struct Reader {
 
 impl Reader {
     pub fn new(sql: Box<dyn Sql + Send + Sync>, db: String) -> Self {
-        Reader { sql, db, verdict: Mutex::new(None), recheck: LAYOUT_RECHECK }
+        Reader {
+            sql,
+            db,
+            verdict: Mutex::new(None),
+            recheck: LAYOUT_RECHECK,
+        }
     }
 
     /// The reader's held connection, for the reads that name the beads database themselves.
@@ -887,12 +1180,21 @@ impl Reader {
     /// `Ok` when the columns of `tables` are all present; the refusal naming the missing ones otherwise.
     fn layout_of(&self, tables: &[&str]) -> Res<()> {
         let mut held = self.verdict.lock().unwrap_or_else(|p| p.into_inner());
-        let stale = held.as_ref().is_some_and(|(at, gaps)| !gaps_in(gaps, tables).is_empty() && at.elapsed() >= self.recheck);
+        let stale = held.as_ref().is_some_and(|(at, gaps)| {
+            !gaps_in(gaps, tables).is_empty() && at.elapsed() >= self.recheck
+        });
         if held.is_none() || stale {
-            *held = Some((std::time::Instant::now(), layout_gaps(self.sql.as_ref(), &self.db)?));
+            *held = Some((
+                std::time::Instant::now(),
+                layout_gaps(self.sql.as_ref(), &self.db)?,
+            ));
         }
         let gaps = gaps_in(held.as_ref().map_or(&[][..], |(_, g)| g), tables);
-        if gaps.is_empty() { Ok(()) } else { Err(Failure::Store(refusal(&self.db, &gaps))) }
+        if gaps.is_empty() {
+            Ok(())
+        } else {
+            Err(Failure::Store(refusal(&self.db, &gaps)))
+        }
     }
 
     /// `Ok` when the layout every read but `events` needs is known; the refusal otherwise.
@@ -927,8 +1229,20 @@ impl Settings {
         let port = get("SPIRA_BEADS_SQL_PORT")?;
         let user = get("SPIRA_BEADS_SQL_USER")?;
         let file = get("SPIRA_BEADS_SQL_PASSWORD_FILE")?;
-        let file = if file.trim().is_empty() { spira_config::process::ro_credential(&get("SPIRA_LC_PASSWORD_FILE")?) } else { file };
-        Ok(Settings { host: get("SPIRA_BEADS_SQL_HOST")?, port: port.trim().parse().map_err(|e| format!("SPIRA_BEADS_SQL_PORT {port:?}: {e}"))?, user, password_file: file })
+        let file = if file.trim().is_empty() {
+            spira_config::process::ro_credential(&get("SPIRA_LC_PASSWORD_FILE")?)
+        } else {
+            file
+        };
+        Ok(Settings {
+            host: get("SPIRA_BEADS_SQL_HOST")?,
+            port: port
+                .trim()
+                .parse()
+                .map_err(|e| format!("SPIRA_BEADS_SQL_PORT {port:?}: {e}"))?,
+            user,
+            password_file: file,
+        })
     }
 }
 
@@ -940,7 +1254,13 @@ pub fn served() -> Result<&'static Reader, String> {
         .get_or_init(|| {
             let s = Settings::from_config()?;
             let db = crate::plan::content_db()?.to_string();
-            let conn = Conn::reader(&s.host, s.port, &s.user, &s.password_file, db.trim_matches('`'))?;
+            let conn = Conn::reader(
+                &s.host,
+                s.port,
+                &s.user,
+                &s.password_file,
+                db.trim_matches('`'),
+            )?;
             Ok(Reader::new(Box::new(conn), db))
         })
         .as_ref()
@@ -960,6 +1280,6 @@ pub fn check_at_startup() -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod index_tests;
+#[cfg(test)]
+mod tests;

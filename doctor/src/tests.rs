@@ -23,7 +23,8 @@ pub struct Fake {
     pub repo_names: RefCell<Vec<String>>,
     pub repo_fields: RefCell<BTreeMap<(String, String), String>>,
     pub cargo_dirs: RefCell<Vec<(PathBuf, String)>>,
-    pub gate_defs: RefCell<BTreeMap<String, Result<spira_config::gate_source::DefinitionAnswer, String>>>,
+    pub gate_defs:
+        RefCell<BTreeMap<String, Result<spira_config::gate_source::DefinitionAnswer, String>>>,
     pub dirs: RefCell<Vec<PathBuf>>,
     pub files: RefCell<Vec<PathBuf>>,
     pub contents: RefCell<BTreeMap<PathBuf, String>>,
@@ -135,7 +136,9 @@ impl Default for Fake {
 impl Fake {
     fn cockpit_tier_fired(&self, secs_ago: u64) {
         let ms = (spira_config::vtime::now_epoch() as u64 - secs_ago) * 1000;
-        *self.scheduler_status.borrow_mut() = Some(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{ms}}}]}}"#));
+        *self.scheduler_status.borrow_mut() = Some(format!(
+            r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{ms}}}]}}"#
+        ));
     }
 
     fn set(&self, k: &str, v: &str) {
@@ -178,13 +181,27 @@ impl World for Fake {
         self.repo_names.borrow().clone()
     }
     fn repo_field(&self, name: &str, field: &str) -> Option<String> {
-        self.repo_fields.borrow().get(&(name.to_string(), field.to_string())).cloned()
+        self.repo_fields
+            .borrow()
+            .get(&(name.to_string(), field.to_string()))
+            .cloned()
     }
     fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool {
-        self.cargo_dirs.borrow().iter().any(|(d, b)| d == path && b == base)
+        self.cargo_dirs
+            .borrow()
+            .iter()
+            .any(|(d, b)| d == path && b == base)
     }
-    fn gate_definition(&self, _home: &Path, name: &str) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
-        self.gate_defs.borrow().get(name).cloned().unwrap_or_else(|| Err("no fixture".into()))
+    fn gate_definition(
+        &self,
+        _home: &Path,
+        name: &str,
+    ) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
+        self.gate_defs
+            .borrow()
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Err("no fixture".into()))
     }
     fn dir_exists(&self, p: &Path) -> bool {
         self.dirs.borrow().contains(&p.to_path_buf())
@@ -219,7 +236,12 @@ impl World for Fake {
     fn bd_first_id(&self) -> Option<String> {
         self.bd_first_id.borrow().clone()
     }
-    fn bump_write_event_try(&self, _id: &str, _kind: spira_config::fact_kind::FactKind, _actor: &str) -> bool {
+    fn bump_write_event_try(
+        &self,
+        _id: &str,
+        _kind: spira_config::fact_kind::FactKind,
+        _actor: &str,
+    ) -> bool {
         *self.bump_ok.borrow()
     }
     fn counter_events_query(&self, _id: &str, _etype: &str) -> String {
@@ -232,7 +254,9 @@ impl World for Fake {
         self.unit_execs.borrow().clone()
     }
     fn spira_unit(&self, kind: &str, subkind: &str) -> String {
-        self.spira_unit_asked.borrow_mut().push((kind.into(), subkind.into()));
+        self.spira_unit_asked
+            .borrow_mut()
+            .push((kind.into(), subkind.into()));
         self.spira_unit.borrow().clone()
     }
     fn scheduler_status(&self) -> Option<String> {
@@ -260,7 +284,17 @@ impl World for Fake {
         self.build_base.borrow().clone()
     }
     fn placement_roots(&self) -> Vec<(String, Option<PathBuf>)> {
-        self.placements.borrow().iter().map(|(k, p, _)| (k.clone(), Some(p.clone()))).chain(self.unnamed_roots.borrow().iter().map(|k| (k.clone(), None))).collect()
+        self.placements
+            .borrow()
+            .iter()
+            .map(|(k, p, _)| (k.clone(), Some(p.clone())))
+            .chain(
+                self.unnamed_roots
+                    .borrow()
+                    .iter()
+                    .map(|k| (k.clone(), None)),
+            )
+            .collect()
     }
     fn root_writers(&self) -> crate::ports::RootScan {
         self.root_scan.borrow().clone()
@@ -269,7 +303,12 @@ impl World for Fake {
         self.root_targets.borrow().clone()
     }
     fn placement_of(&self, p: &Path) -> crate::ports::Placement {
-        self.placements.borrow().iter().find(|(_, q, _)| q == p).map(|(_, _, v)| v.clone()).unwrap_or_else(|| crate::ports::Placement::Unresolved("no fixture".into()))
+        self.placements
+            .borrow()
+            .iter()
+            .find(|(_, q, _)| q == p)
+            .map(|(_, _, v)| v.clone())
+            .unwrap_or_else(|| crate::ports::Placement::Unresolved("no fixture".into()))
     }
     fn mounted_disks(&self) -> Result<Vec<String>, String> {
         self.mounted_disks.borrow().clone()
@@ -325,10 +364,18 @@ fn release_tools_all_resolve() {
     f.deps_release.borrow_mut().push("gate".into());
     f.deps_release.borrow_mut().push("world".into());
     f.deps_release.borrow_mut().push("mail".into());
-    f.which.borrow_mut().insert("gate".into(), "bin/gate".into());
-    f.which.borrow_mut().insert("world".into(), "bin/world".into());
-    f.which.borrow_mut().insert("mail".into(), "bin/mail".into());
-    f.which.borrow_mut().insert("gate.sh".into(), "bin/gate.sh".into());
+    f.which
+        .borrow_mut()
+        .insert("gate".into(), "bin/gate".into());
+    f.which
+        .borrow_mut()
+        .insert("world".into(), "bin/world".into());
+    f.which
+        .borrow_mut()
+        .insert("mail".into(), "bin/mail".into());
+    f.which
+        .borrow_mut()
+        .insert("gate.sh".into(), "bin/gate.sh".into());
     let out = check_release_tools(&f);
     assert_eq!(levels(&out), vec![Level::Ok]);
 }
@@ -340,11 +387,17 @@ fn release_tools_all_resolve() {
 #[test]
 fn release_tools_world_and_mail_binaries_come_through_deps_list_not_a_hand_added_suffix() {
     let f = Fake::default();
-    f.which.borrow_mut().insert("gate.sh".into(), "bin/gate.sh".into());
+    f.which
+        .borrow_mut()
+        .insert("gate.sh".into(), "bin/gate.sh".into());
     // deps_release is empty -- "world" and "mail" are deliberately absent from it, and
     // nothing else in check_release_tools should supply either.
     let out = check_release_tools(&f);
-    assert_eq!(levels(&out), vec![Level::Ok], "empty deps_release + gate.sh resolved must be clean");
+    assert_eq!(
+        levels(&out),
+        vec![Level::Ok],
+        "empty deps_release + gate.sh resolved must be clean"
+    );
     assert!(!out.iter().any(|l| l.msg.contains("world")), "{:?}", out);
     assert!(!out.iter().any(|l| l.msg.contains("mail")), "{:?}", out);
 }
@@ -381,7 +434,8 @@ fn hotfix_below_threshold_warns() {
 #[test]
 fn hotfix_past_alert_threshold_fails() {
     let f = Fake::default();
-    *f.release_status.borrow_mut() = "RUNNING UNLANDED abc123: testing\nALERT stood 5h, past 4h threshold\n".into();
+    *f.release_status.borrow_mut() =
+        "RUNNING UNLANDED abc123: testing\nALERT stood 5h, past 4h threshold\n".into();
     let out = check_hotfix(&f);
     assert_eq!(out[0].level, Level::Fail);
 }
@@ -401,7 +455,11 @@ fn config_files_fails_when_spira_toml_is_unset() {
     let out = check_config_files(&f);
     assert_eq!(out.len(), 1, "{out:?}");
     assert_eq!(out[0].level, Level::Fail);
-    assert!(out[0].msg.contains("SPIRA_TOML is not set"), "{:?}", out[0].msg);
+    assert!(
+        out[0].msg.contains("SPIRA_TOML is not set"),
+        "{:?}",
+        out[0].msg
+    );
 }
 
 #[test_id(teq5xpd)]
@@ -428,7 +486,11 @@ fn config_files_fails_when_the_document_does_not_validate() {
     let f = Fake::default();
     let out = check_config_files(&f);
     assert_eq!(out.len(), 2, "{out:?}");
-    assert_eq!(out[0].level, Level::Ok, "the layer itself exists, so this line still passes");
+    assert_eq!(
+        out[0].level,
+        Level::Ok,
+        "the layer itself exists, so this line still passes"
+    );
     assert_eq!(out[1].level, Level::Fail);
     assert!(out[1].msg.contains("fails validation"), "{:?}", out[1].msg);
 }
@@ -448,7 +510,9 @@ fn runes_overlays_none_active() {
 fn runes_overlays_active_named() {
     let f = Fake::default();
     f.set("SPIRA_RUNES_OVERLAY", "overlay");
-    f.md_files.borrow_mut().insert(PathBuf::from("overlay"), vec!["builder/note.md".into()]);
+    f.md_files
+        .borrow_mut()
+        .insert(PathBuf::from("overlay"), vec!["builder/note.md".into()]);
     let out = check_runes_overlays(&f);
     assert_eq!(out[0].level, Level::Ok);
     assert!(out[0].msg.contains("builder/note.md"));
@@ -478,15 +542,31 @@ fn overrides_problems_are_failures() {
 
 use spira_config::gate_source::{DefinitionAnswer, DefinitionSource};
 
-fn answer(land: &str, source: DefinitionSource, command: &str, build_tier: bool) -> DefinitionAnswer {
-    DefinitionAnswer { land: land.into(), source, command: command.into(), build_tier }
+fn answer(
+    land: &str,
+    source: DefinitionSource,
+    command: &str,
+    build_tier: bool,
+) -> DefinitionAnswer {
+    DefinitionAnswer {
+        land: land.into(),
+        source,
+        command: command.into(),
+        build_tier,
+    }
 }
 
 fn rust_repo(f: &Fake, name: &str, checkout_ref: &str, gate: DefinitionAnswer) {
     f.repo_names.borrow_mut().push(name.into());
-    f.repo_fields.borrow_mut().insert((name.into(), "path".into()), format!("r/{name}"));
-    f.repo_fields.borrow_mut().insert((name.into(), "base".into()), checkout_ref.into());
-    f.cargo_dirs.borrow_mut().push((PathBuf::from(format!("r/{name}")), checkout_ref.into()));
+    f.repo_fields
+        .borrow_mut()
+        .insert((name.into(), "path".into()), format!("r/{name}"));
+    f.repo_fields
+        .borrow_mut()
+        .insert((name.into(), "base".into()), checkout_ref.into());
+    f.cargo_dirs
+        .borrow_mut()
+        .push((PathBuf::from(format!("r/{name}")), checkout_ref.into()));
     f.gate_defs.borrow_mut().insert(name.into(), Ok(gate));
 }
 
@@ -494,18 +574,37 @@ fn rust_repo(f: &Fake, name: &str, checkout_ref: &str, gate: DefinitionAnswer) {
 #[test]
 fn gate_compile_check_forge_landed_repo_is_ok() {
     let f = Fake::default();
-    rust_repo(&f, "a", "origin/main", answer("queue.forge", DefinitionSource::Column, "", false));
-    rust_repo(&f, "b", "origin/main", answer("pr", DefinitionSource::Column, "", false));
+    rust_repo(
+        &f,
+        "a",
+        "origin/main",
+        answer("queue.forge", DefinitionSource::Column, "", false),
+    );
+    rust_repo(
+        &f,
+        "b",
+        "origin/main",
+        answer("pr", DefinitionSource::Column, "", false),
+    );
     let out = check_gate_compile_check(&f);
     assert_eq!(out.len(), 2);
-    assert!(out.iter().all(|l| l.level == Level::Ok), "{:?}", out.iter().map(|l| &l.msg).collect::<Vec<_>>());
+    assert!(
+        out.iter().all(|l| l.level == Level::Ok),
+        "{:?}",
+        out.iter().map(|l| &l.msg).collect::<Vec<_>>()
+    );
 }
 
 #[test_id(t5ftp7z)]
 #[test]
 fn gate_compile_check_testenv_build_tier_is_ok() {
     let f = Fake::default();
-    rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
+    rust_repo(
+        &f,
+        "a",
+        "local/main",
+        answer("queue.local", DefinitionSource::Testenv, "testenv x", true),
+    );
     let out = check_gate_compile_check(&f);
     assert_eq!(out[0].level, Level::Ok);
     assert!(out[0].msg.contains("build tier"));
@@ -515,24 +614,50 @@ fn gate_compile_check_testenv_build_tier_is_ok() {
 #[test]
 fn gate_compile_check_testenv_without_build_tier_fails() {
     let f = Fake::default();
-    rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", false));
+    rust_repo(
+        &f,
+        "a",
+        "local/main",
+        answer("queue.local", DefinitionSource::Testenv, "testenv x", false),
+    );
     let out = check_gate_compile_check(&f);
     assert_eq!(out[0].level, Level::Fail);
-    assert!(out[0].msg.contains("declares no build tier"), "{}", out[0].msg);
+    assert!(
+        out[0].msg.contains("declares no build tier"),
+        "{}",
+        out[0].msg
+    );
 }
 
 #[test_id(t3h90da)]
 #[test]
 fn gate_compile_check_reads_rust_from_the_landing_ref() {
     let f = Fake::default();
-    rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
+    rust_repo(
+        &f,
+        "a",
+        "local/main",
+        answer("queue.local", DefinitionSource::Testenv, "testenv x", true),
+    );
     let out = check_gate_compile_check(&f);
     assert_eq!(out.len(), 1);
     assert!(!out[0].msg.contains("no repository"));
     let g = Fake::default();
-    rust_repo(&g, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
-    g.repo_fields.borrow_mut().insert(("a".into(), "base".into()), "other/ref".into());
-    assert!(check_gate_compile_check(&g)[0].msg.contains("no repository"), "a ref without Cargo.toml is skipped");
+    rust_repo(
+        &g,
+        "a",
+        "local/main",
+        answer("queue.local", DefinitionSource::Testenv, "testenv x", true),
+    );
+    g.repo_fields
+        .borrow_mut()
+        .insert(("a".into(), "base".into()), "other/ref".into());
+    assert!(
+        check_gate_compile_check(&g)[0]
+            .msg
+            .contains("no repository"),
+        "a ref without Cargo.toml is skipped"
+    );
 }
 
 #[test_id(tsbeaq6)]
@@ -549,8 +674,15 @@ fn gate_compile_check_no_rust_repos() {
 #[test]
 fn gate_compile_check_without_a_landing_ref_fails_visibly() {
     let f = Fake::default();
-    rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
-    f.repo_fields.borrow_mut().remove(&("a".into(), "base".into()));
+    rust_repo(
+        &f,
+        "a",
+        "local/main",
+        answer("queue.local", DefinitionSource::Testenv, "testenv x", true),
+    );
+    f.repo_fields
+        .borrow_mut()
+        .remove(&("a".into(), "base".into()));
     let out = check_gate_compile_check(&f);
     assert_eq!(out[0].level, Level::Fail);
 }
@@ -568,7 +700,10 @@ fn cargo_toml_is_found_within_two_levels_of_the_landing_ref_only() {
 fn definition_json_that_is_not_the_typed_answer_is_refused() {
     assert!(DefinitionAnswer::from_json("gate: warning\n{}").is_err());
     let ok = answer("pr", DefinitionSource::Column, "c", false);
-    assert_eq!(DefinitionAnswer::from_json(&format!("{}\n", ok.to_json())).unwrap(), ok);
+    assert_eq!(
+        DefinitionAnswer::from_json(&format!("{}\n", ok.to_json())).unwrap(),
+        ok
+    );
 }
 
 #[test_id(tux4ul2)]
@@ -576,10 +711,24 @@ fn definition_json_that_is_not_the_typed_answer_is_refused() {
 fn gate_compile_check_reaches_build_fence() {
     let f = Fake::default();
     f.repo_names.borrow_mut().push("spira".into());
-    f.repo_fields.borrow_mut().insert(("spira".into(), "path".into()), "repo".into());
-    f.repo_fields.borrow_mut().insert(("spira".into(), "base".into()), "local/main".into());
-    f.cargo_dirs.borrow_mut().push((PathBuf::from("repo"), "local/main".into()));
-    f.gate_defs.borrow_mut().insert("spira".into(), Ok(answer("queue.local", DefinitionSource::Tree, "fence1.sh && bash spira/build-fence.sh && fence2.sh", false)));
+    f.repo_fields
+        .borrow_mut()
+        .insert(("spira".into(), "path".into()), "repo".into());
+    f.repo_fields
+        .borrow_mut()
+        .insert(("spira".into(), "base".into()), "local/main".into());
+    f.cargo_dirs
+        .borrow_mut()
+        .push((PathBuf::from("repo"), "local/main".into()));
+    f.gate_defs.borrow_mut().insert(
+        "spira".into(),
+        Ok(answer(
+            "queue.local",
+            DefinitionSource::Tree,
+            "fence1.sh && bash spira/build-fence.sh && fence2.sh",
+            false,
+        )),
+    );
     let out = check_gate_compile_check(&f);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].level, Level::Ok);
@@ -590,10 +739,24 @@ fn gate_compile_check_reaches_build_fence() {
 fn gate_compile_check_missing_build_fence_fails() {
     let f = Fake::default();
     f.repo_names.borrow_mut().push("spira".into());
-    f.repo_fields.borrow_mut().insert(("spira".into(), "path".into()), "repo".into());
-    f.repo_fields.borrow_mut().insert(("spira".into(), "base".into()), "local/main".into());
-    f.cargo_dirs.borrow_mut().push((PathBuf::from("repo"), "local/main".into()));
-    f.gate_defs.borrow_mut().insert("spira".into(), Ok(answer("queue.local", DefinitionSource::Tree, "fence1.sh && fence2.sh", false)));
+    f.repo_fields
+        .borrow_mut()
+        .insert(("spira".into(), "path".into()), "repo".into());
+    f.repo_fields
+        .borrow_mut()
+        .insert(("spira".into(), "base".into()), "local/main".into());
+    f.cargo_dirs
+        .borrow_mut()
+        .push((PathBuf::from("repo"), "local/main".into()));
+    f.gate_defs.borrow_mut().insert(
+        "spira".into(),
+        Ok(answer(
+            "queue.local",
+            DefinitionSource::Tree,
+            "fence1.sh && fence2.sh",
+            false,
+        )),
+    );
     let out = check_gate_compile_check(&f);
     assert_eq!(out[0].level, Level::Fail);
 }
@@ -603,13 +766,25 @@ fn gate_compile_check_missing_build_fence_fails() {
 fn gate_compile_check_unresolved_gate_fails() {
     let f = Fake::default();
     f.repo_names.borrow_mut().push("spira".into());
-    f.repo_fields.borrow_mut().insert(("spira".into(), "path".into()), "repo".into());
-    f.repo_fields.borrow_mut().insert(("spira".into(), "base".into()), "local/main".into());
-    f.cargo_dirs.borrow_mut().push((PathBuf::from("repo"), "local/main".into()));
-    f.gate_defs.borrow_mut().insert("spira".into(), Err("no gate.steps".into()));
+    f.repo_fields
+        .borrow_mut()
+        .insert(("spira".into(), "path".into()), "repo".into());
+    f.repo_fields
+        .borrow_mut()
+        .insert(("spira".into(), "base".into()), "local/main".into());
+    f.cargo_dirs
+        .borrow_mut()
+        .push((PathBuf::from("repo"), "local/main".into()));
+    f.gate_defs
+        .borrow_mut()
+        .insert("spira".into(), Err("no gate.steps".into()));
     let out = check_gate_compile_check(&f);
     assert_eq!(out[0].level, Level::Fail);
-    assert!(out[0].detail.as_deref().unwrap_or("").contains("<unresolved: no gate.steps>"));
+    assert!(out[0]
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("<unresolved: no gate.steps>"));
 }
 
 // ============================================================================ store
@@ -640,8 +815,16 @@ fn store_bd_read_ok_and_server_mode() {
     f.set("SPIRA_DB", "db");
     f.dirs.borrow_mut().push(PathBuf::from("db/.beads"));
     *f.bd_list.borrow_mut() = Ok("[]".into());
-    f.files.borrow_mut().push(PathBuf::from("db/.beads/metadata.json"));
-    f.store_meta.borrow_mut().insert(PathBuf::from("db/.beads/metadata.json"), StoreMeta { dolt_mode: Some("server".into()), ..Default::default() });
+    f.files
+        .borrow_mut()
+        .push(PathBuf::from("db/.beads/metadata.json"));
+    f.store_meta.borrow_mut().insert(
+        PathBuf::from("db/.beads/metadata.json"),
+        StoreMeta {
+            dolt_mode: Some("server".into()),
+            ..Default::default()
+        },
+    );
     let out = check_store(&f);
     assert!(out.iter().any(|l| l.msg.contains("has a .beads")));
     assert!(out.iter().any(|l| l.msg == "the store answers"));
@@ -656,12 +839,26 @@ fn store_embedded_mode_fails() {
     f.set("SPIRA_DB", "db");
     f.dirs.borrow_mut().push(PathBuf::from("db/.beads"));
     *f.bd_list.borrow_mut() = Ok("[]".into());
-    f.files.borrow_mut().push(PathBuf::from("db/.beads/metadata.json"));
-    f.store_meta.borrow_mut().insert(PathBuf::from("db/.beads/metadata.json"), StoreMeta { dolt_mode: Some("embedded".into()), ..Default::default() });
+    f.files
+        .borrow_mut()
+        .push(PathBuf::from("db/.beads/metadata.json"));
+    f.store_meta.borrow_mut().insert(
+        PathBuf::from("db/.beads/metadata.json"),
+        StoreMeta {
+            dolt_mode: Some("embedded".into()),
+            ..Default::default()
+        },
+    );
     let out = check_store(&f);
-    let embedded = out.iter().find(|l| l.level == Level::Fail && l.msg.contains("embedded mode")).expect("an embedded store fails");
+    let embedded = out
+        .iter()
+        .find(|l| l.level == Level::Fail && l.msg.contains("embedded mode"))
+        .expect("an embedded store fails");
     let detail = embedded.detail.as_deref().unwrap_or("");
-    assert!(!detail.contains("migrate to") && !detail.contains("to migrate"), "install does not migrate: {detail}");
+    assert!(
+        !detail.contains("migrate to") && !detail.contains("to migrate"),
+        "install does not migrate: {detail}"
+    );
     assert!(detail.contains("db/.beads"), "{detail}");
 }
 
@@ -675,7 +872,9 @@ fn store_cannot_be_read_softens_during_install_when_server_not_active() {
     f.dirs.borrow_mut().push(PathBuf::from("db/.beads"));
     *f.bd_list.borrow_mut() = Err("connection refused".into());
     let out = check_store(&f);
-    assert!(out.iter().any(|l| l.level == Level::Warn && l.msg.contains("cannot read the store")));
+    assert!(out
+        .iter()
+        .any(|l| l.level == Level::Warn && l.msg.contains("cannot read the store")));
 }
 
 #[test_id(tydqmdj)]
@@ -686,7 +885,9 @@ fn store_cannot_be_read_fails_outside_install() {
     f.dirs.borrow_mut().push(PathBuf::from("db/.beads"));
     *f.bd_list.borrow_mut() = Err("connection refused".into());
     let out = check_store(&f);
-    assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("cannot read the store")));
+    assert!(out
+        .iter()
+        .any(|l| l.level == Level::Fail && l.msg.contains("cannot read the store")));
 }
 
 #[test_id(tfauuse)]
@@ -695,10 +896,21 @@ fn store_dolt_server_answering() {
     let f = Fake::default();
     f.set("SPIRA_DB", "db");
     *f.tcp_open.borrow_mut() = true;
-    f.files.borrow_mut().push(PathBuf::from("db/.beads/metadata.json"));
-    f.store_meta.borrow_mut().insert(PathBuf::from("db/.beads/metadata.json"), StoreMeta { dolt_server_host: "127.0.0.1".into(), dolt_server_port: Some(3306), ..Default::default() });
+    f.files
+        .borrow_mut()
+        .push(PathBuf::from("db/.beads/metadata.json"));
+    f.store_meta.borrow_mut().insert(
+        PathBuf::from("db/.beads/metadata.json"),
+        StoreMeta {
+            dolt_server_host: "127.0.0.1".into(),
+            dolt_server_port: Some(3306),
+            ..Default::default()
+        },
+    );
     let out = check_store(&f);
-    assert!(out.iter().any(|l| l.level == Level::Ok && l.msg.contains("answering on 127.0.0.1:3306")));
+    assert!(out
+        .iter()
+        .any(|l| l.level == Level::Ok && l.msg.contains("answering on 127.0.0.1:3306")));
 }
 
 #[test_id(tejmje1)]
@@ -707,17 +919,41 @@ fn store_dolt_server_unreachable_fails() {
     let f = Fake::default();
     f.set("SPIRA_DB", "db");
     *f.tcp_open.borrow_mut() = false;
-    f.files.borrow_mut().push(PathBuf::from("db/.beads/metadata.json"));
-    f.store_meta.borrow_mut().insert(PathBuf::from("db/.beads/metadata.json"), StoreMeta { dolt_server_host: "127.0.0.1".into(), dolt_server_port: Some(3306), ..Default::default() });
+    f.files
+        .borrow_mut()
+        .push(PathBuf::from("db/.beads/metadata.json"));
+    f.store_meta.borrow_mut().insert(
+        PathBuf::from("db/.beads/metadata.json"),
+        StoreMeta {
+            dolt_server_host: "127.0.0.1".into(),
+            dolt_server_port: Some(3306),
+            ..Default::default()
+        },
+    );
     let out = check_store(&f);
-    assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("no server answers")));
+    assert!(out
+        .iter()
+        .any(|l| l.level == Level::Fail && l.msg.contains("no server answers")));
 }
 
 fn assert_install_refuses_an_unnamed_dolt_data_dir(out: &[Line]) {
-    let named = out.iter().find(|l| l.level == Level::Fail && l.msg.contains("SPIRA_DOLT_DATA"));
+    let named = out
+        .iter()
+        .find(|l| l.level == Level::Fail && l.msg.contains("SPIRA_DOLT_DATA"));
     let named = named.unwrap_or_else(|| panic!("no FAIL names SPIRA_DOLT_DATA: {out:?}"));
-    assert!(named.detail.as_deref().unwrap_or("").contains("spira.dolt_data"), "{named:?}");
-    assert!(!out.iter().any(|l| l.msg.contains("managed independently") || l.msg.contains("server answering")), "{out:?}");
+    assert!(
+        named
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("spira.dolt_data"),
+        "{named:?}"
+    );
+    assert!(
+        !out.iter()
+            .any(|l| l.msg.contains("managed independently") || l.msg.contains("server answering")),
+        "{out:?}"
+    );
 }
 
 // covers: UC-config-store-preflight-07
@@ -739,8 +975,17 @@ fn store_empty_dolt_data_fails_during_install_even_with_a_server_answering() {
     f.set("SPIRA_DOCTOR_INSTALLING", "1");
     f.set("SPIRA_DOLT_DATA", "");
     *f.tcp_open.borrow_mut() = true;
-    f.files.borrow_mut().push(PathBuf::from("db/.beads/metadata.json"));
-    f.store_meta.borrow_mut().insert(PathBuf::from("db/.beads/metadata.json"), StoreMeta { dolt_server_host: "127.0.0.1".into(), dolt_server_port: Some(3306), ..Default::default() });
+    f.files
+        .borrow_mut()
+        .push(PathBuf::from("db/.beads/metadata.json"));
+    f.store_meta.borrow_mut().insert(
+        PathBuf::from("db/.beads/metadata.json"),
+        StoreMeta {
+            dolt_server_host: "127.0.0.1".into(),
+            dolt_server_port: Some(3306),
+            ..Default::default()
+        },
+    );
     assert_install_refuses_an_unnamed_dolt_data_dir(&check_store(&f));
 }
 
@@ -750,7 +995,9 @@ fn store_empty_dolt_data_fails_during_install_even_with_a_server_answering() {
 #[test]
 fn duckdb_present() {
     let f = Fake::default();
-    f.which.borrow_mut().insert("duckdb".into(), "usr/bin/duckdb".into());
+    f.which
+        .borrow_mut()
+        .insert("duckdb".into(), "usr/bin/duckdb".into());
     assert_eq!(levels(&check_duckdb(&f)), vec![Level::Ok]);
 }
 
@@ -769,7 +1016,11 @@ fn sccache_missing_fails_and_names_the_install_command() {
     let f = Fake::default();
     let lines = check_sccache(&f);
     assert_eq!(levels(&lines), vec![Level::Fail]);
-    assert!(lines[0].detail.as_deref().unwrap_or("").contains("cargo install sccache --locked --no-default-features --features webdav"));
+    assert!(lines[0]
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("cargo install sccache --locked --no-default-features --features webdav"));
 }
 
 #[test_id(tfkudgn)]
@@ -787,21 +1038,33 @@ fn sccache_missing_only_warns_off_an_operated_box() {
 #[test]
 fn sccache_present_but_built_without_webdav_fails_rather_than_passing_on_presence_alone() {
     let f = Fake::default();
-    f.which.borrow_mut().insert("sccache".into(), "opt/spira/cargo/bin/sccache".into());
+    f.which
+        .borrow_mut()
+        .insert("sccache".into(), "opt/spira/cargo/bin/sccache".into());
     *f.sccache_help.borrow_mut() = Some(
         "Usage: sccache ...\n\nEnabled features:\n    S3:        false\n    WebDAV:    false\n    OSS:       false\n".into(),
     );
     let lines = check_sccache(&f);
     assert_eq!(levels(&lines), vec![Level::Fail]);
-    assert!(lines[0].msg.contains("without the webdav backend"), "{:?}", lines[0].msg);
-    assert!(lines[0].detail.as_deref().unwrap_or("").contains("--features webdav"));
+    assert!(
+        lines[0].msg.contains("without the webdav backend"),
+        "{:?}",
+        lines[0].msg
+    );
+    assert!(lines[0]
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("--features webdav"));
 }
 
 #[test_id(t5njk0z)]
 #[test]
 fn sccache_with_webdav_enabled_passes() {
     let f = Fake::default();
-    f.which.borrow_mut().insert("sccache".into(), "opt/spira/cargo/bin/sccache".into());
+    f.which
+        .borrow_mut()
+        .insert("sccache".into(), "opt/spira/cargo/bin/sccache".into());
     *f.sccache_help.borrow_mut() = Some(
         "Usage: sccache ...\n\nEnabled features:\n    S3:        false\n    WebDAV:    true\n    OSS:       false\n".into(),
     );
@@ -812,12 +1075,18 @@ fn sccache_with_webdav_enabled_passes() {
 #[test]
 fn sccache_present_but_unresponsive_to_help_fails() {
     let f = Fake::default();
-    f.which.borrow_mut().insert("sccache".into(), "opt/spira/cargo/bin/sccache".into());
+    f.which
+        .borrow_mut()
+        .insert("sccache".into(), "opt/spira/cargo/bin/sccache".into());
     // sccache_help left at its default None: the binary could not be run (permissions,
     // a wrapper script that shadows the real one, etc).
     let lines = check_sccache(&f);
     assert_eq!(levels(&lines), vec![Level::Fail]);
-    assert!(lines[0].msg.contains("did not answer --help"), "{:?}", lines[0].msg);
+    assert!(
+        lines[0].msg.contains("did not answer --help"),
+        "{:?}",
+        lines[0].msg
+    );
 }
 
 // -------------------------------------------------------- dwarf build directories (sp-ke0uk8)
@@ -828,21 +1097,48 @@ fn build_base_check_names_an_unset_key_a_base_in_ram_and_a_good_one() {
     let f = Fake::default();
     let unset = check_dwarf_build(&f);
     assert_eq!(levels(&unset), vec![Level::Fail]);
-    assert!(unset[0].msg.contains("SPIRA_DWARF_BUILD_BASE"), "{:?}", unset[0].msg);
-    assert!(unset[0].detail.as_deref().unwrap_or("").contains("dwarf_build_base"), "{:?}", unset[0].detail);
+    assert!(
+        unset[0].msg.contains("SPIRA_DWARF_BUILD_BASE"),
+        "{:?}",
+        unset[0].msg
+    );
+    assert!(
+        unset[0]
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("dwarf_build_base"),
+        "{:?}",
+        unset[0].detail
+    );
 
     *f.build_base.borrow_mut() = vec!["srv/ssd-b/dwarf-build".into()];
-    assert_eq!(levels(&check_dwarf_build(&f)), vec![Level::Ok], "a base on the compile disk is good");
+    assert_eq!(
+        levels(&check_dwarf_build(&f)),
+        vec![Level::Ok],
+        "a base on the compile disk is good"
+    );
 
     f.tmpfs.borrow_mut().push("srv/ssd-b".into());
     let ram = check_dwarf_build(&f);
-    assert_eq!(levels(&ram), vec![Level::Warn], "planted offender: a base in RAM must be caught");
+    assert_eq!(
+        levels(&ram),
+        vec![Level::Warn],
+        "planted offender: a base in RAM must be caught"
+    );
     assert!(ram[0].msg.contains("tmpfs"), "{:?}", ram[0].msg);
 
-    *f.build_base.borrow_mut() = vec!["srv/ssd-b/dwarf-build".into(), "srv/ssd-c/dwarf-build".into()];
+    *f.build_base.borrow_mut() = vec![
+        "srv/ssd-b/dwarf-build".into(),
+        "srv/ssd-c/dwarf-build".into(),
+    ];
     f.tmpfs.borrow_mut().clear();
     f.tmpfs.borrow_mut().push("srv/ssd-c".into());
-    assert_eq!(levels(&check_dwarf_build(&f)), vec![Level::Ok, Level::Warn], "each listed base is judged on its own");
+    assert_eq!(
+        levels(&check_dwarf_build(&f)),
+        vec![Level::Ok, Level::Warn],
+        "each listed base is judged on its own"
+    );
 }
 
 // -------------------------------------------------------- disk placement (sp-hpaak4)
@@ -854,24 +1150,61 @@ fn disk_placement_fails_a_root_on_the_root_fs_and_reports_every_root() {
     let f = Fake::default();
     assert!(check_disk_placement(&f).is_empty());
     *f.placements.borrow_mut() = vec![
-        ("podman graphroot".into(), "srv/ssd-c/containers".into(), OnRoot { canonical: "home/x/boot/storage".into(), source: "mapper-root".into() }),
-        ("SPIRA_GATE_TARGET_ROOT".into(), "srv/ssd-b/gate".into(), Elsewhere),
-        ("SPIRA_DOLT_DATA".into(), "srv/gone".into(), Unresolved("no such file".into())),
+        (
+            "podman graphroot".into(),
+            "srv/ssd-c/containers".into(),
+            OnRoot {
+                canonical: "home/x/boot/storage".into(),
+                source: "mapper-root".into(),
+            },
+        ),
+        (
+            "SPIRA_GATE_TARGET_ROOT".into(),
+            "srv/ssd-b/gate".into(),
+            Elsewhere,
+        ),
+        (
+            "SPIRA_DOLT_DATA".into(),
+            "srv/gone".into(),
+            Unresolved("no such file".into()),
+        ),
     ];
-    f.unnamed_roots.borrow_mut().push("SPIRA_GATE_TARGET_ROOT".into());
+    f.unnamed_roots
+        .borrow_mut()
+        .push("SPIRA_GATE_TARGET_ROOT".into());
     *f.mounted_disks.borrow_mut() = Ok(vec!["sda".into(), "sdb".into()]);
     let lines = check_disk_placement(&f);
-    assert_eq!(levels(&lines), vec![Level::Fail, Level::Ok, Level::Warn, Level::Warn]);
+    assert_eq!(
+        levels(&lines),
+        vec![Level::Fail, Level::Ok, Level::Warn, Level::Warn]
+    );
     assert!(lines[3].msg.contains("cannot tell"), "{:?}", lines[3].msg);
-    assert!(lines[0].msg.contains("podman graphroot") && lines[0].msg.contains("home/x/boot/storage") && lines[0].msg.contains("mapper-root"), "{:?}", lines[0].msg);
-    assert!(lines[0].detail.as_deref().unwrap_or("").contains("disk-model"));
+    assert!(
+        lines[0].msg.contains("podman graphroot")
+            && lines[0].msg.contains("home/x/boot/storage")
+            && lines[0].msg.contains("mapper-root"),
+        "{:?}",
+        lines[0].msg
+    );
+    assert!(lines[0]
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("disk-model"));
     assert!(lines[2].msg.contains("cannot tell"), "{:?}", lines[2].msg);
 }
 
 fn store_root_on_root_fs(disks: Result<Vec<String>, String>) -> Line {
     let f = Fake::default();
-    let on_root = crate::ports::Placement::OnRoot { canonical: "home/x/.local/share/spira/run".into(), source: "dev-root".into() };
-    *f.placements.borrow_mut() = vec![("SPIRA_LC_STORE_PATH (directory)".into(), "home/x/.local/share/spira/run".into(), on_root)];
+    let on_root = crate::ports::Placement::OnRoot {
+        canonical: "home/x/.local/share/spira/run".into(),
+        source: "dev-root".into(),
+    };
+    *f.placements.borrow_mut() = vec![(
+        "SPIRA_LC_STORE_PATH (directory)".into(),
+        "home/x/.local/share/spira/run".into(),
+        on_root,
+    )];
     *f.mounted_disks.borrow_mut() = disks;
     let mut lines = check_disk_placement(&f);
     assert_eq!(lines.len(), 1);
@@ -913,13 +1246,34 @@ fn placement_roots_name_every_key_and_the_store_directory_and_keep_unset_ones() 
         _ => None,
     };
     let roots = crate::real::placement_roots_from(cfg, vec!["vol/b1".into(), "vol/b2".into()]);
-    let get = |k: &str| roots.iter().find(|(n, _)| n.starts_with(k)).map(|(_, p)| p.clone());
+    let get = |k: &str| {
+        roots
+            .iter()
+            .find(|(n, _)| n.starts_with(k))
+            .map(|(_, p)| p.clone())
+    };
     assert_eq!(get("SPIRA_DOLT_DATA"), Some(Some("vol/dolt".into())));
     assert_eq!(get("SPIRA_LC_STORE_PATH"), Some(Some("vol/store".into())));
-    for unset in ["SPIRA_GATE_TARGET_ROOT", "SPIRA_CARGO_HOME", "SPIRA_TESTENV_SCRATCH_ROOT", "SPIRA_TESTENV_SANDBOX_TARGET_ROOT", "SPIRA_SCCACHE_DAV_ROOT"] {
-        assert_eq!(get(unset), Some(None), "{unset} must be a line even when unset");
+    for unset in [
+        "SPIRA_GATE_TARGET_ROOT",
+        "SPIRA_CARGO_HOME",
+        "SPIRA_TESTENV_SCRATCH_ROOT",
+        "SPIRA_TESTENV_SANDBOX_TARGET_ROOT",
+        "SPIRA_SCCACHE_DAV_ROOT",
+    ] {
+        assert_eq!(
+            get(unset),
+            Some(None),
+            "{unset} must be a line even when unset"
+        );
     }
-    assert_eq!(roots.iter().filter(|(n, _)| n.starts_with("SPIRA_DWARF_BUILD_BASE")).count(), 2);
+    assert_eq!(
+        roots
+            .iter()
+            .filter(|(n, _)| n.starts_with("SPIRA_DWARF_BUILD_BASE"))
+            .count(),
+        2
+    );
 }
 
 #[test_id(tl04wos)]
@@ -931,13 +1285,23 @@ fn placement_roots_ask_podman_for_the_volume_path_and_keep_it_when_unanswered() 
         (f == "GraphRoot").then(|| "srv/ssd-a/containers".into())
     });
     assert_eq!(*asked.borrow(), vec!["GraphRoot", "VolumePath"]);
-    assert_eq!(roots[0], ("podman graphroot".to_string(), Some("srv/ssd-a/containers".into())));
+    assert_eq!(
+        roots[0],
+        (
+            "podman graphroot".to_string(),
+            Some("srv/ssd-a/containers".into())
+        )
+    );
     assert_eq!(roots[1], ("podman volume path".to_string(), None));
     let f = Fake::default();
     f.unnamed_roots.borrow_mut().push(roots[1].0.clone());
     let lines = check_disk_placement(&f);
     assert_eq!(levels(&lines), vec![Level::Warn]);
-    assert!(lines[0].msg.contains("podman volume path") && lines[0].msg.contains("cannot tell"), "{:?}", lines[0].msg);
+    assert!(
+        lines[0].msg.contains("podman volume path") && lines[0].msg.contains("cannot tell"),
+        "{:?}",
+        lines[0].msg
+    );
 }
 
 #[test_id(txz2ktc)]
@@ -948,8 +1312,15 @@ fn the_real_placement_roots_list_the_podman_volume_path_with_or_without_an_answe
     let (empty, bin) = (t.join("empty"), t.join("bin"));
     std::fs::create_dir_all(&empty).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
-    let real = |path: &Path| crate::real::Real { home: t.join("spira"), env: [("PATH".to_string(), path.display().to_string())].into(), lc: String::new(), child_env: Vec::new() };
-    let find = |roots: &[(String, Option<PathBuf>)], k: &str| roots.iter().find(|(n, _)| n == k).map(|(_, p)| p.clone());
+    let real = |path: &Path| crate::real::Real {
+        home: t.join("spira"),
+        env: [("PATH".to_string(), path.display().to_string())].into(),
+        lc: String::new(),
+        child_env: Vec::new(),
+    };
+    let find = |roots: &[(String, Option<PathBuf>)], k: &str| {
+        roots.iter().find(|(n, _)| n == k).map(|(_, p)| p.clone())
+    };
 
     let silent = real(&empty).placement_roots();
     assert_eq!(find(&silent, "podman volume path"), Some(None));
@@ -957,8 +1328,14 @@ fn the_real_placement_roots_list_the_podman_volume_path_with_or_without_an_answe
     let podman = bin.join("podman");
     testkit::write_exe(&podman, "#!/bin/sh\nprintf '%s' \"$3\"\n");
     let answered = real(&bin).placement_roots();
-    assert_eq!(find(&answered, "podman graphroot"), Some(Some("{{.Store.GraphRoot}}".into())));
-    assert_eq!(find(&answered, "podman volume path"), Some(Some("{{.Store.VolumePath}}".into())));
+    assert_eq!(
+        find(&answered, "podman graphroot"),
+        Some(Some("{{.Store.GraphRoot}}".into()))
+    );
+    assert_eq!(
+        find(&answered, "podman volume path"),
+        Some(Some("{{.Store.VolumePath}}".into()))
+    );
 }
 
 #[test_id(tkxu05r)]
@@ -967,14 +1344,35 @@ fn disk_placement_fails_a_volume_path_on_root_while_the_graphroot_is_elsewhere()
     use crate::ports::Placement::*;
     let f = Fake::default();
     *f.placements.borrow_mut() = vec![
-        ("podman graphroot".into(), "srv/ssd-a/containers".into(), Elsewhere),
-        ("podman volume path".into(), "home/x/boot/volumes".into(), OnRoot { canonical: "home/x/boot/storage/volumes".into(), source: "mapper-root".into() }),
+        (
+            "podman graphroot".into(),
+            "srv/ssd-a/containers".into(),
+            Elsewhere,
+        ),
+        (
+            "podman volume path".into(),
+            "home/x/boot/volumes".into(),
+            OnRoot {
+                canonical: "home/x/boot/storage/volumes".into(),
+                source: "mapper-root".into(),
+            },
+        ),
     ];
     *f.mounted_disks.borrow_mut() = Ok(vec!["sda".into(), "sdb".into()]);
     let lines = check_disk_placement(&f);
     assert_eq!(levels(&lines), vec![Level::Ok, Level::Fail]);
-    assert!(lines[0].msg.contains("podman graphroot"), "{:?}", lines[0].msg);
-    assert!(lines[1].msg.contains("podman volume path") && lines[1].msg.contains("home/x/boot/storage/volumes") && lines[1].msg.contains("mapper-root"), "{:?}", lines[1].msg);
+    assert!(
+        lines[0].msg.contains("podman graphroot"),
+        "{:?}",
+        lines[0].msg
+    );
+    assert!(
+        lines[1].msg.contains("podman volume path")
+            && lines[1].msg.contains("home/x/boot/storage/volumes")
+            && lines[1].msg.contains("mapper-root"),
+        "{:?}",
+        lines[1].msg
+    );
 }
 
 #[test_id(ts3up4x)]
@@ -988,7 +1386,10 @@ fn judge_placement_follows_a_symlink_to_where_it_lands() {
     std::fs::create_dir_all(&target).unwrap();
     let link = d.path().join("link");
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    let mounts = format!("fakedev {} ext4 rw 0 0\notherdev nowhere ext4 rw 0 0\n", d.path().display());
+    let mounts = format!(
+        "fakedev {} ext4 rw 0 0\notherdev nowhere ext4 rw 0 0\n",
+        d.path().display()
+    );
     match crate::real::judge_placement(&link, &root, &mounts) {
         OnRoot { canonical, source } => {
             assert_eq!(canonical, target.canonicalize().unwrap());
@@ -996,14 +1397,26 @@ fn judge_placement_follows_a_symlink_to_where_it_lands() {
         }
         other => panic!("same device as the passed root must be on root: {other:?}"),
     }
-    assert_eq!(crate::real::judge_placement(&link, Path::new(system_paths::PROC), ""), Elsewhere);
-    assert!(matches!(crate::real::judge_placement(&d.path().join("missing"), &root, ""), Unresolved(_)));
+    assert_eq!(
+        crate::real::judge_placement(&link, Path::new(system_paths::PROC), ""),
+        Elsewhere
+    );
+    assert!(matches!(
+        crate::real::judge_placement(&d.path().join("missing"), &root, ""),
+        Unresolved(_)
+    ));
 }
 
 // -------------------------------------------------------- root-disk writers (sp-ohlz3o)
 
 fn writer(pid: u32, comm: &str, path: &str, build: bool) -> crate::ports::RootWriter {
-    crate::ports::RootWriter { pid, comm: comm.into(), unit: "app.slice".into(), path: path.into(), build }
+    crate::ports::RootWriter {
+        pid,
+        comm: comm.into(),
+        unit: "app.slice".into(),
+        path: path.into(),
+        build,
+    }
 }
 
 #[test_id(tu5nzl1)]
@@ -1011,18 +1424,33 @@ fn writer(pid: u32, comm: &str, path: &str, build: bool) -> crate::ports::RootWr
 fn root_writers_fails_a_build_writer_and_warns_for_any_other() {
     use crate::ports::RootScan::Seen;
     let f = Fake::default();
-    *f.root_scan.borrow_mut() = Seen(vec![writer(1, "cargo", "home/x/.cargo/.package-cache", true), writer(2, "syslogd", "var/log/syslog", false)]);
+    *f.root_scan.borrow_mut() = Seen(vec![
+        writer(1, "cargo", "home/x/.cargo/.package-cache", true),
+        writer(2, "syslogd", "var/log/syslog", false),
+    ]);
     let lines = check_root_writers(&f);
     assert_eq!(levels(&lines), vec![Level::Fail, Level::Warn]);
-    assert!(lines[0].msg.contains("cargo") && lines[0].msg.contains("home/x/.cargo") && lines[0].msg.contains("app.slice") && lines[0].msg.contains(": 1)"), "{:?}", lines[0].msg);
-    assert!(lines[0].detail.as_deref().unwrap_or("").contains("disk-model"));
+    assert!(
+        lines[0].msg.contains("cargo")
+            && lines[0].msg.contains("home/x/.cargo")
+            && lines[0].msg.contains("app.slice")
+            && lines[0].msg.contains(": 1)"),
+        "{:?}",
+        lines[0].msg
+    );
+    assert!(lines[0]
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("disk-model"));
 }
 
 #[test_id(tq840eq)]
 #[test]
 fn a_target_a_live_writer_holds_is_not_reported_as_unheld() {
     let f = Fake::default();
-    *f.root_scan.borrow_mut() = crate::ports::RootScan::Seen(vec![writer(1, "rustc", "var/tmp/a-target/debug/x", true)]);
+    *f.root_scan.borrow_mut() =
+        crate::ports::RootScan::Seen(vec![writer(1, "rustc", "var/tmp/a-target/debug/x", true)]);
     *f.root_targets.borrow_mut() = vec!["var/tmp/a-target".into()];
     assert_eq!(levels(&check_root_writers(&f)), vec![Level::Fail]);
 }
@@ -1048,19 +1476,42 @@ fn scan_finds_a_writer_on_the_root_device_blind_without_proc_and_skips_itself() 
         std::fs::write(p.join("cgroup"), "0::/app.slice/u.service\n").unwrap();
     }
     std::fs::create_dir_all(proc.join("13")).unwrap();
-    let RootScan::Seen(w) = crate::real::scan_root_writers(&proc, d.path(), 12) else { panic!("expected Seen") };
+    let RootScan::Seen(w) = crate::real::scan_root_writers(&proc, d.path(), 12) else {
+        panic!("expected Seen")
+    };
     assert_eq!(w.len(), 1, "{w:?}");
-    assert_eq!((w[0].pid, w[0].comm.as_str(), w[0].unit.as_str(), w[0].build), (10, "cargo", "u.service", true));
+    assert_eq!(
+        (w[0].pid, w[0].comm.as_str(), w[0].unit.as_str(), w[0].build),
+        (10, "cargo", "u.service", true)
+    );
     assert_eq!(w[0].path, file);
     let tgt = d.path().join("tgt");
     std::fs::create_dir_all(&tgt).unwrap();
     let p = proc.join("14");
     std::fs::create_dir_all(p.join("fd")).unwrap();
-    std::fs::write(p.join("environ"), format!("CARGO_TARGET_DIR={}\0", tgt.display())).unwrap();
-    let RootScan::Seen(w) = crate::real::scan_root_writers(&proc, d.path(), 12) else { panic!("expected Seen") };
-    assert!(w.iter().any(|x| x.pid == 14 && x.path == tgt && x.build), "{w:?}");
-    assert!(matches!(crate::real::scan_root_writers(&d.path().join("none"), d.path(), 0), RootScan::Blind(_)));
-    assert!(matches!(crate::real::scan_root_writers(&proc.join("13"), d.path(), 0), RootScan::Blind(_)), "no readable fd dir is blind, not empty");
+    std::fs::write(
+        p.join("environ"),
+        format!("CARGO_TARGET_DIR={}\0", tgt.display()),
+    )
+    .unwrap();
+    let RootScan::Seen(w) = crate::real::scan_root_writers(&proc, d.path(), 12) else {
+        panic!("expected Seen")
+    };
+    assert!(
+        w.iter().any(|x| x.pid == 14 && x.path == tgt && x.build),
+        "{w:?}"
+    );
+    assert!(matches!(
+        crate::real::scan_root_writers(&d.path().join("none"), d.path(), 0),
+        RootScan::Blind(_)
+    ));
+    assert!(
+        matches!(
+            crate::real::scan_root_writers(&proc.join("13"), d.path(), 0),
+            RootScan::Blind(_)
+        ),
+        "no readable fd dir is blind, not empty"
+    );
 }
 
 #[test_id(tgqblrt)]
@@ -1070,7 +1521,10 @@ fn target_roots_are_the_tagged_children_only() {
     std::fs::create_dir_all(d.path().join("a-target")).unwrap();
     std::fs::write(d.path().join("a-target/CACHEDIR.TAG"), b"").unwrap();
     std::fs::create_dir_all(d.path().join("plain")).unwrap();
-    assert_eq!(crate::real::target_roots_in(d.path(), d.path()), vec![d.path().join("a-target")]);
+    assert_eq!(
+        crate::real::target_roots_in(d.path(), d.path()),
+        vec![d.path().join("a-target")]
+    );
     assert!(crate::real::target_roots_in(d.path(), Path::new(system_paths::PROC)).is_empty());
 }
 
@@ -1083,7 +1537,11 @@ fn root_writers_warns_per_root_target_blind_and_says_ok_when_empty() {
     *f.root_targets.borrow_mut() = vec!["var/tmp/a-target".into(), "var/tmp/b-target".into()];
     let lines = check_root_writers(&f);
     assert_eq!(levels(&lines), vec![Level::Warn, Level::Warn]);
-    assert!(lines[0].msg.contains("var/tmp/a-target"), "{:?}", lines[0].msg);
+    assert!(
+        lines[0].msg.contains("var/tmp/a-target"),
+        "{:?}",
+        lines[0].msg
+    );
     *f.root_scan.borrow_mut() = Blind("no /proc".into());
     let lines = check_root_writers(&f);
     assert_eq!(levels(&lines), vec![Level::Warn, Level::Warn, Level::Warn]);
@@ -1094,7 +1552,11 @@ fn root_writers_warns_per_root_target_blind_and_says_ok_when_empty() {
 #[test]
 fn root_writers_folds_twenty_writers_of_one_unit_comm_and_directory_to_one_line() {
     let f = Fake::default();
-    *f.root_scan.borrow_mut() = crate::ports::RootScan::Seen((0..20).map(|i| writer(100 + i, "conmon", &format!("home/x/storage/f{i}"), false)).collect());
+    *f.root_scan.borrow_mut() = crate::ports::RootScan::Seen(
+        (0..20)
+            .map(|i| writer(100 + i, "conmon", &format!("home/x/storage/f{i}"), false))
+            .collect(),
+    );
     let lines = check_root_writers(&f);
     assert_eq!(lines.len(), 1);
     assert!(lines[0].msg.contains("20 pids"), "{:?}", lines[0].msg);
@@ -1114,12 +1576,21 @@ fn fdinfo_flags_are_writable_only_for_wronly_or_rdwr() {
 #[test]
 fn build_is_a_harness_env_key_or_a_container_scope() {
     use crate::real::{cgroup_unit, is_build};
-    assert!(is_build(b"PATH=/bin\0RUSTC_WRAPPER=/x/sccache\0", "0::/app.slice/a.service\n"));
+    assert!(is_build(
+        b"PATH=/bin\0RUSTC_WRAPPER=/x/sccache\0",
+        "0::/app.slice/a.service\n"
+    ));
     assert!(is_build(b"CARGO_TARGET_DIR=/srv/t\0", ""));
     assert!(is_build(b"", "0::/user.slice/libpod-abc.scope/container\n"));
-    assert!(is_build(b"PATH=/bin\0RUSTC_WRAPPER=\0", "0::/app.slice/a.service\n"));
+    assert!(is_build(
+        b"PATH=/bin\0RUSTC_WRAPPER=\0",
+        "0::/app.slice/a.service\n"
+    ));
     assert!(!is_build(b"PATH=/bin\0", "0::/app.slice/a.service\n"));
-    assert_eq!(cgroup_unit("0::/user.slice/libpod-abc.scope/container\n"), "container");
+    assert_eq!(
+        cgroup_unit("0::/user.slice/libpod-abc.scope/container\n"),
+        "container"
+    );
 }
 
 #[test_id(t6vq650)]
@@ -1133,7 +1604,10 @@ fn same_device_follows_a_symlink_and_reports_unstatable_as_none() {
     std::os::unix::fs::symlink(&file, &link).unwrap();
     assert_eq!(same_device(&file, d.path()), Some(true));
     assert_eq!(same_device(&link, d.path()), Some(true));
-    assert_eq!(same_device(&file, Path::new(system_paths::PROC)), Some(false));
+    assert_eq!(
+        same_device(&file, Path::new(system_paths::PROC)),
+        Some(false)
+    );
     assert_eq!(same_device(&d.path().join("missing"), d.path()), None);
 }
 
@@ -1145,7 +1619,9 @@ fn backend_check_is_a_no_op_when_no_store_is_configured() {
     let f = Fake::default();
     // SPIRA_SCCACHE_DAV_ADDR left unset.
     assert_eq!(levels(&check_sccache_backend(&f)), vec![Level::Ok]);
-    assert!(check_sccache_backend(&f)[0].msg.contains("no shared store configured"));
+    assert!(check_sccache_backend(&f)[0]
+        .msg
+        .contains("no shared store configured"));
 }
 
 /// THE POSITIVE CONTROL: a configured store whose live server answers with a NON-webdav
@@ -1160,7 +1636,11 @@ fn backend_check_fails_when_the_live_server_is_on_a_different_backend() {
     *f.sccache_show_stats.borrow_mut() = Some("Compile requests                      0\nCache location                  Local disk: \"/var/cache/sccache\"\nVersion (client)                0.18.0\n".into());
     let lines = check_sccache_backend(&f);
     assert_eq!(levels(&lines), vec![Level::Fail]);
-    assert!(lines[0].msg.contains("NOT on the shared store"), "{:?}", lines[0].msg);
+    assert!(
+        lines[0].msg.contains("NOT on the shared store"),
+        "{:?}",
+        lines[0].msg
+    );
     assert!(lines[0].msg.contains("Local disk"), "{:?}", lines[0].msg);
 }
 
@@ -1170,7 +1650,8 @@ fn backend_check_only_warns_off_an_operated_box() {
     let f = Fake::default();
     *f.sccache_dav_addr.borrow_mut() = Some("192.168.1.56:9431".into());
     f.set("SPIRA_OPERATED", "0");
-    *f.sccache_show_stats.borrow_mut() = Some("Cache location                  Local disk: \"/x\"\n".into());
+    *f.sccache_show_stats.borrow_mut() =
+        Some("Cache location                  Local disk: \"/x\"\n".into());
     assert_eq!(levels(&check_sccache_backend(&f)), vec![Level::Warn]);
 }
 
@@ -1191,7 +1672,11 @@ fn backend_check_fails_when_show_stats_does_not_answer() {
     // sccache_show_stats left at its default None.
     let lines = check_sccache_backend(&f);
     assert_eq!(levels(&lines), vec![Level::Fail]);
-    assert!(lines[0].msg.contains("did not answer"), "{:?}", lines[0].msg);
+    assert!(
+        lines[0].msg.contains("did not answer"),
+        "{:?}",
+        lines[0].msg
+    );
 }
 
 #[test_id(t0mh1do)]
@@ -1202,7 +1687,11 @@ fn backend_check_fails_when_show_stats_answers_with_no_cache_location_line() {
     *f.sccache_show_stats.borrow_mut() = Some("some unexpected garbage\n".into());
     let lines = check_sccache_backend(&f);
     assert_eq!(levels(&lines), vec![Level::Fail]);
-    assert!(lines[0].msg.contains("did not report a Cache location"), "{:?}", lines[0].msg);
+    assert!(
+        lines[0].msg.contains("did not report a Cache location"),
+        "{:?}",
+        lines[0].msg
+    );
 }
 
 /// THE FULL PIPELINE (sp-xtdqi-3): an address that lives only in the host config
@@ -1219,10 +1708,15 @@ fn backend_check_fails_when_show_stats_answers_with_no_cache_location_line() {
 fn backend_check_fails_on_an_address_resolved_from_a_fixture_config_with_nothing_exported() {
     let f = Fake::default();
     *f.sccache_dav_addr.borrow_mut() = Some("192.168.1.56:9431".to_string());
-    *f.sccache_show_stats.borrow_mut() = Some("Cache location                  Local disk: \"/var/cache/sccache\"\n".into());
+    *f.sccache_show_stats.borrow_mut() =
+        Some("Cache location                  Local disk: \"/var/cache/sccache\"\n".into());
     let lines = check_sccache_backend(&f);
     assert_eq!(levels(&lines), vec![Level::Fail], "{lines:?}");
-    assert!(lines[0].msg.contains("NOT on the shared store"), "{:?}", lines[0].msg);
+    assert!(
+        lines[0].msg.contains("NOT on the shared store"),
+        "{:?}",
+        lines[0].msg
+    );
 }
 
 // ============================================================================ events probe
@@ -1325,7 +1819,10 @@ fn failed_unit_hint_names_no_journal_read() {
         }
         *f.failed_units.borrow_mut() = Ok(vec!["spira-gate-prod.service".into()]);
         let hint = check_failed_units(&f)[0].detail.clone().unwrap_or_default();
-        assert!(hint.contains("systemctl --user status spira-gate-prod.service"), "{hint}");
+        assert!(
+            hint.contains("systemctl --user status spira-gate-prod.service"),
+            "{hint}"
+        );
         assert!(!hint.contains("journal"), "{hint}");
     }
 }
@@ -1354,7 +1851,9 @@ fn snapshot_missing_warns() {
 fn snapshot_fresh_ok() {
     let f = Fake::default();
     f.set("SPIRA_RUN", "run");
-    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 600);
+    f.file_ages
+        .borrow_mut()
+        .insert(PathBuf::from("run/cockpit.env"), 600);
     f.cockpit_tier_fired(5);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Ok]);
 }
@@ -1365,7 +1864,9 @@ fn snapshot_stale_fails() {
     let f = Fake::default();
     f.set("SPIRA_RUN", "run");
     f.set("SPIRA_SNAP_STALE_S", "60");
-    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 120);
+    f.file_ages
+        .borrow_mut()
+        .insert(PathBuf::from("run/cockpit.env"), 120);
     f.cockpit_tier_fired(120);
     let out = check_snapshot_fresh(&f);
     assert_eq!(out[0].level, Level::Fail);
@@ -1376,9 +1877,14 @@ fn snapshot_stale_fails() {
 fn a_stale_snapshot_hint_names_the_scheduler_unit() {
     let f = Fake::default();
     f.set("SPIRA_RUN", "run");
-    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 600);
+    f.file_ages
+        .borrow_mut()
+        .insert(PathBuf::from("run/cockpit.env"), 600);
     check_snapshot_fresh(&f);
-    assert_eq!(*f.spira_unit_asked.borrow(), vec![("runtime".to_string(), "service".to_string())]);
+    assert_eq!(
+        *f.spira_unit_asked.borrow(),
+        vec![("runtime".to_string(), "service".to_string())]
+    );
 }
 
 #[test_id(t291yzr)]
@@ -1387,7 +1893,9 @@ fn snapshot_threshold_key_decides_between_fresh_and_stale() {
     let f = Fake::default();
     f.set("SPIRA_RUN", "run");
     f.set("SPIRA_SNAP_STALE_S", "7");
-    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 20);
+    f.file_ages
+        .borrow_mut()
+        .insert(PathBuf::from("run/cockpit.env"), 20);
     f.cockpit_tier_fired(20);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Fail]);
     f.cockpit_tier_fired(0);
@@ -1399,7 +1907,9 @@ fn snapshot_threshold_key_decides_between_fresh_and_stale() {
 fn a_scheduler_that_does_not_answer_leaves_a_just_written_snapshot_stale() {
     let f = Fake::default();
     f.set("SPIRA_RUN", "run");
-    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 0);
+    f.file_ages
+        .borrow_mut()
+        .insert(PathBuf::from("run/cockpit.env"), 0);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Fail]);
 }
 
@@ -1409,7 +1919,9 @@ fn a_scheduler_that_does_not_answer_leaves_a_just_written_snapshot_stale() {
 #[test]
 fn operator_channel_everything_present() {
     let f = Fake::default();
-    f.which.borrow_mut().insert("inotifywait".into(), "bin/inotifywait".into());
+    f.which
+        .borrow_mut()
+        .insert("inotifywait".into(), "bin/inotifywait".into());
     let out = check_operator_channel(&f);
     assert!(out.iter().all(|l| l.level == Level::Ok));
 }
@@ -1418,8 +1930,14 @@ fn operator_channel_everything_present() {
 #[test]
 fn operator_channel_reports_mail_mute_only_when_on() {
     let f = Fake::default();
-    f.which.borrow_mut().insert("inotifywait".into(), "bin/inotifywait".into());
-    let has = |f: &Fake| check_operator_channel(f).iter().any(|l| l.msg.contains("mail is muted"));
+    f.which
+        .borrow_mut()
+        .insert("inotifywait".into(), "bin/inotifywait".into());
+    let has = |f: &Fake| {
+        check_operator_channel(f)
+            .iter()
+            .any(|l| l.msg.contains("mail is muted"))
+    };
     assert!(!has(&f));
     f.set("SPIRA_MAIL_MUTE", "0");
     assert!(!has(&f));
@@ -1427,18 +1945,26 @@ fn operator_channel_reports_mail_mute_only_when_on() {
     assert!(has(&f));
     f.set("SPIRA_MAIL_MUTE", "1");
     assert!(has(&f));
-    assert!(check_operator_channel(&f).iter().all(|l| l.level == Level::Ok));
+    assert!(check_operator_channel(&f)
+        .iter()
+        .all(|l| l.level == Level::Ok));
 }
 
 #[test_id(t7gnwky)]
 #[test]
 fn a_retired_mail_client_key_still_set_is_never_checked() {
     let f = Fake::default();
-    f.which.borrow_mut().insert("inotifywait".into(), "bin/inotifywait".into());
+    f.which
+        .borrow_mut()
+        .insert("inotifywait".into(), "bin/inotifywait".into());
     f.set("COCKPIT_SESSIONS", "chat");
     f.set(concat!("COCKPIT", "_MAIL"), concat!("ae", "rc"));
     let out = check_operator_channel(&f);
-    assert!(out.iter().all(|l| l.level != Level::Fail), "{:?}", out.iter().map(|l| &l.msg).collect::<Vec<_>>());
+    assert!(
+        out.iter().all(|l| l.level != Level::Fail),
+        "{:?}",
+        out.iter().map(|l| &l.msg).collect::<Vec<_>>()
+    );
 }
 
 #[test_id(tj1fldf)]
@@ -1446,7 +1972,9 @@ fn a_retired_mail_client_key_still_set_is_never_checked() {
 fn operator_channel_missing_inotify_fails_when_operated() {
     let f = Fake::default();
     let out = check_operator_channel(&f);
-    assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("inotifywait")));
+    assert!(out
+        .iter()
+        .any(|l| l.level == Level::Fail && l.msg.contains("inotifywait")));
 }
 
 #[test_id(t6vmao1)]
@@ -1455,17 +1983,23 @@ fn operator_channel_missing_inotify_warns_when_not_operated() {
     let f = Fake::default();
     f.set("SPIRA_OPERATED", "0");
     let out = check_operator_channel(&f);
-    assert!(out.iter().any(|l| l.level == Level::Warn && l.msg.contains("inotifywait")));
+    assert!(out
+        .iter()
+        .any(|l| l.level == Level::Warn && l.msg.contains("inotifywait")));
 }
 
 #[test_id(tp7f6jl)]
 #[test]
 fn operator_channel_hunk_checked_only_when_configured() {
     let f = Fake::default();
-    f.which.borrow_mut().insert("inotifywait".into(), "bin/inotifywait".into());
+    f.which
+        .borrow_mut()
+        .insert("inotifywait".into(), "bin/inotifywait".into());
     f.set("COCKPIT_SESSIONS", "chat hunk");
     let out = check_operator_channel(&f);
-    assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("hunk")));
+    assert!(out
+        .iter()
+        .any(|l| l.level == Level::Fail && l.msg.contains("hunk")));
 }
 
 // ============================================================================ concierge singleton
@@ -1496,7 +2030,9 @@ fn concierge_singleton_stray_found_fails() {
 fn concierge_singleton_resolves_from_release_when_repo_unset() {
     let f = Fake::default();
     f.set("SPIRA_HOME", "rel/spira");
-    f.exec_files.borrow_mut().push("rel/spira/../concierge.sh".into());
+    f.exec_files
+        .borrow_mut()
+        .push("rel/spira/../concierge.sh".into());
     assert_eq!(levels(&check_concierge_singleton(&f)), vec![Level::Ok]);
 }
 
@@ -1522,11 +2058,19 @@ fn exec_row(unit: &str, state: &str, path: &str) -> (String, String, String) {
 fn prod_checkout_unit_outside_releases_fails() {
     let f = Fake::default();
     f.set("SPIRA_RELEASES", "fixture/releases");
-    *f.unit_execs.borrow_mut() = Ok(vec![exec_row("spira-sentinel-prod.service", "enabled", "fixture/checkout/spira/sentinel.sh")]);
+    *f.unit_execs.borrow_mut() = Ok(vec![exec_row(
+        "spira-sentinel-prod.service",
+        "enabled",
+        "fixture/checkout/spira/sentinel.sh",
+    )]);
     let out = check_prod_checkout(&f);
     assert_eq!(levels(&out), vec![Level::Fail]);
     assert!(out[0].msg.contains("spira-sentinel-prod.service"));
-    assert!(out[0].detail.as_deref().unwrap().contains("fixture/checkout/spira/sentinel.sh"));
+    assert!(out[0]
+        .detail
+        .as_deref()
+        .unwrap()
+        .contains("fixture/checkout/spira/sentinel.sh"));
 }
 
 #[test_id(td9ms3r)]
@@ -1534,7 +2078,11 @@ fn prod_checkout_unit_outside_releases_fails() {
 fn prod_checkout_all_under_releases_is_ok() {
     let f = Fake::default();
     f.set("SPIRA_RELEASES", "fixture/releases");
-    *f.unit_execs.borrow_mut() = Ok(vec![exec_row("spira-x.service", "enabled", "fixture/releases/current/x.sh")]);
+    *f.unit_execs.borrow_mut() = Ok(vec![exec_row(
+        "spira-x.service",
+        "enabled",
+        "fixture/releases/current/x.sh",
+    )]);
     assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Ok]);
 }
 
@@ -1545,9 +2093,17 @@ fn prod_checkout_a_program_in_the_pinned_tool_environment_is_ok_and_a_lookalike_
     f.set("SPIRA_RELEASES", "fixture/releases");
     f.set("HOME", "fixture/home");
     let env_bin = spira_config::spira_env_bin("fixture/home");
-    *f.unit_execs.borrow_mut() = Ok(vec![exec_row("spira-broker-prod.service", "enabled", &format!("{env_bin}/mosquitto"))]);
+    *f.unit_execs.borrow_mut() = Ok(vec![exec_row(
+        "spira-broker-prod.service",
+        "enabled",
+        &format!("{env_bin}/mosquitto"),
+    )]);
     assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Ok]);
-    *f.unit_execs.borrow_mut() = Ok(vec![exec_row("spira-x.service", "enabled", &format!("{env_bin}-old/mosquitto"))]);
+    *f.unit_execs.borrow_mut() = Ok(vec![exec_row(
+        "spira-x.service",
+        "enabled",
+        &format!("{env_bin}-old/mosquitto"),
+    )]);
     assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Fail]);
 }
 
@@ -1556,7 +2112,11 @@ fn prod_checkout_a_program_in_the_pinned_tool_environment_is_ok_and_a_lookalike_
 fn prod_checkout_sibling_prefix_is_outside() {
     let f = Fake::default();
     f.set("SPIRA_RELEASES", "fixture/releases");
-    *f.unit_execs.borrow_mut() = Ok(vec![exec_row("spira-x.service", "enabled", "fixture/releases-old/x")]);
+    *f.unit_execs.borrow_mut() = Ok(vec![exec_row(
+        "spira-x.service",
+        "enabled",
+        "fixture/releases-old/x",
+    )]);
     assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Fail]);
 }
 
@@ -1570,7 +2130,10 @@ fn prod_checkout_each_offender_gets_a_line() {
         exec_row("b.service", "enabled", "fixture/releases/b"),
         exec_row("c.service", "static", "co/c"),
     ]);
-    assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Fail, Level::Fail]);
+    assert_eq!(
+        levels(&check_prod_checkout(&f)),
+        vec![Level::Fail, Level::Fail]
+    );
 }
 
 #[test_id(tp5zzdj)]
@@ -1603,7 +2166,11 @@ fn mirror_check_warns_on_a_daemon_serving_another_state_dir() {
     *f.daemon_bases.borrow_mut() = vec!["old/place".into()];
     let lines = check_round_vm_mirror(&f);
     assert_eq!(levels(&lines), vec![Level::Warn]);
-    assert!(lines[0].msg.contains("old/place") && lines[0].msg.contains("srv/round-vm"), "{:?}", lines[0].msg);
+    assert!(
+        lines[0].msg.contains("old/place") && lines[0].msg.contains("srv/round-vm"),
+        "{:?}",
+        lines[0].msg
+    );
 }
 
 #[test_id(tljhnqz)]
@@ -1631,18 +2198,28 @@ fn mirror_check_defaults_the_state_dir_to_run_round_vm() {
 #[test]
 fn daemon_base_path_reads_only_a_git_daemon_on_the_port() {
     let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let argv = v(&["git", "daemon", "--port=9430", "--base-path=x", "--export-all"]);
+    let argv = v(&[
+        "git",
+        "daemon",
+        "--port=9430",
+        "--base-path=x",
+        "--export-all",
+    ]);
     assert_eq!(crate::real::daemon_base_path(&argv, 9430), Some("x".into()));
     assert_eq!(crate::real::daemon_base_path(&argv, 9431), None);
-    assert_eq!(crate::real::daemon_base_path(&v(&["vim", "daemon", "--port=9430", "--base-path=x"]), 9430), None);
+    assert_eq!(
+        crate::real::daemon_base_path(&v(&["vim", "daemon", "--port=9430", "--base-path=x"]), 9430),
+        None
+    );
 }
-
 
 #[test_id(tybookw)]
 #[test]
 fn dolt_telemetry_check_passes_when_disabled_and_the_backlog_is_small() {
     let f = Fake::default();
-    f.env.borrow_mut().insert("SPIRA_DOLT_DATA".into(), "d".into());
+    f.env
+        .borrow_mut()
+        .insert("SPIRA_DOLT_DATA".into(), "d".into());
     let out = check_dolt_telemetry(&f);
     assert!(out.iter().all(|l| l.level == Level::Ok), "{out:?}");
 }
@@ -1651,21 +2228,33 @@ fn dolt_telemetry_check_passes_when_disabled_and_the_backlog_is_small() {
 #[test]
 fn dolt_telemetry_check_fails_when_metrics_are_not_disabled() {
     let f = Fake::default();
-    f.env.borrow_mut().insert("SPIRA_DOLT_DATA".into(), "d".into());
+    f.env
+        .borrow_mut()
+        .insert("SPIRA_DOLT_DATA".into(), "d".into());
     *f.dolt_metrics_off.borrow_mut() = false;
     let out = check_dolt_telemetry(&f);
-    assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("metrics.disabled")), "{out:?}");
+    assert!(
+        out.iter()
+            .any(|l| l.level == Level::Fail && l.msg.contains("metrics.disabled")),
+        "{out:?}"
+    );
 }
 
 #[test_id(t97gv7d)]
 #[test]
 fn dolt_telemetry_check_fails_on_an_events_backlog_over_the_bound() {
     let f = Fake::default();
-    f.env.borrow_mut().insert("SPIRA_DOLT_DATA".into(), "d".into());
+    f.env
+        .borrow_mut()
+        .insert("SPIRA_DOLT_DATA".into(), "d".into());
     *f.dolt_events.borrow_mut() = 101;
-    assert!(check_dolt_telemetry(&f).iter().any(|l| l.level == Level::Fail && l.msg.contains("eventsData")));
+    assert!(check_dolt_telemetry(&f)
+        .iter()
+        .any(|l| l.level == Level::Fail && l.msg.contains("eventsData")));
     *f.dolt_events.borrow_mut() = 100;
-    assert!(check_dolt_telemetry(&f).iter().all(|l| l.level == Level::Ok));
+    assert!(check_dolt_telemetry(&f)
+        .iter()
+        .all(|l| l.level == Level::Ok));
 }
 
 #[test_id(tarift7)]
@@ -1680,8 +2269,17 @@ fn dolt_telemetry_check_is_silent_on_a_host_that_runs_no_dolt_server() {
 fn root_fixture(state: Option<bool>) -> Fake {
     let f = Fake::default();
     f.env.borrow_mut().insert("SPIRA_DB".into(), "db".into());
-    f.files.borrow_mut().push(PathBuf::from("db/.beads/metadata.json"));
-    f.store_meta.borrow_mut().insert(PathBuf::from("db/.beads/metadata.json"), StoreMeta { dolt_server_host: "127.0.0.1".into(), dolt_server_port: Some(3307), ..Default::default() });
+    f.files
+        .borrow_mut()
+        .push(PathBuf::from("db/.beads/metadata.json"));
+    f.store_meta.borrow_mut().insert(
+        PathBuf::from("db/.beads/metadata.json"),
+        StoreMeta {
+            dolt_server_host: "127.0.0.1".into(),
+            dolt_server_port: Some(3307),
+            ..Default::default()
+        },
+    );
     *f.root_passwordless.borrow_mut() = state;
     f
 }
@@ -1690,13 +2288,19 @@ fn root_fixture(state: Option<bool>) -> Fake {
 #[test]
 fn doctor_flags_a_passwordless_dolt_root() {
     let out = check_root_closed(&root_fixture(Some(true)));
-    assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("passwordless")), "{out:?}");
+    assert!(
+        out.iter()
+            .any(|l| l.level == Level::Fail && l.msg.contains("passwordless")),
+        "{out:?}"
+    );
 }
 
 #[test_id(t3rwr98)]
 #[test]
 fn doctor_accepts_a_closed_dolt_root_and_is_silent_when_it_cannot_probe() {
-    assert!(check_root_closed(&root_fixture(Some(false))).iter().all(|l| l.level == Level::Ok));
+    assert!(check_root_closed(&root_fixture(Some(false)))
+        .iter()
+        .all(|l| l.level == Level::Ok));
     assert!(check_root_closed(&root_fixture(None)).is_empty());
 }
 
@@ -1719,23 +2323,36 @@ fn hooks_fixture_at(repo: &str, path: Option<&str>) -> Fake {
 fn hooks_path_fails_naming_a_displaced_value() {
     let out = check_hooks_path(&hooks_fixture(Some("somewhere/else")));
     assert_eq!(levels(&out), vec![Level::Fail]);
-    assert!(out[0].msg.contains("somewhere/else") && out[0].msg.contains("repo/spira/hooks"), "{:?}", out[0].msg);
+    assert!(
+        out[0].msg.contains("somewhere/else") && out[0].msg.contains("repo/spira/hooks"),
+        "{:?}",
+        out[0].msg
+    );
 }
 
 #[test_id(tinww7y)]
 #[test]
 fn hooks_path_fails_when_unset() {
-    assert_eq!(levels(&check_hooks_path(&hooks_fixture(None))), vec![Level::Fail]);
+    assert_eq!(
+        levels(&check_hooks_path(&hooks_fixture(None))),
+        vec![Level::Fail]
+    );
 }
 
 #[test_id(ts3pui7)]
 #[test]
 fn hooks_path_passes_relative_and_absolute_forms() {
-    assert_eq!(levels(&check_hooks_path(&hooks_fixture(Some("spira/hooks")))), vec![Level::Ok]);
+    assert_eq!(
+        levels(&check_hooks_path(&hooks_fixture(Some("spira/hooks")))),
+        vec![Level::Ok]
+    );
     let root = testkit::TempDir::new("doctor-hooks-path");
     let repo = root.join("repo").display().to_string();
     let abs = format!("{repo}/spira/hooks/");
-    assert_eq!(levels(&check_hooks_path(&hooks_fixture_at(&repo, Some(&abs)))), vec![Level::Ok]);
+    assert_eq!(
+        levels(&check_hooks_path(&hooks_fixture_at(&repo, Some(&abs)))),
+        vec![Level::Ok]
+    );
 }
 
 const STORE_A: &str = "nix/store/aaa-spira-env";
@@ -1757,9 +2374,19 @@ fn env_fixture(recorded: &str, wanted: &str, bd: &str) -> Fake {
 #[test_id(tqxutg3)]
 #[test]
 fn spira_env_is_clean_when_the_stamp_is_the_releases_flake_digest_and_the_tool_resolves_inside() {
-    let out = check_spira_env(&env_fixture(DIGEST_A, DIGEST_A, "h/.local/lib/spira-env/bin/bd"));
+    let out = check_spira_env(&env_fixture(
+        DIGEST_A,
+        DIGEST_A,
+        "h/.local/lib/spira-env/bin/bd",
+    ));
     assert_eq!(levels(&out), vec![Level::Ok]);
-    assert!(out[0].msg.contains("matches this release's flake (aaaaaaaaaaaa)"), "{:?}", out[0].msg);
+    assert!(
+        out[0]
+            .msg
+            .contains("matches this release's flake (aaaaaaaaaaaa)"),
+        "{:?}",
+        out[0].msg
+    );
 }
 
 #[test_id(tu3eqo3)]
@@ -1770,7 +2397,10 @@ fn spira_env_names_both_digests_when_the_stamp_differs() {
     assert_eq!(levels(&out), vec![Level::Warn]);
     assert!(out[0].msg.contains("drifted"), "{:?}", out[0].msg);
     let d = out[0].detail.as_deref().unwrap();
-    assert!(d.contains(DIGEST_A) && d.contains(DIGEST_B) && d.contains(STORE_A), "{d}");
+    assert!(
+        d.contains(DIGEST_A) && d.contains(DIGEST_B) && d.contains(STORE_A),
+        "{d}"
+    );
 }
 
 #[test_id(to4ai8p)]
@@ -1806,7 +2436,10 @@ fn spira_env_flags_a_stray_binary_ahead_of_the_env() {
 #[test]
 fn spira_env_flags_a_commit_stamped_dev_build() {
     let f = env_fixture(DIGEST_A, DIGEST_A, "h/.local/bin/bd");
-    f.tool_versions.borrow_mut().insert(PathBuf::from("h/.local/bin/bd"), "bd version 1.3.1 (dev: abc1234)".into());
+    f.tool_versions.borrow_mut().insert(
+        PathBuf::from("h/.local/bin/bd"),
+        "bd version 1.3.1 (dev: abc1234)".into(),
+    );
     let out = check_spira_env(&f);
     assert!(out.iter().any(|l| l.msg.contains("dev build")), "{out:?}");
 }
@@ -1827,26 +2460,42 @@ fn spira_env_names_a_provided_tool_missing_from_the_env() {
     let f = env_fixture(DIGEST_A, DIGEST_A, "h/.local/lib/spira-env/bin/bd");
     f.env_provided.borrow_mut().push("clang".into());
     let out = check_spira_env(&f);
-    let missing: Vec<_> = out.iter().filter(|l| l.msg.contains("does not exist")).collect();
+    let missing: Vec<_> = out
+        .iter()
+        .filter(|l| l.msg.contains("does not exist"))
+        .collect();
     assert_eq!(missing.len(), 1, "{out:?}");
-    assert!(missing[0].level == Level::Warn && missing[0].msg.contains("clang"), "{out:?}");
-    assert!(missing[0].msg.contains("h/.local/lib/spira-env/bin/clang"), "{out:?}");
+    assert!(
+        missing[0].level == Level::Warn && missing[0].msg.contains("clang"),
+        "{out:?}"
+    );
+    assert!(
+        missing[0].msg.contains("h/.local/lib/spira-env/bin/clang"),
+        "{out:?}"
+    );
 }
 
 #[test_id(tw4uwm2)]
 #[test]
 fn a_host_copy_of_a_pinned_tool_ahead_of_spira_env_is_flagged_from_the_shipped_manifest() {
-    let manifest = spira_config::deps::load(&spira_config::process::fixture_home().join("deps.toml"));
+    let manifest =
+        spira_config::deps::load(&spira_config::process::fixture_home().join("deps.toml"));
     let provided = spira_config::deps::provided_by(&manifest, "spira-env");
     for tool in ["jq", "duckdb", "gh", "zstd", "openssl"] {
         let f = env_fixture(DIGEST_A, DIGEST_A, "h/.local/lib/spira-env/bin/bd");
         *f.env_provided.borrow_mut() = provided.clone();
         *f.env_files.borrow_mut() = provided.clone();
         f.which.borrow_mut().clear();
-        f.which.borrow_mut().insert(tool.into(), PathBuf::from(format!("usr/bin/{tool}")));
+        f.which
+            .borrow_mut()
+            .insert(tool.into(), PathBuf::from(format!("usr/bin/{tool}")));
         let out = check_spira_env(&f);
         let flagged = format!("{tool} resolves to usr/bin/{tool}, outside spira-env");
-        assert!(out.iter().any(|l| l.level == Level::Warn && l.msg == flagged), "{tool}: {out:?}");
+        assert!(
+            out.iter()
+                .any(|l| l.level == Level::Warn && l.msg == flagged),
+            "{tool}: {out:?}"
+        );
     }
 }
 
@@ -1862,10 +2511,19 @@ fn the_real_world_reads_the_stamp_the_releases_digest_and_the_env_bin() {
     }
     std::fs::write(home.join(spira_config::SPIRA_ENV_REL).join("bin/bd"), "").unwrap();
     let env = [("HOME".to_string(), home.display().to_string())].into();
-    let real = crate::real::Real { home: release.join("spira"), env, lc: String::new(), child_env: Vec::new() };
+    let real = crate::real::Real {
+        home: release.join("spira"),
+        env,
+        lc: String::new(),
+        child_env: Vec::new(),
+    };
     assert_eq!(real.spira_env_recorded(), None);
     let digest = spira_config::flake_digest(&release).unwrap();
-    std::fs::write(home.join(spira_config::SPIRA_ENV_SOURCE_REL), format!("{digest}\n")).unwrap();
+    std::fs::write(
+        home.join(spira_config::SPIRA_ENV_SOURCE_REL),
+        format!("{digest}\n"),
+    )
+    .unwrap();
     assert_eq!(real.spira_env_recorded(), Some(digest.clone()));
     assert_eq!(real.spira_env_wanted(), Ok(digest));
     assert!(real.env_file_exists("bd") && !real.env_file_exists("clang"));
@@ -1887,7 +2545,15 @@ fn submission_without_the_operator_grant_names_the_command() {
     let out = submission("configured=0\ntailnet=1\noperator=missing\n");
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].level, Level::Warn);
-    assert!(out[0].detail.as_deref().unwrap_or("").contains("tailscale set --operator"), "{:?}", out[0].detail);
+    assert!(
+        out[0]
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("tailscale set --operator"),
+        "{:?}",
+        out[0].detail
+    );
 }
 
 #[test_id(t96o67v)]
@@ -1906,8 +2572,15 @@ fn submission_healthy_is_all_ok() {
 #[test]
 fn submission_not_listening_hint_points_at_the_producers_log() {
     let out = submission(&HEALTHY.replace("listening=1", "listening=0"));
-    let hint = out.iter().find(|l| l.msg.contains("not listening")).and_then(|l| l.detail.clone()).unwrap_or_default();
-    assert!(hint.contains("scheduler's log") && hint.contains("`spira-submission:`"), "{hint}");
+    let hint = out
+        .iter()
+        .find(|l| l.msg.contains("not listening"))
+        .and_then(|l| l.detail.clone())
+        .unwrap_or_default();
+    assert!(
+        hint.contains("scheduler's log") && hint.contains("`spira-submission:`"),
+        "{hint}"
+    );
     assert!(!hint.contains("journal"), "{hint}");
 }
 
@@ -1915,39 +2588,68 @@ fn submission_not_listening_hint_points_at_the_producers_log() {
 #[test]
 fn submission_configured_but_not_listening_fails() {
     let out = submission(&HEALTHY.replace("listening=1", "listening=0"));
-    assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("not listening")), "{out:?}");
+    assert!(
+        out.iter()
+            .any(|l| l.level == Level::Fail && l.msg.contains("not listening")),
+        "{out:?}"
+    );
 }
 
 #[test_id(t4kvm1m)]
 #[test]
 fn submission_listening_behind_a_closed_firewall_is_its_own_row() {
     let out = submission(&HEALTHY.replace("firewall=open", "firewall=closed"));
-    let l = out.iter().find(|l| l.level == Level::Fail).expect("a failing row");
-    assert!(l.msg.contains("unreachable on the tailnet interface"), "{l:?}");
+    let l = out
+        .iter()
+        .find(|l| l.level == Level::Fail)
+        .expect("a failing row");
+    assert!(
+        l.msg.contains("unreachable on the tailnet interface"),
+        "{l:?}"
+    );
     assert!(!l.msg.contains("not listening"));
-    assert!(l.detail.as_deref().unwrap().contains("ufw allow in on tailscale0 to any port 2587"));
+    assert!(l
+        .detail
+        .as_deref()
+        .unwrap()
+        .contains("ufw allow in on tailscale0 to any port 2587"));
 }
 
 #[test_id(tjocib0)]
 #[test]
 fn submission_certificate_under_21_days_warns_and_expired_fails() {
     let out = submission(&HEALTHY.replace("cert_days=80", "cert_days=20"));
-    assert!(out.iter().any(|l| l.level == Level::Warn && l.msg.contains("expires in 20 days")), "{out:?}");
-    assert!(submission(&HEALTHY.replace("cert_days=80", "cert_days=21")).iter().all(|l| l.level == Level::Ok));
-    assert!(submission(&HEALTHY.replace("cert_days=80", "cert_days=0")).iter().any(|l| l.level == Level::Fail));
+    assert!(
+        out.iter()
+            .any(|l| l.level == Level::Warn && l.msg.contains("expires in 20 days")),
+        "{out:?}"
+    );
+    assert!(submission(&HEALTHY.replace("cert_days=80", "cert_days=21"))
+        .iter()
+        .all(|l| l.level == Level::Ok));
+    assert!(submission(&HEALTHY.replace("cert_days=80", "cert_days=0"))
+        .iter()
+        .any(|l| l.level == Level::Fail));
 }
 
 #[test_id(tktmo96)]
 #[test]
 fn submission_password_drift_fails() {
     let out = submission(&HEALTHY.replace("password=ok", "password=drifted"));
-    assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("drifted")), "{out:?}");
+    assert!(
+        out.iter()
+            .any(|l| l.level == Level::Fail && l.msg.contains("drifted")),
+        "{out:?}"
+    );
 }
 
 #[test_id(ta8epvn)]
 #[test]
 fn submission_unconfigured_warns_only_when_tailscale_is_up() {
-    assert_eq!(submission("configured=0\ntailnet=1\n")[0].level, Level::Warn);
+    assert_eq!(
+        submission("configured=0\ntailnet=1\n")[0].level,
+        Level::Warn
+    );
     assert_eq!(submission("configured=0\ntailnet=0\n")[0].level, Level::Ok);
 }
 
@@ -1961,12 +2663,24 @@ fn dovecot_dropin_absent_where_dovecot_is_not_installed_says_nothing() {
 #[test]
 fn dovecot_dropin_missing_warns_and_present_is_ok() {
     let f = Fake::default();
-    f.files.borrow_mut().push(Path::new(&format!("{}/dovecot.service", system_paths::USR_LIB_SYSTEMD_SYSTEM)).to_path_buf());
+    f.files.borrow_mut().push(
+        Path::new(&format!(
+            "{}/dovecot.service",
+            system_paths::USR_LIB_SYSTEMD_SYSTEM
+        ))
+        .to_path_buf(),
+    );
     let out = check_dovecot_dropin(&f);
     assert_eq!(levels(&out), vec![Level::Warn]);
     assert!(out[0].detail.as_deref().unwrap().contains("--system-user"));
-    assert!(out[0].detail.as_deref().unwrap().contains("systemctl restart dovecot"));
-    f.files.borrow_mut().push(Path::new(system_paths::DOVECOT_DROPIN).to_path_buf());
+    assert!(out[0]
+        .detail
+        .as_deref()
+        .unwrap()
+        .contains("systemctl restart dovecot"));
+    f.files
+        .borrow_mut()
+        .push(Path::new(system_paths::DOVECOT_DROPIN).to_path_buf());
     assert_eq!(levels(&check_dovecot_dropin(&f)), vec![Level::Ok]);
 }
 
@@ -1976,21 +2690,34 @@ fn the_channel_is_ok_only_where_the_managed_settings_admit_the_plugin() {
     let judged = |text: Option<&str>| {
         let f = Fake::default();
         if let Some(text) = text {
-            f.contents.borrow_mut().insert(PathBuf::from(system_paths::CLAUDE_MANAGED_SETTINGS), text.to_string());
+            f.contents.borrow_mut().insert(
+                PathBuf::from(system_paths::CLAUDE_MANAGED_SETTINGS),
+                text.to_string(),
+            );
         }
         check_channel_managed_settings(&f)
     };
     for planted in [
         None,
-        Some(r#"{"channelsEnabled": true, "allowedChannelPlugins": [{"marketplace": "other", "plugin": "x"}]}"#),
-        Some(r#"{"channelsEnabled": false, "allowedChannelPlugins": [{"marketplace": "spira", "plugin": "spira-sub"}]}"#),
+        Some(
+            r#"{"channelsEnabled": true, "allowedChannelPlugins": [{"marketplace": "other", "plugin": "x"}]}"#,
+        ),
+        Some(
+            r#"{"channelsEnabled": false, "allowedChannelPlugins": [{"marketplace": "spira", "plugin": "spira-sub"}]}"#,
+        ),
         Some("{not json"),
     ] {
         let out = judged(planted);
         assert_eq!(levels(&out), vec![Level::Fail], "{planted:?}");
         let detail = out[0].detail.as_deref().unwrap();
-        assert!(detail.contains("\"allowedChannelPlugins\"") && detail.contains("sudo "), "{detail}");
-        assert!(detail.contains(system_paths::CLAUDE_MANAGED_SETTINGS), "{detail}");
+        assert!(
+            detail.contains("\"allowedChannelPlugins\"") && detail.contains("sudo "),
+            "{detail}"
+        );
+        assert!(
+            detail.contains(system_paths::CLAUDE_MANAGED_SETTINGS),
+            "{detail}"
+        );
     }
     let admitting = r#"{"channelsEnabled": true, "allowedChannelPlugins": [{"marketplace": "other", "plugin": "x"}, {"marketplace": "spira", "plugin": "spira-sub"}]}"#;
     assert_eq!(levels(&judged(Some(admitting))), vec![Level::Ok]);
@@ -2003,7 +2730,10 @@ fn installing_only_warns_of_the_managed_settings_so_the_phase_that_prints_them_i
     f.set("SPIRA_DOCTOR_INSTALLING", "1");
     let out = check_channel_managed_settings(&f);
     assert_eq!(levels(&out), vec![Level::Warn]);
-    assert!(out[0].detail.as_deref().unwrap().contains("sudo "), "{out:?}");
+    assert!(
+        out[0].detail.as_deref().unwrap().contains("sudo "),
+        "{out:?}"
+    );
 }
 
 const PLUGIN_ENTRY: &str = r#"[{"id": "spira-sub@spira", "scope": "user", "enabled": false,
@@ -2013,8 +2743,13 @@ const PLUGIN_ENTRY: &str = r#"[{"id": "spira-sub@spira", "scope": "user", "enabl
 fn concierge_host(list: Result<&str, &str>) -> Fake {
     let f = Fake::default();
     f.set("SPIRA_RELEASES", "rels");
-    f.dirs.borrow_mut().push(PathBuf::from("rels/current/spira/claude-plugins"));
-    f.contents.borrow_mut().insert(PathBuf::from(system_paths::CLAUDE_MANAGED_SETTINGS), spira_config::claude_channel::MANAGED_SETTINGS_JSON.to_string());
+    f.dirs
+        .borrow_mut()
+        .push(PathBuf::from("rels/current/spira/claude-plugins"));
+    f.contents.borrow_mut().insert(
+        PathBuf::from(system_paths::CLAUDE_MANAGED_SETTINGS),
+        spira_config::claude_channel::MANAGED_SETTINGS_JSON.to_string(),
+    );
     *f.plugin_list.borrow_mut() = list.map(str::to_string).map_err(str::to_string);
     f
 }
@@ -2023,15 +2758,25 @@ fn concierge_host(list: Result<&str, &str>) -> Fake {
 fn concierge_section(f: &Fake) -> Vec<String> {
     run(f);
     let out = f.stdout.borrow();
-    let at = out.iter().position(|l| l == "concierge").expect("a concierge section");
-    out[at + 1..].iter().take_while(|l| !l.is_empty()).cloned().collect()
+    let at = out
+        .iter()
+        .position(|l| l == "concierge")
+        .expect("a concierge section");
+    out[at + 1..]
+        .iter()
+        .take_while(|l| !l.is_empty())
+        .cloned()
+        .collect()
 }
 
 #[test_id(tk54lfg)]
 #[test]
 fn an_admitted_channel_whose_plugin_the_client_lacks_fails_the_concierge_section() {
     let said = concierge_section(&concierge_host(Ok("[]"))).join("\n");
-    assert!(said.contains("FAIL") && said.contains("rels/current/bin/spira-install --channel-plugin"), "{said}");
+    assert!(
+        said.contains("FAIL") && said.contains("rels/current/bin/spira-install --channel-plugin"),
+        "{said}"
+    );
 }
 
 #[test_id(t3xe1vd)]
@@ -2041,13 +2786,23 @@ fn the_channel_plugin_is_ok_only_where_the_client_lists_it_from_the_current_rele
     assert_eq!(levels(&out), vec![Level::Ok], "{out:?}");
     for (list, why) in [
         (Ok("[]".to_string()), "no spira-sub@spira entry"),
-        (Ok(PLUGIN_ENTRY.replace("rels/current/", "rels/0123abc/")), "rels/0123abc/"),
+        (
+            Ok(PLUGIN_ENTRY.replace("rels/current/", "rels/0123abc/")),
+            "rels/0123abc/",
+        ),
         (Err("claude is not on PATH"), "claude is not on PATH"),
     ] {
         let out = check_channel_plugin_installed(&concierge_host(list.as_deref().map_err(|e| *e)));
         assert_eq!(levels(&out), vec![Level::Fail], "{list:?}");
         assert!(out[0].msg.contains(why), "{list:?}: {}", out[0].msg);
-        assert!(out[0].detail.as_deref().unwrap().contains("rels/current/bin/spira-install --channel-plugin"), "{out:?}");
+        assert!(
+            out[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("rels/current/bin/spira-install --channel-plugin"),
+            "{out:?}"
+        );
     }
 }
 
@@ -2056,7 +2811,10 @@ fn the_channel_plugin_is_ok_only_where_the_client_lists_it_from_the_current_rele
 fn installing_only_warns_of_a_missing_channel_plugin_and_a_release_without_one_says_nothing() {
     let f = concierge_host(Ok("[]"));
     f.set("SPIRA_DOCTOR_INSTALLING", "1");
-    assert_eq!(levels(&check_channel_plugin_installed(&f)), vec![Level::Warn]);
+    assert_eq!(
+        levels(&check_channel_plugin_installed(&f)),
+        vec![Level::Warn]
+    );
     f.dirs.borrow_mut().clear();
     assert!(check_channel_plugin_installed(&f).is_empty());
 }
@@ -2074,9 +2832,13 @@ fn an_unset_releases_directory_is_named_rather_than_read_as_a_relative_path() {
 fn builder_on_its_own_account(credentials: Option<&str>) -> Fake {
     let f = Fake::default();
     let dir = PathBuf::from("accounts/builder");
-    f.claude_dirs.borrow_mut().push(("builder".into(), dir.clone()));
+    f.claude_dirs
+        .borrow_mut()
+        .push(("builder".into(), dir.clone()));
     if let Some(c) = credentials {
-        f.contents.borrow_mut().insert(dir.join(".credentials.json"), c.to_string());
+        f.contents
+            .borrow_mut()
+            .insert(dir.join(".credentials.json"), c.to_string());
     }
     f
 }
@@ -2084,10 +2846,15 @@ fn builder_on_its_own_account(credentials: Option<&str>) -> Fake {
 #[test_id(tvblcva)]
 #[test]
 fn a_signed_in_directory_is_ok_with_its_subscription_and_tier() {
-    let f = builder_on_its_own_account(Some(r#"{"claudeAiOauth":{"refreshToken":"r","subscriptionType":"max","rateLimitTier":"max_5x"}}"#));
+    let f = builder_on_its_own_account(Some(
+        r#"{"claudeAiOauth":{"refreshToken":"r","subscriptionType":"max","rateLimitTier":"max_5x"}}"#,
+    ));
     let out = check_claude_sign_ins(&f);
     assert_eq!(levels(&out), vec![Level::Ok], "{out:?}");
-    assert_eq!(out[0].msg, "builder: accounts/builder signed in (max, max_5x); no reading yet");
+    assert_eq!(
+        out[0].msg,
+        "builder: accounts/builder signed in (max, max_5x); no reading yet"
+    );
 }
 
 #[test_id(tqsguxv)]
@@ -2096,9 +2863,19 @@ fn a_directory_with_no_sign_in_fails_with_the_login_and_unset_commands() {
     let f = builder_on_its_own_account(None);
     let out = check_claude_sign_ins(&f);
     assert_eq!(levels(&out), vec![Level::Fail], "{out:?}");
-    assert!(out[0].msg.contains("builder: accounts/builder holds no Claude sign-in"), "{out:?}");
+    assert!(
+        out[0]
+            .msg
+            .contains("builder: accounts/builder holds no Claude sign-in"),
+        "{out:?}"
+    );
     let detail = out[0].detail.as_deref().unwrap();
-    assert!(detail.contains("CLAUDE_CONFIG_DIR=accounts/builder claude") && detail.contains("/login") && detail.contains("spira-config unset persona.builder.claude_config_dir"), "{detail}");
+    assert!(
+        detail.contains("CLAUDE_CONFIG_DIR=accounts/builder claude")
+            && detail.contains("/login")
+            && detail.contains("spira-config unset persona.builder.claude_config_dir"),
+        "{detail}"
+    );
 }
 
 #[test_id(toyxw51)]
@@ -2113,11 +2890,17 @@ fn a_signed_in_directory_line_names_both_percents_and_the_age_of_its_reading() {
         seen + 9000,
         seen + 90000
     );
-    let path = spira_config::claude_usage::reading_path(Path::new("run-fixture"), Path::new("accounts/builder"));
+    let path = spira_config::claude_usage::reading_path(
+        Path::new("run-fixture"),
+        Path::new("accounts/builder"),
+    );
     f.contents.borrow_mut().insert(path, body);
     let out = check_claude_sign_ins(&f);
     assert_eq!(levels(&out), vec![Level::Ok], "{out:?}");
-    assert!(out[0].msg.ends_with("last reading 34% 5h / 61% 7d, 4m ago"), "{out:?}");
+    assert!(
+        out[0].msg.ends_with("last reading 34% 5h / 61% 7d, 4m ago"),
+        "{out:?}"
+    );
 }
 
 #[test_id(tsk4m2e)]
@@ -2132,10 +2915,16 @@ fn a_reading_held_by_a_live_session_shows_the_hold_age_and_says_so() {
         r#"{{"dir":"accounts/builder","five_hour":null,"seven_day":{{"util":0.61,"resets_at":{},"observed_at":{seen}}},"held_at":{held}}}"#,
         now + 90000
     );
-    let path = spira_config::claude_usage::reading_path(Path::new("run-fixture"), Path::new("accounts/builder"));
+    let path = spira_config::claude_usage::reading_path(
+        Path::new("run-fixture"),
+        Path::new("accounts/builder"),
+    );
     f.contents.borrow_mut().insert(path, body);
     let out = check_claude_sign_ins(&f);
-    assert!(out[0].msg.ends_with("1m ago, held by a live session"), "{out:?}");
+    assert!(
+        out[0].msg.ends_with("1m ago, held by a live session"),
+        "{out:?}"
+    );
 }
 
 #[test_id(to8mpcs)]
@@ -2169,7 +2958,10 @@ fn doctor_without_spira_toml_refuses_naming_it() {
     let e = require_spec(None).unwrap_err();
     assert!(e.contains("SPIRA_TOML is not set"), "{e}");
     assert!(require_spec(Some("")).unwrap_err().contains("SPIRA_TOML"));
-    assert_eq!(require_spec(Some("c/one-source.toml")).unwrap(), "c/one-source.toml");
+    assert_eq!(
+        require_spec(Some("c/one-source.toml")).unwrap(),
+        "c/one-source.toml"
+    );
 }
 
 #[test_id(t3qhj7t)]
@@ -2178,12 +2970,26 @@ fn a_host_cargo_config_that_sets_what_the_harness_declares_warns_naming_file_and
     let f = Fake::default();
     f.set("CARGO_HOME", "ch");
     f.set("SPIRA_RUN", "srun");
-    f.contents.borrow_mut().insert(PathBuf::from("ch/config.toml"), "[build]\njobs = 6\n".into());
-    f.contents.borrow_mut().insert(PathBuf::from("srun/.cargo/config"), "[env]\nRUST_TEST_THREADS = \"4\"\n".into());
+    f.contents.borrow_mut().insert(
+        PathBuf::from("ch/config.toml"),
+        "[build]\njobs = 6\n".into(),
+    );
+    f.contents.borrow_mut().insert(
+        PathBuf::from("srun/.cargo/config"),
+        "[env]\nRUST_TEST_THREADS = \"4\"\n".into(),
+    );
     let out = check_host_cargo_config(&f);
     assert_eq!(levels(&out), vec![Level::Warn, Level::Warn]);
-    assert!(out[0].msg.contains("ch/config.toml") && out[0].msg.contains("build.jobs"), "{}", out[0].msg);
-    assert!(out[1].msg.contains("srun/.cargo/config") && out[1].msg.contains("env.RUST_TEST_THREADS"), "{}", out[1].msg);
+    assert!(
+        out[0].msg.contains("ch/config.toml") && out[0].msg.contains("build.jobs"),
+        "{}",
+        out[0].msg
+    );
+    assert!(
+        out[1].msg.contains("srun/.cargo/config") && out[1].msg.contains("env.RUST_TEST_THREADS"),
+        "{}",
+        out[1].msg
+    );
 }
 
 #[test_id(tsg0yd1)]
@@ -2191,7 +2997,11 @@ fn a_host_cargo_config_that_sets_what_the_harness_declares_warns_naming_file_and
 fn a_host_cargo_config_setting_only_incremental_profiles_or_tmpdir_is_ok() {
     let f = Fake::default();
     f.set("CARGO_HOME", "ch");
-    f.contents.borrow_mut().insert(PathBuf::from("ch/config.toml"), "[build]\nincremental = false\n[env]\nTMPDIR = \"/t\"\n[profile.dev]\ncodegen-units = 4\n".into());
+    f.contents.borrow_mut().insert(
+        PathBuf::from("ch/config.toml"),
+        "[build]\nincremental = false\n[env]\nTMPDIR = \"/t\"\n[profile.dev]\ncodegen-units = 4\n"
+            .into(),
+    );
     assert_eq!(levels(&check_host_cargo_config(&f)), vec![Level::Ok]);
 }
 
@@ -2201,7 +3011,10 @@ fn a_clean_or_absent_host_cargo_config_is_ok() {
     let f = Fake::default();
     f.set("CARGO_HOME", "ch");
     assert_eq!(levels(&check_host_cargo_config(&f)), vec![Level::Ok]);
-    f.contents.borrow_mut().insert(PathBuf::from("ch/config.toml"), "[build]\nrustc-wrapper = \"sccache\"\n[env]\nSCCACHE_DIR = \"x\"\n".into());
+    f.contents.borrow_mut().insert(
+        PathBuf::from("ch/config.toml"),
+        "[build]\nrustc-wrapper = \"sccache\"\n[env]\nSCCACHE_DIR = \"x\"\n".into(),
+    );
     assert_eq!(levels(&check_host_cargo_config(&f)), vec![Level::Ok]);
 }
 
@@ -2210,10 +3023,17 @@ fn a_clean_or_absent_host_cargo_config_is_ok() {
 fn doctor_run_reports_host_cargo_drift_found_under_a_run_ancestor() {
     let f = Fake::default();
     f.set("SPIRA_RUN", "srun");
-    f.contents.borrow_mut().insert(PathBuf::from("srun/.cargo/config.toml"), "[build]\njobs = 6\n".into());
+    f.contents.borrow_mut().insert(
+        PathBuf::from("srun/.cargo/config.toml"),
+        "[build]\njobs = 6\n".into(),
+    );
     run(&f);
     let out = f.stdout.borrow().join("\n");
-    assert!(out.contains("host cargo config") && out.contains("srun/.cargo/config.toml sets build.jobs"), "{out}");
+    assert!(
+        out.contains("host cargo config")
+            && out.contains("srun/.cargo/config.toml sets build.jobs"),
+        "{out}"
+    );
 }
 
 #[test_id(t6vyp03)]
@@ -2221,7 +3041,9 @@ fn doctor_run_reports_host_cargo_drift_found_under_a_run_ancestor() {
 fn a_help_flag_prints_usage_and_opens_no_world() {
     for flag in ["--help", "-h"] {
         let mut out = Vec::new();
-        let rc = cli(&[flag.to_string()], &mut out, || -> Result<Fake, String> { panic!("{flag} opened a world") });
+        let rc = cli(&[flag.to_string()], &mut out, || -> Result<Fake, String> {
+            panic!("{flag} opened a world")
+        });
         assert_eq!(rc, 0, "{flag}");
         assert_eq!(String::from_utf8(out).unwrap(), USAGE, "{flag}");
     }
@@ -2246,7 +3068,9 @@ fn no_arguments_open_the_world_and_return_the_run_code() {
 #[test_id(ti5qev3)]
 #[test]
 fn a_world_that_cannot_open_exits_3() {
-    let rc = cli(&[], &mut Vec::new(), || -> Result<Fake, String> { Err("no world".into()) });
+    let rc = cli(&[], &mut Vec::new(), || -> Result<Fake, String> {
+        Err("no world".into())
+    });
     assert_eq!(rc, 3);
 }
 
@@ -2254,13 +3078,18 @@ fn a_world_that_cannot_open_exits_3() {
 
 fn funnel_world(hook_port: &str, documents: Option<(&str, &str)>) -> Fake {
     let f = Fake::default();
-    f.env.borrow_mut().insert("SPIRA_FORGE_HOOK_PORT".into(), hook_port.into());
-    f.env.borrow_mut().insert("SPIRA_FORGE_HOOK_FUNNEL_PORT".into(), "8443".into());
+    f.env
+        .borrow_mut()
+        .insert("SPIRA_FORGE_HOOK_PORT".into(), hook_port.into());
+    f.env
+        .borrow_mut()
+        .insert("SPIRA_FORGE_HOOK_FUNNEL_PORT".into(), "8443".into());
     *f.funnel.borrow_mut() = documents.map(|(a, b)| (a.to_string(), b.to_string()));
     f
 }
 
-const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","CapMap":{"funnel":null}}}"#;
+const RUNNING: &str =
+    r#"{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","CapMap":{"funnel":null}}}"#;
 const MAPPED: &str = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail.ts.net:8443":{"Handlers":{"/github":{"Proxy":"http://127.0.0.1:9123/github"}}}},"AllowFunnel":{"box.tail.ts.net:8443":true}}"#;
 
 #[test_id(tp3ry1h)]
@@ -2268,8 +3097,23 @@ const MAPPED: &str = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail.ts.net:8
 fn an_absent_funnel_mapping_is_reported_by_name_and_doctor_does_not_repair_it() {
     let out = check_funnel(&funnel_world("9123", Some((RUNNING, "{}"))));
     assert_eq!(levels(&out), [Level::Fail]);
-    assert!(out[0].msg.contains("Funnel mapping for /github is missing or wrong") && out[0].msg.contains("127.0.0.1:9123"), "{}", out[0].msg);
-    assert!(out[0].detail.as_deref().unwrap_or("").contains("spira-install"), "{:?}", out[0].detail);
+    assert!(
+        out[0]
+            .msg
+            .contains("Funnel mapping for /github is missing or wrong")
+            && out[0].msg.contains("127.0.0.1:9123"),
+        "{}",
+        out[0].msg
+    );
+    assert!(
+        out[0]
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("spira-install"),
+        "{:?}",
+        out[0].detail
+    );
 }
 
 #[test_id(td7nmnk)]
@@ -2277,26 +3121,54 @@ fn an_absent_funnel_mapping_is_reported_by_name_and_doctor_does_not_repair_it() 
 fn a_mapping_to_another_port_is_reported_and_a_correct_one_is_ok() {
     let elsewhere = MAPPED.replace("9123", "1111");
     let out = check_funnel(&funnel_world("9123", Some((RUNNING, &elsewhere))));
-    assert!(levels(&out) == [Level::Fail] && out[0].msg.contains("http://127.0.0.1:1111"), "{out:?}");
+    assert!(
+        levels(&out) == [Level::Fail] && out[0].msg.contains("http://127.0.0.1:1111"),
+        "{out:?}"
+    );
     let bare = MAPPED.replace("9123/github", "9123");
     let out = check_funnel(&funnel_world("9123", Some((RUNNING, &bare))));
-    assert!(levels(&out) == [Level::Fail] && out[0].msg.contains("http://127.0.0.1:9123"), "{out:?}");
-    assert_eq!(levels(&check_funnel(&funnel_world("9123", Some((RUNNING, MAPPED))))), [Level::Ok]);
+    assert!(
+        levels(&out) == [Level::Fail] && out[0].msg.contains("http://127.0.0.1:9123"),
+        "{out:?}"
+    );
+    assert_eq!(
+        levels(&check_funnel(&funnel_world(
+            "9123",
+            Some((RUNNING, MAPPED))
+        ))),
+        [Level::Ok]
+    );
 }
 
 #[test_id(tsmnu5v)]
 #[test]
-fn the_funnel_check_is_silent_while_the_listener_is_not_configured_and_warns_when_tailscale_cannot_be_read() {
+fn the_funnel_check_is_silent_while_the_listener_is_not_configured_and_warns_when_tailscale_cannot_be_read(
+) {
     assert!(check_funnel(&funnel_world("", Some((RUNNING, "{}")))).is_empty());
-    assert_eq!(levels(&check_funnel(&funnel_world("9123", None))), [Level::Warn]);
+    assert_eq!(
+        levels(&check_funnel(&funnel_world("9123", None))),
+        [Level::Warn]
+    );
     let stopped = RUNNING.replace("Running", "Stopped");
-    assert_eq!(levels(&check_funnel(&funnel_world("9123", Some((&stopped, MAPPED))))), [Level::Warn]);
+    assert_eq!(
+        levels(&check_funnel(&funnel_world(
+            "9123",
+            Some((&stopped, MAPPED))
+        ))),
+        [Level::Warn]
+    );
 }
 
 #[test_id(t23quc1)]
 #[test]
 fn a_funnel_port_that_also_serves_other_handlers_is_reported_as_publishing_them() {
-    let shared = MAPPED.replace(r#""Handlers":{"#, r#""Handlers":{"/":{"Proxy":"http://127.0.0.1:8788"},"#);
+    let shared = MAPPED.replace(
+        r#""Handlers":{"#,
+        r#""Handlers":{"/":{"Proxy":"http://127.0.0.1:8788"},"#,
+    );
     let out = check_funnel(&funnel_world("9123", Some((RUNNING, &shared))));
-    assert!(levels(&out) == [Level::Fail] && out[0].msg.contains("would publish more than /github"), "{out:?}");
+    assert!(
+        levels(&out) == [Level::Fail] && out[0].msg.contains("would publish more than /github"),
+        "{out:?}"
+    );
 }

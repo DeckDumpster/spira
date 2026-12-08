@@ -88,7 +88,10 @@ impl Breaker {
         if claims == 0 || window_minutes == 0 {
             return Err(format!("no-progress breaker needs claims >= 1 and a window >= 1 minute, got {claims} and {window_minutes}"));
         }
-        Ok(Breaker { claims: claims as usize, window_secs: u64::from(window_minutes) * 60 })
+        Ok(Breaker {
+            claims: claims as usize,
+            window_secs: u64::from(window_minutes) * 60,
+        })
     }
 
     pub fn window_secs(&self) -> u64 {
@@ -104,7 +107,10 @@ impl Breaker {
     pub fn tripped_after(&self, exits: &[Exit], handled: Option<u64>) -> Option<Vec<Exit>> {
         exits
             .windows(self.claims)
-            .find(|w| w[self.claims - 1].ended_at.saturating_sub(w[0].ended_at) <= self.window_secs && handled.is_none_or(|h| w[self.claims - 1].ended_at > h))
+            .find(|w| {
+                w[self.claims - 1].ended_at.saturating_sub(w[0].ended_at) <= self.window_secs
+                    && handled.is_none_or(|h| w[self.claims - 1].ended_at > h)
+            })
             .map(<[Exit]>::to_vec)
     }
 }
@@ -126,7 +132,10 @@ pub struct NoVerdict {
 impl NoVerdict {
     pub fn line(&self) -> String {
         match &self.session {
-            Some(s) => format!("No agent verdict was read: {} (diagnosing session {s}).", self.reason),
+            Some(s) => format!(
+                "No agent verdict was read: {} (diagnosing session {s}).",
+                self.reason
+            ),
             None => format!("No agent verdict was read: {}.", self.reason),
         }
     }
@@ -155,17 +164,34 @@ pub struct Started {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// The breaker's question to the Concierge and the ask hold; `no_verdict` says why no agent's verdict replaced it.
-    TripBreaker { exits: Vec<Exit>, window_secs: u64, no_verdict: Option<NoVerdict> },
-    LiftWait { until: u64 },
+    TripBreaker {
+        exits: Vec<Exit>,
+        window_secs: u64,
+        no_verdict: Option<NoVerdict>,
+    },
+    LiftWait {
+        until: u64,
+    },
     RaiseAsk,
-    ResurfaceAsk { delivered_at: Option<u64>, mailbox: String },
+    ResurfaceAsk {
+        delivered_at: Option<u64>,
+        mailbox: String,
+    },
     /// The poison note to the Concierge; `no_verdict` says why no agent's verdict replaced it.
-    DiagnosePoison { no_verdict: Option<NoVerdict> },
+    DiagnosePoison {
+        no_verdict: Option<NoVerdict>,
+    },
     RemindManual,
     /// The act an agent's verdict names.
-    Execute { subject: Subject, answer: Answer },
+    Execute {
+        subject: Subject,
+        answer: Answer,
+    },
     /// The fallback is off and no verdict came: nothing is sent, and this is the fault.
-    NoVerdictFault { subject: Subject, no_verdict: NoVerdict },
+    NoVerdictFault {
+        subject: Subject,
+        no_verdict: NoVerdict,
+    },
 }
 
 impl Action {
@@ -190,7 +216,12 @@ impl Action {
 
 /// `ask` is the newest open ask for this bead; `last_acted` is when the sweep last
 /// acted on this hold. Each kind acts at its threshold and not before.
-pub fn decide(now: u64, hold: &Hold, ask: Option<&AskMail>, last_acted: Option<u64>) -> Option<Action> {
+pub fn decide(
+    now: u64,
+    hold: &Hold,
+    ask: Option<&AskMail>,
+    last_acted: Option<u64>,
+) -> Option<Action> {
     let age = hold.since.map(|s| now.saturating_sub(s));
     match hold.kind {
         Kind::Wait => {
@@ -200,14 +231,21 @@ pub fn decide(now: u64, hold: &Hold, ask: Option<&AskMail>, last_acted: Option<u
         }
         Kind::Ask => match ask {
             None => {
-                let recently = last_acted.is_some_and(|t| now.saturating_sub(t) < ASK_RESURFACE_SECS);
+                let recently =
+                    last_acted.is_some_and(|t| now.saturating_sub(t) < ASK_RESURFACE_SECS);
                 (!recently).then_some(Action::RaiseAsk)
             }
             Some(m) => {
                 // An undated ask cannot be aged, so it is said to be undated at once.
-                let stale = m.delivered_at.is_none_or(|at| now.saturating_sub(at) >= ASK_RESURFACE_SECS);
-                let done = last_acted.is_some_and(|t| m.delivered_at.or(hold.since).is_none_or(|from| t >= from));
-                (stale && !done).then(|| Action::ResurfaceAsk { delivered_at: m.delivered_at, mailbox: m.mailbox.clone() })
+                let stale = m
+                    .delivered_at
+                    .is_none_or(|at| now.saturating_sub(at) >= ASK_RESURFACE_SECS);
+                let done = last_acted
+                    .is_some_and(|t| m.delivered_at.or(hold.since).is_none_or(|from| t >= from));
+                (stale && !done).then(|| Action::ResurfaceAsk {
+                    delivered_at: m.delivered_at,
+                    mailbox: m.mailbox.clone(),
+                })
             }
         },
         Kind::Poison => {
@@ -232,11 +270,17 @@ pub struct SweepState {
 }
 
 pub fn load_state(path: &std::path::Path) -> SweepState {
-    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 pub fn save_state(path: &std::path::Path, state: &SweepState) -> std::io::Result<()> {
-    std::fs::write(path, serde_json::to_string_pretty(state).unwrap_or_else(|_| "{}".to_string()))
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(state).unwrap_or_else(|_| "{}".to_string()),
+    )
 }
 
 /// What the sweep reads and does. Reads fail closed: an `Err` means "could not tell", and the
@@ -289,10 +333,19 @@ pub struct Report {
 }
 
 /// Visits every hold once. `shadow` records what would be done and does none of it.
-pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, breaker: Option<Breaker>) -> Result<Report, String> {
+pub fn sweep(
+    now: u64,
+    env: &mut dyn Env,
+    state: &mut SweepState,
+    shadow: bool,
+    breaker: Option<Breaker>,
+) -> Result<Report, String> {
     let holds = env.holds()?;
     let asks = env.asks();
-    let mut report = Report { visited: holds.len(), ..Report::default() };
+    let mut report = Report {
+        visited: holds.len(),
+        ..Report::default()
+    };
     for hold in &holds {
         let key = hold.key();
         report.seen.insert(key.clone());
@@ -307,7 +360,9 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
         let tripped = match hold.kind {
             Kind::Wait => match (breaker, env.exits(&hold.bead)) {
                 (None, _) => {
-                    report.skipped.push(format!("{key}: no-progress breaker unconfigured, wait not lifted"));
+                    report.skipped.push(format!(
+                        "{key}: no-progress breaker unconfigured, wait not lifted"
+                    ));
                     continue;
                 }
                 (Some(b), Ok(exits)) => {
@@ -319,14 +374,20 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
                     }
                 }
                 (Some(_), Err(e)) => {
-                    report.skipped.push(format!("{key}: history unreadable: {e}"));
+                    report
+                        .skipped
+                        .push(format!("{key}: history unreadable: {e}"));
                     continue;
                 }
             },
             _ => None,
         };
         let candidate = match tripped {
-            Some((exits, window_secs)) => Some(Action::TripBreaker { exits, window_secs, no_verdict: None }),
+            Some((exits, window_secs)) => Some(Action::TripBreaker {
+                exits,
+                window_secs,
+                no_verdict: None,
+            }),
             None => decide(now, hold, ask, state.acted.get(&key).copied()),
         };
         let Some(candidate) = candidate else { continue };
@@ -335,7 +396,12 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
         }
         report.wanted.insert(key.clone());
         let subject = match &candidate {
-            Action::TripBreaker { exits, window_secs, .. } => Some(Subject::Breaker { exits: exits.clone(), window_secs: *window_secs }),
+            Action::TripBreaker {
+                exits, window_secs, ..
+            } => Some(Subject::Breaker {
+                exits: exits.clone(),
+                window_secs: *window_secs,
+            }),
             Action::DiagnosePoison { .. } => Some(Subject::Poison),
             _ => None,
         };
@@ -343,7 +409,11 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
         let action = match subject {
             Some(subject) if !shadow => match env.diagnosis(hold, &subject) {
                 Diagnosis::Started(session) => {
-                    report.started.push(Started { key, bead: hold.bead.clone(), session });
+                    report.started.push(Started {
+                        key,
+                        bead: hold.bead.clone(),
+                        session,
+                    });
                     continue;
                 }
                 Diagnosis::Pending => continue,
@@ -351,13 +421,30 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
                 Diagnosis::Missing(no_verdict) if env.fallback_allowed() => {
                     fallback = Some(no_verdict.clone());
                     match candidate {
-                        Action::TripBreaker { exits, window_secs, .. } => Action::TripBreaker { exits, window_secs, no_verdict: Some(no_verdict) },
-                        _ => Action::DiagnosePoison { no_verdict: Some(no_verdict) },
+                        Action::TripBreaker {
+                            exits, window_secs, ..
+                        } => Action::TripBreaker {
+                            exits,
+                            window_secs,
+                            no_verdict: Some(no_verdict),
+                        },
+                        _ => Action::DiagnosePoison {
+                            no_verdict: Some(no_verdict),
+                        },
                     }
                 }
                 Diagnosis::Missing(no_verdict) => {
                     let why = no_verdict.line();
-                    report.taken.push(Taken { key, bead: hold.bead.clone(), kind: hold.kind, action: Action::NoVerdictFault { subject, no_verdict }, outcome: Outcome::Failed(why) });
+                    report.taken.push(Taken {
+                        key,
+                        bead: hold.bead.clone(),
+                        kind: hold.kind,
+                        action: Action::NoVerdictFault {
+                            subject,
+                            no_verdict,
+                        },
+                        outcome: Outcome::Failed(why),
+                    });
                     continue;
                 }
             },
@@ -377,7 +464,13 @@ pub fn sweep(now: u64, env: &mut dyn Env, state: &mut SweepState, shadow: bool, 
                 Err(e) => Outcome::Failed(e),
             }
         };
-        report.taken.push(Taken { key, bead: hold.bead.clone(), kind: hold.kind, action, outcome });
+        report.taken.push(Taken {
+            key,
+            bead: hold.bead.clone(),
+            kind: hold.kind,
+            action,
+            outcome,
+        });
     }
     state.acted.retain(|k, _| report.seen.contains(k));
     state.last_pass = now;

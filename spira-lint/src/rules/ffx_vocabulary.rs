@@ -32,7 +32,9 @@ impl Mode {
         match v.trim() {
             "report" => Ok(Mode::Report),
             "enforce" => Ok(Mode::Enforce),
-            other => Err(format!("{MODE_KEY} = {other:?} — expected \"report\" or \"enforce\"")),
+            other => Err(format!(
+                "{MODE_KEY} = {other:?} — expected \"report\" or \"enforce\""
+            )),
         }
     }
 }
@@ -81,7 +83,12 @@ const NO_REPLACEMENT: &str = "(none; rephrase)";
 
 /// What replaces a term `terms_in` returned.
 pub fn replacement(term: &str) -> &'static str {
-    TERMS.iter().chain(CASED).chain(PHRASES).find(|(t, _)| *t == term).map_or(NO_REPLACEMENT, |(_, r)| r)
+    TERMS
+        .iter()
+        .chain(CASED)
+        .chain(PHRASES)
+        .find(|(t, _)| *t == term)
+        .map_or(NO_REPLACEMENT, |(_, r)| r)
 }
 
 /// The terms of one content line: none when the line carries the marker.
@@ -125,7 +132,10 @@ fn words(s: &str) -> Vec<(usize, &str)> {
         for k in start + 1..i {
             let (p, c) = (b[k - 1], b[k]);
             let next_lower = k + 1 < i && b[k + 1].is_ascii_lowercase();
-            let cut = c.is_ascii_uppercase() && (p.is_ascii_lowercase() || p.is_ascii_digit() || (p.is_ascii_uppercase() && next_lower));
+            let cut = c.is_ascii_uppercase()
+                && (p.is_ascii_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_ascii_uppercase() && next_lower));
             if cut {
                 out.push((from, &s[from..k]));
                 from = k;
@@ -138,7 +148,9 @@ fn words(s: &str) -> Vec<(usize, &str)> {
 
 fn phrase_re() -> &'static Regex {
     static PHRASE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    PHRASE.get_or_init(|| Regex::new(r"(?i:\bthe)\s+Sending\b|(?i:\bsending[_-]keys\b)").expect("static regex"))
+    PHRASE.get_or_init(|| {
+        Regex::new(r"(?i:\bthe)\s+Sending\b|(?i:\bsending[_-]keys\b)").expect("static regex")
+    })
 }
 
 /// Every FFX term in `text`, as the term lowercased (`Sin` as written).
@@ -158,7 +170,11 @@ fn terms_at(text: &str) -> Vec<(usize, String)> {
         }
     }
     for m in phrase_re().find_iter(text) {
-        let term = if m.as_str().to_ascii_lowercase().contains("keys") { "sending_keys" } else { "the Sending" };
+        let term = if m.as_str().to_ascii_lowercase().contains("keys") {
+            "sending_keys"
+        } else {
+            "the Sending"
+        };
         out.push((m.start(), term.into()));
     }
     out
@@ -168,13 +184,20 @@ fn terms_at(text: &str) -> Vec<(usize, String)> {
 /// excuses the statement or element it annotates, however many lines that is.
 fn content_terms(path: &str, src: &[u8]) -> Vec<(usize, String)> {
     let cl = rust::classify(src);
-    let covered = path.ends_with(".rs").then(|| Covered::new(&cl, |c| c.windows(LINE_MARKER.len()).any(|w| w == LINE_MARKER.as_bytes())));
+    let covered = path.ends_with(".rs").then(|| {
+        Covered::new(&cl, |c| {
+            c.windows(LINE_MARKER.len())
+                .any(|w| w == LINE_MARKER.as_bytes())
+        })
+    });
     let mut out = Vec::new();
     let mut start = 0;
     for (i, raw) in src.split(|b| *b == b'\n').enumerate() {
         let line = String::from_utf8_lossy(raw);
         if !line.contains(LINE_MARKER) {
-            let kept = terms_at(&line).into_iter().filter(|(at, _)| !covered.as_ref().is_some_and(|c| c.has(start + at)));
+            let kept = terms_at(&line)
+                .into_iter()
+                .filter(|(at, _)| !covered.as_ref().is_some_and(|c| c.has(start + at)));
             out.extend(kept.map(|(_, t)| (i + 1, t)));
         }
         start += raw.len() + 1;
@@ -184,7 +207,11 @@ fn content_terms(path: &str, src: &[u8]) -> Vec<(usize, String)> {
 
 impl FfxVocabulary {
     pub fn with_mode(mode: Result<Mode, String>) -> FfxVocabulary {
-        FfxVocabulary { mode: Some(mode), checked: SyncCell::new(None), report: Mutex::new(None) }
+        FfxVocabulary {
+            mode: Some(mode),
+            checked: SyncCell::new(None),
+            report: Mutex::new(None),
+        }
     }
 
     #[allow(clippy::type_complexity)]
@@ -230,7 +257,12 @@ impl Rule for FfxVocabulary {
         match mode {
             Mode::Enforce => Ok(hits
                 .into_iter()
-                .map(|(path, line, term)| Finding { rule: NAME, path, line: (line > 0).then_some(line), message: format!("the term \"{term}\"") })
+                .map(|(path, line, term)| Finding {
+                    rule: NAME,
+                    path,
+                    line: (line > 0).then_some(line),
+                    message: format!("the term \"{term}\""),
+                })
                 .collect()),
             Mode::Report => {
                 let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -242,7 +274,11 @@ impl Rule for FfxVocabulary {
                 for (term, n) in &counts {
                     text.push_str(&format!("{NAME}: count {term} {n}\n"));
                 }
-                text.push_str(&format!("{NAME}: remaining {} hit(s) in {} file(s) (report mode)\n", hits.len(), nfiles));
+                text.push_str(&format!(
+                    "{NAME}: remaining {} hit(s) in {} file(s) (report mode)\n",
+                    hits.len(),
+                    nfiles
+                ));
                 *self.report.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
                 Ok(Vec::new())
             }
@@ -250,7 +286,10 @@ impl Rule for FfxVocabulary {
     }
 
     fn report(&self) -> Option<String> {
-        self.report.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn checked(&self) -> Option<(usize, String)> {
@@ -271,7 +310,11 @@ fn pending_mode(tree: &Tree) -> Option<Mode> {
 }
 
 pub fn rules() -> Vec<Box<dyn Rule>> {
-    vec![Box::new(FfxVocabulary { mode: None, checked: SyncCell::new(None), report: Mutex::new(None) })]
+    vec![Box::new(FfxVocabulary {
+        mode: None,
+        checked: SyncCell::new(None),
+        report: Mutex::new(None),
+    })]
 }
 
 #[cfg(test)]
@@ -291,7 +334,10 @@ valefor ifrit ixion shiva bahamut anima yojimbo cindy sandy mindy magus";
         t.write("src/all.txt", &format!("{ALL}\n"));
         t.write("docs/spikes/old.md", "aeon fayth\n");
         t.write("data/runs.tsv", "aeon\n");
-        t.write("src/clean.txt", "a sin of omission; summonses; Single; AtmoSphere is split\n");
+        t.write(
+            "src/clean.txt",
+            "a sin of omission; summonses; Single; AtmoSphere is split\n",
+        );
         t
     }
 
@@ -299,7 +345,10 @@ valefor ifrit ixion shiva bahamut anima yojimbo cindy sandy mindy magus";
     #[test]
     fn undeclared_key_takes_the_value_the_release_delta_adds() {
         let t = fixture();
-        t.write("spira/config-delta.toml", "[spira]\nffx_vocabulary_mode = \"enforce\"\n");
+        t.write(
+            "spira/config-delta.toml",
+            "[spira]\nffx_vocabulary_mode = \"enforce\"\n",
+        );
         let tr = tree(&t, &["src/all.txt", "spira/config-delta.toml"]);
         let r = FfxVocabulary::with_mode(Err("undeclared".into()));
         assert!(!r.check(&tr).unwrap().is_empty());
@@ -311,11 +360,30 @@ valefor ifrit ixion shiva bahamut anima yojimbo cindy sandy mindy magus";
     #[test]
     fn a_fragment_may_add_the_mode_and_two_fragments_that_disagree_read_as_undeclared() {
         let t = fixture();
-        t.write("spira/config-delta.d/sp-a.toml", "[spira]\nffx_vocabulary_mode = \"enforce\"\n");
+        t.write(
+            "spira/config-delta.d/sp-a.toml",
+            "[spira]\nffx_vocabulary_mode = \"enforce\"\n",
+        );
         let r = FfxVocabulary::with_mode(Err("undeclared".into()));
-        assert!(!r.check(&tree(&t, &["src/all.txt", "spira/config-delta.d/sp-a.toml"])).unwrap().is_empty());
-        t.write("spira/config-delta.d/sp-b.toml", "[spira]\nffx_vocabulary_mode = \"report\"\n");
-        let both = tree(&t, &["src/all.txt", "spira/config-delta.d/sp-a.toml", "spira/config-delta.d/sp-b.toml"]);
+        assert!(!r
+            .check(&tree(
+                &t,
+                &["src/all.txt", "spira/config-delta.d/sp-a.toml"]
+            ))
+            .unwrap()
+            .is_empty());
+        t.write(
+            "spira/config-delta.d/sp-b.toml",
+            "[spira]\nffx_vocabulary_mode = \"report\"\n",
+        );
+        let both = tree(
+            &t,
+            &[
+                "src/all.txt",
+                "spira/config-delta.d/sp-a.toml",
+                "spira/config-delta.d/sp-b.toml",
+            ],
+        );
         assert!(both.delta_text().is_err());
         assert!(r.check(&both).is_err());
     }
@@ -324,16 +392,35 @@ valefor ifrit ixion shiva bahamut anima yojimbo cindy sandy mindy magus";
     #[test]
     fn enforce_fails_on_every_term_and_report_lists_them_and_exits_clean() {
         let t = fixture();
-        let tr = tree(&t, &["src/all.txt", "docs/spikes/old.md", "data/runs.tsv", "src/clean.txt"]);
-        let found = FfxVocabulary::with_mode(Ok(Mode::Enforce)).check(&tr).unwrap();
+        let tr = tree(
+            &t,
+            &[
+                "src/all.txt",
+                "docs/spikes/old.md",
+                "data/runs.tsv",
+                "src/clean.txt",
+            ],
+        );
+        let found = FfxVocabulary::with_mode(Ok(Mode::Enforce))
+            .check(&tr)
+            .unwrap();
         let on_all: Vec<_> = found.iter().filter(|f| f.path == "src/all.txt").collect();
         assert_eq!(on_all.len(), 24, "{on_all:?}");
-        assert!(found.iter().all(|f| f.path != "docs/spikes/old.md" && f.path != "data/runs.tsv"));
+        assert!(found
+            .iter()
+            .all(|f| f.path != "docs/spikes/old.md" && f.path != "data/runs.tsv"));
         let r = FfxVocabulary::with_mode(Ok(Mode::Report));
         assert!(r.check(&tr).unwrap().is_empty());
         let text = r.report().unwrap();
-        assert!(text.contains("ffx-vocabulary: src/all.txt:1:aeons\n") && text.contains("count aeon 1\n"), "{text}");
-        assert!(text.contains("ffx-vocabulary: src/all.txt:1:Sin\n") && text.contains("the Sending"), "{text}");
+        assert!(
+            text.contains("ffx-vocabulary: src/all.txt:1:aeons\n")
+                && text.contains("count aeon 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("ffx-vocabulary: src/all.txt:1:Sin\n") && text.contains("the Sending"),
+            "{text}"
+        );
         assert!(!text.contains("spikes") && !text.contains("tsv"), "{text}");
     }
 
@@ -352,8 +439,14 @@ valefor ifrit ixion shiva bahamut anima yojimbo cindy sandy mindy magus";
     #[test_id(tk593is)]
     #[test]
     fn lowercase_sin_and_longer_words_are_not_terms() {
-        assert_eq!(terms_in("a sin; SIN; Single; summonses; chambermaid; sending a message"), Vec::<String>::new());
-        assert_eq!(terms_in("AeonState SPIRA_MAX_AEONS aeon-fence.sh"), vec!["aeon", "aeons", "aeon"]);
+        assert_eq!(
+            terms_in("a sin; SIN; Single; summonses; chambermaid; sending a message"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            terms_in("AeonState SPIRA_MAX_AEONS aeon-fence.sh"),
+            vec!["aeon", "aeons", "aeon"]
+        );
     }
 
     #[test_id(tn5r96i)]
@@ -361,9 +454,14 @@ valefor ifrit ixion shiva bahamut anima yojimbo cindy sandy mindy magus";
     fn a_term_in_a_path_is_reported_at_line_zero() {
         let t = TempDir::new("ffx-path");
         t.write("spira/aeon-fence.sh", "echo hi\n");
-        let found = FfxVocabulary::with_mode(Ok(Mode::Enforce)).check(&tree(&t, &["spira/aeon-fence.sh"])).unwrap();
+        let found = FfxVocabulary::with_mode(Ok(Mode::Enforce))
+            .check(&tree(&t, &["spira/aeon-fence.sh"]))
+            .unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!((found[0].line, found[0].path.as_str()), (None, "spira/aeon-fence.sh"));
+        assert_eq!(
+            (found[0].line, found[0].path.as_str()),
+            (None, "spira/aeon-fence.sh")
+        );
     }
 
     #[test_id(t6ieo2h)]

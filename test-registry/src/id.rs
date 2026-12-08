@@ -21,7 +21,9 @@ pub fn check_test_id(id: &str) -> Result<(), String> {
     match (id.strip_prefix("suite:"), id.strip_prefix("test:")) {
         (Some(file), _) if token(file) => Ok(()),
         (_, Some(t)) if valid_test_id(t) => Ok(()),
-        _ => Err(format!("unknown test id {id:?}: want suite:<file> or test:<id>")),
+        _ => Err(format!(
+            "unknown test id {id:?}: want suite:<file> or test:<id>"
+        )),
     }
 }
 
@@ -40,7 +42,19 @@ mod tests {
     #[test_id(tgwfflh)]
     #[test]
     fn other_shapes_are_refused() {
-        for bad in ["", "foo", "suite:", "suite:a b", "suite:a\tb", "test:T0", "test:", "test:t0aaaaaa", "test:t0aaaa", "test:t0aaaa-", "other:x y"] {
+        for bad in [
+            "",
+            "foo",
+            "suite:",
+            "suite:a b",
+            "suite:a\tb",
+            "test:T0",
+            "test:",
+            "test:t0aaaaaa",
+            "test:t0aaaa",
+            "test:t0aaaa-",
+            "other:x y",
+        ] {
             assert!(check_test_id(bad).is_err(), "{bad:?}");
         }
     }

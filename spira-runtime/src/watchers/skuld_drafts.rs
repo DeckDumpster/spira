@@ -9,8 +9,8 @@ use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
 use super::{answers_observe, carried};
-use crate::world::EVENT_SEQ_SPAN;
 use crate::watch_topics::{self, Standing, Watched};
+use crate::world::EVENT_SEQ_SPAN;
 
 pub const NAME: &str = "skuld-drafts";
 pub const STREAM: &str = "watch.skuld-drafts";
@@ -64,7 +64,17 @@ pub struct Snapshot {
 
 /// The title as the line shows it: a bare priority word in it would be read as the line's level.
 fn plain(title: &str) -> String {
-    title.split_whitespace().map(|w| if matches!(w, "P0" | "P1" | "P2" | "P3") { "P-" } else { w }).collect::<Vec<_>>().join(" ")
+    title
+        .split_whitespace()
+        .map(|w| {
+            if matches!(w, "P0" | "P1" | "P2" | "P3") {
+                "P-"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn line(r: &Request) -> String {
@@ -78,12 +88,28 @@ fn line(r: &Request) -> String {
 /// The carry after `snap` and the effect that takes the broker there, if anything changed.
 pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Option<EffectSpec>) {
     let mut next = carry.clone();
-    let unheld_unread = snap.unreadable.iter().any(|id| carry.watch.find(id, id).is_none());
+    let unheld_unread = snap
+        .unreadable
+        .iter()
+        .any(|id| carry.watch.find(id, id).is_none());
     if snap.through >= next.through && !unheld_unread {
         next.through = snap.through.or(next.through);
     }
-    let mut held: Vec<Standing> = snap.requests.iter().filter(|r| r.done && r.unfiled > 0).map(|r| Standing { id: r.id.clone(), subject: r.id.clone(), line: line(r) }).collect();
-    held.extend(snap.unreadable.iter().filter_map(|id| carry.watch.find(id, id).cloned()));
+    let mut held: Vec<Standing> = snap
+        .requests
+        .iter()
+        .filter(|r| r.done && r.unfiled > 0)
+        .map(|r| Standing {
+            id: r.id.clone(),
+            subject: r.id.clone(),
+            line: line(r),
+        })
+        .collect();
+    held.extend(
+        snap.unreadable
+            .iter()
+            .filter_map(|id| carry.watch.find(id, id).cloned()),
+    );
     let effect = next.watch.pass(NAME, held, now_ms);
     (next, effect)
 }
@@ -98,13 +124,17 @@ impl SkuldDrafts {
     }
 
     fn retry(ev: &Event) -> Command {
-        Command::Due { at: ev.at + CADENCE_MS }
+        Command::Due {
+            at: ev.at + CADENCE_MS,
+        }
     }
 
     /// A pass that advanced a whole slice may still be behind the head, and a quiet store sends no change to wake the row.
     fn catch_up(from: &Carry, to: &Carry, ev: &Event) -> Option<Command> {
         let full = from.through.map(|t| t.saturating_add(EVENT_SEQ_SPAN));
-        (full.is_some() && to.through == full).then(|| Command::Due { at: ev.at + CADENCE_MS })
+        (full.is_some() && to.through == full).then(|| Command::Due {
+            at: ev.at + CADENCE_MS,
+        })
     }
 }
 
@@ -119,10 +149,21 @@ impl Handler for SkuldDrafts {
         }
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         if ev.kind.tag == TICK {
-            let asked = Asked { through: carry.through, held: carry.watch.held.iter().map(|h| h.id.clone()).collect(), watch: carry.watch.input(NAME) };
+            let asked = Asked {
+                through: carry.through,
+                held: carry.watch.held.iter().map(|h| h.id.clone()).collect(),
+                watch: carry.watch.input(NAME),
+            };
             return vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, serde_json::to_string(&asked).unwrap_or_default(), OBSERVE_DEADLINE_MS)),
-                Command::Timer { at: ev.at + CADENCE_MS, kind: EventKind::new(TICK, "") },
+                Command::Probe(EffectSpec::probe(
+                    OBSERVE,
+                    serde_json::to_string(&asked).unwrap_or_default(),
+                    OBSERVE_DEADLINE_MS,
+                )),
+                Command::Timer {
+                    at: ev.at + CADENCE_MS,
+                    kind: EventKind::new(TICK, ""),
+                },
             ];
         }
         if ev.kind.tag == EFFECT_TIMED_OUT {
@@ -136,16 +177,26 @@ impl Handler for SkuldDrafts {
         if ev.kind.tag != EFFECT_SUCCEEDED {
             return vec![Self::retry(ev)];
         }
-        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else { return vec![] };
+        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else {
+            return vec![];
+        };
         let (next, effect) = decide(&carry, &snap, ev.at);
-        ctx.event().set("skuld_drafts.held", next.watch.held.len() as u64);
+        ctx.event()
+            .set("skuld_drafts.held", next.watch.held.len() as u64);
         if next == carry {
             return vec![];
         }
         let state = EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default());
         // Only a pass that moved the conditions, or the baseline, is journaled: any other write here would move the head the next read sees, and never stop.
-        let kept = if carry.through.is_none() || next.watch != carry.watch { Command::Emit(state) } else { Command::Note(state) };
-        std::iter::once(kept).chain(effect.map(Command::Effect)).chain(Self::catch_up(&carry, &next, ev)).collect()
+        let kept = if carry.through.is_none() || next.watch != carry.watch {
+            Command::Emit(state)
+        } else {
+            Command::Note(state)
+        };
+        std::iter::once(kept)
+            .chain(effect.map(Command::Effect))
+            .chain(Self::catch_up(&carry, &next, ev))
+            .collect()
     }
 }
 
@@ -154,11 +205,26 @@ mod tests {
     use super::*;
 
     fn request(done: bool, drafts: usize, unfiled: usize) -> Request {
-        Request { id: "sp-req".into(), title: "A request".into(), priority: 2, done, drafts, unfiled }
+        Request {
+            id: "sp-req".into(),
+            title: "A request".into(),
+            priority: 2,
+            done,
+            drafts,
+            unfiled,
+        }
     }
 
-    fn pass(carry: &Carry, requests: Vec<Request>, unreadable: &[&str]) -> (Carry, Option<EffectSpec>) {
-        let snap = Snapshot { through: Some(5), requests, unreadable: unreadable.iter().map(|s| s.to_string()).collect() };
+    fn pass(
+        carry: &Carry,
+        requests: Vec<Request>,
+        unreadable: &[&str],
+    ) -> (Carry, Option<EffectSpec>) {
+        let snap = Snapshot {
+            through: Some(5),
+            requests,
+            unreadable: unreadable.iter().map(|s| s.to_string()).collect(),
+        };
         decide(carry, &snap, 1_800_000_000_000)
     }
 
@@ -175,7 +241,11 @@ mod tests {
         let (c, effect) = pass(&Carry::default(), vec![request(true, 3, 3)], &[]);
         let s = only_standing(&c);
         assert_eq!((s.subject.as_str(), s.id.as_str()), ("sp-req", "sp-req"));
-        assert!(s.line.contains("3 drafts, 3 unfiled") && s.line.contains("P2"), "{}", s.line);
+        assert!(
+            s.line.contains("3 drafts, 3 unfiled") && s.line.contains("P2"),
+            "{}",
+            s.line
+        );
         assert!(effect.is_some());
     }
 
@@ -224,14 +294,16 @@ mod tests {
     #[test_id(t5dvbyc)]
     #[test]
     fn a_request_that_could_not_be_read_is_asked_for_again_because_the_revision_does_not_move() {
-        let carry = Carry { through: Some(3), ..Carry::default() };
+        let carry = Carry {
+            through: Some(3),
+            ..Carry::default()
+        };
         let (c, _) = pass(&carry, vec![], &["sp-new"]);
         assert_eq!(c.through, Some(3));
         let (c, _) = pass(&carry, vec![], &[]);
         assert_eq!(c.through, Some(5));
     }
 
-    
     #[test_id(t2d655t)]
     #[test]
     fn a_second_identical_pass_says_nothing() {

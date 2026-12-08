@@ -26,10 +26,18 @@ pub struct Exchange {
 
 impl Exchange {
     pub fn new(request: Vec<u8>) -> Self {
-        Exchange { request, phase: Phase::Write { at: 0 }, read: Vec::new() }
+        Exchange {
+            request,
+            phase: Phase::Write { at: 0 },
+            read: Vec::new(),
+        }
     }
 
-    pub fn poll_exchange(&mut self, stream: &mut dyn Stream, cx: &mut Context<'_>) -> Poll<Result<Reply, Fail>> {
+    pub fn poll_exchange(
+        &mut self,
+        stream: &mut dyn Stream,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Reply, Fail>> {
         loop {
             match &mut self.phase {
                 Phase::Write { at } => {
@@ -55,7 +63,8 @@ impl Exchange {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(Ok(n)) if n > 0 => {}
                         Poll::Ready(Ok(_)) if !self.read.is_empty() => {
-                            let line = String::from_utf8_lossy(&std::mem::take(&mut self.read)).into_owned();
+                            let line = String::from_utf8_lossy(&std::mem::take(&mut self.read))
+                                .into_owned();
                             match ReplyHead::parse(&line) {
                                 Ok(head) => self.phase = Phase::Body(head),
                                 Err(f) => return Poll::Ready(Err(f)),
@@ -66,7 +75,10 @@ impl Exchange {
                 }
                 Phase::Body(head) => {
                     if self.read.len() >= head.body_len() {
-                        let Phase::Body(head) = std::mem::replace(&mut self.phase, Phase::Head) else { unreachable!() };
+                        let Phase::Body(head) = std::mem::replace(&mut self.phase, Phase::Head)
+                        else {
+                            unreachable!()
+                        };
                         self.read.truncate(head.body_len());
                         return Poll::Ready(head.reply(std::mem::take(&mut self.read)));
                     }
@@ -129,7 +141,10 @@ impl Stream for UnixPort {
     }
 
     fn peer(&self) -> Peer {
-        Peer { pid: None, uid: None }
+        Peer {
+            pid: None,
+            uid: None,
+        }
     }
 }
 
@@ -156,7 +171,10 @@ mod tests {
     use std::sync::Arc;
     use std::task::Waker;
 
-    const ME: Peer = Peer { pid: Some(7), uid: Some(1000) };
+    const ME: Peer = Peer {
+        pid: Some(7),
+        uid: Some(1000),
+    };
 
     fn cx() -> Context<'static> {
         Context::from_waker(Waker::noop())
@@ -186,7 +204,9 @@ mod tests {
                     self.stream = Some(s);
                 }
             }
-            let Some(stream) = self.stream.as_mut() else { return };
+            let Some(stream) = self.stream.as_mut() else {
+                return;
+            };
             let mut buf = [0u8; 16];
             while let Poll::Ready(Ok(n)) = stream.poll_read(&mut cx(), &mut buf) {
                 if n == 0 {
@@ -217,8 +237,23 @@ mod tests {
         vec!["content".to_string(), "create".to_string()]
     }
 
-    fn run(net: &Arc<SimNet>, mut client: SimClient, request: Vec<u8>, reply: &[u8], end: End) -> (Result<Reply, Fail>, Vec<u8>) {
-        let mut script = Script { listener: net.listen("store").unwrap(), stream: None, got: Vec::new(), want: request.len(), reply: reply.to_vec(), sent: 0, end, ended: false };
+    fn run(
+        net: &Arc<SimNet>,
+        mut client: SimClient,
+        request: Vec<u8>,
+        reply: &[u8],
+        end: End,
+    ) -> (Result<Reply, Fail>, Vec<u8>) {
+        let mut script = Script {
+            listener: net.listen("store").unwrap(),
+            stream: None,
+            got: Vec::new(),
+            want: request.len(),
+            reply: reply.to_vec(),
+            sent: 0,
+            end,
+            ended: false,
+        };
         let mut exchange = Exchange::new(request);
         for _ in 0..200_000 {
             if let Poll::Ready(answer) = exchange.poll_exchange(&mut client, &mut cx()) {
@@ -236,14 +271,33 @@ mod tests {
 
     fn whole_reply() -> (Vec<u8>, Reply) {
         let (out, err) = ("stdout text\nsecond line", "a warning");
-        let mut bytes = format!("{{\"exit_code\":3,\"len\":{},\"err_len\":{}}}\n", out.len(), err.len()).into_bytes();
+        let mut bytes = format!(
+            "{{\"exit_code\":3,\"len\":{},\"err_len\":{}}}\n",
+            out.len(),
+            err.len()
+        )
+        .into_bytes();
         bytes.extend_from_slice(out.as_bytes());
         bytes.extend_from_slice(err.as_bytes());
-        (bytes, Reply { code: 3, out: out.into(), err: err.into(), read_ended: false })
+        (
+            bytes,
+            Reply {
+                code: 3,
+                out: out.into(),
+                err: err.into(),
+                read_ended: false,
+            },
+        )
     }
 
     fn request() -> Vec<u8> {
-        encode_request(&argv(), Some("a body\nof two lines and more bytes"), None, None).unwrap()
+        encode_request(
+            &argv(),
+            Some("a body\nof two lines and more bytes"),
+            None,
+            None,
+        )
+        .unwrap()
     }
 
     #[test_id(t651i7x)]
@@ -271,7 +325,9 @@ mod tests {
     }
 
     fn lost_text(why: &str) -> String {
-        format!("cannot tell: the lifecycle service took the request but its reply was lost ({why})")
+        format!(
+            "cannot tell: the lifecycle service took the request but its reply was lost ({why})"
+        )
     }
 
     #[test_id(tixd3ka)]
@@ -281,22 +337,62 @@ mod tests {
         let final_ = |why: &str| Err(Fail::Final(lost_text(why)));
         type Case<'a> = (&'a str, &'a [u8], End, Result<Reply, Fail>);
         let cases: [Case; 6] = [
-            ("reset before the head", b"", End::Reset, dropped("no reply")),
-            ("close before the head", b"", End::Close, dropped("no reply")),
-            ("reset mid-head", b"{\"exit_code\":0,", End::Reset, dropped("no reply")),
-            ("close mid-head", b"{\"exit_code\":0,", End::Close, final_("malformed reply")),
-            ("reset mid-body", b"{\"exit_code\":0,\"len\":9}\nabc", End::Reset, final_("truncated reply")),
-            ("close mid-body", b"{\"exit_code\":0,\"len\":9}\nabc", End::Close, final_("truncated reply")),
+            (
+                "reset before the head",
+                b"",
+                End::Reset,
+                dropped("no reply"),
+            ),
+            (
+                "close before the head",
+                b"",
+                End::Close,
+                dropped("no reply"),
+            ),
+            (
+                "reset mid-head",
+                b"{\"exit_code\":0,",
+                End::Reset,
+                dropped("no reply"),
+            ),
+            (
+                "close mid-head",
+                b"{\"exit_code\":0,",
+                End::Close,
+                final_("malformed reply"),
+            ),
+            (
+                "reset mid-body",
+                b"{\"exit_code\":0,\"len\":9}\nabc",
+                End::Reset,
+                final_("truncated reply"),
+            ),
+            (
+                "close mid-body",
+                b"{\"exit_code\":0,\"len\":9}\nabc",
+                End::Close,
+                final_("truncated reply"),
+            ),
         ];
         for (name, bytes, end, expected) in cases {
             let n = net(5);
-            let (answer, _) = run(&n, n.connect_chunked("store", ME, 64), request(), bytes, end);
+            let (answer, _) = run(
+                &n,
+                n.connect_chunked("store", ME, 64),
+                request(),
+                bytes,
+                end,
+            );
             assert_eq!(answer, expected, "{name}");
             if matches!(end, End::Close) {
                 let (client, server) = UnixStream::pair().unwrap();
                 (&server).write_all(bytes).unwrap();
                 server.shutdown(std::net::Shutdown::Write).unwrap();
-                assert_eq!(exchange_once(Box::new(UnixPort::from(client)), &argv(), Some("b")), expected, "{name}: as over a socket");
+                assert_eq!(
+                    exchange_once(Box::new(UnixPort::from(client)), &argv(), Some("b")),
+                    expected,
+                    "{name}: as over a socket"
+                );
             }
         }
     }

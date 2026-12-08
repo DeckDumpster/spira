@@ -8,7 +8,9 @@ use std::time::Duration;
 
 /// The meminfo file every memory reading shares; `SPIRA_MEMINFO_PATH` points tests at a fixture.
 pub fn meminfo_path() -> PathBuf {
-    getenv("SPIRA_MEMINFO_PATH").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("{}/meminfo", system_paths::PROC)))
+    getenv("SPIRA_MEMINFO_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("{}/meminfo", system_paths::PROC)))
 }
 
 use crate::{cpu_throttle, deadline, incident, sweep};
@@ -23,7 +25,8 @@ pub fn raw_env(k: &str) -> Option<String> {
 /// A failure is said on stderr and yields an empty resolution, so [`getenv`]'s callers get
 /// their own defaults. A registered key reads through [`reg`]/[`reg_i64`] instead.
 pub fn resolved_config() -> &'static spira_config::resolve::Resolved {
-    static RESOLVED: std::sync::OnceLock<spira_config::resolve::Resolved> = std::sync::OnceLock::new();
+    static RESOLVED: std::sync::OnceLock<spira_config::resolve::Resolved> =
+        std::sync::OnceLock::new();
     RESOLVED.get_or_init(|| resolve_from(&std::env::vars().collect()))
 }
 
@@ -34,7 +37,9 @@ fn resolve_from(env: &BTreeMap<String, String>) -> spira_config::resolve::Resolv
             spira_config::resolve::resolve_or_say("watchtower", &home, &repo, env)
         }
         Err(e) => {
-            eprintln!("watchtower: cannot locate the harness home, running on built-in defaults: {e}");
+            eprintln!(
+                "watchtower: cannot locate the harness home, running on built-in defaults: {e}"
+            );
             Default::default()
         }
     }
@@ -59,10 +64,13 @@ pub fn getenv_i64(k: &str, default: i64) -> i64 {
 /// on `$PATH`.
 pub fn lib_sh_dir() -> String {
     incident::which("lib.sh")
-        .and_then(|p| std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()))
+        .and_then(|p| {
+            std::path::Path::new(&p)
+                .parent()
+                .map(|d| d.to_string_lossy().into_owned())
+        })
         .unwrap_or_default()
 }
-
 
 fn reg(key: &str) -> Result<String, String> {
     spira_config::process::cfg(key)
@@ -85,7 +93,8 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
     let yields = strand::yield_report::Sources::resolve(&run, getenv);
     Ok(sweep::Cfg {
         spira_run: run,
-        cockpit_view_dir: getenv("XDG_RUNTIME_DIR").map(|d| spira_config::cockpit_view_dir(std::path::Path::new(&d))),
+        cockpit_view_dir: getenv("XDG_RUNTIME_DIR")
+            .map(|d| spira_config::cockpit_view_dir(std::path::Path::new(&d))),
         lib_sh_dir: lib_sh_dir(),
         db: reg("SPIRA_DB")?,
         home_repo: reg("SPIRA_HOME_REPO")?,
@@ -108,7 +117,8 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
         cpu_throttle_warn_pct: getenv_i64("SPIRA_CPU_THROTTLE_WARN_PCT", 5),
         cpu_throttle_min_periods: getenv_i64("SPIRA_CPU_THROTTLE_MIN_PERIODS", 100),
         cpu_throttle_prev: Default::default(),
-        cgroup_root: getenv("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()),
+        cgroup_root: getenv("SPIRA_CGROUP_ROOT")
+            .unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()),
         unsent_warn_h: getenv_i64("SPIRA_UNSENT_WARN_H", 24),
         closed_stranded_warn_h: getenv_i64("SPIRA_CLOSED_STRANDED_WARN_H", 48),
         drain_warn_mins: getenv_i64("SPIRA_DRAIN_WARN_MINS", 15),
@@ -133,7 +143,10 @@ mod tests {
     }
 
     fn handed(pairs: &[(&str, &std::path::Path)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.display().to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.display().to_string()))
+            .collect()
     }
 
     #[test_id(tcocjqi)]
@@ -146,9 +159,16 @@ mod tests {
         std::fs::write(decoy.join("lib.sh"), "").unwrap();
         let toml = home_revealing_toml(d.path());
 
-        let resolved = resolve_from(&handed(&[("SPIRA_RELEASE", &release), ("SPIRA_TOML", &toml), ("PATH", &decoy)]));
+        let resolved = resolve_from(&handed(&[
+            ("SPIRA_RELEASE", &release),
+            ("SPIRA_TOML", &toml),
+            ("PATH", &decoy),
+        ]));
 
-        assert_eq!(resolved.get("SPIRA_RUNES_DIR"), release.join("spira/runes").to_str().unwrap());
+        assert_eq!(
+            resolved.get("SPIRA_RUNES_DIR"),
+            release.join("spira/runes").to_str().unwrap()
+        );
     }
 
     #[test_id(tzp6ovf)]
@@ -159,6 +179,10 @@ mod tests {
 
         let resolved = resolve_from(&handed(&[("SPIRA_TOML", &toml)]));
 
-        assert!(resolved.values.is_empty() && resolved.warnings.is_empty(), "{:?}", resolved.values.get("SPIRA_RUNES_DIR"));
+        assert!(
+            resolved.values.is_empty() && resolved.warnings.is_empty(),
+            "{:?}",
+            resolved.values.get("SPIRA_RUNES_DIR")
+        );
     }
 }

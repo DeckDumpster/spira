@@ -30,17 +30,34 @@ fn codec() -> RowCodec {
 }
 
 fn open(journal: &Arc<MemJournal>) -> Engine {
-    Engine::open(journal.clone(), Arc::new(VirtualClock::new(0)), vec![Registration::new("task", Task).with_rows(codec())], 1).unwrap()
+    Engine::open(
+        journal.clone(),
+        Arc::new(VirtualClock::new(0)),
+        vec![Registration::new("task", Task).with_rows(codec())],
+        1,
+    )
+    .unwrap()
 }
 
 fn look(e: &mut Engine, id: &str, keys: impl Iterator<Item = usize>) {
-    let body: BTreeMap<String, String> = keys.map(|i| (format!("k{i:03}"), format!("v{i}"))).collect();
-    e.submit(id, "s", EventKind::new("look", &serde_json::to_string(&body).unwrap())).unwrap();
+    let body: BTreeMap<String, String> = keys
+        .map(|i| (format!("k{i:03}"), format!("v{i}")))
+        .collect();
+    e.submit(
+        id,
+        "s",
+        EventKind::new("look", &serde_json::to_string(&body).unwrap()),
+    )
+    .unwrap();
     e.run_until_idle().unwrap();
 }
 
 fn task_keys(j: &MemJournal) -> Vec<(String, String)> {
-    j.state().into_iter().filter(|((t, _), _)| t == "task").map(|((_, k), v)| (k, v)).collect()
+    j.state()
+        .into_iter()
+        .filter(|((t, _), _)| t == "task")
+        .map(|((_, k), v)| (k, v))
+        .collect()
 }
 
 fn restored(e: &Engine) -> String {
@@ -78,10 +95,22 @@ fn a_key_dropped_and_set_again_in_one_turn_is_not_deleted() {
 #[test]
 fn rows_left_empty_by_an_earlier_release_are_deleted_by_the_first_turn_after_boot() {
     let j = MemJournal::new();
-    let row = |i: usize, v: &str| StateRow { task: "task".into(), skey: format!("k{i:03}"), value: v.into(), at: 1 };
-    let rows: Vec<StateRow> = (0..50).map(|i| row(i, "")).chain((50..53).map(|i| row(i, &format!("v{i}")))).collect();
+    let row = |i: usize, v: &str| StateRow {
+        task: "task".into(),
+        skey: format!("k{i:03}"),
+        value: v.into(),
+        at: 1,
+    };
+    let rows: Vec<StateRow> = (0..50)
+        .map(|i| row(i, ""))
+        .chain((50..53).map(|i| row(i, &format!("v{i}"))))
+        .collect();
     use runtime::journal::Journal;
-    j.commit(&Turn { state: rows, ..Turn::default() }).unwrap();
+    j.commit(&Turn {
+        state: rows,
+        ..Turn::default()
+    })
+    .unwrap();
     let mut e = open(&j);
     look(&mut e, "l1", 50..53);
     let after = task_keys(&j);
@@ -89,18 +118,42 @@ fn rows_left_empty_by_an_earlier_release_are_deleted_by_the_first_turn_after_boo
     assert_eq!(j.commits()[1].cleared.len(), 50);
     drop(e);
     let plain = MemJournal::new();
-    plain.commit(&Turn { state: (50..53).map(|i| row(i, &format!("v{i}"))).collect(), ..Turn::default() }).unwrap();
-    assert_eq!(restored(&open(&j)), restored(&open(&plain)), "the restored carry is what a store without the empty rows gives");
+    plain
+        .commit(&Turn {
+            state: (50..53).map(|i| row(i, &format!("v{i}"))).collect(),
+            ..Turn::default()
+        })
+        .unwrap();
+    assert_eq!(
+        restored(&open(&j)),
+        restored(&open(&plain)),
+        "the restored carry is what a store without the empty rows gives"
+    );
     let before = j.commits().len();
     let mut e = open(&j);
     look(&mut e, "l2", 50..53);
-    assert_eq!(j.commits().len(), before, "the restored carry is the same, so nothing more is written");
+    assert_eq!(
+        j.commits().len(),
+        before,
+        "the restored carry is the same, so nothing more is written"
+    );
 }
 
 fn seeded(j: &Arc<MemJournal>) {
     use runtime::journal::Journal;
-    let state = (0..2).map(|i| StateRow { task: "task".into(), skey: format!("k{i}"), value: format!("v{i}"), at: 1 }).collect();
-    j.commit(&Turn { state, ..Turn::default() }).unwrap();
+    let state = (0..2)
+        .map(|i| StateRow {
+            task: "task".into(),
+            skey: format!("k{i}"),
+            value: format!("v{i}"),
+            at: 1,
+        })
+        .collect();
+    j.commit(&Turn {
+        state,
+        ..Turn::default()
+    })
+    .unwrap();
 }
 
 #[test_id(tn8ph2w)]
@@ -115,8 +168,22 @@ fn rows_a_codec_keeps_none_of_are_deleted_by_the_first_turn_and_restore_nothing(
             vec![]
         }
     }
-    let none = || RowCodec { stream: "s", also: &[], tag: "state", split: |b| runtime::rows::split(b, &[]), join: |r| runtime::rows::join(r, &[]) };
-    let open_none = |j: &Arc<MemJournal>| Engine::open(j.clone(), Arc::new(VirtualClock::new(0)), vec![Registration::new("task", Silent).with_rows(none())], 1).unwrap();
+    let none = || RowCodec {
+        stream: "s",
+        also: &[],
+        tag: "state",
+        split: |b| runtime::rows::split(b, &[]),
+        join: |r| runtime::rows::join(r, &[]),
+    };
+    let open_none = |j: &Arc<MemJournal>| {
+        Engine::open(
+            j.clone(),
+            Arc::new(VirtualClock::new(0)),
+            vec![Registration::new("task", Silent).with_rows(none())],
+            1,
+        )
+        .unwrap()
+    };
     let j = MemJournal::new();
     seeded(&j);
     let mut e = open_none(&j);

@@ -52,12 +52,21 @@ pub(super) fn refuse_over_cap<T>(
     }
 }
 
-type Admitted = (Vec<Member>, BTreeMap<String, Vec<String>>, Vec<String>, Vec<String>);
+type Admitted = (
+    Vec<Member>,
+    BTreeMap<String, Vec<String>>,
+    Vec<String>,
+    Vec<String>,
+);
 
 /// The members a stage or promote may take: the admitted ones blocker-first, each one's unlanded
 /// blockers, the skips, and the admitted members still SUBMITTED (provisional).
 fn push_provisional(kv: &mut Kv, members: &[Member], provisional: &[String]) {
-    let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).filter(|id| provisional.iter().any(|p| p == id)).collect();
+    let ids: Vec<&str> = members
+        .iter()
+        .map(|m| m.id.as_str())
+        .filter(|id| provisional.iter().any(|p| p == id))
+        .collect();
     if !ids.is_empty() {
         kv.push("provisional", &ids.join(" "));
     }
@@ -78,7 +87,10 @@ fn admit(w: &World, by: &str, wanted: Vec<Member>) -> Admitted {
                 "{}: lifecycle state={} (not SUBMITTED or CERTIFIED) — not admitted",
                 m.id, r.state
             )),
-            Some(r) if r.state == "SUBMITTED" && super::round::submitted_hold(&r, &m.id, by).is_some() => {
+            Some(r)
+                if r.state == "SUBMITTED"
+                    && super::round::submitted_hold(&r, &m.id, by).is_some() =>
+            {
                 skips.push(super::round::submitted_hold(&r, &m.id, by).unwrap_or_default())
             }
             Some(r) => match r.tip.filter(|t| !t.is_empty()) {
@@ -100,7 +112,12 @@ fn admit(w: &World, by: &str, wanted: Vec<Member>) -> Admitted {
     refuse_over_cap(&mut admitted, &mut skips, |m| &m.id);
     blocked_by.retain(|id, _| admitted.iter().any(|m| &m.id == id));
     provisional.retain(|id| admitted.iter().any(|m| &m.id == id));
-    (super::round::blocker_first(admitted, &blocked_by), blocked_by, skips, provisional)
+    (
+        super::round::blocker_first(admitted, &blocked_by),
+        blocked_by,
+        skips,
+        provisional,
+    )
 }
 
 pub fn stage(
@@ -172,7 +189,9 @@ pub fn stage(
     let open = match live_records(w, &c) {
         Ok(open) => open,
         Err(e) => {
-            w.err(format!("queue {label}: cannot tell which rounds are open for {repo_name}: {e} — refused"));
+            w.err(format!(
+                "queue {label}: cannot tell which rounds are open for {repo_name}: {e} — refused"
+            ));
             return FAIL;
         }
     };
@@ -198,7 +217,11 @@ pub fn stage(
             m.id
         ));
     }
-    let Some(landed_sha) = c.r.landref.as_deref().and_then(|base| w.git.rev_parse(&path, base)) else {
+    let Some(landed_sha) =
+        c.r.landref
+            .as_deref()
+            .and_then(|base| w.git.rev_parse(&path, base))
+    else {
         w.err(format!(
             "queue {label}: cannot resolve the landing ref for {repo_name}"
         ));
@@ -231,7 +254,14 @@ pub fn stage(
     // A record's tip may be a rebase onto its round, which would carry the others' paths.
     let mut riding: Vec<(String, String)> = ahead
         .iter()
-        .map(|a| (a.id.clone(), w.lc.bead_row(&a.id).and_then(|r| r.tip).unwrap_or_else(|| a.tip.clone())))
+        .map(|a| {
+            (
+                a.id.clone(),
+                w.lc.bead_row(&a.id)
+                    .and_then(|r| r.tip)
+                    .unwrap_or_else(|| a.tip.clone()),
+            )
+        })
         .collect();
     let mut merged: Vec<Member> = Vec::new();
     for m in admitted {
@@ -243,7 +273,9 @@ pub fn stage(
             skips.push(format!("{}: blocked by {b}, which has not landed and is not merged ahead of it — not staged", m.id));
             continue;
         }
-        if let Some((_, why)) = super::in_force::refusal(&m.id, in_force.not_in_force(&m.id, &riding), "staged") {
+        if let Some((_, why)) =
+            super::in_force::refusal(&m.id, in_force.not_in_force(&m.id, &riding), "staged")
+        {
             skips.push(why);
             continue;
         }
@@ -262,9 +294,7 @@ pub fn stage(
         w.out(format!("queue {label}: skip — {s}"));
     }
     if merged.is_empty() {
-        w.err(format!(
-            "queue {label}: nothing stageable for {repo_name}"
-        ));
+        w.err(format!("queue {label}: nothing stageable for {repo_name}"));
         w.git.worktree_remove(&path, &wt);
         return FAIL;
     }
@@ -400,10 +430,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
             Err(rc) => return rc,
         };
         let Some(mut kv) = staged_record(&c) else {
-            w.err(format!(
-                "queue {label}: no staged round for {}",
-                c.r.name
-            ));
+            w.err(format!("queue {label}: no staged round for {}", c.r.name));
             return FAIL;
         };
         let parent = kv.get("parent").unwrap_or("").to_string();
@@ -427,7 +454,10 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         let head = kv.get("head").unwrap_or("").to_string();
         let wt = PathBuf::from(kv.get("worktree").unwrap_or(""));
         if w.git.rev_parse(&wt, "HEAD").as_deref() != Some(head.as_str()) {
-            w.err(format!("queue {label}: the staged worktree {} is not at the staged head {head} — refused", wt.display()));
+            w.err(format!(
+                "queue {label}: the staged worktree {} is not at the staged head {head} — refused",
+                wt.display()
+            ));
             return FAIL;
         }
         set_staged_phase(w, &mut kv, "testing");
@@ -439,7 +469,12 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
             ));
             return FAIL;
         }
-        (kv.get("batch_id").unwrap_or("").to_string(), parent, head, wt)
+        (
+            kv.get("batch_id").unwrap_or("").to_string(),
+            parent,
+            head,
+            wt,
+        )
     };
 
     let Some(base) = c.r.landref.clone() else {
@@ -695,10 +730,7 @@ pub fn discard(w: &World, by: &str, repo: Option<&str>, reason: &Text) -> i32 {
         Err(rc) => return rc,
     };
     let Some(kv) = staged_record(&c) else {
-        w.err(format!(
-            "queue {label}: no staged round for {}",
-            c.r.name
-        ));
+        w.err(format!("queue {label}: no staged round for {}", c.r.name));
         return FAIL;
     };
     match discard_staged(w, by, &c, &path, &kv, &reason) {
@@ -783,9 +815,11 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         let staged_members = kv.members();
         let (admitted, blocked_by, skips, provisional) = admit(w, by, staged_members.clone());
         let tips_kept = admitted.len() == staged_members.len()
-            && admitted
-                .iter()
-                .all(|a| staged_members.iter().any(|s| s.id == a.id && s.tip == a.tip));
+            && admitted.iter().all(|a| {
+                staged_members
+                    .iter()
+                    .any(|s| s.id == a.id && s.tip == a.tip)
+            });
         if !tips_kept {
             return discarded(
                 w,
@@ -877,7 +911,9 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         }
 
         if ride.save_rest(w, label, &c, &round).is_err() {
-            w.err(format!("queue {label}: {batch} is OPEN on spira-lc but its round record cannot be written"));
+            w.err(format!(
+                "queue {label}: {batch} is OPEN on spira-lc but its round record cannot be written"
+            ));
             return FAIL;
         }
         let _ = fs::remove_file(c.queue_file(STAGED));

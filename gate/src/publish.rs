@@ -45,18 +45,36 @@ pub fn touches(changed: &[Changed], members: &[Member], package: &str) -> bool {
 }
 
 /// Every message of one trial. A run with no bead has no `gate/` topic.
-pub fn messages(run: &GateRun, killed_by: Option<&Stopped>, tree: &str, reds: &[RedTest], at: u64) -> Vec<(String, Value)> {
+pub fn messages(
+    run: &GateRun,
+    killed_by: Option<&Stopped>,
+    tree: &str,
+    reds: &[RedTest],
+    at: u64,
+) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     if !run.bead.is_empty() {
-        out.push((format!("gate/{}/{}", run.repo, run.bead), gate_payload(run, killed_by)));
+        out.push((
+            format!("gate/{}/{}", run.repo, run.bead),
+            gate_payload(run, killed_by),
+        ));
     }
-    out.extend(reds.iter().map(|r| (format!("test/{}/red", r.id), test_payload(tree, r.touches_crate, at))));
+    out.extend(reds.iter().map(|r| {
+        (
+            format!("test/{}/red", r.id),
+            test_payload(tree, r.touches_crate, at),
+        )
+    }));
     out
 }
 
 /// A red test is news to whoever is listening; a trial's result is retained.
 pub fn class_of(topic: &str) -> spira_pub::Class {
-    if topic.starts_with("test/") { spira_pub::Class::Chatter } else { spira_pub::Class::State }
+    if topic.starts_with("test/") {
+        spira_pub::Class::Chatter
+    } else {
+        spira_pub::Class::State
+    }
 }
 
 /// Publishes `messages` and waits for the broker to take them. A broker that cannot be
@@ -67,7 +85,10 @@ pub fn send(publisher: Result<Publisher, PubError>, messages: &[(String, Value)]
         Err(e) => return eprintln!("gate: nothing published: {e}"),
     };
     for (topic, payload) in messages {
-        if matches!(publisher.publish(class_of(topic), topic, payload), Err(PubError::Unreachable { .. } | PubError::Timeout)) {
+        if matches!(
+            publisher.publish(class_of(topic), topic, payload),
+            Err(PubError::Unreachable { .. } | PubError::Timeout)
+        ) {
             break;
         }
     }
@@ -80,7 +101,14 @@ mod tests {
     use super::*;
 
     fn run(reason: &str) -> GateRun {
-        GateRun { repo: "r".into(), bead: "sp-a".into(), status: "NO_VERDICT".into(), rc: 75, reason: reason.into(), ..Default::default() }
+        GateRun {
+            repo: "r".into(),
+            bead: "sp-a".into(),
+            status: "NO_VERDICT".into(),
+            rc: 75,
+            reason: reason.into(),
+            ..Default::default()
+        }
     }
 
     #[test_id(t1ohs1g)]
@@ -98,7 +126,12 @@ mod tests {
     #[test_id(tnm1rns)]
     #[test]
     fn killed_by_is_the_stop_record_read_back_with_an_unresolved_pid_kept_null() {
-        let sent = Stopped { sig: 15, by_pid: None, cmd: "kill -TERM 5".into(), cgroup: "/u.slice/a.service".into() }; // not a path: a cgroup name
+        let sent = Stopped {
+            sig: 15,
+            by_pid: None,
+            cmd: "kill -TERM 5".into(),
+            cgroup: "/u.slice/a.service".into(),
+        }; // not a path: a cgroup name
         let read = Stopped::parse(&sent.line()).expect("the record line parses");
         assert_eq!(
             gate_payload(&run("died"), Some(&read))["killed_by"],
@@ -109,16 +142,50 @@ mod tests {
     #[test_id(tqo3fgn)]
     #[test]
     fn a_trial_with_no_bead_publishes_its_red_tests_alone() {
-        let reds = [RedTest { id: "tabc123".into(), touches_crate: Some(true) }];
-        let sent = messages(&GateRun { bead: String::new(), ..run("branch-red") }, None, "tr", &reds, 7);
-        assert_eq!(sent, [("test/tabc123/red".to_string(), json!({"tree": "tr", "touches_crate": true, "at": 7}))]);
+        let reds = [RedTest {
+            id: "tabc123".into(),
+            touches_crate: Some(true),
+        }];
+        let sent = messages(
+            &GateRun {
+                bead: String::new(),
+                ..run("branch-red")
+            },
+            None,
+            "tr",
+            &reds,
+            7,
+        );
+        assert_eq!(
+            sent,
+            [(
+                "test/tabc123/red".to_string(),
+                json!({"tree": "tr", "touches_crate": true, "at": 7})
+            )]
+        );
     }
 
     #[test_id(tv5bdmb)]
     #[test]
     fn a_crate_is_touched_by_its_own_files_or_a_workspace_input() {
-        let members = [Member { name: "a".into(), dir: "a".into(), ..Default::default() }, Member { name: "b".into(), dir: "b".into(), ..Default::default() }];
-        let changed = |p: &str| [Changed { path: p.into(), exec: false }];
+        let members = [
+            Member {
+                name: "a".into(),
+                dir: "a".into(),
+                ..Default::default()
+            },
+            Member {
+                name: "b".into(),
+                dir: "b".into(),
+                ..Default::default()
+            },
+        ];
+        let changed = |p: &str| {
+            [Changed {
+                path: p.into(),
+                exec: false,
+            }]
+        };
         assert!(touches(&changed("a/src/lib.rs"), &members, "a"));
         assert!(!touches(&changed("a/src/lib.rs"), &members, "b"));
         assert!(touches(&changed("Cargo.lock"), &members, "b"));

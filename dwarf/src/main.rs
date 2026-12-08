@@ -53,15 +53,39 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
     }
     if a.first().map(|s| s.as_str()) == Some("--escape") {
         let escape_usage = "usage: dwarf --escape <rune> [--dry-run]".to_string();
-        let rune = a.get(1).cloned().filter(|f| !f.is_empty()).ok_or(escape_usage)?;
+        let rune = a
+            .get(1)
+            .cloned()
+            .filter(|f| !f.is_empty())
+            .ok_or(escape_usage)?;
         let escape_dry_run = a.get(2).map(|s| s.as_str()) == Some("--dry-run");
-        return Ok(Cli { home, rune, mode: Mode::Claim, prompt_from_stdin: false, escape: true, escape_dry_run, direct: None });
+        return Ok(Cli {
+            home,
+            rune,
+            mode: Mode::Claim,
+            prompt_from_stdin: false,
+            escape: true,
+            escape_dry_run,
+            direct: None,
+        });
     }
     if a.first().map(String::as_str) == Some("direct") {
         let req = dwarf::direct::parse_request(&a[1..])?;
-        return Ok(Cli { home, rune: req.rune.clone(), mode: Mode::Claim, prompt_from_stdin: false, escape: false, escape_dry_run: false, direct: Some(req) });
+        return Ok(Cli {
+            home,
+            rune: req.rune.clone(),
+            mode: Mode::Claim,
+            prompt_from_stdin: false,
+            escape: false,
+            escape_dry_run: false,
+            direct: Some(req),
+        });
     }
-    let rune = a.first().cloned().filter(|f| !f.is_empty()).ok_or_else(|| usage.clone())?;
+    let rune = a
+        .first()
+        .cloned()
+        .filter(|f| !f.is_empty())
+        .ok_or_else(|| usage.clone())?;
     let (mut mode, mut stdin) = (Mode::Claim, false);
     match a.get(1).map(|s| s.as_str()) {
         Some("--directed") => mode = Mode::Directed(dwarf::direct::parse_directed(&a[1..])?),
@@ -86,7 +110,15 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         }
         _ => {}
     }
-    Ok(Cli { home, rune, mode, prompt_from_stdin: stdin, escape: false, escape_dry_run: false, direct: None })
+    Ok(Cli {
+        home,
+        rune,
+        mode,
+        prompt_from_stdin: stdin,
+        escape: false,
+        escape_dry_run: false,
+        direct: None,
+    })
 }
 
 /// `dwarf capacity <verb> ...` (wave 4.26): no rune, so this resolves config without the
@@ -95,7 +127,8 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
 /// rune file and lib.sh's own derived values, neither of which this subcommand needs.
 fn run_stop(args: &[String]) -> i32 {
     let original: BTreeMap<String, String> = std::env::vars().collect();
-    let home = conf::resolve_home(None, &original).unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
+    let home =
+        conf::resolve_home(None, &original).unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
     let mut snap = seam::Snapshot::default();
     if let Err(e) = conf::merge_resolved_config(&mut snap, &home, &original) {
         fatal(&format!("config resolution: {e}"));
@@ -108,12 +141,17 @@ fn run_capacity(args: &[String]) -> i32 {
     let original: BTreeMap<String, String> = std::env::vars().collect();
     // The lifecycle machine is the only mode (sp-v62vn): a retired switch saying off is
     // refused here, by name, before anything runs; one saying on is a deprecation warning.
-    match spira_config::check_lifecycle_switch_env(original.get(spira_config::LIFECYCLE_ENFORCE_ENV).map(String::as_str)) {
+    match spira_config::check_lifecycle_switch_env(
+        original
+            .get(spira_config::LIFECYCLE_ENFORCE_ENV)
+            .map(String::as_str),
+    ) {
         Ok(Some(w)) => eprintln!("dwarf: {w}"),
         Ok(None) => {}
         Err(e) => fatal(&format!("dwarf: {e}")),
     }
-    let home = conf::resolve_home(None, &original).unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
+    let home =
+        conf::resolve_home(None, &original).unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
     let mut snap = seam::Snapshot::default();
     if let Err(e) = conf::merge_resolved_config(&mut snap, &home, &original) {
         fatal(&format!("config resolution: {e}"));
@@ -121,7 +159,10 @@ fn run_capacity(args: &[String]) -> i32 {
     conf::merge_capacity_env(&mut snap, &original);
     let conf = Conf::new(&snap, &home);
     let env = Env::new(original.clone(), snap.env.clone());
-    let exec = RealExec { env: &env, timeout: None };
+    let exec = RealExec {
+        env: &env,
+        timeout: None,
+    };
     dwarf::capacity_cli::run(&conf, &exec, util::now_epoch(), args)
 }
 
@@ -135,11 +176,30 @@ fn run_fast_tier(args: &[String]) -> i32 {
     };
     let original: BTreeMap<String, String> = std::env::vars().collect();
     let env = Env::new(original.clone(), original);
-    let (git, exec) = (RealGit { env: &env }, RealExec { env: &env, timeout: None });
-    match dwarf::fast_tier::red(&git, &exec, Path::new(repo), Path::new(work), branch, base, branch.strip_prefix("spira/").unwrap_or_default(), true) {
+    let (git, exec) = (
+        RealGit { env: &env },
+        RealExec {
+            env: &env,
+            timeout: None,
+        },
+    );
+    match dwarf::fast_tier::red(
+        &git,
+        &exec,
+        Path::new(repo),
+        Path::new(work),
+        branch,
+        base,
+        branch.strip_prefix("spira/").unwrap_or_default(),
+        true,
+    ) {
         Some(red) => {
             println!("{}", red.text);
-            if red.harness { 3 } else { 1 }
+            if red.harness {
+                3
+            } else {
+                1
+            }
         }
         None => {
             println!("fast tier green: {branch} against {base}");
@@ -151,13 +211,23 @@ fn run_fast_tier(args: &[String]) -> i32 {
 /// `dwarf search-fence [--run <dir> --worktree <dir>]`: the PreToolUse hook reading the payload on
 /// stdin; a refusal is the block JSON on stdout, anything else prints nothing. Always exit 0.
 fn run_search_fence(args: &[String]) -> i32 {
-    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
     let search = flag("--run").zip(flag("--worktree"));
     let overridden = std::env::var_os(dwarf::restrict::FENCE_OVERRIDE).is_some();
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
     let home = std::env::var("HOME").unwrap_or_default();
-    if let Some(out) = dwarf::search_fence::hook_output(&raw, search.as_ref().map(|(r, w)| (Path::new(r), Path::new(w))), &home, overridden) {
+    if let Some(out) = dwarf::search_fence::hook_output(
+        &raw,
+        search.as_ref().map(|(r, w)| (Path::new(r), Path::new(w))),
+        &home,
+        overridden,
+    ) {
         println!("{out}");
     }
     0
@@ -177,12 +247,21 @@ fn run_bash_stdin() -> i32 {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("pin-exec") {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        let Some((release, cmd)) = args.split_first() else { fatal("usage: dwarf pin-exec <release> <command> [args…]") };
-        fatal(&format!("dwarf pin-exec: {}", spira_config::pin::exec_pinned(Path::new(release), cmd)));
+        let Some((release, cmd)) = args.split_first() else {
+            fatal("usage: dwarf pin-exec <release> <command> [args…]")
+        };
+        fatal(&format!(
+            "dwarf pin-exec: {}",
+            spira_config::pin::exec_pinned(Path::new(release), cmd)
+        ));
     }
-    spira_otel::metrics::process::begin_with("dwarf", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
+    spira_otel::metrics::process::begin_with("dwarf", || {
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
+    });
     let t0 = util::now_epoch();
-    spira_otel::metrics::process::operation(&operation_of(&std::env::args().skip(1).collect::<Vec<_>>()));
+    spira_otel::metrics::process::operation(&operation_of(
+        &std::env::args().skip(1).collect::<Vec<_>>(),
+    ));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `dwarf dwarf-named <pidfile>` (wave 4.23, sp-0ffox): lib.sh's own one-line shim target
     // for `dwarf_named` — the only caller left after dwarf_name_take's in-process switch is
@@ -193,22 +272,46 @@ fn main() {
             fatal("usage: dwarf dwarf-named <pidfile>");
         };
         print!("{}", dwarf::naming::dwarf_named(Path::new(pf)));
-        { let code = 0; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = 0;
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if args.first().map(String::as_str) == Some("fast-tier") {
-        { let code = run_fast_tier(&args[1..]); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = run_fast_tier(&args[1..]);
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if args.first().map(String::as_str) == Some("search-fence") {
-        { let code = run_search_fence(&args[1..]); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = run_search_fence(&args[1..]);
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if args.first().map(String::as_str) == Some("bash-stdin") {
-        { let code = run_bash_stdin(); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = run_bash_stdin();
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if args.first().map(String::as_str) == Some("stop") {
-        { let code = run_stop(&args[1..]); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = run_stop(&args[1..]);
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if args.first().map(String::as_str) == Some("capacity") {
-        { let code = run_capacity(&args[1..]); spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        {
+            let code = run_capacity(&args[1..]);
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     let mut cli = match parse(&args) {
         Ok(c) => c,
@@ -217,13 +320,16 @@ fn main() {
     if cli.prompt_from_stdin {
         let mut p = String::new();
         let _ = std::io::stdin().read_to_string(&mut p);
-        cli.mode = Mode::Sweep { prompt: Some(p.trim_end_matches('\n').to_string()) };
+        cli.mode = Mode::Sweep {
+            prompt: Some(p.trim_end_matches('\n').to_string()),
+        };
     }
     // THE LAUNCHER SETS PATH (sp-31gtu): the dwarf's launcher (the call's systemd-run, the
     // ops unit) hands it a PATH set outright from SPIRA_RELEASE, and the dwarf carries it to
     // the session and its subagents unchanged — it never rebuilds or appends to it.
     let original: BTreeMap<String, String> = std::env::vars().collect();
-    let home = conf::resolve_home(cli.home.as_deref(), &original).unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
+    let home = conf::resolve_home(cli.home.as_deref(), &original)
+        .unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
     let rune_file = home.join("runes").join(format!("{}.rune", cli.rune));
     if !rune_file.is_file() {
         fatal(&format!("no such rune: {}", rune_file.display()));
@@ -231,17 +337,30 @@ fn main() {
     if let Err(e) = dwarf::rune_keys::check(&rune_file, &home) {
         fatal(&e);
     }
-    let own_unit = original.get("DWARF_OWN_UNIT").cloned().unwrap_or_else(own_unit_from_cgroup);
+    let own_unit = original
+        .get("DWARF_OWN_UNIT")
+        .cloned()
+        .unwrap_or_else(own_unit_from_cgroup);
 
     // conf.sh's resolution, once, through the seam.
-    let seam_path = spira_config::release_env::child_path_env_for_process().unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
+    let seam_path = spira_config::release_env::child_path_env_for_process()
+        .unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
     let boot_env = Env::new(original.clone(), BTreeMap::new()).with_seam_path(seam_path.clone());
-    let boot = BashSeam { lib: home.join("lib.sh"), rune_file: rune_file.clone(), rune: cli.rune.clone(), env: &boot_env };
+    let boot = BashSeam {
+        lib: home.join("lib.sh"),
+        rune_file: rune_file.clone(),
+        rune: cli.rune.clone(),
+        env: &boot_env,
+    };
     let vars: Vec<String> = seam::SNAPSHOT_VARS.iter().map(|s| s.to_string()).collect();
     let raw = dwarf::ports::Seam::call(&boot, "_dwarf_snapshot", &vars);
     let mut snap = match seam::parse_snapshot(&raw.stdout) {
         Ok(s) => s,
-        Err(e) => fatal(&format!("{}: {e}: {}", cli.rune, raw.stderr.lines().next().unwrap_or(""))),
+        Err(e) => fatal(&format!(
+            "{}: {e}: {}",
+            cli.rune,
+            raw.stderr.lines().next().unwrap_or("")
+        )),
     };
     if let Err(e) = conf::merge_resolved_config(&mut snap, &home, &original) {
         fatal(&format!("{}: config resolution: {e}", cli.rune));
@@ -250,41 +369,99 @@ fn main() {
     let env = Env::new(original.clone(), snap.env.clone()).with_seam_path(seam_path);
     let conf = Conf::new(&snap, &home);
     let rune = Rune::from_vars(&cli.rune, &snap.vars);
-    let claim_bin = spira_config::release_env::tool("spira-claim").unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
+    let claim_bin = spira_config::release_env::tool("spira-claim")
+        .unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
 
-    let seam = BashSeam { lib: home.join("lib.sh"), rune_file: rune_file.clone(), rune: cli.rune.clone(), env: &env };
+    let seam = BashSeam {
+        lib: home.join("lib.sh"),
+        rune_file: rune_file.clone(),
+        rune: cli.rune.clone(),
+        env: &env,
+    };
 
     if cli.escape {
         // The capacity check is in-process (`capacity::check_and_probe`) so the probe fires
         // from exactly one place no matter which of this binary's entry points asks.
-        let exec = RealExec { env: &env, timeout: None };
+        let exec = RealExec {
+            env: &env,
+            timeout: None,
+        };
         let sink = StdSink;
-        let call_bin = original.get("SPIRA_CALL").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "systemd-run".to_string());
-        let call_argv = dwarf::escape::call_argv(&home, &cli.rune, None).unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
-        let rc = dwarf::escape::run(&seam, &exec, &env, &sink, &conf, &call_bin, &call_argv, &home, &cli.rune, cli.escape_dry_run, util::now_epoch());
-        { let code = rc; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        let call_bin = original
+            .get("SPIRA_CALL")
+            .cloned()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "systemd-run".to_string());
+        let call_argv = dwarf::escape::call_argv(&home, &cli.rune, None)
+            .unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
+        let rc = dwarf::escape::run(
+            &seam,
+            &exec,
+            &env,
+            &sink,
+            &conf,
+            &call_bin,
+            &call_argv,
+            &home,
+            &cli.rune,
+            cli.escape_dry_run,
+            util::now_epoch(),
+        );
+        {
+            let code = rc;
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     if let Some(req) = &cli.direct {
-        let exec = RealExec { env: &env, timeout: None };
+        let exec = RealExec {
+            env: &env,
+            timeout: None,
+        };
         let out_path = dwarf::direct::output_path(&conf.run, &req.bead);
         if let Some(dir) = out_path.parent() {
-            std::fs::create_dir_all(dir).unwrap_or_else(|e| fatal(&format!("dwarf: {}: {e}", dir.display())));
+            std::fs::create_dir_all(dir)
+                .unwrap_or_else(|e| fatal(&format!("dwarf: {}: {e}", dir.display())));
         }
-        let call_argv = dwarf::escape::call_argv(&home, &req.rune, Some(out_path.clone())).unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
+        let call_argv = dwarf::escape::call_argv(&home, &req.rune, Some(out_path.clone()))
+            .unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
         let path = env.child().get("PATH").cloned().unwrap_or_default();
         let dwarf_path = dwarf::escape::find_on_path(&path, "dwarf", dwarf::escape::is_executable);
-        let call_bin = original.get("SPIRA_CALL").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "systemd-run".to_string());
-        let rc = dwarf::direct::run(&exec, &StdSink, &|d| std::thread::sleep(d), &conf.run, req, &home, dwarf_path.as_deref(), &call_bin, &call_argv, util::now_epoch());
-        { let code = rc; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+        let call_bin = original
+            .get("SPIRA_CALL")
+            .cloned()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "systemd-run".to_string());
+        let rc = dwarf::direct::run(
+            &exec,
+            &StdSink,
+            &|d| std::thread::sleep(d),
+            &conf.run,
+            req,
+            &home,
+            dwarf_path.as_deref(),
+            &call_bin,
+            &call_argv,
+            util::now_epoch(),
+        );
+        {
+            let code = rc;
+            spira_otel::metrics::process::finish(code);
+            std::process::exit(code)
+        };
     }
     let bd = BdCli {
         // Not a registered config key — `Conf::or`, not the strict `Conf::s`.
         fixture: Some(conf.or("SPIRA_BDJSON_FIXTURE", "")).filter(|s| !s.is_empty()),
         env: &env,
-        lc: spira_store::lc_call::LcClient::configured().unwrap_or_else(|e| fatal(&format!("dwarf: {e}"))),
+        lc: spira_store::lc_call::LcClient::configured()
+            .unwrap_or_else(|e| fatal(&format!("dwarf: {e}"))),
     };
     let git = RealGit { env: &env };
-    let exec = RealExec { env: &env, timeout: None };
+    let exec = RealExec {
+        env: &env,
+        timeout: None,
+    };
     let sink = StdSink;
     let stop = Arc::new(Stop::default());
     session::watch_signals(Arc::clone(&stop));
@@ -292,8 +469,21 @@ fn main() {
     let dry = cli.mode == Mode::DryRun;
     let mut run = Run {
         bus: Default::default(),
-        d: Deps { bd: &bd, seam: &seam, git: &git, exec: &exec, launcher: &RealLauncher, sink: &sink, env: &env, clock: &clock, sleep: &|d| std::thread::sleep(d) },
-        ledger: Ledger { path: conf.ledger(), dry },
+        d: Deps {
+            bd: &bd,
+            seam: &seam,
+            git: &git,
+            exec: &exec,
+            launcher: &RealLauncher,
+            sink: &sink,
+            env: &env,
+            clock: &clock,
+            sleep: &|d| std::thread::sleep(d),
+        },
+        ledger: Ledger {
+            path: conf.ledger(),
+            dry,
+        },
         conf,
         rune,
         snap,
@@ -309,13 +499,19 @@ fn main() {
         s: State::default(),
     };
     let code = run.main();
-    { spira_otel::metrics::process::finish(code); std::process::exit(code) };
+    {
+        spira_otel::metrics::process::finish(code);
+        std::process::exit(code)
+    };
 }
 
 /// The bounded operation label of an argv: a subcommand, `escape`, or the run mode.
 fn operation_of(args: &[String]) -> String {
     match args.first().map(String::as_str) {
-        Some(c @ ("dwarf-named" | "fast-tier" | "search-fence" | "bash-stdin" | "stop" | "capacity" | "pin-exec")) => c.to_string(),
+        Some(
+            c @ ("dwarf-named" | "fast-tier" | "search-fence" | "bash-stdin" | "stop" | "capacity"
+            | "pin-exec"),
+        ) => c.to_string(),
         Some("direct") => "direct".into(),
         _ if args.iter().any(|a| a == "--directed") => "directed".into(),
         _ if args.iter().any(|a| a == "--escape") => "escape".into(),
@@ -329,11 +525,16 @@ fn operation_of(args: &[String]) -> String {
 /// (`runtime::units::is_dwarf_unit`): `spira-dwarf-*` or the scheduler's
 /// `spira-run-sentinel_2dcall-*` (sp-li4zys).
 fn own_unit_from_cgroup() -> String {
-    own_unit_in(&std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default())
+    own_unit_in(
+        &std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default(),
+    )
 }
 
 fn own_unit_in(t: &str) -> String {
-    runtime::units::dwarf_units_in_cgroup(t).last().map(|u| u.to_string()).unwrap_or_default()
+    runtime::units::dwarf_units_in_cgroup(t)
+        .last()
+        .map(|u| u.to_string())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -349,7 +550,11 @@ mod tests {
     fn sp_li4zys_a_dwarf_the_scheduler_started_finds_its_own_unit() {
         let own = "spira-run-sentinel_2dcall-builder_2d1794009721297_2d1.service";
         let cg = format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{own}\n");
-        assert_eq!(own_unit_in(&cg), own, "a scheduler-named dwarf's cgroup names its unit");
+        assert_eq!(
+            own_unit_in(&cg),
+            own,
+            "a scheduler-named dwarf's cgroup names its unit"
+        );
         let by_name = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-dwarf-builder-17.service\n";
         assert_eq!(own_unit_in(by_name), "spira-dwarf-builder-17.service");
         assert_eq!(own_unit_in("0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-run-sentinel_2dpass-landing.service\n"), "", "a landing pass is not a dwarf");
@@ -361,24 +566,74 @@ mod tests {
         assert!(parse(&[]).is_err());
         let c = parse(&a(&["builder"])).unwrap();
         assert_eq!((c.rune.as_str(), c.mode), ("builder", Mode::Claim));
-        assert_eq!(parse(&a(&["builder", "--dry-run"])).unwrap().mode, Mode::DryRun);
-        let c = parse(&a(&["--home", "h/spira", "ops", "--sweep", "--prompt", "-"])).unwrap();
+        assert_eq!(
+            parse(&a(&["builder", "--dry-run"])).unwrap().mode,
+            Mode::DryRun
+        );
+        let c = parse(&a(&[
+            "--home", "h/spira", "ops", "--sweep", "--prompt", "-",
+        ]))
+        .unwrap();
         assert_eq!(c.home.as_deref(), Some("h/spira"));
         assert!(c.prompt_from_stdin);
-        assert_eq!(parse(&a(&["ops", "--sweep", "--prompt", "look"])).unwrap().mode, Mode::Sweep { prompt: Some("look".into()) });
-        assert!(parse(&a(&["ops", "--sweep", "-"])).unwrap().prompt_from_stdin);
-        assert_eq!(parse(&a(&["ops", "--sweep"])).unwrap().mode, Mode::Sweep { prompt: None });
+        assert_eq!(
+            parse(&a(&["ops", "--sweep", "--prompt", "look"]))
+                .unwrap()
+                .mode,
+            Mode::Sweep {
+                prompt: Some("look".into())
+            }
+        );
+        assert!(
+            parse(&a(&["ops", "--sweep", "-"]))
+                .unwrap()
+                .prompt_from_stdin
+        );
+        assert_eq!(
+            parse(&a(&["ops", "--sweep"])).unwrap().mode,
+            Mode::Sweep { prompt: None }
+        );
     }
 
     #[test_id(t5ufg04)]
     #[test]
     fn direct_grammar() {
-        let c = parse(&a(&["--home", "h", "direct", "builder", "sp-x", "--by", "concierge", "--reason", "loop fix"])).unwrap();
-        assert_eq!((c.rune.as_str(), c.home.as_deref(), c.escape), ("builder", Some("h"), false));
+        let c = parse(&a(&[
+            "--home",
+            "h",
+            "direct",
+            "builder",
+            "sp-x",
+            "--by",
+            "concierge",
+            "--reason",
+            "loop fix",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (c.rune.as_str(), c.home.as_deref(), c.escape),
+            ("builder", Some("h"), false)
+        );
         assert_eq!(c.direct.map(|r| r.bead), Some("sp-x".to_string()));
-        assert!(parse(&a(&["direct", "builder", "sp-x"])).is_err(), "a directs without its requester and reason is refused");
-        let c = parse(&a(&["builder", "--directed", "sp-x", "--by", "concierge", "--reason", "r", "--replaced", "dwarf-old"])).unwrap();
-        assert!(matches!(&c.mode, Mode::Directed(s) if s.bead == "sp-x" && s.replaced.as_deref() == Some("dwarf-old")));
+        assert!(
+            parse(&a(&["direct", "builder", "sp-x"])).is_err(),
+            "a directs without its requester and reason is refused"
+        );
+        let c = parse(&a(&[
+            "builder",
+            "--directed",
+            "sp-x",
+            "--by",
+            "concierge",
+            "--reason",
+            "r",
+            "--replaced",
+            "dwarf-old",
+        ]))
+        .unwrap();
+        assert!(
+            matches!(&c.mode, Mode::Directed(s) if s.bead == "sp-x" && s.replaced.as_deref() == Some("dwarf-old"))
+        );
         assert_eq!(operation_of(&a(&["direct", "builder", "sp-x"])), "direct");
     }
 

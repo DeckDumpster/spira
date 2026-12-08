@@ -26,7 +26,9 @@ fn now_secs() -> u64 {
 /// The retained bead states on the broker `cfg` names, subscribed to on the first read, so
 /// describing the rows connects to nothing. Only that read waits for them: the engine's lock is
 /// held across a pass, so a lost broker is answered at once.
-pub fn bead_states<C>(cfg: C) -> impl Fn() -> Result<spira_pub::Values, String> + Send + Sync + Clone
+pub fn bead_states<C>(
+    cfg: C,
+) -> impl Fn() -> Result<spira_pub::Values, String> + Send + Sync + Clone
 where
     C: Fn(&str) -> Result<String, String> + Send + Sync + Clone,
 {
@@ -35,9 +37,17 @@ where
         let mut wait = Duration::ZERO;
         let open = || {
             wait = spira_pub::CONNECT_DEADLINE;
-            spira_pub::Retained::configured(spira_pub::topics::BEAD_STATES, "spira-runtime-states", &cfg)
+            spira_pub::Retained::configured(
+                spira_pub::topics::BEAD_STATES,
+                "spira-runtime-states",
+                &cfg,
+            )
         };
-        mirror.get_or_init(open).as_ref().map_err(String::clone)?.values(wait)
+        mirror
+            .get_or_init(open)
+            .as_ref()
+            .map_err(String::clone)?
+            .values(wait)
     }
 }
 
@@ -116,7 +126,12 @@ pub fn source(s: &Settings) -> Result<RowSource, String> {
             judge_after_ms,
         );
         rows.push(fleet.build().map_err(|e| e.to_string())?);
-        let transitions = transition_row(store_view::shared, states.clone(), LcClient::socket(&lc_socket), || now_secs() as i64);
+        let transitions = transition_row(
+            store_view::shared,
+            states.clone(),
+            LcClient::socket(&lc_socket),
+            || now_secs() as i64,
+        );
         rows.push(transitions.build().map_err(|e| e.to_string())?);
         Ok(rows)
     };

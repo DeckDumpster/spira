@@ -57,11 +57,7 @@ pub fn read(dir: &Path, prev_marker: &str) -> Lapsed {
         Ok(rd) => rd
             .flatten()
             .filter(|e| e.path().is_file())
-            .filter_map(|e| {
-                e.file_name()
-                    .to_str()
-                    .map(|s| (s.to_string(), e.path()))
-            })
+            .filter_map(|e| e.file_name().to_str().map(|s| (s.to_string(), e.path())))
             .collect(),
         Err(_) => Vec::new(),
     };
@@ -170,8 +166,15 @@ mod tests {
         std::fs::write(dir.join("sp-a-20260901T010000Z"), "bead: sp-a\n").unwrap();
         let l = read(&dir, "");
         assert_eq!(l.count, Count::Known(2));
-        assert!(l.section.contains("2 lapses since last sweep"), "{}", l.section);
-        assert!(l.section.contains("[sp-a-20260901T000000Z]") && l.section.contains("[sp-a-20260901T010000Z]"));
+        assert!(
+            l.section.contains("2 lapses since last sweep"),
+            "{}",
+            l.section
+        );
+        assert!(
+            l.section.contains("[sp-a-20260901T000000Z]")
+                && l.section.contains("[sp-a-20260901T010000Z]")
+        );
     }
 
     // covers: UC-ops-detection-remediation-37
@@ -179,11 +182,27 @@ mod tests {
     #[test]
     fn a_record_the_real_writer_wrote_parses_in_the_reader() {
         let d = testkit::TempDir::new("wt-lapsed-writer");
-        spira_claim::write_lapse_record(d.path(), "sp-g8real", "600", "writing output file", "abc1234");
+        spira_claim::write_lapse_record(
+            d.path(),
+            "sp-g8real",
+            "600",
+            "writing output file",
+            "abc1234",
+        );
         let l = read(&d.join("lapsed"), "");
         assert_eq!(l.count, Count::Known(1), "{}", l.section);
-        for field in ["sp-g8real", "quiet: 600s", "last: writing output file", "branch: spira/sp-g8real", "tip: abc1234"] {
-            assert!(l.section.contains(field), "{field} missing from {}", l.section);
+        for field in [
+            "sp-g8real",
+            "quiet: 600s",
+            "last: writing output file",
+            "branch: spira/sp-g8real",
+            "tip: abc1234",
+        ] {
+            assert!(
+                l.section.contains(field),
+                "{field} missing from {}",
+                l.section
+            );
         }
     }
 }

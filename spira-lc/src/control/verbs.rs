@@ -7,14 +7,27 @@ use state_store::{contract::Cursor, Backend, Event, Rev, Selector, MAX_WATCH_WAI
 use std::collections::BTreeSet;
 
 use super::feed::Feed;
-use super::state::{self, Call};
-use crate::control::keys;
 use super::records::encode;
+use super::state::{self, Call};
 use super::store::Store;
+use crate::control::keys;
 use crate::{flag, CANNOT_TELL};
 
 /// The verbs this module answers.
-pub const VERBS: &[&str] = &["watch", "history", "backfill-history-audits", "event-seq", "audits", "dwell", "store-usage", "plane-bead", "plane-ejected", "plane-gate-red", "topics", "republish-state"];
+pub const VERBS: &[&str] = &[
+    "watch",
+    "history",
+    "backfill-history-audits",
+    "event-seq",
+    "audits",
+    "dwell",
+    "store-usage",
+    "plane-bead",
+    "plane-ejected",
+    "plane-gate-red",
+    "topics",
+    "republish-state",
+];
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
     let rest = &args[1..];
@@ -40,7 +53,9 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
 }
 
 fn republish_state<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
-    let [id] = args else { return Err("republish-state takes one <bead-id>".into()) };
+    let [id] = args else {
+        return Err("republish-state takes one <bead-id>".into());
+    };
     Ok(json!({ "republished": super::bridge::republish_state(store, id)? }).to_string())
 }
 
@@ -51,17 +66,32 @@ pub fn run_with_rows<B: Backend>(store: &Store<B>, args: &[String], call: &Call)
     if code != 0 || args.first().map(String::as_str) != Some("watch") {
         return (code, out);
     }
-    let Ok(Value::Object(mut answer)) = serde_json::from_str::<Value>(&out) else { return (code, out) };
-    let Some(events) = answer.get("events").and_then(Value::as_array) else { return (code, out) };
+    let Ok(Value::Object(mut answer)) = serde_json::from_str::<Value>(&out) else {
+        return (code, out);
+    };
+    let Some(events) = answer.get("events").and_then(Value::as_array) else {
+        return (code, out);
+    };
     let ids: BTreeSet<&str> = events
         .iter()
         .filter_map(|e| e["key"].as_str())
-        .filter_map(|k| k.strip_prefix(keys::LIFECYCLE).or_else(|| k.strip_prefix(keys::READINESS)))
+        .filter_map(|k| {
+            k.strip_prefix(keys::LIFECYCLE)
+                .or_else(|| k.strip_prefix(keys::READINESS))
+        })
         .collect();
     let rows = if ids.is_empty() {
         Value::Array(Vec::new())
     } else {
-        let (code, listed) = state::run(store, &["list".into(), "--ids".into(), ids.into_iter().collect::<Vec<_>>().join(",")], call);
+        let (code, listed) = state::run(
+            store,
+            &[
+                "list".into(),
+                "--ids".into(),
+                ids.into_iter().collect::<Vec<_>>().join(","),
+            ],
+            call,
+        );
         match serde_json::from_str(&listed) {
             Ok(rows) if code == 0 => rows,
             _ => return (code, listed),
@@ -76,19 +106,37 @@ pub fn run_with_rows<B: Backend>(store: &Store<B>, args: &[String], call: &Call)
 fn topics<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
     let limit = number(args, "--limit", USAGE_DEFAULT_LIMIT).map_err(|e| format!("topics: {e}"))?;
     if !(1..=USAGE_MAX_LIMIT).contains(&limit) {
-        return Err(format!("topics: --limit must be from 1 to {USAGE_MAX_LIMIT}, not {limit}"));
+        return Err(format!(
+            "topics: --limit must be from 1 to {USAGE_MAX_LIMIT}, not {limit}"
+        ));
     }
     let fail = |e: state_store::Error| format!("topics: {e}");
     let contract = store.contract();
     let cursor = match flag(args, "--after") {
         None => None,
-        Some(family) => Some(Cursor { list_rev: contract.head().map_err(fail)?, prefix: 0, after: Some(keys::topic(&family)) }),
+        Some(family) => Some(Cursor {
+            list_rev: contract.head().map_err(fail)?,
+            prefix: 0,
+            after: Some(keys::topic(&family)),
+        }),
     };
     let limit = limit as usize;
     // One past the page, so `next` is null exactly when nothing follows.
-    let page = contract.list_page(&[keys::TOPICS], &Selector::Everything, limit + 1, cursor.as_ref()).map_err(fail)?;
+    let page = contract
+        .list_page(
+            &[keys::TOPICS],
+            &Selector::Everything,
+            limit + 1,
+            cursor.as_ref(),
+        )
+        .map_err(fail)?;
     let more = page.items.len() > limit;
-    let records: Vec<Value> = page.items.into_iter().take(limit).map(|i| i.value.data).collect();
+    let records: Vec<Value> = page
+        .items
+        .into_iter()
+        .take(limit)
+        .map(|i| i.value.data)
+        .collect();
     let next = records.last().filter(|_| more).map(|r| r["family"].clone());
     Ok(json!({ "topics": records, "next": next }).to_string())
 }
@@ -97,24 +145,38 @@ fn topics<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, Strin
 /// outside the service reads of a bead instead of opening the store.
 fn plane_bead<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
     let id = args.first().ok_or("plane-bead: missing <id>")?;
-    let record = store.record(id).map_err(|e| format!("the control store: {e}"))?;
+    let record = store
+        .record(id)
+        .map_err(|e| format!("the control store: {e}"))?;
     Ok(json!({ "row": record.as_ref().map(|r| &r.value.row), "repo": record.as_ref().and_then(|r| r.value.repo.as_ref()) }).to_string())
 }
 
 /// `plane-ejected <bead> <tip>`: `{"reason": <text>|null}`, the reason the newest round that
 /// ejected the bead at that tip gave.
 fn plane_ejected<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
-    let (Some(bead), Some(tip)) = (args.first(), args.get(1)) else { return Err("plane-ejected: want <bead> <tip>".into()) };
+    let (Some(bead), Some(tip)) = (args.first(), args.get(1)) else {
+        return Err("plane-ejected: want <bead> <tip>".into());
+    };
     let fail = |e: state_store::Error| format!("the control store: {e}");
     let mut newest: Option<(u64, String)> = None;
     for round in store.round_ids_of(bead).map_err(fail)? {
-        let Some((_, batch)) = store.batch(&round).map_err(fail)? else { continue };
-        if !batch.value.members.iter().any(|m| &m.bead_id == bead && &m.tip == tip) {
+        let Some((_, batch)) = store.batch(&round).map_err(fail)? else {
+            continue;
+        };
+        if !batch
+            .value
+            .members
+            .iter()
+            .any(|m| &m.bead_id == bead && &m.tip == tip)
+        {
             continue;
         }
         for c in store.history(&round, Some("batch")).map_err(fail)? {
             let eject = &c.audit.evidence["Eject"];
-            if c.audit.event == "Eject" && eject["bead_id"].as_str() == Some(bead) && newest.as_ref().is_none_or(|(rev, _)| c.rev > *rev) {
+            if c.audit.event == "Eject"
+                && eject["bead_id"].as_str() == Some(bead)
+                && newest.as_ref().is_none_or(|(rev, _)| c.rev > *rev)
+            {
                 newest = eject["reason"].as_str().map(|r| (c.rev, r.to_string()));
             }
         }
@@ -124,9 +186,20 @@ fn plane_ejected<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String
 
 /// `plane-gate-red <bead> <tip>`: `{"red": <the newest GateRed evidence at that tip>|null}`.
 fn plane_gate_red<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
-    let (Some(bead), Some(tip)) = (args.first(), args.get(1)) else { return Err("plane-gate-red: want <bead> <tip>".into()) };
-    let history = store.history(bead, Some("bead")).map_err(|e| format!("the control store: {e}"))?;
-    let red = history.iter().rev().find(|c| c.audit.event == "GateRed" && c.audit.evidence["GateRed"]["tip"].as_str() == Some(tip.as_str())).map(|c| c.audit.evidence["GateRed"].clone());
+    let (Some(bead), Some(tip)) = (args.first(), args.get(1)) else {
+        return Err("plane-gate-red: want <bead> <tip>".into());
+    };
+    let history = store
+        .history(bead, Some("bead"))
+        .map_err(|e| format!("the control store: {e}"))?;
+    let red = history
+        .iter()
+        .rev()
+        .find(|c| {
+            c.audit.event == "GateRed"
+                && c.audit.evidence["GateRed"]["tip"].as_str() == Some(tip.as_str())
+        })
+        .map(|c| c.audit.evidence["GateRed"].clone());
     Ok(json!({ "red": red }).to_string())
 }
 
@@ -221,20 +294,45 @@ const BACKFILL_USE: &str = "backfill-history-audits [--apply | --dry-run] [<id>.
 
 /// `backfill-history-audits [--apply | --dry-run] [<id>...]`: give each legacy history entry its
 /// audits, so `history` reads no `events/` key. A dry run unless `--apply`.
-fn backfill_history_audits<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
+fn backfill_history_audits<B: Backend>(
+    store: &Store<B>,
+    args: &[String],
+) -> Result<String, String> {
     let apply = args.iter().any(|a| a == "--apply");
     if apply && args.iter().any(|a| a == "--dry-run") {
-        return Err(format!("usage: {BACKFILL_USE} (--apply and --dry-run together)"));
+        return Err(format!(
+            "usage: {BACKFILL_USE} (--apply and --dry-run together)"
+        ));
     }
-    if let Some(bad) = args.iter().find(|a| a.starts_with('-') && !matches!(a.as_str(), "--apply" | "--dry-run")) {
+    if let Some(bad) = args
+        .iter()
+        .find(|a| a.starts_with('-') && !matches!(a.as_str(), "--apply" | "--dry-run"))
+    {
         return Err(format!("usage: {BACKFILL_USE} (unknown flag {bad})"));
     }
-    let ids: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
-    let done = store.backfill_history_audits(&ids, apply).map_err(|e| format!("backfill-history-audits: {e}"))?;
-    let mut lines: Vec<String> = done.lost.iter().map(|k| format!("lost {k}: its events key is gone")).collect();
-    let (verb, tail) = if apply { ("rewritten", "") } else { ("would rewrite", " (dry run; --apply to write)") };
+    let ids: Vec<String> = args
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .cloned()
+        .collect();
+    let done = store
+        .backfill_history_audits(&ids, apply)
+        .map_err(|e| format!("backfill-history-audits: {e}"))?;
+    let mut lines: Vec<String> = done
+        .lost
+        .iter()
+        .map(|k| format!("lost {k}: its events key is gone"))
+        .collect();
+    let (verb, tail) = if apply {
+        ("rewritten", "")
+    } else {
+        ("would rewrite", " (dry run; --apply to write)")
+    };
     if done.more {
-        lines.push(format!("stopped after {} entries; run again for the rest", super::feed::BACKFILL_PER_CALL));
+        lines.push(format!(
+            "stopped after {} entries; run again for the rest",
+            super::feed::BACKFILL_PER_CALL
+        ));
     }
     lines.push(format!(
         "backfill-history-audits: {} {verb}, {} already inline, {} lost{tail}",
@@ -282,11 +380,14 @@ fn audits<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, Strin
         return Err("audits: --to-state and --window are valid only with --newest".into());
     }
     if newest {
-        let window = number(args, "--window", NEWEST_WINDOW_SECS as u64).map_err(|e| format!("audits: {e}"))?;
+        let window = number(args, "--window", NEWEST_WINDOW_SECS as u64)
+            .map_err(|e| format!("audits: {e}"))?;
         let floor = crate::db::now_epoch().saturating_sub(window.min(i64::MAX as u64) as i64);
         let to_state = flag(args, "--to-state");
         let found = match to_state {
-            Some(ref state) => store.newest_audit(floor, |m| m.machine == "bead" && m.applied && m.to_state == state),
+            Some(ref state) => store.newest_audit(floor, |m| {
+                m.machine == "bead" && m.applied && m.to_state == state
+            }),
             None => store.newest_audit(floor, |_| true),
         }
         .map_err(|e| format!("audits: {e}"))?;
@@ -302,7 +403,9 @@ fn audits<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, Strin
     if limit == 0 {
         return Err("audits: --limit must be at least 1".into());
     }
-    let read = store.audits_after_upto(after, limit as usize).map_err(|e| format!("audits: {e}"))?;
+    let read = store
+        .audits_after_upto(after, limit as usize)
+        .map_err(|e| format!("audits: {e}"))?;
     let mut rows = Vec::new();
     for l in read.audits.iter().take(limit as usize) {
         let mut row = Map::new();
@@ -330,9 +433,13 @@ fn dwell<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String
     };
     let landed_after = match flag(args, "--landed-after") {
         None => None,
-        Some(_) => Some(number(args, "--landed-after", 0).map_err(|e| format!("dwell: {e}"))? as i64),
+        Some(_) => {
+            Some(number(args, "--landed-after", 0).map_err(|e| format!("dwell: {e}"))? as i64)
+        }
     };
-    let d = store.dwell(now, window, landed_after).map_err(|e| format!("dwell: {e}"))?;
+    let d = store
+        .dwell(now, window, landed_after)
+        .map_err(|e| format!("dwell: {e}"))?;
     serde_json::to_string(&d).map_err(|e| e.to_string())
 }
 
@@ -370,13 +477,18 @@ fn store_usage<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, 
     }
     let limit = number(args, "--limit", USAGE_DEFAULT_LIMIT).map_err(usage_err)?;
     if limit > USAGE_MAX_LIMIT {
-        return Err(format!("store-usage: --limit {limit} is above the cap of {USAGE_MAX_LIMIT}"));
+        return Err(format!(
+            "store-usage: --limit {limit} is above the cap of {USAGE_MAX_LIMIT}"
+        ));
     }
     if flag(args, "--hot").is_some() {
         let n = number(args, "--hot", 0).map_err(usage_err)?;
         let revs = number(args, "--revs", HOT_KEYS_DEFAULT_REVS).map_err(usage_err)?;
         let keys = backend.hot_keys(revs, n as usize).map_err(fail)?;
-        let keys: Vec<Value> = keys.into_iter().map(|(key, writes)| json!({ "key": key, "writes": writes })).collect();
+        let keys: Vec<Value> = keys
+            .into_iter()
+            .map(|(key, writes)| json!({ "key": key, "writes": writes }))
+            .collect();
         return Ok(json!({ "revs": revs, "keys": keys }).to_string());
     }
     if args.iter().any(|a| a == "--versions") {
@@ -387,15 +499,27 @@ fn store_usage<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, 
             (Some(k), Some(_)) => Some((k, number(args, "--after-main", 0).map_err(usage_err)?)),
         };
         let page = backend
-            .version_usage_page(after.as_ref().map(|(k, m)| (k.as_str(), *m)), limit as usize)
+            .version_usage_page(
+                after.as_ref().map(|(k, m)| (k.as_str(), *m)),
+                limit as usize,
+            )
             .map_err(fail)?;
         let prefixes: Map<String, Value> = page
             .prefixes
             .iter()
-            .map(|(p, u)| (p.clone(), json!({ "versions": u.versions, "version_bytes": u.version_bytes })))
+            .map(|(p, u)| {
+                (
+                    p.clone(),
+                    json!({ "versions": u.versions, "version_bytes": u.version_bytes }),
+                )
+            })
             .collect();
-        let next = page.next.map(|(key, main)| json!({ "key": key, "main": main }));
-        return Ok(json!({ "prefixes": prefixes, "next": next, "examined": page.examined }).to_string());
+        let next = page
+            .next
+            .map(|(key, main)| json!({ "key": key, "main": main }));
+        return Ok(
+            json!({ "prefixes": prefixes, "next": next, "examined": page.examined }).to_string(),
+        );
     }
     let page = backend
         .usage_page(flag(args, "--after").as_deref(), limit as usize)

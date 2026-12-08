@@ -43,7 +43,10 @@ fn unfolded<'a>(line: &'a str, rest: impl Iterator<Item = &'a str>) -> String {
 }
 
 fn value_after_colon(unfolded: &str) -> String {
-    unfolded.split_once(':').map(|(_, v)| v.trim_start().to_string()).unwrap_or_default()
+    unfolded
+        .split_once(':')
+        .map(|(_, v)| v.trim_start().to_string())
+        .unwrap_or_default()
 }
 
 /// Whole-file, case-sensitive `^Name:` scan, first match, value trimmed of leading
@@ -117,7 +120,10 @@ mod tests {
     #[test_id(tt6ulrd)]
     #[test]
     fn header_ci_before_blank_is_case_insensitive_on_the_name() {
-        assert_eq!(header_ci_before_blank("In-Reply-To: <abc@spira>\n\nbody\n", "in-reply-to"), "<abc@spira>");
+        assert_eq!(
+            header_ci_before_blank("In-Reply-To: <abc@spira>\n\nbody\n", "in-reply-to"),
+            "<abc@spira>"
+        );
     }
 
     #[test_id(ttep0lk)]
@@ -126,7 +132,10 @@ mod tests {
         let written = header("X-Spira-Default", "one\n\ntwo\r\nthree").unwrap();
         assert_eq!(written, "X-Spira-Default: one\n \n two\n three\n");
         let msg = format!("From: a\n{written}\nbody\n");
-        assert_eq!(header_ci_before_blank(&msg, "x-spira-default"), "one  two three");
+        assert_eq!(
+            header_ci_before_blank(&msg, "x-spira-default"),
+            "one  two three"
+        );
         assert_eq!(header_line_sed(&msg, "X-Spira-Default"), "one  two three");
     }
 
@@ -134,7 +143,9 @@ mod tests {
     #[test]
     fn a_bare_cr_or_nul_is_refused_naming_the_header() {
         assert!(header("Subject", "a\rb").unwrap_err().contains("Subject"));
-        assert!(header("X-Spira-Bead", "a\0b").unwrap_err().contains("X-Spira-Bead"));
+        assert!(header("X-Spira-Bead", "a\0b")
+            .unwrap_err()
+            .contains("X-Spira-Bead"));
     }
 
     #[test_id(tk35llt)]

@@ -48,7 +48,10 @@ pub fn unit_name(path: &str) -> Option<String> {
 
 /// The unit name a metric label carries: transient `run-r<hex>` names collapse to one series.
 pub(crate) fn metric_unit(unit: &str) -> String {
-    let id = unit.strip_prefix("run-").and_then(|r| r.split('.').next()).unwrap_or("");
+    let id = unit
+        .strip_prefix("run-")
+        .and_then(|r| r.split('.').next())
+        .unwrap_or("");
     let hex = id.strip_prefix(['r', 'u', 'p']).unwrap_or(id);
     if hex.len() >= 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return format!("run-*.{}", unit.rsplit('.').next().unwrap_or("service"));
@@ -82,13 +85,22 @@ impl Props {
             match (iface, k.as_str()) {
                 (UNIT_IFACE, "ActiveState") => self.active_state = v.as_str().map(String::from),
                 (UNIT_IFACE, "InvocationID") => {
-                    if let Some(b) = v.as_bytes().filter(|b| b.len() == 16 && b.iter().any(|x| *x != 0)) {
+                    if let Some(b) = v
+                        .as_bytes()
+                        .filter(|b| b.len() == 16 && b.iter().any(|x| *x != 0))
+                    {
                         self.invocation = Some(b.iter().map(|x| format!("{x:02x}")).collect());
                     }
                 }
-                (UNIT_IFACE, "InactiveExitTimestamp") => self.started_us = nonzero(v).or(self.started_us),
-                (UNIT_IFACE, "InactiveEnterTimestamp") => self.ended_us = nonzero(v).or(self.ended_us),
-                (SERVICE_IFACE | SCOPE_IFACE, "Result") => self.result = v.as_str().map(String::from),
+                (UNIT_IFACE, "InactiveExitTimestamp") => {
+                    self.started_us = nonzero(v).or(self.started_us)
+                }
+                (UNIT_IFACE, "InactiveEnterTimestamp") => {
+                    self.ended_us = nonzero(v).or(self.ended_us)
+                }
+                (SERVICE_IFACE | SCOPE_IFACE, "Result") => {
+                    self.result = v.as_str().map(String::from)
+                }
                 (SERVICE_IFACE, "ExecMainCode") => self.exit_code = v.as_i64(),
                 (SERVICE_IFACE, "ExecMainStatus") => self.exit_status = v.as_i64(),
                 (SERVICE_IFACE, "CPUUsageNSec") => self.cpu_usec = nonzero(v).map(|n| n / 1000),
@@ -143,7 +155,14 @@ fn is_run(unit: &str) -> bool {
 impl Tracker {
     /// `since_us`: executions that ended before this are history, not events.
     pub fn new(since_us: u64) -> Tracker {
-        Tracker { since_us, open: BTreeMap::new(), done: BTreeSet::new(), done_order: VecDeque::new(), announced: BTreeSet::new(), started: Vec::new() }
+        Tracker {
+            since_us,
+            open: BTreeMap::new(),
+            done: BTreeSet::new(),
+            done_order: VecDeque::new(),
+            announced: BTreeSet::new(),
+            started: Vec::new(),
+        }
     }
 
     fn invocation(&self, path: &str) -> Option<String> {
@@ -158,17 +177,30 @@ impl Tracker {
     /// invocation and start time are known.
     pub fn announce(&mut self, path: &str) {
         let Some(unit) = unit_name(path) else { return };
-        let Some(p) = self.open.get(path).filter(|p| p.live) else { return };
-        let (Some(invocation_id), Some(started_us)) = (p.invocation.clone(), p.started_us) else { return };
+        let Some(p) = self.open.get(path).filter(|p| p.live) else {
+            return;
+        };
+        let (Some(invocation_id), Some(started_us)) = (p.invocation.clone(), p.started_us) else {
+            return;
+        };
         if self.announced.insert(invocation_id.clone()) {
-            self.started.push(Started { invocation_id, unit, started_us });
+            self.started.push(Started {
+                invocation_id,
+                unit,
+                started_us,
+            });
         }
     }
 
     /// Queues the marker of every live run again, so a run outlasting the resume window keeps
     /// a marker inside it.
     pub fn reannounce(&mut self) {
-        let live: Vec<String> = self.open.iter().filter(|(_, p)| p.live).map(|(path, _)| path.clone()).collect();
+        let live: Vec<String> = self
+            .open
+            .iter()
+            .filter(|(_, p)| p.live)
+            .map(|(path, _)| path.clone())
+            .collect();
         for path in live {
             if let Some(id) = self.open.get(&path).and_then(|p| p.invocation.clone()) {
                 self.announced.remove(&id);
@@ -183,7 +215,11 @@ impl Tracker {
 
     /// Invocations of the runs this tracker is waiting on.
     pub fn live_invocations(&self) -> BTreeSet<String> {
-        self.open.values().filter(|p| p.live).filter_map(|p| p.invocation.clone()).collect()
+        self.open
+            .values()
+            .filter(|p| p.live)
+            .filter_map(|p| p.invocation.clone())
+            .collect()
     }
 
     /// A run found already going when the listener started: its later terminal signal records it.
@@ -195,7 +231,13 @@ impl Tracker {
 
     /// Fold one interface's properties for the unit at `path`. `signal` marks a
     /// PropertiesChanged (which may start or end a run) as against a GetAll read-back.
-    pub fn apply(&mut self, path: &str, iface: &str, changed: &[(String, Val)], signal: bool) -> Next {
+    pub fn apply(
+        &mut self,
+        path: &str,
+        iface: &str,
+        changed: &[(String, Val)],
+        signal: bool,
+    ) -> Next {
         if !unit_name(path).is_some_and(|u| is_run(&u)) {
             return Next::Nothing;
         }
@@ -204,7 +246,11 @@ impl Tracker {
         if !signal {
             return Next::Nothing;
         }
-        match changed.iter().find(|(k, _)| k == "ActiveState").and_then(|(_, v)| v.as_str()) {
+        match changed
+            .iter()
+            .find(|(k, _)| k == "ActiveState")
+            .and_then(|(_, v)| v.as_str())
+        {
             Some("inactive" | "failed") if p.live => Next::Close(path.to_string()),
             Some("inactive" | "failed") | None => Next::Nothing,
             Some(_) => {
@@ -239,7 +285,13 @@ impl Tracker {
             unit,
             started_us: p.started_us,
             ended_us,
-            result: p.result.unwrap_or_else(|| if failed { "failed".into() } else { "success".into() }),
+            result: p.result.unwrap_or_else(|| {
+                if failed {
+                    "failed".into()
+                } else {
+                    "success".into()
+                }
+            }),
             exit_code: p.exit_code.and_then(exit_code_name).map(String::from),
             exit_status: p.exit_status.filter(|_| p.exit_code.is_some_and(|c| c > 0)),
             cpu_usec: p.cpu_usec,
@@ -256,18 +308,31 @@ fn properties_changed(m: &Msg) -> Option<(&str, String, Vec<(String, Val)>)> {
         return None;
     }
     let path = m.path.as_deref().filter(|p| p.starts_with(UNIT_PATH))?;
-    Some((path, m.body.first()?.as_str()?.to_string(), m.body.get(1)?.dict()))
+    Some((
+        path,
+        m.body.first()?.as_str()?.to_string(),
+        m.body.get(1)?.dict(),
+    ))
 }
 
 /// Read the unit's properties back. A unit already collected answers GetAll with a blank stub
 /// (no invocation id), which would overwrite what the signals carried, so a read whose invocation
 /// is blank or not the tracked one is dropped.
 fn read_back(conn: &mut Conn, t: &mut Tracker, path: &str) {
-    let get = |conn: &mut Conn, iface: &str| conn.call(MANAGER, path, PROPS_IFACE, "GetAll", Some(iface)).ok().and_then(|b| b.first().map(Val::dict));
-    let Some(unit) = get(conn, UNIT_IFACE) else { return };
+    let get = |conn: &mut Conn, iface: &str| {
+        conn.call(MANAGER, path, PROPS_IFACE, "GetAll", Some(iface))
+            .ok()
+            .and_then(|b| b.first().map(Val::dict))
+    };
+    let Some(unit) = get(conn, UNIT_IFACE) else {
+        return;
+    };
     let mut probe = Props::default();
     probe.merge(UNIT_IFACE, &unit);
-    if probe.invocation.is_none() || t.invocation(path).is_some_and(|known| Some(&known) != probe.invocation.as_ref()) {
+    if probe.invocation.is_none()
+        || t.invocation(path)
+            .is_some_and(|known| Some(&known) != probe.invocation.as_ref())
+    {
         return;
     }
     t.apply(path, UNIT_IFACE, &unit, false);
@@ -290,27 +355,35 @@ pub(crate) fn last_ended_us(rows: &[serde_json::Value]) -> Option<u64> {
 /// Records for runs stored as started that have no record and are not going now: the manager
 /// dropped them while nobody listened, so only their start is known and the end is the moment
 /// they were found gone.
-pub(crate) fn orphans(marks: &[serde_json::Value], recorded: &BTreeSet<String>, live: &BTreeSet<String>, now_us: u64) -> Vec<Record> {
+pub(crate) fn orphans(
+    marks: &[serde_json::Value],
+    recorded: &BTreeSet<String>,
+    live: &BTreeSet<String>,
+    now_us: u64,
+) -> Vec<Record> {
     let mut found = BTreeSet::new();
     marks
         .iter()
         .filter_map(|m| {
             let id = m.get("invocation_id")?.as_str()?;
             let unit = m.get("unit")?.as_str()?;
-            let started_us = tsd::parse_ts(m.get("started_at")?.as_str()?)?.saturating_mul(1_000_000);
-            (!recorded.contains(id) && !live.contains(id) && found.insert(id.to_string())).then(|| Record {
-                invocation_id: id.into(),
-                unit: unit.into(),
-                started_us: Some(started_us),
-                ended_us: now_us.max(started_us),
-                result: UNKNOWN.into(),
-                exit_code: None,
-                exit_status: None,
-                cpu_usec: None,
-                memory_peak: None,
-                io_read_bytes: None,
-                io_write_bytes: None,
-            })
+            let started_us =
+                tsd::parse_ts(m.get("started_at")?.as_str()?)?.saturating_mul(1_000_000);
+            (!recorded.contains(id) && !live.contains(id) && found.insert(id.to_string())).then(
+                || Record {
+                    invocation_id: id.into(),
+                    unit: unit.into(),
+                    started_us: Some(started_us),
+                    ended_us: now_us.max(started_us),
+                    result: UNKNOWN.into(),
+                    exit_code: None,
+                    exit_status: None,
+                    cpu_usec: None,
+                    memory_peak: None,
+                    io_read_bytes: None,
+                    io_write_bytes: None,
+                },
+            )
         })
         .collect()
 }
@@ -319,13 +392,30 @@ pub(crate) fn orphans(marks: &[serde_json::Value], recorded: &BTreeSet<String>, 
 /// read from the manager's loaded units; runs still going are marked live, so their end is
 /// recorded when it signals. Call after `arm`, so a run ending during the catch-up is
 /// a signal rather than a gap; the caller's dedupe on invocation id absorbs any overlap.
-pub(crate) fn catch_up(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u64) -> Result<Vec<Record>, String> {
-    let listed = conn.call(MANAGER, "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "ListUnits", None)?;
-    let Some(Val::Arr(units)) = listed.first() else { return Err("ListUnits: unexpected reply".into()) };
+pub(crate) fn catch_up(
+    conn: &mut Conn,
+    t: &mut Tracker,
+    now_us: impl Fn() -> u64,
+) -> Result<Vec<Record>, String> {
+    let listed = conn.call(
+        MANAGER,
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "ListUnits",
+        None,
+    )?;
+    let Some(Val::Arr(units)) = listed.first() else {
+        return Err("ListUnits: unexpected reply".into());
+    };
     let mut out = Vec::new();
     for u in units {
         let Val::Struct(f) = u else { continue };
-        let (Some(name), Some(path)) = (f.first().and_then(Val::as_str), f.get(6).and_then(Val::as_str)) else { continue };
+        let (Some(name), Some(path)) = (
+            f.first().and_then(Val::as_str),
+            f.get(6).and_then(Val::as_str),
+        ) else {
+            continue;
+        };
         if !is_run(name) {
             continue;
         }
@@ -342,27 +432,52 @@ pub(crate) fn catch_up(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u6
 }
 
 fn subscribe(conn: &mut Conn) -> Result<(), String> {
-    conn.call(MANAGER, "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "Subscribe", None)?;
+    conn.call(
+        MANAGER,
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "Subscribe",
+        None,
+    )?;
     Ok(())
 }
 
 pub(crate) fn arm(conn: &mut Conn) -> Result<(), String> {
     for rule in MATCH_RULES {
-        conn.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", Some(rule))?;
+        conn.call(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "AddMatch",
+            Some(rule),
+        )?;
     }
     subscribe(conn)
 }
 
 /// Wait up to `timeout` for the next signal and fold it; the records it completes are returned.
-pub(crate) fn step(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u64, timeout: Duration) -> Result<Vec<Record>, String> {
-    let Some(m) = conn.next_signal(timeout)? else { return Ok(Vec::new()) };
+pub(crate) fn step(
+    conn: &mut Conn,
+    t: &mut Tracker,
+    now_us: impl Fn() -> u64,
+    timeout: Duration,
+) -> Result<Vec<Record>, String> {
+    let Some(m) = conn.next_signal(timeout)? else {
+        return Ok(Vec::new());
+    };
     if m.member.as_deref() == Some("NameOwnerChanged") {
-        if m.body.get(2).and_then(Val::as_str).is_some_and(|new| !new.is_empty()) {
+        if m.body
+            .get(2)
+            .and_then(Val::as_str)
+            .is_some_and(|new| !new.is_empty())
+        {
             subscribe(conn)?;
         }
         return Ok(Vec::new());
     }
-    let Some((path, iface, changed)) = properties_changed(&m) else { return Ok(Vec::new()) };
+    let Some((path, iface, changed)) = properties_changed(&m) else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::new();
     match t.apply(path, &iface, &changed, true) {
         Next::Nothing => {}
@@ -404,17 +519,41 @@ mod tests {
     #[test_id(tysfxqj)]
     #[test]
     fn transient_run_units_share_one_metric_label() {
-        assert_eq!(metric_unit("run-r1a2b3c4d5e6f7081.service"), "run-*.service");
+        assert_eq!(
+            metric_unit("run-r1a2b3c4d5e6f7081.service"),
+            "run-*.service"
+        );
         assert_eq!(metric_unit("spira-loom.service"), "spira-loom.service");
-        assert_eq!(metric_unit("run-of-the-mill.service"), "run-of-the-mill.service");
+        assert_eq!(
+            metric_unit("run-of-the-mill.service"),
+            "run-of-the-mill.service"
+        );
     }
 
     fn close(t: &mut Tracker, state: &str, extra: Vec<(String, Val)>, now: u64) -> Option<Record> {
-        t.apply(P, UNIT_IFACE, &[("ActiveState".into(), s("activating"))], true);
-        t.apply(P, UNIT_IFACE, &[("InvocationID".into(), inv(7)), ("InactiveExitTimestamp".into(), u(1_000_000))], false);
+        t.apply(
+            P,
+            UNIT_IFACE,
+            &[("ActiveState".into(), s("activating"))],
+            true,
+        );
+        t.apply(
+            P,
+            UNIT_IFACE,
+            &[
+                ("InvocationID".into(), inv(7)),
+                ("InactiveExitTimestamp".into(), u(1_000_000)),
+            ],
+            false,
+        );
         let next = t.apply(P, UNIT_IFACE, &[("ActiveState".into(), s(state))], true);
         assert!(matches!(next, Next::Close(_)));
-        t.apply(P, UNIT_IFACE, &[("InactiveEnterTimestamp".into(), u(4_000_000))], false);
+        t.apply(
+            P,
+            UNIT_IFACE,
+            &[("InactiveEnterTimestamp".into(), u(4_000_000))],
+            false,
+        );
         t.apply(P, SERVICE_IFACE, &extra, false);
         t.finish(P, now)
     }
@@ -423,9 +562,34 @@ mod tests {
     #[test]
     fn a_successful_run_is_one_record_with_success_and_its_duration() {
         let mut t = Tracker::new(0);
-        let r = close(&mut t, "inactive", vec![("Result".into(), s("success")), ("ExecMainCode".into(), Val::I(1)), ("ExecMainStatus".into(), Val::I(0))], 9).unwrap();
-        assert_eq!((r.unit.as_str(), r.result.as_str(), r.exit_code.as_deref(), r.exit_status), ("job-x.service", "success", Some("exited"), Some(0)));
-        assert_eq!((r.started_us, r.ended_us, r.invocation_id.as_str()), (Some(1_000_000), 4_000_000, "07070707070707070707070707070707"));
+        let r = close(
+            &mut t,
+            "inactive",
+            vec![
+                ("Result".into(), s("success")),
+                ("ExecMainCode".into(), Val::I(1)),
+                ("ExecMainStatus".into(), Val::I(0)),
+            ],
+            9,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                r.unit.as_str(),
+                r.result.as_str(),
+                r.exit_code.as_deref(),
+                r.exit_status
+            ),
+            ("job-x.service", "success", Some("exited"), Some(0))
+        );
+        assert_eq!(
+            (r.started_us, r.ended_us, r.invocation_id.as_str()),
+            (
+                Some(1_000_000),
+                4_000_000,
+                "07070707070707070707070707070707"
+            )
+        );
         assert_eq!(t.open_count(), 0);
     }
 
@@ -433,11 +597,34 @@ mod tests {
     #[test]
     fn a_nonzero_exit_and_a_timeout_carry_their_result_and_status() {
         let mut t = Tracker::new(0);
-        let r = close(&mut t, "failed", vec![("Result".into(), s("exit-code")), ("ExecMainCode".into(), Val::I(1)), ("ExecMainStatus".into(), Val::I(3))], 9).unwrap();
+        let r = close(
+            &mut t,
+            "failed",
+            vec![
+                ("Result".into(), s("exit-code")),
+                ("ExecMainCode".into(), Val::I(1)),
+                ("ExecMainStatus".into(), Val::I(3)),
+            ],
+            9,
+        )
+        .unwrap();
         assert_eq!((r.result.as_str(), r.exit_status), ("exit-code", Some(3)));
         let mut t = Tracker::new(0);
-        let r = close(&mut t, "failed", vec![("Result".into(), s("timeout")), ("ExecMainCode".into(), Val::I(2)), ("ExecMainStatus".into(), Val::I(15))], 9).unwrap();
-        assert_eq!((r.result.as_str(), r.exit_code.as_deref(), r.exit_status), ("timeout", Some("killed"), Some(15)));
+        let r = close(
+            &mut t,
+            "failed",
+            vec![
+                ("Result".into(), s("timeout")),
+                ("ExecMainCode".into(), Val::I(2)),
+                ("ExecMainStatus".into(), Val::I(15)),
+            ],
+            9,
+        )
+        .unwrap();
+        assert_eq!(
+            (r.result.as_str(), r.exit_code.as_deref(), r.exit_status),
+            ("timeout", Some("killed"), Some(15))
+        );
     }
 
     #[test_id(twev453)]
@@ -454,17 +641,46 @@ mod tests {
     #[test]
     fn non_run_units_and_idle_signals_open_nothing() {
         let mut t = Tracker::new(0);
-        assert!(matches!(t.apply("/org/freedesktop/systemd1/unit/x_2etimer", UNIT_IFACE, &[("ActiveState".into(), s("inactive"))], true), Next::Nothing));
-        assert!(matches!(t.apply(P, UNIT_IFACE, &[("Description".into(), s("d"))], true), Next::Nothing));
+        assert!(matches!(
+            t.apply(
+                "/org/freedesktop/systemd1/unit/x_2etimer",
+                UNIT_IFACE,
+                &[("ActiveState".into(), s("inactive"))],
+                true
+            ),
+            Next::Nothing
+        ));
+        assert!(matches!(
+            t.apply(P, UNIT_IFACE, &[("Description".into(), s("d"))], true),
+            Next::Nothing
+        ));
         assert!(t.finish(P, 1).is_none());
-        assert!(matches!(t.apply(P, UNIT_IFACE, &[("ActiveState".into(), s("inactive"))], true), Next::Nothing), "an inactive state seen before any live one is not a run's end");
+        assert!(
+            matches!(
+                t.apply(
+                    P,
+                    UNIT_IFACE,
+                    &[("ActiveState".into(), s("inactive"))],
+                    true
+                ),
+                Next::Nothing
+            ),
+            "an inactive state seen before any live one is not a run's end"
+        );
     }
 
     #[test_id(tdjnk4k)]
     #[test]
     fn the_resume_point_is_the_latest_recorded_end() {
-        let rows = [serde_json::json!({"ended_at": "2026-10-17T10:00:05Z"}), serde_json::json!({"ended_at": "2026-10-17T10:00:01Z"}), serde_json::json!({"unit": "x"})];
-        assert_eq!(last_ended_us(&rows), tsd::parse_ts("2026-10-17T10:00:05Z").map(|s| s * 1_000_000));
+        let rows = [
+            serde_json::json!({"ended_at": "2026-10-17T10:00:05Z"}),
+            serde_json::json!({"ended_at": "2026-10-17T10:00:01Z"}),
+            serde_json::json!({"unit": "x"}),
+        ];
+        assert_eq!(
+            last_ended_us(&rows),
+            tsd::parse_ts("2026-10-17T10:00:05Z").map(|s| s * 1_000_000)
+        );
         assert_eq!(last_ended_us(&[]), None);
     }
 }
@@ -479,7 +695,15 @@ mod adopt_tests {
         let mut t = Tracker::new(0);
         let p = "/org/freedesktop/systemd1/unit/job_2dx_2eservice";
         let var = |v: Val| Val::Var(Box::new(v));
-        t.apply(p, UNIT_IFACE, &[("InvocationID".into(), var(Val::Arr(vec![Val::U(7); 16]))), ("InactiveExitTimestamp".into(), var(Val::U(5_000_000)))], false);
+        t.apply(
+            p,
+            UNIT_IFACE,
+            &[
+                ("InvocationID".into(), var(Val::Arr(vec![Val::U(7); 16]))),
+                ("InactiveExitTimestamp".into(), var(Val::U(5_000_000))),
+            ],
+            false,
+        );
         t.adopt(p);
         t.announce(p);
         t.announce(p);
@@ -495,10 +719,40 @@ mod adopt_tests {
     fn a_run_found_going_is_adopted_so_its_end_is_recorded() {
         let mut t = Tracker::new(0);
         let p = "/org/freedesktop/systemd1/unit/job_2dx_2eservice";
-        t.apply(p, UNIT_IFACE, &[("Description".into(), Val::Var(Box::new(Val::S("d".into()))))], false);
-        assert!(matches!(t.apply(p, UNIT_IFACE, &[("ActiveState".into(), Val::Var(Box::new(Val::S("inactive".into()))))], true), Next::Nothing), "unseen live, an end is ignored");
+        t.apply(
+            p,
+            UNIT_IFACE,
+            &[("Description".into(), Val::Var(Box::new(Val::S("d".into()))))],
+            false,
+        );
+        assert!(
+            matches!(
+                t.apply(
+                    p,
+                    UNIT_IFACE,
+                    &[(
+                        "ActiveState".into(),
+                        Val::Var(Box::new(Val::S("inactive".into())))
+                    )],
+                    true
+                ),
+                Next::Nothing
+            ),
+            "unseen live, an end is ignored"
+        );
         t.adopt(p);
-        assert!(matches!(t.apply(p, UNIT_IFACE, &[("ActiveState".into(), Val::Var(Box::new(Val::S("inactive".into()))))], true), Next::Close(_)));
+        assert!(matches!(
+            t.apply(
+                p,
+                UNIT_IFACE,
+                &[(
+                    "ActiveState".into(),
+                    Val::Var(Box::new(Val::S("inactive".into())))
+                )],
+                true
+            ),
+            Next::Close(_)
+        ));
     }
 }
 
@@ -506,8 +760,8 @@ mod adopt_tests {
 mod adoption_tests {
     use super::*;
     use crate::dbus::encode_signal;
-    use crate::fakebus::*;
     use crate::fakebus::UNIT_IFACE;
+    use crate::fakebus::*;
     use std::io::Write;
     use std::os::unix::net::UnixStream;
     use std::sync::{Arc, Mutex};
@@ -517,20 +771,50 @@ mod adoption_tests {
     fn a_unit_listed_active_is_recorded_once_when_its_inactive_signal_follows() {
         let (a, b) = UnixStream::pair().unwrap();
         let mut signals = b.try_clone().unwrap();
-        let bus = Arc::new(Mutex::new(Bus { listed: Some("active"), props_ended: false, started_us: 1_000_000, ended_us: 4_000_000 }));
+        let bus = Arc::new(Mutex::new(Bus {
+            listed: Some("active"),
+            props_ended: false,
+            started_us: 1_000_000,
+            ended_us: 4_000_000,
+        }));
         let peer = serve(b, bus.clone());
         let mut conn = Conn::over(a);
         let mut t = Tracker::new(0);
-        assert!(catch_up(&mut conn, &mut t, || 9).unwrap().is_empty(), "a run still going is not yet a record");
+        assert!(
+            catch_up(&mut conn, &mut t, || 9).unwrap().is_empty(),
+            "a run still going is not yet a record"
+        );
         bus.lock().unwrap().props_ended = true;
         let mut body = Vec::new();
         str_(&mut body, UNIT_IFACE);
-        array(&mut body, 8, |b| entry(b, "ActiveState", "s", |b| str_(b, "inactive")));
+        array(&mut body, 8, |b| {
+            entry(b, "ActiveState", "s", |b| str_(b, "inactive"))
+        });
         array(&mut body, 4, |_| {});
-        signals.write_all(&encode_signal(5, P, PROPS_IFACE, "PropertiesChanged", "sa{sv}as", &body)).unwrap();
+        signals
+            .write_all(&encode_signal(
+                5,
+                P,
+                PROPS_IFACE,
+                "PropertiesChanged",
+                "sa{sv}as",
+                &body,
+            ))
+            .unwrap();
         let records = step(&mut conn, &mut t, || 9, Duration::from_secs(5)).unwrap();
         assert_eq!(records.len(), 1, "{records:?}");
-        assert_eq!((records[0].invocation_id.as_str(), records[0].started_us, records[0].ended_us), ("07070707070707070707070707070707", Some(1_000_000), 4_000_000));
+        assert_eq!(
+            (
+                records[0].invocation_id.as_str(),
+                records[0].started_us,
+                records[0].ended_us
+            ),
+            (
+                "07070707070707070707070707070707",
+                Some(1_000_000),
+                4_000_000
+            )
+        );
         drop(conn);
         peer.join().unwrap();
     }

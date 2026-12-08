@@ -99,21 +99,40 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
             .into_iter()
             .map(|d| Dep {
                 name: d.name,
-                tier: d.tier.filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_TIER.to_string()),
-                purpose: d.purpose.filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_PURPOSE.to_string()),
+                tier: d
+                    .tier
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| DEFAULT_TIER.to_string()),
+                purpose: d
+                    .purpose
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| DEFAULT_PURPOSE.to_string()),
                 absent: d.absent.unwrap_or_default(),
                 provider: d.provider.unwrap_or_default(),
                 host_reason: d.host_reason.unwrap_or_default(),
-                version_min: d.version_min.map(|v| v.trim().to_string()).unwrap_or_default(),
+                version_min: d
+                    .version_min
+                    .map(|v| v.trim().to_string())
+                    .unwrap_or_default(),
             })
             .collect(),
-        compat: raw.compat.into_iter().map(|c| Compat { name: c.name, alias: c.alias }).collect(),
+        compat: raw
+            .compat
+            .into_iter()
+            .map(|c| Compat {
+                name: c.name,
+                alias: c.alias,
+            })
+            .collect(),
     })
 }
 
 /// [`parse`] over a file; a missing or unparseable file answers an empty manifest.
 pub fn load_manifest(path: &Path) -> Manifest {
-    std::fs::read_to_string(path).ok().and_then(|t| parse(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| parse(&t).ok())
+        .unwrap_or_default()
 }
 
 /// `spira_deps_list [tier]` — every declared name, optionally filtered to one tier.
@@ -127,28 +146,42 @@ pub fn list(deps: &[Dep], tier: Option<&str>) -> Vec<String> {
 /// `spira_bin_tier <bin>` -> its declared tier, or [`DEFAULT_TIER`] for a name `deps.toml`
 /// never named.
 pub fn tier_of(deps: &[Dep], name: &str) -> String {
-    deps.iter().find(|d| d.name == name).map(|d| d.tier.clone()).unwrap_or_else(|| DEFAULT_TIER.to_string())
+    deps.iter()
+        .find(|d| d.name == name)
+        .map(|d| d.tier.clone())
+        .unwrap_or_else(|| DEFAULT_TIER.to_string())
 }
 
 /// `spira_bin_purpose <bin>` -> its declared purpose, or [`DEFAULT_PURPOSE`].
 pub fn purpose_of(deps: &[Dep], name: &str) -> String {
-    deps.iter().find(|d| d.name == name).map(|d| d.purpose.clone()).unwrap_or_else(|| DEFAULT_PURPOSE.to_string())
+    deps.iter()
+        .find(|d| d.name == name)
+        .map(|d| d.purpose.clone())
+        .unwrap_or_else(|| DEFAULT_PURPOSE.to_string())
 }
 
 /// `spira_bin_absent <bin>` -> what actually happens on a box without it, or `""` when
 /// `deps.toml` never said (most programs: absence just means the feature is off).
 pub fn absent_of(deps: &[Dep], name: &str) -> String {
-    deps.iter().find(|d| d.name == name).map(|d| d.absent.clone()).unwrap_or_default()
+    deps.iter()
+        .find(|d| d.name == name)
+        .map(|d| d.absent.clone())
+        .unwrap_or_default()
 }
 
 /// Every program `deps.toml` marks `provider = "<provider>"`, in file order.
 pub fn provided_by(deps: &[Dep], provider: &str) -> Vec<String> {
-    deps.iter().filter(|d| d.provider == provider).map(|d| d.name.clone()).collect()
+    deps.iter()
+        .filter(|d| d.provider == provider)
+        .map(|d| d.name.clone())
+        .collect()
 }
 
 fn is_executable_file(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    std::fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 /// `command -v <name>` over `path` (a colon-separated PATH string). An empty segment means the current directory, exactly as the shell resolves one.
@@ -162,7 +195,11 @@ pub fn which(path: &str, name: &str) -> Option<std::path::PathBuf> {
 /// `conf.sh`'s own version printed to stderr: one line per missing program naming its
 /// purpose, then the PATH that was searched, then where to fix it.
 pub fn require(deps: &[Dep], bins: &[&str], path: &str, conf_file: &str) -> Result<(), String> {
-    let missing: Vec<&str> = bins.iter().copied().filter(|b| which(path, b).is_none()).collect();
+    let missing: Vec<&str> = bins
+        .iter()
+        .copied()
+        .filter(|b| which(path, b).is_none())
+        .collect();
     if missing.is_empty() {
         return Ok(());
     }
@@ -174,7 +211,9 @@ pub fn require(deps: &[Dep], bins: &[&str], path: &str, conf_file: &str) -> Resu
         ));
     }
     msg.push_str(&format!("spira: PATH is {path}\n"));
-    msg.push_str(&format!("spira: if it is installed elsewhere, set SPIRA_PATH in {conf_file}\n"));
+    msg.push_str(&format!(
+        "spira: if it is installed elsewhere, set SPIRA_PATH in {conf_file}\n"
+    ));
     Err(msg)
 }
 
@@ -223,7 +262,10 @@ version_probe = ""
     fn loads_in_file_order() {
         let dir = testkit::TempDir::new("spira-config-deps-order");
         let deps = load(&write_sample(dir.path()));
-        assert_eq!(deps.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["bd", "duckdb", "bd-embedded"]);
+        assert_eq!(
+            deps.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            ["bd", "duckdb", "bd-embedded"]
+        );
     }
 
     #[test_id(t14xm0a)]
@@ -280,7 +322,10 @@ version_probe = ""
         assert!(err.contains("bd — the beads issue tracker"), "{err}");
         assert!(err.contains("duckdb — tsd queries"), "{err}");
         assert!(err.contains(&format!("PATH is {path}")), "{err}");
-        assert!(err.contains("set SPIRA_PATH in etc/spira/spira.toml"), "{err}");
+        assert!(
+            err.contains("set SPIRA_PATH in etc/spira/spira.toml"),
+            "{err}"
+        );
     }
 
     #[test_id(tva6qbf)]
@@ -290,69 +335,165 @@ version_probe = ""
         let deps = load(&write_sample(dir.path()));
         let path = dir.path().to_string_lossy().into_owned();
         let err = require(&deps, &["spira-no-such-program"], &path, "spira.toml").unwrap_err();
-        assert!(err.contains(&format!("spira-no-such-program — {DEFAULT_PURPOSE}")), "{err}");
+        assert!(
+            err.contains(&format!("spira-no-such-program — {DEFAULT_PURPOSE}")),
+            "{err}"
+        );
     }
 
     // covers: UC-config-store-preflight-08
     #[test_id(tjzz1hq)]
     #[test]
     fn every_program_the_shipped_manifest_declares_has_a_tier_a_purpose_and_a_version_probe() {
-        let text = std::fs::read_to_string(crate::process::fixture_home().join("deps.toml")).unwrap();
+        let text =
+            std::fs::read_to_string(crate::process::fixture_home().join("deps.toml")).unwrap();
         let manifest = parse(&text).unwrap();
-        assert!(manifest.deps.len() >= 8, "the manifest loaded: {} programs", manifest.deps.len());
+        assert!(
+            manifest.deps.len() >= 8,
+            "the manifest loaded: {} programs",
+            manifest.deps.len()
+        );
         let raw: toml::Value = text.parse().unwrap();
         let probes: std::collections::BTreeMap<&str, &str> = raw["dep"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|d| (d["name"].as_str().unwrap(), d.get("version_probe").and_then(|v| v.as_str()).unwrap_or("")))
+            .map(|d| {
+                (
+                    d["name"].as_str().unwrap(),
+                    d.get("version_probe")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                )
+            })
             .collect();
-        let bad = |f: &dyn Fn(&Dep) -> bool| manifest.deps.iter().filter(|d| f(d)).map(|d| d.name.as_str()).collect::<Vec<_>>();
+        let bad = |f: &dyn Fn(&Dep) -> bool| {
+            manifest
+                .deps
+                .iter()
+                .filter(|d| f(d))
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>()
+        };
         let tiers = ["runtime", "optional", "dev", "operator", "release"];
-        assert_eq!(bad(&|d| !tiers.contains(&d.tier.as_str())), Vec::<&str>::new(), "a program with no valid tier");
-        assert_eq!(bad(&|d| d.purpose == DEFAULT_PURPOSE), Vec::<&str>::new(), "a program stating no purpose");
-        assert_eq!(bad(&|d| probes[d.name.as_str()].is_empty()), Vec::<&str>::new(), "a program with no version probe");
-        assert!(absent_of(&manifest.deps, "bd-embedded").contains("shared Dolt server"), "a silent downgrade names what it falls back to");
-        assert_eq!(tier_of(&manifest.deps, "spira-no-such-program"), DEFAULT_TIER, "positive control: an undeclared program is untiered");
+        assert_eq!(
+            bad(&|d| !tiers.contains(&d.tier.as_str())),
+            Vec::<&str>::new(),
+            "a program with no valid tier"
+        );
+        assert_eq!(
+            bad(&|d| d.purpose == DEFAULT_PURPOSE),
+            Vec::<&str>::new(),
+            "a program stating no purpose"
+        );
+        assert_eq!(
+            bad(&|d| probes[d.name.as_str()].is_empty()),
+            Vec::<&str>::new(),
+            "a program with no version probe"
+        );
+        assert!(
+            absent_of(&manifest.deps, "bd-embedded").contains("shared Dolt server"),
+            "a silent downgrade names what it falls back to"
+        );
+        assert_eq!(
+            tier_of(&manifest.deps, "spira-no-such-program"),
+            DEFAULT_TIER,
+            "positive control: an undeclared program is untiered"
+        );
     }
 
     #[test_id(t94ded8)]
     #[test]
     fn host_reason_reads_back_and_defaults_to_empty() {
         let m = parse("[[dep]]\nname = \"claude\"\nprovider = \"host\"\nhost_reason = \"vendor\"\n[[dep]]\nname = \"git\"\n").unwrap();
-        assert_eq!(m.deps.iter().map(|d| d.host_reason.as_str()).collect::<Vec<_>>(), ["vendor", ""]);
+        assert_eq!(
+            m.deps
+                .iter()
+                .map(|d| d.host_reason.as_str())
+                .collect::<Vec<_>>(),
+            ["vendor", ""]
+        );
     }
 
     fn shipped() -> Vec<Dep> {
-        let text = std::fs::read_to_string(crate::process::fixture_home().join("deps.toml")).unwrap();
+        let text =
+            std::fs::read_to_string(crate::process::fixture_home().join("deps.toml")).unwrap();
         parse(&text).unwrap().deps
     }
 
     #[test_id(t34axfo)]
     #[test]
     fn every_shipped_program_names_its_provider() {
-        let supplied: Vec<Dep> = shipped().into_iter().filter(|d| ["runtime", "optional", "operator"].contains(&d.tier.as_str())).collect();
-        assert!(supplied.iter().any(|d| d.name == "git"), "positive control: the shipped manifest loaded");
+        let supplied: Vec<Dep> = shipped()
+            .into_iter()
+            .filter(|d| ["runtime", "optional", "operator"].contains(&d.tier.as_str()))
+            .collect();
+        assert!(
+            supplied.iter().any(|d| d.name == "git"),
+            "positive control: the shipped manifest loaded"
+        );
         for d in &supplied {
-            assert!(["spira-env", "host"].contains(&d.provider.as_str()), "{}: provider {:?}", d.name, d.provider);
+            assert!(
+                ["spira-env", "host"].contains(&d.provider.as_str()),
+                "{}: provider {:?}",
+                d.name,
+                d.provider
+            );
         }
         for d in shipped().iter().filter(|d| d.provider == "host") {
-            assert!(!d.host_reason.trim().is_empty(), "{}: a host row says why nix cannot supply it", d.name);
+            assert!(
+                !d.host_reason.trim().is_empty(),
+                "{}: a host row says why nix cannot supply it",
+                d.name
+            );
         }
         let mut host = provided_by(&supplied, "host");
         host.sort();
         assert_eq!(host, ["cargo", "claude", "journalctl", "systemd-analyze"]);
         let mut every_host_row = provided_by(&shipped(), "host");
         every_host_row.sort();
-        assert_eq!(every_host_row, ["bwrap", "cargo", "claude", "journalctl", "nix", "podman", "rustc", "rustup", "systemd-analyze"], "what `spira-config deps provided host` prints, and the docs list");
+        assert_eq!(
+            every_host_row,
+            [
+                "bwrap",
+                "cargo",
+                "claude",
+                "journalctl",
+                "nix",
+                "podman",
+                "rustc",
+                "rustup",
+                "systemd-analyze"
+            ],
+            "what `spira-config deps provided host` prints, and the docs list"
+        );
     }
 
     /// The attributes `flake.nix` lists in `spira-env`'s `paths`.
     fn spira_env_attrs(flake: &str) -> Vec<String> {
-        let code: String = flake.lines().map(|l| l.split('#').next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
-        let env = code.split_once("spira-env = pkgs.buildEnv {").expect("flake.nix defines spira-env").1;
-        let list = env.split_once("paths =").expect("spira-env lists paths").1.split_once('[').unwrap().1;
-        list.split_once(';').unwrap().0.split(|c: char| c.is_whitespace() || "[]+".contains(c)).filter(|t| !t.is_empty()).map(str::to_string).collect()
+        let code: String = flake
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let env = code
+            .split_once("spira-env = pkgs.buildEnv {")
+            .expect("flake.nix defines spira-env")
+            .1;
+        let list = env
+            .split_once("paths =")
+            .expect("spira-env lists paths")
+            .1
+            .split_once('[')
+            .unwrap()
+            .1;
+        list.split_once(';')
+            .unwrap()
+            .0
+            .split(|c: char| c.is_whitespace() || "[]+".contains(c))
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .collect()
     }
 
     fn attr_of(program: &str) -> &str {
@@ -375,13 +516,21 @@ version_probe = ""
     #[test_id(t15mg4v)]
     #[test]
     fn every_program_marked_spira_env_has_its_package_in_the_flake() {
-        let flake = std::fs::read_to_string(crate::process::fixture_home().join("../flake.nix")).unwrap();
+        let flake =
+            std::fs::read_to_string(crate::process::fixture_home().join("../flake.nix")).unwrap();
         let attrs = spira_env_attrs(&flake);
-        assert!(attrs.iter().any(|a| a == "dolt") && attrs.iter().any(|a| a == "terraform"), "positive control: {attrs:?}");
+        assert!(
+            attrs.iter().any(|a| a == "dolt") && attrs.iter().any(|a| a == "terraform"),
+            "positive control: {attrs:?}"
+        );
         let marked = provided_by(&shipped(), "spira-env");
         assert!(!marked.is_empty());
         for program in &marked {
-            assert!(attrs.iter().any(|a| a == attr_of(program)), "{program}: spira-env's paths hold no {}", attr_of(program));
+            assert!(
+                attrs.iter().any(|a| a == attr_of(program)),
+                "{program}: spira-env's paths hold no {}",
+                attr_of(program)
+            );
         }
     }
 }

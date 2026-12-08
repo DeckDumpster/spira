@@ -29,7 +29,15 @@ impl Kind {
     }
 
     pub fn parse(s: &str) -> Result<Kind, String> {
-        Kind::ALL.into_iter().find(|k| k.as_str() == s).ok_or_else(|| format!("stop kind {s:?} is not one of {}", names(&Kind::ALL.map(Kind::as_str))))
+        Kind::ALL
+            .into_iter()
+            .find(|k| k.as_str() == s)
+            .ok_or_else(|| {
+                format!(
+                    "stop kind {s:?} is not one of {}",
+                    names(&Kind::ALL.map(Kind::as_str))
+                )
+            })
     }
 }
 
@@ -44,7 +52,14 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 6] = [Reason::Operator, Reason::Incident, Reason::Deploy, Reason::Reboot, Reason::Drain, Reason::Landing];
+    pub const ALL: [Reason; 6] = [
+        Reason::Operator,
+        Reason::Incident,
+        Reason::Deploy,
+        Reason::Reboot,
+        Reason::Drain,
+        Reason::Landing,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -58,7 +73,15 @@ impl Reason {
     }
 
     pub fn parse(s: &str) -> Result<Reason, String> {
-        Reason::ALL.into_iter().find(|r| r.as_str() == s).ok_or_else(|| format!("stop reason {s:?} is not one of {}", names(&Reason::ALL.map(Reason::as_str))))
+        Reason::ALL
+            .into_iter()
+            .find(|r| r.as_str() == s)
+            .ok_or_else(|| {
+                format!(
+                    "stop reason {s:?} is not one of {}",
+                    names(&Reason::ALL.map(Reason::as_str))
+                )
+            })
     }
 }
 
@@ -128,7 +151,14 @@ mod tests {
     use super::*;
 
     fn halt() -> StopRecord {
-        StopRecord { kind: Kind::Halt, reason: Reason::Incident, actor: "world".into(), repo: None, bead: None, detail: "free text".into() }
+        StopRecord {
+            kind: Kind::Halt,
+            reason: Reason::Incident,
+            actor: "world".into(),
+            repo: None,
+            bead: None,
+            detail: "free text".into(),
+        }
     }
 
     #[test_id(tzh9j9o)]
@@ -148,11 +178,18 @@ mod tests {
     #[test]
     fn a_record_round_trips_through_its_row_and_a_pause_needs_its_repo() {
         let tmp = testkit::TempDir::new("stop-record");
-        halt().write(tmp.path(), "h", "2026-11-01T00:00:00Z").unwrap();
+        halt()
+            .write(tmp.path(), "h", "2026-11-01T00:00:00Z")
+            .unwrap();
         let text = std::fs::read_to_string(crate::family_path(tmp.path(), FAMILY)).unwrap();
         let row: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(StopRecord::from_row(&row), Ok(halt()));
-        let pause = StopRecord { kind: Kind::Pause, ..halt() };
-        assert!(pause.write(tmp.path(), "h", "2026-11-01T00:00:00Z").is_err());
+        let pause = StopRecord {
+            kind: Kind::Pause,
+            ..halt()
+        };
+        assert!(pause
+            .write(tmp.path(), "h", "2026-11-01T00:00:00Z")
+            .is_err());
     }
 }

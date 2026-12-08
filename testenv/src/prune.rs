@@ -263,7 +263,12 @@ impl Store<'_> {
     /// `statvfs` bound is within the cap nothing is walked — the walk read every file of
     /// gigabytes of cargo targets on every unit-tier start. A filesystem that cannot be probed
     /// leaves no bound, and every volume is measured as before.
-    pub fn sweep_target_volumes_with(&self, cap: u64, fs_used: &dyn Fn(&Path) -> Option<(u64, u64)>, measure: &dyn Fn(&Path) -> (u64, u64)) -> u64 {
+    pub fn sweep_target_volumes_with(
+        &self,
+        cap: u64,
+        fs_used: &dyn Fn(&Path) -> Option<(u64, u64)>,
+        measure: &dyn Fn(&Path) -> (u64, u64),
+    ) -> u64 {
         if cap == 0 {
             return 0;
         }
@@ -271,7 +276,10 @@ impl Store<'_> {
             (self.log)("testenv: sweep: podman cannot list volumes — sweeping none");
             return 0;
         };
-        let all: Vec<Volume> = all.into_iter().filter(|v| is_unit_target_volume(&v.name)).collect();
+        let all: Vec<Volume> = all
+            .into_iter()
+            .filter(|v| is_unit_target_volume(&v.name))
+            .collect();
         let mut used: std::collections::BTreeMap<u64, u64> = std::collections::BTreeMap::new();
         let bounded = all.iter().all(|v| match fs_used(Path::new(&v.mountpoint)) {
             Some((dev, bytes)) => {
@@ -364,7 +372,12 @@ pub fn fs_used(path: &Path) -> Option<(u64, u64)> {
         return None;
     }
     let frsize = st.f_frsize as u64;
-    Some((dev, (st.f_blocks as u64).saturating_sub(st.f_bfree as u64).saturating_mul(frsize)))
+    Some((
+        dev,
+        (st.f_blocks as u64)
+            .saturating_sub(st.f_bfree as u64)
+            .saturating_mul(frsize),
+    ))
 }
 
 /// The disk `dir` takes (allocated blocks, a hard-linked file counted once: cargo links
@@ -411,23 +424,46 @@ mod tests {
         let listing = format!(
             "[{{\"Name\":\"{UNIT_TARGET_VOLUME}-a\",\"Mountpoint\":\"v/a\",\"MountCount\":1}},{{\"Name\":\"{UNIT_TARGET_VOLUME}-b\",\"Mountpoint\":\"v/b\",\"MountCount\":1}},{{\"Name\":\"other\",\"Mountpoint\":\"v/o\"}}]"
         );
-        let podman = |a: &[String]| if a[0] == "volume" && a[1] == "ls" { (0, listing.clone()) } else { (0, String::new()) };
+        let podman = |a: &[String]| {
+            if a[0] == "volume" && a[1] == "ls" {
+                (0, listing.clone())
+            } else {
+                (0, String::new())
+            }
+        };
         let log = |_: &str| {};
-        let st = Store { podman: &podman, log: &log };
+        let st = Store {
+            podman: &podman,
+            log: &log,
+        };
         let walked = std::cell::RefCell::new(Vec::<String>::new());
         let walk = |p: &Path| {
             walked.borrow_mut().push(p.display().to_string());
             (10, 0)
         };
-        assert_eq!(st.sweep_target_volumes_with(100, &|_| Some((1, 50)), &walk), 0);
-        assert!(walked.borrow().is_empty(), "the filesystem uses 50 of a 100 cap: nothing walked");
+        assert_eq!(
+            st.sweep_target_volumes_with(100, &|_| Some((1, 50)), &walk),
+            0
+        );
+        assert!(
+            walked.borrow().is_empty(),
+            "the filesystem uses 50 of a 100 cap: nothing walked"
+        );
         st.sweep_target_volumes_with(0, &|_| None, &walk);
         assert!(walked.borrow().is_empty(), "the cap is off");
         st.sweep_target_volumes_with(100, &|_| Some((1, 500)), &walk);
-        assert_eq!(*walked.borrow(), ["v/a", "v/b"], "over the bound: each unit volume is measured");
+        assert_eq!(
+            *walked.borrow(),
+            ["v/a", "v/b"],
+            "over the bound: each unit volume is measured"
+        );
         walked.borrow_mut().clear();
         st.sweep_target_volumes_with(100, &|p| (p != Path::new("v/b")).then_some((1, 5)), &walk);
-        assert_eq!(walked.borrow().len(), 2, "an unprobed filesystem leaves no bound");
+        assert_eq!(
+            walked.borrow().len(),
+            2,
+            "an unprobed filesystem leaves no bound"
+        );
     }
 
     #[test_id(th37pih)]

@@ -53,7 +53,11 @@ impl Gh for FakeGh {
         for (pat, queue) in self.sequence.borrow_mut().iter_mut() {
             if pat.iter().map(String::as_str).eq(args.iter().copied()) {
                 if let Some(out) = queue.pop_front() {
-                    return GhOut { code: 0, stdout: out.into_bytes(), stderr: Vec::new() };
+                    return GhOut {
+                        code: 0,
+                        stdout: out.into_bytes(),
+                        stderr: Vec::new(),
+                    };
                 }
             }
         }
@@ -632,7 +636,10 @@ fn check_status_red_evidence_keeps_a_pytest_failed_line_behind_the_match_cap() {
     let failed = "FAILED tests/test_tenant_zone_governance.py::test_prefixes_and_retention_have_not_drifted_across_their_homes - ValueError: too many values to unpack (expected 1)";
     let mut log = String::new();
     for i in 0..70 {
-        log.push_str(&format!("2026-12-02T23:00:{:02}Z    assert x{i} == y{i}\n", i % 60));
+        log.push_str(&format!(
+            "2026-12-02T23:00:{:02}Z    assert x{i} == y{i}\n",
+            i % 60
+        ));
     }
     log.push_str("2026-12-02T23:01:00Z =========== short test summary info ===========\n");
     log.push_str(&format!("2026-12-02T23:01:01Z {failed}\n"));
@@ -650,15 +657,32 @@ fn check_status_red_evidence_keeps_a_pytest_failed_line_behind_the_match_cap() {
 fn check_status_unread_line_redacts_and_cuts_gh_stderr() {
     const LOGS: &[&str] = &["api", "repos/{owner}/{repo}/actions/jobs/11/logs"];
     let gh = two_job_gh(STATUS_LIST, &run_row("completed", "failure", 1));
-    gh.answers.borrow_mut().retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
+    gh.answers
+        .borrow_mut()
+        .retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
     gh.on(RUN_JOBS, 0, r#"{"jobs":[{"id":11,"name":"gate","conclusion":"failure","steps":[{"name":"Run CI","conclusion":"failure"}]}]}"#);
-    let err = format!("\n\nauth failed token=hunter2hunter2 {}\nsecond line\n", "x".repeat(300));
+    let err = format!(
+        "\n\nauth failed token=hunter2hunter2 {}\nsecond line\n",
+        "x".repeat(300)
+    );
     gh.on_err(LOGS, 1, "", &err);
     let (lines, ..) = observed(check_status, &gh, &Finished::new());
-    let unread = lines.iter().find(|l| l.starts_with("step-log-unread:")).expect("no unread line");
-    assert!(unread.contains("(gh exit 1: auth failed token=***"), "{unread}");
-    assert!(!unread.contains("hunter2") && !unread.contains("second line"), "{unread}");
-    assert!(unread.len() < "step-log-unread: gate / Run CI (gh exit 1: )".len() + 201, "{unread}");
+    let unread = lines
+        .iter()
+        .find(|l| l.starts_with("step-log-unread:"))
+        .expect("no unread line");
+    assert!(
+        unread.contains("(gh exit 1: auth failed token=***"),
+        "{unread}"
+    );
+    assert!(
+        !unread.contains("hunter2") && !unread.contains("second line"),
+        "{unread}"
+    );
+    assert!(
+        unread.len() < "step-log-unread: gate / Run CI (gh exit 1: )".len() + 201,
+        "{unread}"
+    );
 }
 
 #[test_id(t2f8yyi)]
@@ -1172,17 +1196,29 @@ const PROTECTION: &str = "repos/{owner}/{repo}/branches/trunk/protection/require
 const UNPROTECTED_LINE: &str = "unprotected: trunk requires no status check — run forge branch-protect repo-does-not-need-to-exist trunk <check>, naming a check its CI reports";
 
 fn based_on_trunk(gh: &FakeGh, selector: &str) {
-    gh.on(&["pr", "view", selector, "--json", "baseRefName"], 0, r#"{"baseRefName":"trunk"}"#);
+    gh.on(
+        &["pr", "view", selector, "--json", "baseRefName"],
+        0,
+        r#"{"baseRefName":"trunk"}"#,
+    );
 }
 
 /// The PR's base requires a status check.
 fn protected(gh: &FakeGh, selector: &str) {
     based_on_trunk(gh, selector);
-    gh.on(&["api", PROTECTION], 0, r#"{"contexts":[],"checks":[{"context":"gate"}]}"#);
+    gh.on(
+        &["api", PROTECTION],
+        0,
+        r#"{"contexts":[],"checks":[{"context":"gate"}]}"#,
+    );
 }
 
 fn merge_calls(gh: &FakeGh) -> usize {
-    gh.calls.borrow().iter().filter(|c| c.starts_with(&["pr".to_string(), "merge".to_string()])).count()
+    gh.calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with(&["pr".to_string(), "merge".to_string()]))
+        .count()
 }
 
 #[test_id(t9y9m54)]
@@ -1191,7 +1227,11 @@ fn pr_comment_reports_gh_s_exit() {
     let gh = FakeGh::default();
     gh.on(&["pr", "comment", "12", "--body", "said"], 0, "");
     assert_eq!(pr_comment(&gh, repo(), "12", "said").code, 0);
-    assert_eq!(pr_comment(&gh, repo(), "13", "said").code, 1, "an unposted comment is not a success");
+    assert_eq!(
+        pr_comment(&gh, repo(), "13", "said").code,
+        1,
+        "an unposted comment is not a success"
+    );
 }
 
 #[test_id(tvhujs8)]
@@ -1247,7 +1287,11 @@ fn pr_automerge_that_merged_instead_of_arming_is_not_armed() {
     let gh = FakeGh::default();
     protected(&gh, "7");
     gh.on(&["pr", "merge", "--auto", "--merge", "7"], 0, "");
-    gh.on(&["pr", "view", "7", "--json", "autoMergeRequest,state"], 0, MERGED_UNREQUESTED);
+    gh.on(
+        &["pr", "view", "7", "--json", "autoMergeRequest,state"],
+        0,
+        MERGED_UNREQUESTED,
+    );
     assert_eq!(pr_automerge(&gh, repo(), "7", "merge").code, 1);
 }
 
@@ -1265,9 +1309,17 @@ fn pr_automerge_on_a_base_that_requires_no_check_never_calls_pr_merge() {
         based_on_trunk(&gh, "7");
         gh.on(&["api", PROTECTION], code, answer);
         gh.on(&["pr", "merge", "--auto", "--merge", "7"], 0, "");
-        gh.on(&["pr", "view", "7", "--json", "autoMergeRequest,state"], 0, MERGED_UNREQUESTED);
+        gh.on(
+            &["pr", "view", "7", "--json", "autoMergeRequest,state"],
+            0,
+            MERGED_UNREQUESTED,
+        );
         let o = pr_automerge(&gh, repo(), "7", "merge");
-        assert_eq!((o.code, o.lines), (3, vec![UNPROTECTED_LINE.to_string()]), "{code} {answer}");
+        assert_eq!(
+            (o.code, o.lines),
+            (3, vec![UNPROTECTED_LINE.to_string()]),
+            "{code} {answer}"
+        );
         assert_eq!(merge_calls(&gh), 0, "{:?}", gh.calls.borrow());
     }
     let no_base = FakeGh::default();
@@ -1289,12 +1341,23 @@ fn pr_automerge_on_a_base_that_requires_no_check_never_calls_pr_merge() {
 fn pr_arm_queue_reports_an_unprotected_batch_pr_without_failing() {
     let gh = FakeGh::default();
     gh.on(
-        &["pr", "list", "--state", "open", "--json", "number,headRefName,autoMergeRequest"],
+        &[
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--json",
+            "number,headRefName,autoMergeRequest",
+        ],
         0,
         r#"[{"number":1,"headRefName":"spira/queue/a","autoMergeRequest":null}]"#,
     );
     based_on_trunk(&gh, "1");
-    gh.on(&["api", PROTECTION], 1, r#"{"message":"Branch not protected"}"#);
+    gh.on(
+        &["api", PROTECTION],
+        1,
+        r#"{"message":"Branch not protected"}"#,
+    );
     gh.on(&["pr", "merge", "--auto", "--merge", "1"], 0, "");
     let o = pr_arm_queue(&gh, repo(), "merge");
     assert_eq!((o.code, o.lines), (0, vec!["unprotected 1".to_string()]));
@@ -1305,12 +1368,29 @@ fn pr_arm_queue_reports_an_unprotected_batch_pr_without_failing() {
 #[test]
 fn branch_protect_requires_each_named_check() {
     let gh = FakeGh::default();
-    gh.on(&["api", "repos/{owner}/{repo}/branches/main/protection", "--method", "PUT", "--input", "-"], 0, "{}");
-    assert_eq!(branch_protect(&gh, repo(), "main", &["test", "infra"], "15368").code, 0);
+    gh.on(
+        &[
+            "api",
+            "repos/{owner}/{repo}/branches/main/protection",
+            "--method",
+            "PUT",
+            "--input",
+            "-",
+        ],
+        0,
+        "{}",
+    );
+    assert_eq!(
+        branch_protect(&gh, repo(), "main", &["test", "infra"], "15368").code,
+        0
+    );
     let inputs = gh.inputs.borrow();
     let body: serde_json::Value = serde_json::from_slice(inputs[0].as_ref().unwrap()).unwrap();
     let checks = body["required_status_checks"]["checks"].as_array().unwrap();
-    let contexts: Vec<&str> = checks.iter().map(|c| c["context"].as_str().unwrap()).collect();
+    let contexts: Vec<&str> = checks
+        .iter()
+        .map(|c| c["context"].as_str().unwrap())
+        .collect();
     assert_eq!(contexts, ["test", "infra"]);
     assert!(checks.iter().all(|c| c["app_id"] == 15368));
     let none = FakeGh::default();
@@ -1515,7 +1595,11 @@ fn batch_ci_status_failed_run_list_fails() {
     );
     let out = batch_ci_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert_ne!(out.code, 0);
-    assert!(out.lines.iter().any(|l| l.contains("HTTP 403")), "{:?}", out.lines);
+    assert!(
+        out.lines.iter().any(|l| l.contains("HTTP 403")),
+        "{:?}",
+        out.lines
+    );
 }
 
 #[test_id(tivb4t9)]
@@ -1699,11 +1783,16 @@ fn workflow_rerun_of_a_decided_run_is_refused_with_the_unchanged_inputs() {
 #[test]
 fn the_flip_flag_reruns_a_failed_run_on_its_first_attempt_only() {
     let at = |attempt: u32| {
-        let gh = rerun_gh("failure", r#"{"jobs":[{"name":"suites","conclusion":"failure"}]}"#);
+        let gh = rerun_gh(
+            "failure",
+            r#"{"jobs":[{"name":"suites","conclusion":"failure"}]}"#,
+        );
         gh.on_in_turn(&["api", "repos/{owner}/{repo}/actions/runs/9"], &[&format!(r#"{{"status":"completed","conclusion":"failure","run_attempt":{attempt},"head_sha":"abc","path":".github/workflows/gate.yml"}}"#)]);
         gh
     };
-    let flip = |gh: &FakeGh| crate::client::workflow_rerun_verb(gh, repo(), &["9".to_string(), "--flip".to_string()]);
+    let flip = |gh: &FakeGh| {
+        crate::client::workflow_rerun_verb(gh, repo(), &["9".to_string(), "--flip".to_string()])
+    };
 
     let first = at(1);
     assert_eq!(flip(&first).code, 0);
@@ -1723,9 +1812,24 @@ const FAULT_LOG_JOBS: &str = r#"{"jobs":[{"name":"suites","id":99,"conclusion":"
 
 fn rerun_gh_with_log(jobs: &str, log: &str) -> FakeGh {
     let gh = rerun_gh("failure", jobs);
-    gh.on(&["api", "repos/{owner}/{repo}/actions/jobs/99/logs"], 0, log);
     gh.on(
-        &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"],
+        &["api", "repos/{owner}/{repo}/actions/jobs/99/logs"],
+        0,
+        log,
+    );
+    gh.on(
+        &[
+            "run",
+            "list",
+            "--branch",
+            "b",
+            "--workflow",
+            "Gate",
+            "--json",
+            "databaseId,attempt,status,conclusion,headSha,url",
+            "--limit",
+            "1",
+        ],
         0,
         r#"[{"databaseId":9,"status":"completed","conclusion":"failure"}]"#,
     );
@@ -1738,7 +1842,11 @@ fn workflow_rerun_serves_a_run_that_never_tested_its_tree() {
     let shapes = [
         ("lost runner", LOST_RUNNER_JOBS, ""),
         ("failed provision", PROVISION_JOBS, ""),
-        ("gate fault log", FAULT_LOG_JOBS, "gate: HARNESS FAULT (batch rc=2)\n"),
+        (
+            "gate fault log",
+            FAULT_LOG_JOBS,
+            "gate: HARNESS FAULT (batch rc=2)\n",
+        ),
     ];
     for (name, jobs, log) in shapes {
         let gh = rerun_gh_with_log(jobs, log);
@@ -1753,14 +1861,33 @@ fn check_status_and_workflow_rerun_agree_on_which_failed_runs_were_never_tested(
     let shapes = [
         ("lost runner", LOST_RUNNER_JOBS, "", true),
         ("failed provision", PROVISION_JOBS, "", true),
-        ("gate fault log", FAULT_LOG_JOBS, "gate: HARNESS FAULT (batch rc=2)\n", true),
-        ("real failed suite", FAULT_LOG_JOBS, "FAIL: some_test\n", false),
+        (
+            "gate fault log",
+            FAULT_LOG_JOBS,
+            "gate: HARNESS FAULT (batch rc=2)\n",
+            true,
+        ),
+        (
+            "real failed suite",
+            FAULT_LOG_JOBS,
+            "FAIL: some_test\n",
+            false,
+        ),
     ];
     for (name, jobs, log, untested) in shapes {
         let gh = rerun_gh_with_log(jobs, log);
-        let status = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new()).lines[0].clone();
-        assert_eq!(status != "red", untested, "{name}: check_status said {status}");
-        assert_eq!(rerun_refusal(&gh, repo(), "9").is_none(), untested, "{name}");
+        let status =
+            check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new()).lines[0].clone();
+        assert_eq!(
+            status != "red",
+            untested,
+            "{name}: check_status said {status}"
+        );
+        assert_eq!(
+            rerun_refusal(&gh, repo(), "9").is_none(),
+            untested,
+            "{name}"
+        );
     }
 }
 
@@ -1804,7 +1931,10 @@ const NOW: u64 = 1_790_640_000 + 3600;
 const RUNS: &[&str] = &["api", "repos/{owner}/{repo}/actions/runs?per_page=50"];
 const RUNNERS: &[&str] = &["api", "repos/{owner}/{repo}/actions/runners?per_page=100"];
 const ORG_RUNNERS: &[&str] = &["api", "orgs/{owner}/actions/runners?per_page=100"];
-const JOBS: &[&str] = &["api", "repos/{owner}/{repo}/actions/runs/9001/jobs?per_page=100"];
+const JOBS: &[&str] = &[
+    "api",
+    "repos/{owner}/{repo}/actions/runs/9001/jobs?per_page=100",
+];
 const JOBS_UNPAGED: &[&str] = &["api", "repos/{owner}/{repo}/actions/runs/9001/jobs"];
 
 fn stranded_fixture(age: u64, labels: &str, runners: &str) -> FakeGh {
@@ -1824,7 +1954,9 @@ fn stranded_fixture(age: u64, labels: &str, runners: &str) -> FakeGh {
             d % 60
         )
     };
-    let jobs = format!(r#"{{"jobs":[{{"name":"suites","status":"queued","created_at":"{ts}","labels":{labels}}}]}}"#);
+    let jobs = format!(
+        r#"{{"jobs":[{{"name":"suites","status":"queued","created_at":"{ts}","labels":{labels}}}]}}"#
+    );
     gh.on(JOBS, 0, &jobs);
     gh.on(JOBS_UNPAGED, 0, &jobs);
     gh.on(RUNNERS, 0, runners);
@@ -1833,7 +1965,12 @@ fn stranded_fixture(age: u64, labels: &str, runners: &str) -> FakeGh {
 }
 
 fn stranded_jobs(gh: &FakeGh, jobs: &str) {
-    gh.answers.borrow_mut().retain(|(p, ..)| p.iter().map(String::as_str).ne(JOBS.iter().copied()) && p.iter().map(String::as_str).ne(JOBS_UNPAGED.iter().copied()));
+    gh.answers.borrow_mut().retain(|(p, ..)| {
+        p.iter().map(String::as_str).ne(JOBS.iter().copied())
+            && p.iter()
+                .map(String::as_str)
+                .ne(JOBS_UNPAGED.iter().copied())
+    });
     gh.on(JOBS, 0, jobs);
     gh.on(JOBS_UNPAGED, 0, jobs);
 }
@@ -1900,8 +2037,17 @@ fn stranded_unreadable_runs_is_an_error_not_a_guess() {
 #[test_id(tstr0a1)]
 #[test]
 fn stranded_run_with_a_job_in_progress_is_not_stranded() {
-    let gh = stranded_fixture(360, r#"["self-hosted","spira-run-9001"]"#, r#"{"runners":[]}"#);
-    stranded_jobs(&gh, &format!(r#"{{"jobs":[{QUEUED_OLD},{{"name":"build","status":"in_progress","created_at":"2026-09-29T00:00:00Z","labels":["self-hosted"]}}]}}"#));
+    let gh = stranded_fixture(
+        360,
+        r#"["self-hosted","spira-run-9001"]"#,
+        r#"{"runners":[]}"#,
+    );
+    stranded_jobs(
+        &gh,
+        &format!(
+            r#"{{"jobs":[{QUEUED_OLD},{{"name":"build","status":"in_progress","created_at":"2026-09-29T00:00:00Z","labels":["self-hosted"]}}]}}"#
+        ),
+    );
     let out = stranded_runners(&gh, repo(), NOW, 300);
     assert!(out.code == 0 && out.lines.is_empty(), "{:?}", out.lines);
 }
@@ -1910,8 +2056,14 @@ fn stranded_run_with_a_job_in_progress_is_not_stranded() {
 #[test]
 fn stranded_failed_repo_or_org_runner_listing_is_an_error() {
     for failing in [RUNNERS, ORG_RUNNERS] {
-        let gh = stranded_fixture(360, r#"["self-hosted","spira-run-9001"]"#, r#"{"runners":[]}"#);
-        gh.answers.borrow_mut().retain(|(p, ..)| p.iter().map(String::as_str).ne(failing.iter().copied()));
+        let gh = stranded_fixture(
+            360,
+            r#"["self-hosted","spira-run-9001"]"#,
+            r#"{"runners":[]}"#,
+        );
+        gh.answers
+            .borrow_mut()
+            .retain(|(p, ..)| p.iter().map(String::as_str).ne(failing.iter().copied()));
         let out = stranded_runners(&gh, repo(), NOW, 300);
         assert!(out.code != 0 && out.lines.is_empty(), "{failing:?}");
     }
@@ -1920,8 +2072,14 @@ fn stranded_failed_repo_or_org_runner_listing_is_an_error() {
 #[test_id(tstr0a3)]
 #[test]
 fn stranded_online_runner_only_in_the_org_listing_is_not_stranded() {
-    let gh = stranded_fixture(360, r#"["self-hosted","spira-run-9001"]"#, r#"{"runners":[]}"#);
-    gh.answers.borrow_mut().retain(|(p, ..)| p.iter().map(String::as_str).ne(ORG_RUNNERS.iter().copied()));
+    let gh = stranded_fixture(
+        360,
+        r#"["self-hosted","spira-run-9001"]"#,
+        r#"{"runners":[]}"#,
+    );
+    gh.answers
+        .borrow_mut()
+        .retain(|(p, ..)| p.iter().map(String::as_str).ne(ORG_RUNNERS.iter().copied()));
     gh.on(ORG_RUNNERS, 0, r#"{"total_count":1,"runners":[{"name":"eph-1","status":"online","labels":[{"name":"spira-run-9001"}]}]}"#);
     let out = stranded_runners(&gh, repo(), NOW, 300);
     assert!(out.code == 0 && out.lines.is_empty(), "{:?}", out.lines);
@@ -1930,7 +2088,11 @@ fn stranded_online_runner_only_in_the_org_listing_is_not_stranded() {
 #[test_id(tstr0a4)]
 #[test]
 fn stranded_listing_cut_short_of_its_total_is_an_error() {
-    let gh = stranded_fixture(360, r#"["self-hosted","spira-run-9001"]"#, r#"{"total_count":150,"runners":[]}"#);
+    let gh = stranded_fixture(
+        360,
+        r#"["self-hosted","spira-run-9001"]"#,
+        r#"{"total_count":150,"runners":[]}"#,
+    );
     let out = stranded_runners(&gh, repo(), NOW, 300);
     assert!(out.code != 0 && out.lines.is_empty());
 }
@@ -2126,14 +2288,32 @@ fn no_round_image_verb_is_known() {
     let dir = testkit::TempDir::new("forge-ami-verbs");
     let mut env = spira_config::process::fixture_metrics_env(dir.path(), "", &[]);
     env.retain(|(k, _)| matches!(*k, "SPIRA_TOML" | "SPIRA_HOME"));
-    let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
+    let edits: Vec<(&str, Option<&str>)> =
+        env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
     let _env = testkit::env(&edits);
-    for gone in ["ami-runs", "ami-dispatch", "ami-result", "ami-at", "ami-log"] {
+    for gone in [
+        "ami-runs",
+        "ami-dispatch",
+        "ami-result",
+        "ami-at",
+        "ami-log",
+    ] {
         let _ = crate::diag::take();
         let args = ["x".to_string(), "aaaaaaa".to_string()];
-        crate::client::dispatch(&FakeGh::default(), &NoProc, &Finished::new(), gone, repo(), &args, None);
+        crate::client::dispatch(
+            &FakeGh::default(),
+            &NoProc,
+            &Finished::new(),
+            gone,
+            repo(),
+            &args,
+            None,
+        );
         let said = crate::diag::take().join("\n");
-        assert!(said.contains(&format!("unknown command: {gone}")), "{gone}: {said}");
+        assert!(
+            said.contains(&format!("unknown command: {gone}")),
+            "{gone}: {said}"
+        );
         assert!(!crate::telemetry::OPERATIONS.contains(&gone), "{gone}");
     }
 }
@@ -2146,7 +2326,10 @@ fn what_a_verb_says_on_stderr_reaches_the_in_process_caller() {
     let _ = crate::diag::take();
     let out = crate::cmds::dispatch(&FakeGh::default(), repo(), "gate.yml", "", "");
     assert_eq!(out.code, 1);
-    assert_eq!(crate::diag::take(), vec!["forge: dispatch: ref required".to_string()]);
+    assert_eq!(
+        crate::diag::take(),
+        vec!["forge: dispatch: ref required".to_string()]
+    );
     assert!(crate::diag::take().is_empty(), "a take empties the buffer");
 }
 
@@ -2155,12 +2338,19 @@ fn what_a_verb_says_on_stderr_reaches_the_in_process_caller() {
 fn a_refused_rerun_names_its_reason_on_stderr() {
     let _ = crate::diag::take();
     let gh = FakeGh::default();
-    gh.on(&["api", "repos/{owner}/{repo}/actions/runs/7"], 0, r#"{"status":"completed","conclusion":"success","head_sha":"abc","path":"gate.yml"}"#);
+    gh.on(
+        &["api", "repos/{owner}/{repo}/actions/runs/7"],
+        0,
+        r#"{"status":"completed","conclusion":"success","head_sha":"abc","path":"gate.yml"}"#,
+    );
     let out = workflow_rerun(&gh, repo(), "7");
     assert_eq!(out.code, 3);
     let err = crate::diag::take();
     assert_eq!(err.len(), 1, "{err:?}");
-    assert!(err[0].starts_with("forge: workflow-rerun refused: run 7 concluded success"), "{err:?}");
+    assert!(
+        err[0].starts_with("forge: workflow-rerun refused: run 7 concluded success"),
+        "{err:?}"
+    );
 }
 
 #[test_id(ti8ezub)]
@@ -2169,8 +2359,14 @@ fn only_the_default_name_runs_in_process_and_any_declared_path_is_a_stand_in() {
     use crate::client::{route_of, Route};
     assert_eq!(route_of(Path::new("forge")), Route::InProcess);
     assert_eq!(route_of(Path::new("")), Route::InProcess);
-    assert_eq!(route_of(Path::new("fx/forge-fake.sh")), Route::Program("fx/forge-fake.sh".into()));
-    assert_eq!(route_of(Path::new("fx/forge")), Route::Program("fx/forge".into()));
+    assert_eq!(
+        route_of(Path::new("fx/forge-fake.sh")),
+        Route::Program("fx/forge-fake.sh".into())
+    );
+    assert_eq!(
+        route_of(Path::new("fx/forge")),
+        Route::Program("fx/forge".into())
+    );
 }
 
 #[test_id(t4p3j2o)]
@@ -2178,9 +2374,25 @@ fn only_the_default_name_runs_in_process_and_any_declared_path_is_a_stand_in() {
 fn a_stand_in_answers_with_its_code_stdout_stderr_and_reads_the_input() {
     let dir = testkit::TempDir::new("forge-stand-in");
     let bin = dir.path().join("forge-fake.sh");
-    testkit::write_exe(&bin, "#!/bin/sh\necho \"$1 $2 $3\"\ncat\necho oops >&2\nexit 4\n");
-    let r = crate::client::run(&crate::client::Route::Program(bin), "pr-create", Path::new("r"), &["h"], Some(b"body\n"));
-    assert_eq!(r, crate::client::Reply { code: 4, out: "pr-create r h\nbody\n".into(), err: "oops\n".into() });
+    testkit::write_exe(
+        &bin,
+        "#!/bin/sh\necho \"$1 $2 $3\"\ncat\necho oops >&2\nexit 4\n",
+    );
+    let r = crate::client::run(
+        &crate::client::Route::Program(bin),
+        "pr-create",
+        Path::new("r"),
+        &["h"],
+        Some(b"body\n"),
+    );
+    assert_eq!(
+        r,
+        crate::client::Reply {
+            code: 4,
+            out: "pr-create r h\nbody\n".into(),
+            err: "oops\n".into()
+        }
+    );
     assert_eq!(r.stdout(), None);
 }
 
@@ -2188,12 +2400,23 @@ fn a_stand_in_answers_with_its_code_stdout_stderr_and_reads_the_input() {
 #[test]
 fn workflow_rerun_waits_for_the_cancelled_run_to_complete_before_the_rerun() {
     let gh = rerun_gh("cancelled", r#"{"jobs":[]}"#);
-    gh.on_in_turn(&status_view_args(), &["in_progress", "in_progress", "in_progress", "completed"]);
+    gh.on_in_turn(
+        &status_view_args(),
+        &["in_progress", "in_progress", "in_progress", "completed"],
+    );
     let slept = RefCell::new(Vec::new());
-    let out = workflow_rerun_after_cancel(&gh, repo(), "9", Some(120), &|s| slept.borrow_mut().push(s));
+    let out =
+        workflow_rerun_after_cancel(&gh, repo(), "9", Some(120), &|s| slept.borrow_mut().push(s));
     assert_eq!(out.code, 0);
     assert_eq!(*slept.borrow(), [2, 2]);
-    let reads: Vec<usize> = gh.calls.borrow().iter().enumerate().filter(|(_, c)| c.iter().map(String::as_str).eq(status_view_args())).map(|(i, _)| i).collect();
+    let reads: Vec<usize> = gh
+        .calls
+        .borrow()
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.iter().map(String::as_str).eq(status_view_args()))
+        .map(|(i, _)| i)
+        .collect();
     assert_eq!(reads.len(), 4, "the first read, then the polls");
     let rerun = index_of(&gh, is_rerun).expect("rerun asked for");
     assert!(rerun > reads[3], "the rerun comes after the completed read");
@@ -2205,14 +2428,26 @@ fn workflow_rerun_waits_for_the_cancelled_run_to_complete_before_the_rerun() {
 #[test]
 fn workflow_rerun_that_never_sees_the_run_complete_exits_4_and_does_not_rerun() {
     let gh = rerun_gh("cancelled", r#"{"jobs":[]}"#);
-    gh.on_in_turn(&status_view_args(), &["queued", "in_progress", "in_progress", "in_progress", "in_progress"]);
+    gh.on_in_turn(
+        &status_view_args(),
+        &[
+            "queued",
+            "in_progress",
+            "in_progress",
+            "in_progress",
+            "in_progress",
+        ],
+    );
     let _ = crate::diag::take();
     let slept = RefCell::new(0u64);
     let out = workflow_rerun_after_cancel(&gh, repo(), "9", Some(4), &|s| *slept.borrow_mut() += s);
     assert_eq!(out.code, 4);
     assert!(!rerun_called(&gh));
     assert_eq!(*slept.borrow(), 4);
-    assert_eq!(crate::diag::take(), vec!["forge: workflow-rerun: run 9 still in_progress 4s after cancel".to_string()]);
+    assert_eq!(
+        crate::diag::take(),
+        vec!["forge: workflow-rerun: run 9 still in_progress 4s after cancel".to_string()]
+    );
 }
 
 #[test_id(t8gmv9x)]
@@ -2221,7 +2456,12 @@ fn workflow_rerun_of_a_completed_run_never_polls_even_when_told_to_wait() {
     let gh = rerun_gh("cancelled", r#"{"jobs":[]}"#);
     let out = workflow_rerun_after_cancel(&gh, repo(), "9", Some(120), &|_| panic!("slept"));
     assert_eq!(out.code, 0);
-    let reads = gh.calls.borrow().iter().filter(|c| c.iter().map(String::as_str).eq(status_view_args())).count();
+    let reads = gh
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.iter().map(String::as_str).eq(status_view_args()))
+        .count();
     assert_eq!(reads, 1);
     assert!(rerun_called(&gh));
 }
@@ -2233,7 +2473,10 @@ fn workflow_rerun_without_the_flag_asks_for_the_rerun_straight_after_the_cancel(
     gh.on_in_turn(&status_view_args(), &["in_progress"]);
     assert_eq!(workflow_rerun(&gh, repo(), "9").code, 0);
     let calls = gh.calls.borrow();
-    let cancel = calls.iter().position(|c| c.get(1).map(String::as_str) == Some("cancel")).unwrap();
+    let cancel = calls
+        .iter()
+        .position(|c| c.get(1).map(String::as_str) == Some("cancel"))
+        .unwrap();
     assert!(is_rerun(&calls[cancel + 1]));
 }
 
@@ -2241,9 +2484,19 @@ fn workflow_rerun_without_the_flag_asks_for_the_rerun_straight_after_the_cancel(
 #[test]
 fn pr_list_mine_lists_this_installations_open_prs_with_their_branches() {
     let gh = FakeGh::default();
-    gh.on(LIST_MINE, 0, r#"[{"number":232,"headRefName":"spira/sp-a"},{"number":9,"headRefName":"spira/sp-b"}]"#);
+    gh.on(
+        LIST_MINE,
+        0,
+        r#"[{"number":232,"headRefName":"spira/sp-a"},{"number":9,"headRefName":"spira/sp-b"}]"#,
+    );
     let out = pr_list_mine(&gh, repo());
-    assert_eq!((out.code, out.lines), (0, vec!["232 spira/sp-a".to_string(), "9 spira/sp-b".to_string()]));
+    assert_eq!(
+        (out.code, out.lines),
+        (
+            0,
+            vec!["232 spira/sp-a".to_string(), "9 spira/sp-b".to_string()]
+        )
+    );
 }
 
 #[test_id(tu363rk)]
@@ -2251,7 +2504,13 @@ fn pr_list_mine_lists_this_installations_open_prs_with_their_branches() {
 fn pr_list_mine_says_none_by_success_and_unreadable_by_exit_one() {
     let none = FakeGh::default();
     none.on(LIST_MINE, 0, "[]");
-    assert_eq!((pr_list_mine(&none, repo()).code, pr_list_mine(&none, repo()).lines.len()), (0, 0));
+    assert_eq!(
+        (
+            pr_list_mine(&none, repo()).code,
+            pr_list_mine(&none, repo()).lines.len()
+        ),
+        (0, 0)
+    );
     let broken = FakeGh::default();
     broken.on(LIST_MINE, 1, "");
     assert_eq!(pr_list_mine(&broken, repo()).code, 1);
@@ -2268,14 +2527,21 @@ fn variable_set_hands_gh_the_value_on_stdin_and_never_in_argv() {
     let out = variable_set(&gh, repo(), "NAME", b"line one\nline two\n");
     assert_eq!(out.code, 0);
     assert_eq!(*gh.calls.borrow(), [vec!["variable", "set", "NAME"]]);
-    assert_eq!(*gh.inputs.borrow(), [Some(b"line one\nline two\n".to_vec())]);
+    assert_eq!(
+        *gh.inputs.borrow(),
+        [Some(b"line one\nline two\n".to_vec())]
+    );
 }
 
 #[test_id(tx8h1w1)]
 #[test]
 fn a_failed_variable_set_exits_non_zero_with_what_gh_said() {
     let gh = FakeGh::default();
-    gh.on(&["variable", "set", "NAME"], 1, "HTTP 403: Resource not accessible by integration\n");
+    gh.on(
+        &["variable", "set", "NAME"],
+        1,
+        "HTTP 403: Resource not accessible by integration\n",
+    );
     let _ = crate::diag::take();
     let out = variable_set(&gh, repo(), "NAME", b"v");
     assert_eq!(out.code, 1);
@@ -2298,11 +2564,20 @@ fn the_verb_table_routes_variable_set_with_its_stdin() {
     let dir = testkit::TempDir::new("forge-variable-set-dispatch");
     let mut env = spira_config::process::fixture_metrics_env(dir.path(), "", &[]);
     env.retain(|(k, _)| matches!(*k, "SPIRA_TOML" | "SPIRA_HOME"));
-    let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
+    let edits: Vec<(&str, Option<&str>)> =
+        env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
     let _env = testkit::env(&edits);
     let gh = FakeGh::default();
     gh.on(&["variable", "set", "NAME"], 0, "");
-    let out = crate::client::dispatch(&gh, &NoProc, &Finished::new(), "variable-set", repo(), &["NAME".to_string()], Some(b"v\n"));
+    let out = crate::client::dispatch(
+        &gh,
+        &NoProc,
+        &Finished::new(),
+        "variable-set",
+        repo(),
+        &["NAME".to_string()],
+        Some(b"v\n"),
+    );
     assert_eq!(out.code, 0, "{:?}", crate::diag::take());
     assert_eq!(*gh.inputs.borrow(), [Some(b"v\n".to_vec())]);
 }
@@ -2313,15 +2588,43 @@ fn the_verb_table_passes_every_argument_after_the_base_to_branch_protect_as_a_ch
     let dir = testkit::TempDir::new("forge-branch-protect-dispatch");
     let mut env = spira_config::process::fixture_metrics_env(dir.path(), "", &[]);
     env.retain(|(k, _)| matches!(*k, "SPIRA_TOML" | "SPIRA_HOME"));
-    let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
+    let edits: Vec<(&str, Option<&str>)> =
+        env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
     let _env = testkit::env(&edits);
     let gh = FakeGh::default();
-    gh.on(&["api", "repos/{owner}/{repo}/branches/main/protection", "--method", "PUT", "--input", "-"], 0, "{}");
-    let args: Vec<String> = ["main", "test", "infra"].iter().map(|s| s.to_string()).collect();
-    let out = crate::client::dispatch(&gh, &NoProc, &Finished::new(), "branch-protect", repo(), &args, None);
+    gh.on(
+        &[
+            "api",
+            "repos/{owner}/{repo}/branches/main/protection",
+            "--method",
+            "PUT",
+            "--input",
+            "-",
+        ],
+        0,
+        "{}",
+    );
+    let args: Vec<String> = ["main", "test", "infra"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let out = crate::client::dispatch(
+        &gh,
+        &NoProc,
+        &Finished::new(),
+        "branch-protect",
+        repo(),
+        &args,
+        None,
+    );
     assert_eq!(out.code, 0, "{:?}", crate::diag::take());
     let body = String::from_utf8(gh.inputs.borrow()[0].clone().unwrap()).unwrap();
-    assert!(body.contains(r#""context":"test""#) && body.contains(r#""context":"infra""#) && !body.contains("gate"), "{body}");
+    assert!(
+        body.contains(r#""context":"test""#)
+            && body.contains(r#""context":"infra""#)
+            && !body.contains("gate"),
+        "{body}"
+    );
 }
 
 // ── finished-run memo ────────────────────────────────────────────────────────────────────
@@ -2342,34 +2645,84 @@ impl Proc for CountingProc {
             return (1, Vec::new());
         }
         let ids = script.contains("get('jobs'");
-        (0, if ids { b"11\n12\n".to_vec() } else { Vec::new() })
+        (
+            0,
+            if ids {
+                b"11\n12\n".to_vec()
+            } else {
+                Vec::new()
+            },
+        )
     }
 }
 
 type Verb = fn(&dyn Gh, &dyn Proc, &Path, &str, &str, &Finished) -> Out;
 
-const STATUS_LIST: &[&str] = &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"];
-const BATCH_LIST: &[&str] = &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,conclusion,status,updatedAt,headSha,url", "--limit", "1"];
+const STATUS_LIST: &[&str] = &[
+    "run",
+    "list",
+    "--branch",
+    "b",
+    "--workflow",
+    "Gate",
+    "--json",
+    "databaseId,attempt,status,conclusion,headSha,url",
+    "--limit",
+    "1",
+];
+const BATCH_LIST: &[&str] = &[
+    "run",
+    "list",
+    "--branch",
+    "b",
+    "--workflow",
+    "Gate",
+    "--json",
+    "databaseId,attempt,conclusion,status,updatedAt,headSha,url",
+    "--limit",
+    "1",
+];
 const RUN_JOBS: &[&str] = &["api", "repos/{owner}/{repo}/actions/runs/5/jobs"];
 
 fn run_row(status: &str, conclusion: &str, attempt: u32) -> String {
-    format!(r#"[{{"databaseId":5,"attempt":{attempt},"status":"{status}","conclusion":"{conclusion}","headSha":"abc","url":"https://x/5","updatedAt":"2026-01-01T00:00:00Z"}}]"#)
+    format!(
+        r#"[{{"databaseId":5,"attempt":{attempt},"status":"{status}","conclusion":"{conclusion}","headSha":"abc","url":"https://x/5","updatedAt":"2026-01-01T00:00:00Z"}}]"#
+    )
 }
 
 /// A run of two jobs, every read of it answering.
 fn two_job_gh(list: &[&str], row: &str) -> FakeGh {
     let gh = FakeGh::default();
     gh.on(list, 0, row);
-    gh.on(RUN_JOBS, 0, r#"{"jobs":[{"id":11,"conclusion":"success"},{"id":12,"conclusion":"success"}]}"#);
-    gh.on(&["api", "repos/{owner}/{repo}/actions/runs/5/artifacts"], 0, r#"{"artifacts":[]}"#);
+    gh.on(
+        RUN_JOBS,
+        0,
+        r#"{"jobs":[{"id":11,"conclusion":"success"},{"id":12,"conclusion":"success"}]}"#,
+    );
+    gh.on(
+        &["api", "repos/{owner}/{repo}/actions/runs/5/artifacts"],
+        0,
+        r#"{"artifacts":[]}"#,
+    );
     for job in ["11", "12"] {
-        gh.on(&["api", &format!("repos/{{owner}}/{{repo}}/check-runs/{job}/annotations")], 0, "[]");
+        gh.on(
+            &[
+                "api",
+                &format!("repos/{{owner}}/{{repo}}/check-runs/{job}/annotations"),
+            ],
+            0,
+            "[]",
+        );
     }
     gh
 }
 
 /// One call's answer, the `gh` argvs it made and how many programs it ran.
-fn observed(verb: Verb, gh: &FakeGh, finished: &Finished) -> (Vec<String>, Vec<Vec<String>>, usize) {
+fn observed(
+    verb: Verb,
+    gh: &FakeGh,
+    finished: &Finished,
+) -> (Vec<String>, Vec<Vec<String>>, usize) {
     let proc = CountingProc::default();
     gh.calls.borrow_mut().clear();
     let out = verb(gh, &proc, repo(), "Gate", "b", finished);
@@ -2381,15 +2734,22 @@ fn observed(verb: Verb, gh: &FakeGh, finished: &Finished) -> (Vec<String>, Vec<V
 #[test]
 fn check_status_red_whose_failed_job_log_cannot_be_read_says_so() {
     const LOGS: &[&str] = &["api", "repos/{owner}/{repo}/actions/jobs/11/logs"];
-    const NOT_FOUND: &str = "HTTP 404: Not Found (https://api.github.com/repos/o/r/actions/jobs/11/logs)";
+    const NOT_FOUND: &str =
+        "HTTP 404: Not Found (https://api.github.com/repos/o/r/actions/jobs/11/logs)";
     let named = format!("(gh exit 1: {NOT_FOUND})");
     for (code, why, err) in [
         (124, "(gh exit 124)", ""),
         (0, "(empty log)", ""),
-        (1, named.as_str(), "\nHTTP 404: Not Found (https://api.github.com/repos/o/r/actions/jobs/11/logs)\n"),
+        (
+            1,
+            named.as_str(),
+            "\nHTTP 404: Not Found (https://api.github.com/repos/o/r/actions/jobs/11/logs)\n",
+        ),
     ] {
         let gh = two_job_gh(STATUS_LIST, &run_row("completed", "failure", 1));
-        gh.answers.borrow_mut().retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
+        gh.answers
+            .borrow_mut()
+            .retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
         gh.on(RUN_JOBS, 0, r#"{"jobs":[{"id":11,"name":"gate","conclusion":"failure","steps":[{"name":"Run CI","conclusion":"failure"}]}]}"#);
         gh.on_err(LOGS, code, "", err);
         let finished = Finished::new();
@@ -2403,7 +2763,9 @@ fn check_status_red_whose_failed_job_log_cannot_be_read_says_so() {
                 .any(|l| l.starts_with("fail-evidence:") || l.starts_with("step-log: ")),
             "{lines:?}"
         );
-        gh.answers.borrow_mut().retain(|(argv, ..)| argv.as_slice() != LOGS);
+        gh.answers
+            .borrow_mut()
+            .retain(|(argv, ..)| argv.as_slice() != LOGS);
         gh.on(LOGS, 0, "served now\n");
         let (again, ..) = observed(check_status, &gh, &finished);
         assert!(
@@ -2419,7 +2781,10 @@ fn answers_a_finished_run_once(verb: Verb, list: &[&str], conclusion: &str) {
     let gh = two_job_gh(list, &run_row("completed", conclusion, 1));
     let finished = Finished::new();
     let (first, first_calls, first_ran) = observed(verb, &gh, &finished);
-    assert!(first_calls.len() >= 4 && first_ran >= 3, "the fixture must reach jobs and annotations: {first_calls:?}");
+    assert!(
+        first_calls.len() >= 4 && first_ran >= 3,
+        "the fixture must reach jobs and annotations: {first_calls:?}"
+    );
     let (again, calls, ran) = observed(verb, &gh, &finished);
     assert_eq!(calls, vec![list.to_vec()]);
     assert_eq!(ran, 0);
@@ -2441,7 +2806,10 @@ fn batch_ci_status_answers_a_finished_failed_run_from_the_run_list_alone_the_sec
 #[test_id(tc147q0)]
 #[test]
 fn a_rerun_at_a_higher_attempt_reads_jobs_and_annotations_again() {
-    for (verb, list, conclusion) in [(check_status as Verb, STATUS_LIST, "success"), (batch_ci_status as Verb, BATCH_LIST, "failure")] {
+    for (verb, list, conclusion) in [
+        (check_status as Verb, STATUS_LIST, "success"),
+        (batch_ci_status as Verb, BATCH_LIST, "failure"),
+    ] {
         let gh = two_job_gh(list, &run_row("completed", conclusion, 2));
         gh.on_in_turn(list, &[&run_row("completed", conclusion, 1)]);
         let finished = Finished::new();
@@ -2454,17 +2822,30 @@ fn a_rerun_at_a_higher_attempt_reads_jobs_and_annotations_again() {
 #[test_id(t4lhxvr)]
 #[test]
 fn an_unfinished_run_or_a_failed_read_is_read_again_every_time() {
-    let verbs = [(check_status as Verb, STATUS_LIST, "success"), (batch_ci_status as Verb, BATCH_LIST, "failure")];
+    let verbs = [
+        (check_status as Verb, STATUS_LIST, "success"),
+        (batch_ci_status as Verb, BATCH_LIST, "failure"),
+    ];
     for (verb, list, conclusion) in verbs {
         let running = two_job_gh(list, &run_row("in_progress", "", 1));
         // `batch-ci-status` reads the jobs of a run still going; `check-status` does not.
         let broken_jobs = two_job_gh(list, &run_row("completed", conclusion, 1));
-        broken_jobs.answers.borrow_mut().retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
+        broken_jobs
+            .answers
+            .borrow_mut()
+            .retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
         broken_jobs.on(RUN_JOBS, 1, "");
         let broken_annotation = two_job_gh(list, &run_row("completed", conclusion, 1));
         let annotation = "repos/{owner}/{repo}/check-runs/12/annotations";
-        broken_annotation.answers.borrow_mut().retain(|(argv, ..)| argv[1] != annotation);
-        for (name, gh) in [("in_progress", running), ("jobs read fails", broken_jobs), ("annotation read fails", broken_annotation)] {
+        broken_annotation
+            .answers
+            .borrow_mut()
+            .retain(|(argv, ..)| argv[1] != annotation);
+        for (name, gh) in [
+            ("in_progress", running),
+            ("jobs read fails", broken_jobs),
+            ("annotation read fails", broken_annotation),
+        ] {
             let finished = Finished::new();
             let first = observed(verb, &gh, &finished);
             assert_eq!(observed(verb, &gh, &finished), first, "{name}");
@@ -2481,7 +2862,13 @@ fn the_oldest_held_answer_is_dropped_at_the_cap() {
     };
     let finished = Finished::new();
     for attempt in 0..=crate::finished::MAX_HELD {
-        finished.keep(key(attempt), &Out { code: 0, lines: vec![] });
+        finished.keep(
+            key(attempt),
+            &Out {
+                code: 0,
+                lines: vec![],
+            },
+        );
     }
     assert!(finished.get(&key(0)).is_none());
     assert!(finished.get(&key(1)).is_some());
@@ -2491,18 +2878,39 @@ fn the_oldest_held_answer_is_dropped_at_the_cap() {
 #[test_id(trxiefk)]
 #[test]
 fn a_failed_program_or_an_empty_artifact_download_is_read_again_next_time() {
-    for (verb, list, conclusion) in [(check_status as Verb, STATUS_LIST, "failure"), (batch_ci_status as Verb, BATCH_LIST, "failure")] {
+    for (verb, list, conclusion) in [
+        (check_status as Verb, STATUS_LIST, "failure"),
+        (batch_ci_status as Verb, BATCH_LIST, "failure"),
+    ] {
         let empty_zip = two_job_gh(list, &run_row("completed", conclusion, 1));
-        empty_zip.on(&["api", "repos/{owner}/{repo}/actions/artifacts/77/zip"], 0, "");
+        empty_zip.on(
+            &["api", "repos/{owner}/{repo}/actions/artifacts/77/zip"],
+            0,
+            "",
+        );
         for (name, gh, broken) in [
-            ("job-id reader", two_job_gh(list, &run_row("completed", conclusion, 1)), Some("get('jobs'")),
-            ("annotation reader", two_job_gh(list, &run_row("completed", conclusion, 1)), Some("annotation_level")),
+            (
+                "job-id reader",
+                two_job_gh(list, &run_row("completed", conclusion, 1)),
+                Some("get('jobs'"),
+            ),
+            (
+                "annotation reader",
+                two_job_gh(list, &run_row("completed", conclusion, 1)),
+                Some("annotation_level"),
+            ),
             ("empty artifact zip", empty_zip, None),
         ] {
             let finished = Finished::new();
             let calls: Vec<usize> = (0..2)
                 .map(|_| {
-                    let proc = ArtifactProc { inner: CountingProc { broken, ..Default::default() }, artifact: name == "empty artifact zip" };
+                    let proc = ArtifactProc {
+                        inner: CountingProc {
+                            broken,
+                            ..Default::default()
+                        },
+                        artifact: name == "empty artifact zip",
+                    };
                     gh.calls.borrow_mut().clear();
                     verb(&gh, &proc, repo(), "Gate", "b", &finished);
                     gh.calls.take().len()
@@ -2521,7 +2929,11 @@ struct ArtifactProc {
 
 impl Proc for ArtifactProc {
     fn run(&self, program: &str, args: &[&str], input: Option<&[u8]>) -> (i32, Vec<u8>) {
-        if self.artifact && args.get(1).is_some_and(|script| script.contains("batch-results-")) {
+        if self.artifact
+            && args
+                .get(1)
+                .is_some_and(|script| script.contains("batch-results-"))
+        {
             return (0, b"77\n".to_vec());
         }
         self.inner.run(program, args, input)
@@ -2555,22 +2967,60 @@ const COLOURED_FAIL: &str = "2026-12-05T06:00:00Z \x1b[32mok\x1b[0m 1\n2026-12-0
 fn check_status_reads_a_failed_step_log_that_carries_escape_sequences() {
     let gh = FakeGh::default();
     gh.on(
-        &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"],
+        &[
+            "run",
+            "list",
+            "--branch",
+            "b",
+            "--workflow",
+            "Gate",
+            "--json",
+            "databaseId,attempt,status,conclusion,headSha,url",
+            "--limit",
+            "1",
+        ],
         0,
         r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#,
     );
     gh.on(&["api", "repos/{owner}/{repo}/actions/runs/7/jobs"], 0, r#"{"jobs":[{"id":55,"name":"gate","conclusion":"failure","steps":[{"name":"deploy/ci.sh","conclusion":"failure"}]}]}"#);
     answer_log_like_gh(&gh, 55, COLOURED_FAIL);
     let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
-    assert!(out.lines.iter().any(|l| l == "fail-evidence: FAIL  naming the repair command (expected 1, got 2)"), "{:?}", out.lines);
-    assert!(out.lines.iter().any(|l| l.starts_with("step-log:")), "{:?}", out.lines);
-    assert!(!out.lines.iter().any(|l| l.starts_with("step-log-unread:") || l.contains('\x1b')), "{:?}", out.lines);
+    assert!(
+        out.lines
+            .iter()
+            .any(|l| l == "fail-evidence: FAIL  naming the repair command (expected 1, got 2)"),
+        "{:?}",
+        out.lines
+    );
+    assert!(
+        out.lines.iter().any(|l| l.starts_with("step-log:")),
+        "{:?}",
+        out.lines
+    );
+    assert!(
+        !out.lines
+            .iter()
+            .any(|l| l.starts_with("step-log-unread:") || l.contains('\x1b')),
+        "{:?}",
+        out.lines
+    );
 }
 
 fn step_scoped_log_gh(step: &str, log: &str) -> FakeGh {
     let gh = FakeGh::default();
     gh.on(
-        &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"],
+        &[
+            "run",
+            "list",
+            "--branch",
+            "b",
+            "--workflow",
+            "Gate",
+            "--json",
+            "databaseId,attempt,status,conclusion,headSha,url",
+            "--limit",
+            "1",
+        ],
         0,
         r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#,
     );
@@ -2604,9 +3054,24 @@ fn check_status_red_evidence_for_a_failed_curl_step_excludes_earlier_steps_outpu
 ";
     let gh = step_scoped_log_gh("Report result as commit status (test)", log);
     let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
-    let ev: Vec<&String> = out.lines.iter().filter(|l| l.starts_with("fail-evidence:")).collect();
-    assert!(ev.iter().any(|l| l.contains("curl: (22) The requested URL returned error: 502")), "{:?}", out.lines);
-    assert!(!ev.iter().any(|l| l.contains("483 paths") || l.contains("libassert") || l.contains("hello-2.12")), "{:?}", out.lines);
+    let ev: Vec<&String> = out
+        .lines
+        .iter()
+        .filter(|l| l.starts_with("fail-evidence:"))
+        .collect();
+    assert!(
+        ev.iter()
+            .any(|l| l.contains("curl: (22) The requested URL returned error: 502")),
+        "{:?}",
+        out.lines
+    );
+    assert!(
+        !ev.iter().any(|l| l.contains("483 paths")
+            || l.contains("libassert")
+            || l.contains("hello-2.12")),
+        "{:?}",
+        out.lines
+    );
 }
 
 #[test_id(t19ayup)]
@@ -2627,10 +3092,27 @@ fn check_status_red_evidence_for_a_suites_step_excludes_an_earlier_steps_assert_
 ";
     let gh = step_scoped_log_gh("suites", log);
     let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
-    let ev: Vec<&String> = out.lines.iter().filter(|l| l.starts_with("fail-evidence:")).collect();
-    assert!(ev.iter().any(|l| l.contains("FAIL  suite alpha")), "{:?}", out.lines);
-    assert!(ev.iter().any(|l| l.contains("running 3 tests")), "{:?}", out.lines);
-    assert!(!ev.iter().any(|l| l.contains("assert_cmd") || l.contains("post-step")), "{:?}", out.lines);
+    let ev: Vec<&String> = out
+        .lines
+        .iter()
+        .filter(|l| l.starts_with("fail-evidence:"))
+        .collect();
+    assert!(
+        ev.iter().any(|l| l.contains("FAIL  suite alpha")),
+        "{:?}",
+        out.lines
+    );
+    assert!(
+        ev.iter().any(|l| l.contains("running 3 tests")),
+        "{:?}",
+        out.lines
+    );
+    assert!(
+        !ev.iter()
+            .any(|l| l.contains("assert_cmd") || l.contains("post-step")),
+        "{:?}",
+        out.lines
+    );
 }
 
 #[test_id(tp2r9ed)]
@@ -2644,7 +3126,12 @@ fn pr_red_and_never_tested_read_a_log_that_carries_escape_sequences() {
     );
     answer_log_like_gh(&gh, 77, COLOURED_FAIL);
     let lines = pr_red(&gh, repo(), "spira/sp-a").lines;
-    assert!(lines.iter().any(|l| l.starts_with("fail-line:") && l.contains("FAIL  naming") && !l.contains('\x1b')), "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("fail-line:")
+            && l.contains("FAIL  naming")
+            && !l.contains('\x1b')),
+        "{lines:?}"
+    );
 
     let gh = rerun_gh("failure", FAULT_LOG_JOBS);
     answer_log_like_gh(&gh, 99, "\x1b[31mgate: HARNESS FAULT (batch rc=2)\x1b[0m\n");
@@ -2655,9 +3142,17 @@ fn pr_red_and_never_tested_read_a_log_that_carries_escape_sequences() {
 #[test]
 fn job_log_refusal_for_any_other_reason_is_returned_as_gh_gave_it() {
     let gh = FakeGh::default();
-    gh.on_err(&["api", "repos/{owner}/{repo}/actions/jobs/5/logs"], 1, "", "HTTP 404: Not Found");
+    gh.on_err(
+        &["api", "repos/{owner}/{repo}/actions/jobs/5/logs"],
+        1,
+        "",
+        "HTTP 404: Not Found",
+    );
     let out = crate::ports::job_log(&gh, repo(), 5);
-    assert_eq!((out.code, out.err_line().as_deref()), (1, Some("HTTP 404: Not Found")));
+    assert_eq!(
+        (out.code, out.err_line().as_deref()),
+        (1, Some("HTTP 404: Not Found"))
+    );
     assert_eq!(gh.calls.borrow().len(), 1);
 }
 
@@ -2669,15 +3164,48 @@ fn run_metadata_and_build_errors_read_logs_that_carry_escape_sequences() {
     gh.on(&["api", "repos/{owner}/{repo}/actions/runs/9/jobs"], 0, r#"{"jobs":[{"id":5,"status":"in_progress","started_at":"2026-09-29T00:01:00Z","steps":[]}]}"#);
     answer_log_like_gh(&gh, 5, "2026-09-29T00:40:00.7654321Z \x1b[0mb\x1b[0m\n");
     let out = run_metadata(&gh, repo(), "9").lines;
-    assert_eq!(out.last().unwrap(), &format!("last-activity: {}", epoch("2026-09-29T00:40:00Z")), "{out:?}");
+    assert_eq!(
+        out.last().unwrap(),
+        &format!("last-activity: {}", epoch("2026-09-29T00:40:00Z")),
+        "{out:?}"
+    );
 
     for (name, id, log, want) in [
-        ("build", 99, "2026-09-29T00:00:03.000Z \x1b[31merror: could not compile `x`\x1b[0m\n", "build-error: error: could not compile `x`"),
-        ("provision", 41, "2026-10-14T01:00:00.000Z \x1b[31mError: VcpuLimitExceeded: limit\x1b[0m\n", "capacity: VcpuLimitExceeded"),
+        (
+            "build",
+            99,
+            "2026-09-29T00:00:03.000Z \x1b[31merror: could not compile `x`\x1b[0m\n",
+            "build-error: error: could not compile `x`",
+        ),
+        (
+            "provision",
+            41,
+            "2026-10-14T01:00:00.000Z \x1b[31mError: VcpuLimitExceeded: limit\x1b[0m\n",
+            "capacity: VcpuLimitExceeded",
+        ),
     ] {
         let gh = FakeGh::default();
-        gh.on(&["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"], 0, r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#);
-        gh.on(&["api", "repos/{owner}/{repo}/actions/runs/7/jobs"], 0, &format!(r#"{{"jobs":[{{"name":"{name}","id":{id},"conclusion":"failure"}}]}}"#));
+        gh.on(
+            &[
+                "run",
+                "list",
+                "--branch",
+                "b",
+                "--workflow",
+                "Gate",
+                "--json",
+                "databaseId,attempt,status,conclusion,headSha,url",
+                "--limit",
+                "1",
+            ],
+            0,
+            r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#,
+        );
+        gh.on(
+            &["api", "repos/{owner}/{repo}/actions/runs/7/jobs"],
+            0,
+            &format!(r#"{{"jobs":[{{"name":"{name}","id":{id},"conclusion":"failure"}}]}}"#),
+        );
         answer_log_like_gh(&gh, id, log);
         let lines = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new()).lines;
         assert!(lines.contains(&want.to_string()), "{name}: {lines:?}");

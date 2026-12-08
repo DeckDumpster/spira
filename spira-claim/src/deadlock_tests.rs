@@ -60,7 +60,12 @@ impl Fake {
     }
     /// A READY bead carrying the poison hold — the machine's record of the poison.
     fn poisoned(self, id: &str) -> Self {
-        self.lc(id, lifecycle::bead::BeadState::Ready, &[lifecycle::bead::HoldKind::Poison], None)
+        self.lc(
+            id,
+            lifecycle::bead::BeadState::Ready,
+            &[lifecycle::bead::HoldKind::Poison],
+            None,
+        )
     }
 }
 
@@ -89,7 +94,12 @@ impl World for Fake {
         self.lc.insert(id.to_string(), r);
         LcApply::Applied
     }
-    fn write_event(&mut self, _id: &str, _kind: spira_config::fact_kind::FactKind, _value: &str) -> Result<(), String> {
+    fn write_event(
+        &mut self,
+        _id: &str,
+        _kind: spira_config::fact_kind::FactKind,
+        _value: &str,
+    ) -> Result<(), String> {
         unreachable!("deadlocked never writes an event")
     }
     fn clear_ask_history(&mut self, _id: &str) -> Result<(), String> {
@@ -133,7 +143,10 @@ fn cand(id: &str, ok: bool, why: &str) -> Candidate {
 }
 
 fn opts(apply: bool) -> Opts {
-    Opts { apply, actor: "groomer".into() }
+    Opts {
+        apply,
+        actor: "groomer".into(),
+    }
 }
 
 #[test_id(tm1tj2d)]
@@ -152,7 +165,9 @@ fn not_poisoned_is_silent_and_uncounted() {
 #[test_id(tu7h0y4)]
 #[test]
 fn keeps_a_bead_whose_work_never_merges() {
-    let mut w = Fake::default().bead("sp-k", "open", None, &[]).poisoned("sp-k");
+    let mut w = Fake::default()
+        .bead("sp-k", "open", None, &[])
+        .poisoned("sp-k");
     let (code, out) = run(
         &opts(false),
         &[cand(
@@ -178,7 +193,9 @@ fn keeps_a_bead_whose_work_never_merges() {
 #[test_id(tfsqvzh)]
 #[test]
 fn dry_run_would_and_writes_nothing() {
-    let mut w = Fake::default().bead("sp-s", "open", None, &[]).poisoned("sp-s");
+    let mut w = Fake::default()
+        .bead("sp-s", "open", None, &[])
+        .poisoned("sp-s");
     let (code, out) = run(&opts(false), &[cand("sp-s", true, "")], &mut w);
     assert_eq!(code, 0);
     assert!(out.contains("WOULD    sp-s finished on spira/sp-s and it merges into origin/main — would lift the poison"), "{out}");
@@ -218,7 +235,9 @@ fn apply_restores_and_leaves_the_attempt_record_standing() {
         "{}",
         w.notes[0].1
     );
-    assert!(!w.lc["sp-s"].holds.contains(&lifecycle::bead::HoldKind::Poison));
+    assert!(!w.lc["sp-s"]
+        .holds
+        .contains(&lifecycle::bead::HoldKind::Poison));
     // sp-wiyr2: the record of the count this lift happened at, so the very next CHECK 4
     // pass — reading the same 3 charged attempts, since deadlocked never floors them —
     // does not poison the bead right back.
@@ -250,7 +269,9 @@ fn apply_unholds_and_never_touches_an_absent_label() {
 #[test]
 fn bd_in_progress_without_a_working_row_is_not_held() {
     use lifecycle::bead::{BeadState, HoldKind};
-    let mut w = Fake::default().bead("sp-s", "in_progress", Some("dwarf-1"), &[]).lc("sp-s", BeadState::Ready, &[HoldKind::Poison], None);
+    let mut w = Fake::default()
+        .bead("sp-s", "in_progress", Some("dwarf-1"), &[])
+        .lc("sp-s", BeadState::Ready, &[HoldKind::Poison], None);
     let (code, out) = run(&opts(false), &[cand("sp-s", true, "")], &mut w);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("WOULD    sp-s"), "{out}");
@@ -309,7 +330,12 @@ fn still_poisoned_after_apply_is_refused() {
         fn lc_unhold_poison(&mut self, _id: &str, _row: &LcRow, _actor: &str) -> LcApply {
             LcApply::Applied // pretend to release it, but never actually do it — the stuck case
         }
-        fn write_event(&mut self, id: &str, t: spira_config::fact_kind::FactKind, v: &str) -> Result<(), String> {
+        fn write_event(
+            &mut self,
+            id: &str,
+            t: spira_config::fact_kind::FactKind,
+            v: &str,
+        ) -> Result<(), String> {
             World::write_event(&mut self.0, id, t, v)
         }
         fn clear_ask_history(&mut self, id: &str) -> Result<(), String> {
@@ -334,7 +360,11 @@ fn still_poisoned_after_apply_is_refused() {
             World::mark_poison_lifted(&mut self.0, id, attempts)
         }
     }
-    let mut w = Stuck(Fake::default().bead("sp-s", "open", None, &[]).poisoned("sp-s"));
+    let mut w = Stuck(
+        Fake::default()
+            .bead("sp-s", "open", None, &[])
+            .poisoned("sp-s"),
+    );
     let (code, out) = run(&opts(true), &[cand("sp-s", true, "")], &mut w);
     assert_eq!(code, 3);
     assert!(

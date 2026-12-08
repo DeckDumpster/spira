@@ -60,7 +60,11 @@ fn split_segments(cmd: &str) -> Vec<Segment> {
             c if c.is_whitespace() && c != '\n' => flush(&mut segs, &mut cur, &mut live),
             '\n' | ';' | '|' | '&' => {
                 flush(&mut segs, &mut cur, &mut live);
-                while i + 1 < chars.len() && matches!(chars[i + 1], '|' | '&') && c != '\n' && c != ';' {
+                while i + 1 < chars.len()
+                    && matches!(chars[i + 1], '|' | '&')
+                    && c != '\n'
+                    && c != ';'
+                {
                     i += 1;
                 }
                 segs.push(Vec::new());
@@ -85,9 +89,15 @@ fn split_segments(cmd: &str) -> Vec<Segment> {
         .map(|mut toks| {
             let mut env = Vec::new();
             while let Some(first) = toks.first() {
-                let is_assign = first.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+                let is_assign = first.split_once('=').is_some_and(|(k, _)| {
+                    !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
                 if is_assign {
-                    let (k, v) = toks.remove(0).split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).unwrap();
+                    let (k, v) = toks
+                        .remove(0)
+                        .split_once('=')
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .unwrap();
                     env.push((k, v));
                 } else if WRAPPERS.contains(&base(first)) {
                     toks.remove(0);
@@ -155,7 +165,9 @@ fn classes_of(seg: &Segment, doors: Option<&Registry>, found: &mut Found) {
     };
     match (tool, arg(1)) {
         ("queue", v @ ("rework" | "resubmit" | "absolve")) => push(format!("queue {v}")),
-        ("queue", "round") if ROUND_VERBS.contains(&arg(2)) => push(format!("queue round-{}", arg(2))),
+        ("queue", "round") if ROUND_VERBS.contains(&arg(2)) => {
+            push(format!("queue round-{}", arg(2)))
+        }
         ("spira-lc", v @ ("close" | "hold" | "unhold" | "reply")) => push(format!("spira-lc {v}")),
         ("bead.sh" | "bead", v @ ("file" | "amend")) => push(format!("bead {v}")),
         ("dwarf", "direct") => push("dwarf direct".into()),
@@ -163,7 +175,11 @@ fn classes_of(seg: &Segment, doors: Option<&Registry>, found: &mut Found) {
         ("spira-config", "set") => push("spira-config set".into()),
         ("batcher", "cut") => push("batcher cut".into()),
         ("systemctl", _) if a.iter().any(|t| t == "--user") => {
-            if let Some(v) = a.iter().skip(1).find(|t| matches!(t.as_str(), "restart" | "stop" | "start")) {
+            if let Some(v) = a
+                .iter()
+                .skip(1)
+                .find(|t| matches!(t.as_str(), "restart" | "stop" | "start"))
+            {
                 push(format!("systemctl {v}"));
             }
         }
@@ -174,7 +190,8 @@ fn classes_of(seg: &Segment, doors: Option<&Registry>, found: &mut Found) {
     }
     if a.iter().any(|t| is_pause_path(t)) {
         let redirected = a.windows(2).any(|w| w[0] == ">" && is_pause_path(&w[1]));
-        let sed_in_place = tool == "sed" && a.iter().any(|t| t.starts_with("-i") || t == "--in-place");
+        let sed_in_place =
+            tool == "sed" && a.iter().any(|t| t.starts_with("-i") || t == "--in-place");
         if redirected || sed_in_place || WRITERS.contains(&tool) {
             push("pause file".into());
         }
@@ -212,7 +229,11 @@ pub struct Inputs<'a> {
 }
 
 fn state_file(i: &Inputs, class: &str) -> std::path::PathBuf {
-    let key = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>();
+    let key = |s: &str| {
+        s.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+    };
     i.state_dir.join(key(i.session)).join(key(class))
 }
 
@@ -221,9 +242,21 @@ fn log_override(i: &Inputs, classes: &[String], why: &str) {
     if let Some(d) = i.log.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(i.log) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(i.log)
+    {
         let cmd = i.command.replace('\n', " ");
-        let _ = writeln!(f, "{}\t{}\t{}\t{}\t{}", i.now, i.session, classes.join(","), why.replace('\n', " "), cmd);
+        let _ = writeln!(
+            f,
+            "{}\t{}\t{}\t{}\t{}",
+            i.now,
+            i.session,
+            classes.join(","),
+            why.replace('\n', " "),
+            cmd
+        );
     }
 }
 
@@ -232,17 +265,38 @@ fn log_door(i: &Inputs, resource: &str, tool: &str, event: &str, reason: &str) {
     if let Some(d) = i.doors_log.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(i.doors_log) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(i.doors_log)
+    {
         let flat = |s: &str| s.replace(['\n', '\t'], " ");
-        let _ = writeln!(f, "{}\t{}\t{}\t{}\t{}\t{}", i.now, flat(i.persona), resource, flat(tool), event, flat(reason));
+        let _ = writeln!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            i.now,
+            flat(i.persona),
+            resource,
+            flat(tool),
+            event,
+            flat(reason)
+        );
     }
 }
 
 fn seen_at(i: &Inputs, class: &str) -> Option<u64> {
-    std::fs::read_to_string(state_file(i, class)).ok().and_then(|s| s.trim().parse::<u64>().ok()).filter(|t| i.now.saturating_sub(*t) < WINDOW_SECS)
+    std::fs::read_to_string(state_file(i, class))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|t| i.now.saturating_sub(*t) < WINDOW_SECS)
 }
 
-pub fn decide(i: &Inputs, shelf: &Result<Vec<Statute>, String>, vocab: &Vocab, doors: Option<&Registry>) -> Outcome {
+pub fn decide(
+    i: &Inputs,
+    shelf: &Result<Vec<Statute>, String>,
+    vocab: &Vocab,
+    doors: Option<&Registry>,
+) -> Outcome {
     let found = find(i.command, doors);
     for name in &found.used_doors {
         let class = format!("door:{name}");
@@ -256,8 +310,18 @@ pub fn decide(i: &Inputs, shelf: &Result<Vec<Statute>, String>, vocab: &Vocab, d
         return Outcome::Pass;
     }
     let door_name = |c: &str| c.strip_prefix("door:").map(str::to_string);
-    let tool_of = |c: &str| found.touch_tools.iter().find(|(k, _)| k == c).map(|(_, t)| t.as_str()).unwrap_or("");
-    let why = overrides.first().map(String::as_str).or(i.env_override.map(str::trim).filter(|w| !w.is_empty()));
+    let tool_of = |c: &str| {
+        found
+            .touch_tools
+            .iter()
+            .find(|(k, _)| k == c)
+            .map(|(_, t)| t.as_str())
+            .unwrap_or("")
+    };
+    let why = overrides
+        .first()
+        .map(String::as_str)
+        .or(i.env_override.map(str::trim).filter(|w| !w.is_empty()));
     if let Some(why) = why {
         log_override(i, &classes, why);
         for c in &classes {
@@ -287,7 +351,10 @@ pub fn decide(i: &Inputs, shelf: &Result<Vec<Statute>, String>, vocab: &Vocab, d
         if hits.is_empty() {
             return Outcome::Pass;
         }
-        return Outcome::Context(format!("Statutes governing this decision ({}), shown again:\n\n{text}", classes.join(", ")));
+        return Outcome::Context(format!(
+            "Statutes governing this decision ({}), shown again:\n\n{text}",
+            classes.join(", ")
+        ));
     }
     for c in &unseen {
         let f = state_file(i, c);
@@ -299,7 +366,12 @@ pub fn decide(i: &Inputs, shelf: &Result<Vec<Statute>, String>, vocab: &Vocab, d
             log_door(i, &n, tool_of(c), "blocked", "");
         }
     }
-    let pointers: Vec<String> = unseen.iter().filter_map(|c| door_name(c)).filter_map(|n| doors?.resource.iter().find(|r| r.name == n)).map(|r| r.pointer()).collect();
+    let pointers: Vec<String> = unseen
+        .iter()
+        .filter_map(|c| door_name(c))
+        .filter_map(|n| doors?.resource.iter().find(|r| r.name == n))
+        .map(|r| r.pointer())
+        .collect();
     let verbs: Vec<&&String> = unseen.iter().filter(|c| !c.starts_with("door:")).collect();
     let mut msg = String::from("statute-check: ");
     for p in &pointers {
@@ -307,7 +379,10 @@ pub fn decide(i: &Inputs, shelf: &Result<Vec<Statute>, String>, vocab: &Vocab, d
         msg.push('\n');
     }
     if verbs.is_empty() {
-        msg.push_str(&format!("Use the tool, or retry the same command within {} minutes and it will go through.", WINDOW_SECS / 60));
+        msg.push_str(&format!(
+            "Use the tool, or retry the same command within {} minutes and it will go through.",
+            WINDOW_SECS / 60
+        ));
     } else {
         msg.push_str(&format!(
             "{} is a decision. The statutes that govern it are below, in full. Read them, then retry the same command within {} minutes and it will go through; if one forbids it, do what it says instead.",
@@ -343,9 +418,15 @@ mod tests {
     #[test]
     fn decision_verbs_are_classified_through_wrappers_and_chains() {
         assert_eq!(c("queue rework sp-abc"), ["queue rework"]);
-        assert_eq!(c("cd /x && FOO=1 /opt/bin/queue round eject r1"), ["queue round-eject"]);
+        assert_eq!(
+            c("cd /x && FOO=1 /opt/bin/queue round eject r1"),
+            ["queue round-eject"]
+        );
         assert_eq!(c("bash -c 'spira-lc hold sp-1'"), ["spira-lc hold"]);
-        assert_eq!(c("systemctl --user restart batcher.service"), ["systemctl restart"]);
+        assert_eq!(
+            c("systemctl --user restart batcher.service"),
+            ["systemctl restart"]
+        );
         assert_eq!(c("bin/reply sp-1 \"ok\""), ["reply"]);
         assert_eq!(c("batcher cut x | tee log"), ["batcher cut"]);
     }
@@ -365,14 +446,21 @@ mod tests {
     #[test_id(tgvw50u)]
     #[test]
     fn a_prefix_override_is_read_from_the_command() {
-        let f = find("STATUTE_CHECK_CONSIDERED=\"law-x read; complies\" queue rework sp-1", None);
+        let f = find(
+            "STATUTE_CHECK_CONSIDERED=\"law-x read; complies\" queue rework sp-1",
+            None,
+        );
         assert_eq!(f.classes, ["queue rework"]);
         assert_eq!(f.overrides, ["law-x read; complies"]);
     }
 
     fn d(cmd: &str) -> Vec<String> {
         let reg = crate::doors::parse(include_str!("../../spira/doors.toml")).unwrap();
-        find(cmd, Some(&reg)).classes.into_iter().filter(|c| c.starts_with("door:")).collect()
+        find(cmd, Some(&reg))
+            .classes
+            .into_iter()
+            .filter(|c| c.starts_with("door:"))
+            .collect()
     }
 
     #[test_id(tn3p2pa)]
@@ -402,7 +490,10 @@ mod tests {
     #[test_id(tfmcr8f)]
     #[test]
     fn round_state_is_stopped_when_written_and_not_when_read() {
-        assert_eq!(d("mv /r/run/rounds-pace/spira/pause /tmp/x"), ["door:round-state"]);
+        assert_eq!(
+            d("mv /r/run/rounds-pace/spira/pause /tmp/x"),
+            ["door:round-state"]
+        );
         assert_eq!(d("rm -f run/rounds-pace/spira/pause"), ["door:round-state"]);
         assert!(d("cat /r/run/rounds-pace/spira/pause").is_empty());
         assert!(d("queue round stop spira --by me --reason r --until u").is_empty());
@@ -431,7 +522,10 @@ mod tests {
     #[test_id(tahemx6)]
     #[test]
     fn builders_bead_branches_and_the_other_resources_each_have_their_pointer() {
-        assert_eq!(d("systemctl --user stop dwarf-sp-1.service"), ["door:builder"]);
+        assert_eq!(
+            d("systemctl --user stop dwarf-sp-1.service"),
+            ["door:builder"]
+        );
         assert!(d("systemctl --user status dwarf-sp-1.service").is_empty());
         assert!(d("slay.sh --bead sp-1 --keep-work").is_empty());
         assert_eq!(d("git branch -D spira/sp-1"), ["door:bead-branch"]);
@@ -439,11 +533,19 @@ mod tests {
         assert!(d("git log spira/sp-1").is_empty());
         assert!(d("rm /r/run/worktree/sp-1/src/main.rs").is_empty());
         assert_eq!(d("rm -rf /r/run/worktree/sp-1"), ["door:bead-branch"]);
-        assert_eq!(d("ln -sfn /r/rel2 /r/spira-releases/current"), ["door:active-release"]);
+        assert_eq!(
+            d("ln -sfn /r/rel2 /r/spira-releases/current"),
+            ["door:active-release"]
+        );
         assert_eq!(d("rm -rf /r/dwarf-build/abc"), ["door:build-dir"]);
     }
 
-    fn inputs<'a>(dir: &'a Path, command: &'a str, now: u64, env_override: Option<&'a str>) -> Inputs<'a> {
+    fn inputs<'a>(
+        dir: &'a Path,
+        command: &'a str,
+        now: u64,
+        env_override: Option<&'a str>,
+    ) -> Inputs<'a> {
         Inputs {
             command,
             description: "",
@@ -467,15 +569,42 @@ mod tests {
         let reg = crate::doors::parse(include_str!("../../spira/doors.toml")).unwrap();
         let dir = testkit::TempDir::new("doors-block");
         let cmd = "git update-ref refs/heads/local/main deadbeef";
-        let first = decide(&inputs(&dir, cmd, 1000, None), &no_statutes(), &Vocab::default(), Some(&reg));
-        let Outcome::Block(text) = first else { panic!("{first:?}") };
-        assert!(text.contains("queue hand-land") && text.contains("--tip <40-hex> --by <actor>"), "{text}");
+        let first = decide(
+            &inputs(&dir, cmd, 1000, None),
+            &no_statutes(),
+            &Vocab::default(),
+            Some(&reg),
+        );
+        let Outcome::Block(text) = first else {
+            panic!("{first:?}")
+        };
+        assert!(
+            text.contains("queue hand-land") && text.contains("--tip <40-hex> --by <actor>"),
+            "{text}"
+        );
         assert!(text.contains("This touches landing-ref."), "{text}");
-        assert_eq!(decide(&inputs(&dir, cmd, 1010, None), &no_statutes(), &Vocab::default(), Some(&reg)), Outcome::Pass);
+        assert_eq!(
+            decide(
+                &inputs(&dir, cmd, 1010, None),
+                &no_statutes(),
+                &Vocab::default(),
+                Some(&reg)
+            ),
+            Outcome::Pass
+        );
         let log = std::fs::read_to_string(dir.join("doors.log")).unwrap();
         let lines: Vec<&str> = log.lines().collect();
-        assert_eq!(lines, ["1000\tconcierge\tlanding-ref\tgit\tblocked\t", "1010\tconcierge\tlanding-ref\tgit\tretried\t"]);
-        assert!(!log.contains("deadbeef") && !log.contains("update-ref"), "no command arguments in the log: {log}");
+        assert_eq!(
+            lines,
+            [
+                "1000\tconcierge\tlanding-ref\tgit\tblocked\t",
+                "1010\tconcierge\tlanding-ref\tgit\tretried\t"
+            ]
+        );
+        assert!(
+            !log.contains("deadbeef") && !log.contains("update-ref"),
+            "no command arguments in the log: {log}"
+        );
     }
 
     #[test_id(tvg3dhj)]
@@ -484,9 +613,19 @@ mod tests {
         let reg = crate::doors::parse(include_str!("../../spira/doors.toml")).unwrap();
         let dir = testkit::TempDir::new("doors-use");
         let touch = "git branch -f local/main abc";
-        let run = |cmd, now, ov| decide(&inputs(&dir, cmd, now, ov), &no_statutes(), &Vocab::default(), Some(&reg));
+        let run = |cmd, now, ov| {
+            decide(
+                &inputs(&dir, cmd, now, ov),
+                &no_statutes(),
+                &Vocab::default(),
+                Some(&reg),
+            )
+        };
         assert!(matches!(run(touch, 5, None), Outcome::Block(_)));
-        assert_eq!(run("queue hand-land sp-1 spira --tip abc", 9, None), Outcome::Pass);
+        assert_eq!(
+            run("queue hand-land sp-1 spira --tip abc", 9, None),
+            Outcome::Pass
+        );
         assert_eq!(run(touch, 20, Some("operator said so")), Outcome::Pass);
         let log = std::fs::read_to_string(dir.join("doors.log")).unwrap();
         let events: Vec<&str> = log.lines().map(|l| l.split('\t').nth(4).unwrap()).collect();

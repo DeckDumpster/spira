@@ -108,13 +108,7 @@ enum StepFail {
 
 /// Run one `release` step; forward its stderr (release prefixes its own lines); Err is the
 /// fault text.
-fn step(
-    w: &World,
-    plan: &Plan,
-    bin: &Path,
-    what: &str,
-    a: Vec<String>,
-) -> Result<String, String> {
+fn step(w: &World, plan: &Plan, bin: &Path, what: &str, a: Vec<String>) -> Result<String, String> {
     step_in(w, plan, bin, what, a, None)
         .map(|(out, _)| out)
         .map_err(|e| match e {
@@ -281,7 +275,10 @@ fn activate_once(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
     let bin = activation_bin(w, plan, sha)?;
     let key: String = sha.chars().take(12).collect();
     let log = plan.run.join(format!("release-activate-{key}.log"));
-    let detached = w.scripts.own_unit_restarted_by(&plan.releases.join(sha)).map(|_| (key.as_str(), log.as_path()));
+    let detached = w
+        .scripts
+        .own_unit_restarted_by(&plan.releases.join(sha))
+        .map(|_| (key.as_str(), log.as_path()));
     let ran = step_in(
         w,
         plan,
@@ -306,7 +303,9 @@ fn activate_once(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
             if cur != sha {
                 return Err(format!("release activate {sha}: {why}; current is {cur}"));
             }
-            w.err(format!("queue land-local: {why}; current is {sha}, so release {sha} is in effect"));
+            w.err(format!(
+                "queue land-local: {why}; current is {sha}, so release {sha} is in effect"
+            ));
             return Ok(());
         }
     };
@@ -316,9 +315,17 @@ fn activate_once(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
     }
     let cur = current_name(&plan.releases);
     if cur != sha {
-        let lines: Vec<&str> = failure.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let lines: Vec<&str> = failure
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
         let unit_lines: Vec<&str> = lines.iter().copied().filter(|l| names_unit(l)).collect();
-        let shown = if unit_lines.is_empty() { lines } else { unit_lines };
+        let shown = if unit_lines.is_empty() {
+            lines
+        } else {
+            unit_lines
+        };
         return Err(format!(
             "release activate {sha} exited 0 but current is {cur}: {}",
             shown.join(" | ")
@@ -355,10 +362,7 @@ mod release_bin_tests {
     fn a_bin_dir_without_a_release_binary_refuses_naming_it() {
         let root = testkit::TempDir::new("deploy-release-bin");
         let bins = root.join("nonexistent");
-        let e = release_bin(Some(bins.as_path()), || {
-            Ok(PathBuf::from("unused"))
-        })
-        .unwrap_err();
+        let e = release_bin(Some(bins.as_path()), || Ok(PathBuf::from("unused"))).unwrap_err();
         assert!(
             e.contains(&format!("no release binary at {}/release", bins.display())),
             "{e}"

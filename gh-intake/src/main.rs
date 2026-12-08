@@ -5,7 +5,10 @@
 
 use gh_intake::closeout::{self, Ctx, Deps};
 use gh_intake::logic;
-use gh_intake::real::{RealBd, RealGh, RealCloseouts, RealGit, RealHttp, RealLifecycle, RealMail, RealRepo, FileSeen, FileStamp};
+use gh_intake::real::{
+    FileSeen, FileStamp, RealBd, RealCloseouts, RealGh, RealGit, RealHttp, RealLifecycle, RealMail,
+    RealRepo,
+};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -28,7 +31,10 @@ fn closeout_env() -> Result<(String, PathBuf), String> {
 }
 
 fn closeout_ctx(run: PathBuf) -> Result<Ctx, String> {
-    Ok(Ctx { run, skuld_label: spira_config::process::cfg("SPIRA_SKULD_LABEL")? })
+    Ok(Ctx {
+        run,
+        skuld_label: spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
+    })
 }
 
 fn closeout_cmd(args: &[String]) -> ExitCode {
@@ -64,7 +70,15 @@ fn closeout_cmd(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let d = Deps { bd: &bd, gh: &gh, git: &git, repo: &repo, mail: &mail, lc: &lc, co: &co };
+    let d = Deps {
+        bd: &bd,
+        gh: &gh,
+        git: &git,
+        repo: &repo,
+        mail: &mail,
+        lc: &lc,
+        co: &co,
+    };
     let log = closeout::gh_issue_closeout(&d, &ctx, &args[0], &args[1], Path::new(&args[2]));
     for l in log {
         println!("{l}");
@@ -75,14 +89,22 @@ fn closeout_cmd(args: &[String]) -> ExitCode {
 /// The fixture's stand-in mail program (`SPIRA_MAIL_BIN`, registered config); none (empty)
 /// sends in-process.
 fn mail_stand_in() -> Option<String> {
-    spira_config::process::cfg("SPIRA_MAIL_BIN").ok().filter(|m| !m.is_empty())
+    spira_config::process::cfg("SPIRA_MAIL_BIN")
+        .ok()
+        .filter(|m| !m.is_empty())
 }
 
 #[allow(clippy::type_complexity)]
 fn ports(home: String) -> Result<(RealBd, RealGh, RealGit, RealRepo, RealMail), String> {
     // SPIRA_MAIL_BIN is registered config, read where the intake pass reads it: one source.
     let mail = RealMail::new(mail_stand_in());
-    Ok((RealBd::default(), RealGh, RealGit, RealRepo::new(home), mail))
+    Ok((
+        RealBd::default(),
+        RealGh,
+        RealGit,
+        RealRepo::new(home),
+        mail,
+    ))
 }
 
 fn main() -> ExitCode {
@@ -94,7 +116,13 @@ fn main() -> ExitCode {
         Some("closeout") => "closeout",
         _ => "intake",
     };
-    let run = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "gh-intake", op);
+    let run = spira_otel::metrics::Run::begin(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "gh-intake",
+        op,
+    );
     let code = dispatch();
     run.end(spira_otel::metrics::outcome_of_exit(code));
     code
@@ -118,7 +146,9 @@ fn dispatch() -> ExitCode {
         }
     }
 
-    let spira_home = match spira_config::resolve::locate_home_for_process().map(|home| home.to_string_lossy().into_owned()) {
+    let spira_home = match spira_config::resolve::locate_home_for_process()
+        .map(|home| home.to_string_lossy().into_owned())
+    {
         Ok(v) => v,
         Err(e) => {
             eprintln!("gh-intake: {e}");
@@ -141,7 +171,9 @@ fn dispatch() -> ExitCode {
     let mail = RealMail::new(stand_in);
 
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    let run_dir = match spira_config::resolve::locate_home_for_process().and_then(|h| spira_config::resolve::resolve_run_dir(&env, &h)) {
+    let run_dir = match spira_config::resolve::locate_home_for_process()
+        .and_then(|h| spira_config::resolve::resolve_run_dir(&env, &h))
+    {
         Ok(v) => v,
         Err(e) => {
             eprintln!("gh-intake: {e}");

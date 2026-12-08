@@ -37,13 +37,30 @@ fn parse(bytes: &[u8]) -> Option<Value> {
 /// This installation's open PRs as (number, head branch); the gh exit code when the listing
 /// cannot be read.
 fn list_mine(gh: &dyn Gh, repo: &Path) -> Result<Vec<(i64, String)>, i32> {
-    let listed = gh.call(Some(repo), &["pr", "list", "--state", "open", "--author", "@me", "--json", "number,headRefName"]);
+    let listed = gh.call(
+        Some(repo),
+        &[
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--author",
+            "@me",
+            "--json",
+            "number,headRefName",
+        ],
+    );
     let Some(Value::Array(open)) = listed.ok().then(|| parse(&listed.stdout)).flatten() else {
         return Err(listed.code);
     };
     Ok(open
         .iter()
-        .map(|p| (p.get("number").and_then(Value::as_i64).unwrap_or_default(), jstr(p, "headRefName").unwrap_or_default()))
+        .map(|p| {
+            (
+                p.get("number").and_then(Value::as_i64).unwrap_or_default(),
+                jstr(p, "headRefName").unwrap_or_default(),
+            )
+        })
         .collect())
 }
 
@@ -390,8 +407,16 @@ pub fn pr_automerge(gh: &dyn Gh, repo: &Path, selector: &str, method: &str) -> O
         "rebase" => "--rebase",
         _ => return fail(vec![]),
     };
-    let view = |fields: &str| parse(&gh.call(Some(repo), &["pr", "view", selector, "--json", fields]).stdout);
-    let Some(base) = view("baseRefName").and_then(|v| jstr(&v, "baseRefName")).filter(|b| !b.is_empty()) else {
+    let view = |fields: &str| {
+        parse(
+            &gh.call(Some(repo), &["pr", "view", selector, "--json", fields])
+                .stdout,
+        )
+    };
+    let Some(base) = view("baseRefName")
+        .and_then(|v| jstr(&v, "baseRefName"))
+        .filter(|b| !b.is_empty())
+    else {
         return unprotected(repo, None);
     };
     if !requires_a_check(gh, repo, &base) {
@@ -411,19 +436,33 @@ pub fn pr_automerge(gh: &dyn Gh, repo: &Path, selector: &str, method: &str) -> O
 
 /// True only when the forge positively shows a required status check; any other answer is no.
 fn requires_a_check(gh: &dyn Gh, repo: &Path, base: &str) -> bool {
-    let path = format!("repos/{{owner}}/{{repo}}/branches/{base}/protection/required_status_checks");
+    let path =
+        format!("repos/{{owner}}/{{repo}}/branches/{base}/protection/required_status_checks");
     let r = gh.call(Some(repo), &["api", &path]);
-    r.ok() && parse(&r.stdout).is_some_and(|v| ["checks", "contexts"].iter().any(|k| v.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty())))
+    r.ok()
+        && parse(&r.stdout).is_some_and(|v| {
+            ["checks", "contexts"].iter().any(|k| {
+                v.get(*k)
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+            })
+        })
 }
 
 fn unprotected(repo: &Path, base: Option<&str>) -> Out {
     let (subject, base) = match base {
         Some(b) => (format!("{b} requires no status check"), b),
-        None => ("the pull request's base could not be read".to_string(), "<base>"),
+        None => (
+            "the pull request's base could not be read".to_string(),
+            "<base>",
+        ),
     };
     let dir = repo.display();
     let line = format!("unprotected: {subject} — run forge branch-protect {dir} {base} <check>, naming a check its CI reports");
-    Out { code: PR_AUTOMERGE_UNPROTECTED, lines: vec![line] }
+    Out {
+        code: PR_AUTOMERGE_UNPROTECTED,
+        lines: vec![line],
+    }
 }
 
 /// The reconciler: arms every open batch PR (`spira/queue/*`) that has no auto-merge
@@ -658,10 +697,7 @@ pub fn check_status(
                         step_lines.push(format!("step-log-unread: {job} / {step} ({why})"));
                         continue;
                     }
-                    step_lines.extend(
-                        tail.iter()
-                            .map(|l| format!("step-log: {}", redact_line(l))),
-                    );
+                    step_lines.extend(tail.iter().map(|l| format!("step-log: {}", redact_line(l))));
                     let section = failed_step_section(&logs.text());
                     let mut excerpt = failure_excerpt(&section);
                     if excerpt.is_empty() {
@@ -827,10 +863,7 @@ fn without_timestamp(l: &str) -> &str {
 
 fn is_step_header(l: &str) -> bool {
     l.strip_prefix("##[group]").is_some_and(|g| {
-        g.starts_with("Run ")
-            || g.starts_with("Post ")
-            || g == "Set up job"
-            || g == "Complete job"
+        g.starts_with("Run ") || g.starts_with("Post ") || g == "Set up job" || g == "Complete job"
     })
 }
 
@@ -887,7 +920,10 @@ fn is_failing_line(l: &str) -> bool {
 
 fn is_pytest_failed_line(l: &str) -> bool {
     l.strip_prefix("FAILED ").is_some_and(|rest| {
-        rest.split_once(" - ").map_or(rest, |(id, _)| id).trim().contains("::")
+        rest.split_once(" - ")
+            .map_or(rest, |(id, _)| id)
+            .trim()
+            .contains("::")
     })
 }
 
@@ -985,7 +1021,10 @@ fn failure_excerpt(log: &str) -> Vec<String> {
     }
     let mut budget = EXCERPT_CONTEXT_BUDGET;
     for &i in &matches {
-        let (lo, hi) = (i.saturating_sub(EXCERPT_CONTEXT), (i + EXCERPT_CONTEXT + 1).min(lines.len()));
+        let (lo, hi) = (
+            i.saturating_sub(EXCERPT_CONTEXT),
+            (i + EXCERPT_CONTEXT + 1).min(lines.len()),
+        );
         for flag in &mut keep[lo..hi] {
             if !*flag && budget > 0 {
                 *flag = true;
@@ -1064,8 +1103,8 @@ fn never_tested(gh: &dyn Gh, repo: &Path, jobs: &Value) -> bool {
         || job_bad(jobs, "provision")
         || failed_steps(jobs).into_iter().any(|(job_id, _, _)| {
             crate::ports::job_log(gh, repo, job_id)
-            .text()
-            .contains(GATE_FAULT_MARKER)
+                .text()
+                .contains(GATE_FAULT_MARKER)
         })
 }
 
@@ -1287,7 +1326,11 @@ pub fn batch_ci_status(
         ],
         None,
     );
-    let unread = |why: &str| fail(vec![format!("gh run list for {workflow} on {branch}: {why}")]);
+    let unread = |why: &str| {
+        fail(vec![format!(
+            "gh run list for {workflow} on {branch}: {why}"
+        )])
+    };
     if !run_list.ok() {
         return unread(run_list.text().trim());
     }
@@ -1340,10 +1383,11 @@ pub fn batch_ci_status(
         lines.push(format!("queued-since: {qs}"));
     }
     if conclusion == "failure" {
-        let mut artifact_out = zipread::red_suites_artifact(gh, proc, repo, &run_id).unwrap_or_else(|_| {
-            reads.missed();
-            String::new()
-        });
+        let mut artifact_out = zipread::red_suites_artifact(gh, proc, repo, &run_id)
+            .unwrap_or_else(|_| {
+                reads.missed();
+                String::new()
+            });
         if artifact_out.starts_with("artifact-truncated:") {
             artifact_out.clear();
         }
@@ -1544,14 +1588,31 @@ pub fn stranded_runners(gh: &dyn Gh, repo: &Path, now: u64, min_age: u64) -> Out
     };
     let listing = |path: &str, rows: &str, whole: bool| -> Result<Vec<Value>, String> {
         let out = gh.call(Some(repo), &["api", path]);
-        let v = if out.ok() { parse(&out.stdout) } else { None }.ok_or_else(|| format!("{path} did not answer"))?;
-        let list = v.get(rows).and_then(Value::as_array).cloned().ok_or_else(|| format!("{path} has no {rows}"))?;
-        if whole && v.get("total_count").and_then(Value::as_u64).is_some_and(|n| n > list.len() as u64) {
-            return Err(format!("{path} is cut short at {} of {} rows", list.len(), v["total_count"]));
+        let v = if out.ok() { parse(&out.stdout) } else { None }
+            .ok_or_else(|| format!("{path} did not answer"))?;
+        let list = v
+            .get(rows)
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| format!("{path} has no {rows}"))?;
+        if whole
+            && v.get("total_count")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > list.len() as u64)
+        {
+            return Err(format!(
+                "{path} is cut short at {} of {} rows",
+                list.len(),
+                v["total_count"]
+            ));
         }
         Ok(list)
     };
-    let runs = match listing("repos/{owner}/{repo}/actions/runs?per_page=50", "workflow_runs", false) {
+    let runs = match listing(
+        "repos/{owner}/{repo}/actions/runs?per_page=50",
+        "workflow_runs",
+        false,
+    ) {
         Ok(r) => r,
         Err(e) => return cannot(e),
     };
@@ -1576,11 +1637,18 @@ pub fn stranded_runners(gh: &dyn Gh, repo: &Path, now: u64, min_age: u64) -> Out
 
     let mut lines = Vec::new();
     for id in ids {
-        let jobs = match listing(&format!("repos/{{owner}}/{{repo}}/actions/runs/{id}/jobs?per_page=100"), "jobs", true) {
+        let jobs = match listing(
+            &format!("repos/{{owner}}/{{repo}}/actions/runs/{id}/jobs?per_page=100"),
+            "jobs",
+            true,
+        ) {
             Ok(j) => j,
             Err(e) => return cannot(e),
         };
-        if jobs.iter().any(|j| running(&jstr(j, "status").unwrap_or_default())) {
+        if jobs
+            .iter()
+            .any(|j| running(&jstr(j, "status").unwrap_or_default()))
+        {
             continue;
         }
         for j in jobs {
@@ -1901,12 +1969,25 @@ pub fn workflow_rerun(gh: &dyn Gh, repo: &Path, run_id: &str) -> Out {
 
 /// With `wait_cancel`, a run this call cancelled is polled until it is `completed` before the
 /// rerun is asked for: the forge refuses a rerun of a run that has not completed.
-pub fn workflow_rerun_after_cancel(gh: &dyn Gh, repo: &Path, run_id: &str, wait_cancel: Option<u64>, sleep: &dyn Fn(u64)) -> Out {
+pub fn workflow_rerun_after_cancel(
+    gh: &dyn Gh,
+    repo: &Path,
+    run_id: &str,
+    wait_cancel: Option<u64>,
+    sleep: &dyn Fn(u64),
+) -> Out {
     workflow_rerun_as(gh, repo, run_id, false, wait_cancel, sleep)
 }
 
 /// [`workflow_rerun_after_cancel`], with `flip` for the rerun of a red test.
-pub fn workflow_rerun_as(gh: &dyn Gh, repo: &Path, run_id: &str, flip: bool, wait_cancel: Option<u64>, sleep: &dyn Fn(u64)) -> Out {
+pub fn workflow_rerun_as(
+    gh: &dyn Gh,
+    repo: &Path,
+    run_id: &str,
+    flip: bool,
+    wait_cancel: Option<u64>,
+    sleep: &dyn Fn(u64),
+) -> Out {
     if let Some(why) = refusal(gh, repo, run_id, flip) {
         warn!("forge: workflow-rerun refused: {why}");
         return Out {
@@ -1915,10 +1996,13 @@ pub fn workflow_rerun_as(gh: &dyn Gh, repo: &Path, run_id: &str, flip: bool, wai
         };
     }
     let read_status = || {
-        gh.call(Some(repo), &["run", "view", run_id, "--json", "status", "-q", ".status"])
-            .text()
-            .trim()
-            .to_string()
+        gh.call(
+            Some(repo),
+            &["run", "view", run_id, "--json", "status", "-q", ".status"],
+        )
+        .text()
+        .trim()
+        .to_string()
     };
     let status = read_status();
     if status == "in_progress" || status == "queued" {
@@ -1929,7 +2013,10 @@ pub fn workflow_rerun_as(gh: &dyn Gh, repo: &Path, run_id: &str, flip: bool, wai
             while now != "completed" {
                 if waited >= limit {
                     warn!("forge: workflow-rerun: run {run_id} still {now} {limit}s after cancel");
-                    return Out { code: 4, lines: vec![] };
+                    return Out {
+                        code: 4,
+                        lines: vec![],
+                    };
                 }
                 sleep(CANCEL_POLL_SECS);
                 waited += CANCEL_POLL_SECS;
@@ -1952,7 +2039,10 @@ pub fn pr_close(gh: &dyn Gh, repo: &Path, pr_n: &str) -> Out {
 pub fn pr_comment(gh: &dyn Gh, repo: &Path, pr_n: &str, body: &str) -> Out {
     // Merged, so a refusal carries gh's own words.
     let r = gh.call_merged(Some(repo), &["pr", "comment", pr_n, "--body", body], None);
-    Out { code: r.code, lines: passthrough(&r) }
+    Out {
+        code: r.code,
+        lines: passthrough(&r),
+    }
 }
 
 pub fn dispatch(gh: &dyn Gh, repo: &Path, workflow: &str, ref_: &str, suites: &str) -> Out {
@@ -1997,7 +2087,11 @@ pub fn variable_set(gh: &dyn Gh, repo: &Path, name: &str, value: &[u8]) -> Out {
     }
     let r = gh.call_merged(Some(repo), &["variable", "set", name], Some(value));
     if !r.ok() {
-        warn!("forge: variable-set {name}: gh exited {}: {}", r.code, r.text().trim());
+        warn!(
+            "forge: variable-set {name}: gh exited {}: {}",
+            r.code,
+            r.text().trim()
+        );
         return fail(vec![]);
     }
     ok(vec![])

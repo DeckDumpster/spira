@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use crate::fmt;
 use crate::files::write_by_rename;
+use crate::fmt;
 
 const KEEP_SECS: i64 = 21600;
 const MIN_SPAN_SECS: i64 = 600;
@@ -53,9 +53,16 @@ fn parse_line(line: &str) -> Option<Sample> {
         if a == "-" && b == "-" {
             return Some(None);
         }
-        Some(Some(Win { pct: a.parse().ok()?, resets_at: b.parse().ok()? }))
+        Some(Some(Win {
+            pct: a.parse().ok()?,
+            resets_at: b.parse().ok()?,
+        }))
     };
-    Some(Sample { at: f[0].parse().ok()?, five: win(f[1], f[2])?, seven: win(f[3], f[4])? })
+    Some(Sample {
+        at: f[0].parse().ok()?,
+        five: win(f[1], f[2])?,
+        seven: win(f[3], f[4])?,
+    })
 }
 
 /// The samples oldest-first, and whether the file is unreadable. Absent is not broken: it is
@@ -83,7 +90,11 @@ pub fn load(path: &Path) -> (Vec<Sample>, bool) {
 /// Prune to six hours, append, collapse a run of identical readings to its two endpoints, write
 /// by rename. Returns the list as it now stands.
 pub fn record(path: &Path, samples: &[Sample], sample: Sample) -> Vec<Sample> {
-    let mut keep: Vec<Sample> = samples.iter().copied().filter(|s| sample.at - s.at <= KEEP_SECS).collect();
+    let mut keep: Vec<Sample> = samples
+        .iter()
+        .copied()
+        .filter(|s| sample.at - s.at <= KEEP_SECS)
+        .collect();
     let n = keep.len();
     if n >= 2 && keep[n - 1].same_reading(&sample) && keep[n - 2].same_reading(&sample) {
         keep[n - 1] = sample;
@@ -91,7 +102,10 @@ pub fn record(path: &Path, samples: &[Sample], sample: Sample) -> Vec<Sample> {
         keep.push(sample);
     }
     keep.sort_by_key(|s| s.at);
-    let body: String = keep.iter().map(|s| format!("{} {} {}\n", s.at, win_text(s.five), win_text(s.seven))).collect();
+    let body: String = keep
+        .iter()
+        .map(|s| format!("{} {} {}\n", s.at, win_text(s.five), win_text(s.seven)))
+        .collect();
     write_by_rename(path, &body);
     keep
 }
@@ -99,7 +113,10 @@ pub fn record(path: &Path, samples: &[Sample], sample: Sample) -> Vec<Sample> {
 /// Percent per minute across the retained span of one window since its last reset; `None` when
 /// unmeasurable. Never a pairwise slope: the percentage is rounded to a point.
 pub fn rate(samples: &[Sample], idx: usize) -> Option<f64> {
-    let pts: Vec<(i64, f64)> = samples.iter().filter_map(|s| s.win(idx).map(|w| (s.at, w.pct))).collect();
+    let pts: Vec<(i64, f64)> = samples
+        .iter()
+        .filter_map(|s| s.win(idx).map(|w| (s.at, w.pct)))
+        .collect();
     if pts.len() < 2 {
         return None;
     }
@@ -155,8 +172,16 @@ const HIGH: f64 = 90.0;
 pub fn segment(now_sample: &Sample, samples: &[Sample], now: i64) -> String {
     let mut out = String::new();
     for idx in [0, 1] {
-        let Some(w) = now_sample.win(idx) else { continue };
-        let col = if w.pct < WARN { "\x1b[32m" } else if w.pct < HIGH { "\x1b[33m" } else { "\x1b[31m" };
+        let Some(w) = now_sample.win(idx) else {
+            continue;
+        };
+        let col = if w.pct < WARN {
+            "\x1b[32m"
+        } else if w.pct < HIGH {
+            "\x1b[33m"
+        } else {
+            "\x1b[31m"
+        };
         let ttr = (w.resets_at - now) as f64 / 60.0;
         let mut clause = String::new();
         if w.pct < 100.0 {
@@ -164,11 +189,19 @@ pub fn segment(now_sample: &Sample, samples: &[Sample], now: i64) -> String {
                 let eta = (100.0 - w.pct) / r;
                 if ttr <= 0.0 || eta < ttr {
                     let cc = if eta < 60.0 { "\x1b[31m" } else { "\x1b[2m" };
-                    clause = format!(" \x1b[2m↑{:.1}%/h\x1b[0m {cc}full in ~{}\x1b[0m", r * 60.0, fmt::dur(eta));
+                    clause = format!(
+                        " \x1b[2m↑{:.1}%/h\x1b[0m {cc}full in ~{}\x1b[0m",
+                        r * 60.0,
+                        fmt::dur(eta)
+                    );
                 }
             }
         }
-        out.push_str(&format!(" \x1b[2m·\x1b[0m \x1b[2m{}\x1b[0m {col}{}%\x1b[0m{clause}", fmt::dur(ttr), fmt::g(w.pct)));
+        out.push_str(&format!(
+            " \x1b[2m·\x1b[0m \x1b[2m{}\x1b[0m {col}{}%\x1b[0m{clause}",
+            fmt::dur(ttr),
+            fmt::g(w.pct)
+        ));
     }
     out
 }

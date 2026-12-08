@@ -8,8 +8,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use runtime::units::{UnitDetail, UnitFacts, UnitHandle, UnitSpec, UnitState, Units, ScriptedUnits};
-use spira_runtime::tasks::a::sentinel_call::{gathers_run, local_key, observe, Carry, ObserveIn, Snapshot};
+use runtime::units::{
+    ScriptedUnits, UnitDetail, UnitFacts, UnitHandle, UnitSpec, UnitState, Units,
+};
+use spira_runtime::tasks::a::sentinel_call::{
+    gathers_run, local_key, observe, Carry, ObserveIn, Snapshot,
+};
 
 /// The scripted manager, counting how often the fleet is listed.
 struct Counting {
@@ -43,7 +47,16 @@ fn shared() -> &'static (testkit::TempDir, std::path::PathBuf) {
         let dir = testkit::TempDir::new("sentinel-call-quiet");
         let runes = dir.path().join("runes");
         std::fs::create_dir_all(&runes).unwrap();
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUNES_DIR", runes.to_str().unwrap()), (spira_config::build_dir::BASE_ENV, dir.path().join("builds").to_str().unwrap())]);
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[
+                ("SPIRA_RUNES_DIR", runes.to_str().unwrap()),
+                (
+                    spira_config::build_dir::BASE_ENV,
+                    dir.path().join("builds").to_str().unwrap(),
+                ),
+            ],
+        );
         (dir, toml)
     })
 }
@@ -59,17 +72,47 @@ struct Rig {
 impl Rig {
     fn new() -> Rig {
         let (dir, toml) = shared();
-        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", testkit::manifest_dir().join("../spira").to_str())]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", toml.to_str()),
+            (
+                "SPIRA_HOME",
+                testkit::manifest_dir().join("../spira").to_str(),
+            ),
+        ]);
         let rune = dir.path().join("runes/builder.rune");
-        std::fs::write(&rune, "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_EXCLUDE_LABELS=held\n").unwrap();
+        std::fs::write(
+            &rune,
+            "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_EXCLUDE_LABELS=held\n",
+        )
+        .unwrap();
         let run = testkit::TempDir::new("sentinel-call-quiet-run");
-        let units = Arc::new(Counting { inner: ScriptedUnits::new(Arc::new(runtime::ports::WallClock)), listed: AtomicU64::new(0) });
-        let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: run.path().to_path_buf(), ..Default::default() }, units: Some(units.clone()), ..Default::default() };
-        Rig { _env, run, rune, units, e }
+        let units = Arc::new(Counting {
+            inner: ScriptedUnits::new(Arc::new(runtime::ports::WallClock)),
+            listed: AtomicU64::new(0),
+        });
+        let e = spira_runtime::Effects {
+            world: spira_runtime::world::World {
+                run_dir: run.path().to_path_buf(),
+                ..Default::default()
+            },
+            units: Some(units.clone()),
+            ..Default::default()
+        };
+        Rig {
+            _env,
+            run,
+            rune,
+            units,
+            e,
+        }
     }
 
     fn observe(&self) -> Snapshot {
-        let input = serde_json::to_string(&ObserveIn { carry: Carry::default(), pinned: Default::default() }).unwrap();
+        let input = serde_json::to_string(&ObserveIn {
+            carry: Carry::default(),
+            pinned: Default::default(),
+        })
+        .unwrap();
         serde_json::from_str(&observe(&self.e, &input).expect("the observe answers")).unwrap()
     }
 
@@ -77,7 +120,11 @@ impl Rig {
     fn reads(&self, body: impl FnOnce() -> Snapshot) -> (u64, u64, Snapshot) {
         let (gathers, listed) = (gathers_run(), self.units.listed.load(Ordering::SeqCst));
         let snap = body();
-        (gathers_run() - gathers, self.units.listed.load(Ordering::SeqCst) - listed, snap)
+        (
+            gathers_run() - gathers,
+            self.units.listed.load(Ordering::SeqCst) - listed,
+            snap,
+        )
     }
 
     fn after_a_first_observe(&self) -> Snapshot {
@@ -89,7 +136,11 @@ impl Rig {
 }
 
 fn lease(run: &Path, name: &str) {
-    let ahead = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600;
+    let ahead = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
     std::fs::write(run.join(format!("{name}.pid")), "1\n").unwrap();
     std::fs::write(run.join(format!("{name}.lease")), format!("{ahead}\n")).unwrap();
 }
@@ -100,8 +151,27 @@ fn a_second_call_observe_with_nothing_changed_reads_no_input_and_answers_the_sam
     let rig = Rig::new();
     let first = rig.after_a_first_observe();
     let (gathers, listed, second) = rig.reads(|| rig.observe());
-    assert_eq!((gathers, listed), (0, 0), "no rune file, run-directory file, fleet listing or rune-exclude is read");
-    assert_eq!((&second.runes, &second.roster, &second.world, second.capacity, &second.live_by_rune), (&first.runes, &first.roster, &first.world, first.capacity, &first.live_by_rune));
+    assert_eq!(
+        (gathers, listed),
+        (0, 0),
+        "no rune file, run-directory file, fleet listing or rune-exclude is read"
+    );
+    assert_eq!(
+        (
+            &second.runes,
+            &second.roster,
+            &second.world,
+            second.capacity,
+            &second.live_by_rune
+        ),
+        (
+            &first.runes,
+            &first.roster,
+            &first.world,
+            first.capacity,
+            &first.live_by_rune
+        )
+    );
 }
 
 #[test_id(to8yb5l)]
@@ -109,7 +179,11 @@ fn a_second_call_observe_with_nothing_changed_reads_no_input_and_answers_the_sam
 fn a_changed_rune_file_is_read_again_and_answers_from_the_new_value() {
     let rig = Rig::new();
     rig.after_a_first_observe();
-    std::fs::write(&rig.rune, "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_EXCLUDE_LABELS=held\nRUNE_SINGLE_FLIGHT=1\n").unwrap();
+    std::fs::write(
+        &rig.rune,
+        "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_EXCLUDE_LABELS=held\nRUNE_SINGLE_FLIGHT=1\n",
+    )
+    .unwrap();
     let (gathers, _, snap) = rig.reads(|| rig.observe());
     assert_eq!(gathers, 1);
     assert!(snap.runes["builder"].single_flight, "{snap:?}");
@@ -120,11 +194,22 @@ fn a_changed_rune_file_is_read_again_and_answers_from_the_new_value() {
 fn a_changed_capacity_file_is_read_again_and_answers_from_the_new_value() {
     let rig = Rig::new();
     rig.after_a_first_observe();
-    let ahead = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600;
-    std::fs::write(rig.run.path().join("capacity-pause"), format!("{ahead} 2026-12-02T00:00:00Z spent\n")).unwrap();
+    let ahead = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    std::fs::write(
+        rig.run.path().join("capacity-pause"),
+        format!("{ahead} 2026-12-02T00:00:00Z spent\n"),
+    )
+    .unwrap();
     let (gathers, _, snap) = rig.reads(|| rig.observe());
     assert_eq!(gathers, 1);
-    assert_eq!(snap.capacity, spira_runtime::tasks::a::sentinel_call::Capacity::Paused);
+    assert_eq!(
+        snap.capacity,
+        spira_runtime::tasks::a::sentinel_call::Capacity::Paused
+    );
 }
 
 #[test_id(tdx4q7q)]
@@ -135,7 +220,13 @@ fn a_new_dwarf_pidfile_is_read_again_and_answers_from_the_new_value() {
     lease(rig.run.path(), "dwarf-builder-sp-x");
     let (gathers, _, snap) = rig.reads(|| rig.observe());
     assert_eq!(gathers, 1);
-    assert_eq!(snap.live_dwarves.iter().map(|d| d.bead.as_str()).collect::<Vec<_>>(), ["sp-x"]);
+    assert_eq!(
+        snap.live_dwarves
+            .iter()
+            .map(|d| d.bead.as_str())
+            .collect::<Vec<_>>(),
+        ["sp-x"]
+    );
 }
 
 #[test_id(twt2em6)]
@@ -143,7 +234,15 @@ fn a_new_dwarf_pidfile_is_read_again_and_answers_from_the_new_value() {
 fn a_unit_the_fleet_gained_is_read_again_and_answers_from_the_new_value() {
     let rig = Rig::new();
     rig.after_a_first_observe();
-    rig.units.inner.install("spira-dwarf-builder-1794006550.service", UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(1) });
+    rig.units.inner.install(
+        "spira-dwarf-builder-1794006550.service",
+        UnitFacts {
+            state: UnitState::Active,
+            main_pid: Some(7),
+            exit: None,
+            since_ms: Some(1),
+        },
+    );
     cockpit_collect::probes::inputs::units_moved();
     let (gathers, listed, snap) = rig.reads(|| rig.observe());
     assert_eq!((gathers, listed > 0), (1, true));
@@ -166,8 +265,16 @@ fn the_plan_pools_local_key_with_nothing_changed_runs_no_gather() {
     });
     assert_eq!((gathers, listed), (0, 0));
     let held = local_key(&rig.e, &pinned).unwrap();
-    std::fs::write(&rig.rune, "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_EXCLUDE_LABELS=held\nRUNE_ELASTIC=1\n").unwrap();
-    assert_ne!(local_key(&rig.e, &pinned).unwrap(), held, "a changed rune file changes the key");
+    std::fs::write(
+        &rig.rune,
+        "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_EXCLUDE_LABELS=held\nRUNE_ELASTIC=1\n",
+    )
+    .unwrap();
+    assert_ne!(
+        local_key(&rig.e, &pinned).unwrap(),
+        held,
+        "a changed rune file changes the key"
+    );
 }
 
 #[test_id(twzaw9b)]
@@ -178,15 +285,26 @@ fn a_dwarf_whose_lease_lapses_with_no_file_written_is_gone_from_the_next_observe
     let (gathers, _, snap) = rig.reads(|| rig.observe());
     assert_eq!((gathers, snap.live_dwarves.len()), (1, 1));
     let path = rig.run.path().join("dwarf-builder-sp-x.lease");
-    let (ahead, mtime) = (std::fs::read_to_string(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+    let (ahead, mtime) = (
+        std::fs::read_to_string(&path).unwrap(),
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+    );
     let lapsed = format!("{}\n", ahead.trim().parse::<u64>().unwrap() - 7200);
     assert_eq!(lapsed.len(), ahead.len());
     std::fs::write(&path, lapsed).unwrap();
-    std::fs::File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
     let (gathers, _, snap) = rig.reads(|| rig.observe());
-    assert_eq!((gathers, snap.live_dwarves.len()), (1, 0), "a live dwarf's answer is never held");
+    assert_eq!(
+        (gathers, snap.live_dwarves.len()),
+        (1, 0),
+        "a live dwarf's answer is never held"
+    );
 }
-
 
 #[test_id(tl6p9fh)]
 #[test]
@@ -196,12 +314,34 @@ fn a_run_directory_file_the_gather_does_not_read_leaves_the_held_answer_standing
     let pinned = Default::default();
     let held = local_key(&rig.e, &pinned).unwrap();
     let name = "watchdog-restarts.json";
-    let (tmp, dest) = (rig.run.path().join(format!("{name}.tmp")), rig.run.path().join(name));
+    let (tmp, dest) = (
+        rig.run.path().join(format!("{name}.tmp")),
+        rig.run.path().join(name),
+    );
     std::fs::write(&tmp, "{}\n").unwrap();
     std::fs::rename(&tmp, &dest).unwrap();
     let (gathers, listed, second) = rig.reads(|| rig.observe());
-    assert_eq!((gathers, listed), (0, 0), "an unread run-directory file moves no key");
-    assert_eq!((&second.runes, &second.roster, &second.world, second.capacity, &second.live_by_rune), (&first.runes, &first.roster, &first.world, first.capacity, &first.live_by_rune));
+    assert_eq!(
+        (gathers, listed),
+        (0, 0),
+        "an unread run-directory file moves no key"
+    );
+    assert_eq!(
+        (
+            &second.runes,
+            &second.roster,
+            &second.world,
+            second.capacity,
+            &second.live_by_rune
+        ),
+        (
+            &first.runes,
+            &first.roster,
+            &first.world,
+            first.capacity,
+            &first.live_by_rune
+        )
+    );
     let (gathers, _, _) = rig.reads(|| {
         assert_eq!(local_key(&rig.e, &pinned).unwrap(), held);
         Snapshot::default()

@@ -43,7 +43,11 @@ pub fn compute_depth(repo: Option<&str>, land_ref: Option<&str>) -> Option<i64> 
     ))
 }
 
-fn live_unlanded(rows: &[lc::BeadRow], branch_exists: impl Fn(&str) -> bool, on_land_ref: impl Fn(&str) -> bool) -> i64 {
+fn live_unlanded(
+    rows: &[lc::BeadRow],
+    branch_exists: impl Fn(&str) -> bool,
+    on_land_ref: impl Fn(&str) -> bool,
+) -> i64 {
     rows.iter()
         .filter(|b| branch_exists(&b.id))
         .filter(|b| b.tip.is_empty() || b.tip == "none" || !on_land_ref(&b.tip))
@@ -71,12 +75,7 @@ pub enum Primary {
 /// The pure decision over already-gathered numbers — no IO, table-tested against the exact
 /// scenarios of the admission throttle (critical pair, hysteresis, stale-CERTIFIED
 /// filtering happens before this in `compute_depth`).
-pub fn decide(
-    depth: i64,
-    since_land: Option<i64>,
-    already_throttled: bool,
-    cfg: &Cfg,
-) -> Primary {
+pub fn decide(depth: i64, since_land: Option<i64>, already_throttled: bool, cfg: &Cfg) -> Primary {
     let drain_ok = since_land.map(|m| m < cfg.stall_mins).unwrap_or(false);
     if depth >= cfg.depth_at {
         if drain_ok {
@@ -109,7 +108,10 @@ pub struct Ctx<'a> {
 
 /// Ends each `incident:queue-throttle-<name>` alarm the intake holds.
 fn end(ctx: &Ctx, names: &[&str]) {
-    incident::clear_ended(ctx.run, |r| r.strip_prefix("incident:queue-throttle-").is_some_and(|n| names.contains(&n)));
+    incident::clear_ended(ctx.run, |r| {
+        r.strip_prefix("incident:queue-throttle-")
+            .is_some_and(|n| names.contains(&n))
+    });
 }
 
 /// Gathers, decides and performs the side effects (stamp write/remove, incident filing),
@@ -203,7 +205,8 @@ fn judge(depth: i64, since_land: Option<i64>, cfg: &Cfg, ctx: &Ctx) {
                     ctx.home_repo,
                     &format!(
                         "QUEUE: deep+stalled (depth {}, no landings for {}m)",
-                        depth, disp(since_land)
+                        depth,
+                        disp(since_land)
                     ),
                     &body,
                 )
@@ -273,7 +276,10 @@ mod tests {
     #[test]
     fn stall_not_engage_when_depth_high_and_drain_zero() {
         assert_eq!(decide(16, None, false, &cfg()), Primary::HighDepthDrainZero);
-        assert_eq!(decide(16, Some(51), false, &cfg()), Primary::HighDepthDrainZero);
+        assert_eq!(
+            decide(16, Some(51), false, &cfg()),
+            Primary::HighDepthDrainZero
+        );
     }
 
     // --- hysteresis --------------------------------------------------------------------
@@ -320,7 +326,11 @@ mod tests {
     // --- depth computation: stale CERTIFIED filtering ----------------------------------
 
     fn row(id: &str, tip: &str) -> lc::BeadRow {
-        lc::BeadRow { id: id.into(), tip: tip.into(), since: None }
+        lc::BeadRow {
+            id: id.into(),
+            tip: tip.into(),
+            since: None,
+        }
     }
 
     // covers: UC-landing-merge-queue-12
@@ -335,7 +345,10 @@ mod tests {
             row("sp-none", "none"),
         ];
         let depth = live_unlanded(&rows, |id| id != "sp-gone", |tip| tip == "bbb");
-        assert_eq!(depth, 3, "live, notip and none count; landed and gone do not");
+        assert_eq!(
+            depth, 3,
+            "live, notip and none count; landed and gone do not"
+        );
     }
 
     // covers: UC-landing-merge-queue-12
@@ -349,7 +362,7 @@ mod tests {
             run: dir.path(),
             db: "",
             home_repo: "",
-           
+
             stamp: &stamp,
             override_off: true,
             repo: None,
@@ -364,13 +377,24 @@ mod tests {
     fn an_override_off_pass_logs_only_when_it_lifts_an_engaged_throttle() {
         let dir = testkit::TempDir::new("throttle-off-log");
         let stamp = dir.path().join("queue-throttled");
-        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", stamp: &stamp, override_off: true, repo: None, land_ref: None };
+        let ctx = Ctx {
+            run: dir.path(),
+            db: "",
+            home_repo: "",
+            stamp: &stamp,
+            override_off: true,
+            repo: None,
+            land_ref: None,
+        };
         crate::log::capture::start();
         run(0, &cfg(), &ctx);
         assert_eq!(crate::log::capture::take(), Vec::<String>::new());
         std::fs::write(&stamp, "since=x\n").unwrap();
         run(0, &cfg(), &ctx);
-        assert_eq!(crate::log::capture::take(), ["watchtower: throttle-check — override=off, admission not throttled"]);
+        assert_eq!(
+            crate::log::capture::take(),
+            ["watchtower: throttle-check — override=off, admission not throttled"]
+        );
     }
 
     #[test_id(t8kbvzz)]
@@ -378,7 +402,15 @@ mod tests {
     fn a_clear_queue_logs_nothing_and_a_lift_says_so() {
         let dir = testkit::TempDir::new("throttle-clear-log");
         let stamp = dir.path().join("queue-throttled");
-        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", stamp: &stamp, override_off: false, repo: None, land_ref: None };
+        let ctx = Ctx {
+            run: dir.path(),
+            db: "",
+            home_repo: "",
+            stamp: &stamp,
+            override_off: false,
+            repo: None,
+            land_ref: None,
+        };
         incident::recorder::start();
         crate::log::capture::start();
         judge(3, Some(2), &cfg(), &ctx);
@@ -386,7 +418,10 @@ mod tests {
         std::fs::write(&stamp, "since=x\n").unwrap();
         judge(3, Some(2), &cfg(), &ctx);
         let said = crate::log::capture::take();
-        assert!(said.contains(&"watchtower: throttle lifted — depth=3<8".to_string()), "{said:?}");
+        assert!(
+            said.contains(&"watchtower: throttle lifted — depth=3<8".to_string()),
+            "{said:?}"
+        );
     }
 
     #[test_id(tctodow)]
@@ -394,7 +429,15 @@ mod tests {
     fn a_deep_queue_with_no_landing_past_the_stall_bound_raises_the_stall_alarm() {
         let dir = testkit::TempDir::new("throttle-stall");
         let stamp = dir.path().join("queue-throttled");
-        let ctx = Ctx { run: dir.path(), db: "db", home_repo: "spira", stamp: &stamp, override_off: false, repo: None, land_ref: None };
+        let ctx = Ctx {
+            run: dir.path(),
+            db: "db",
+            home_repo: "spira",
+            stamp: &stamp,
+            override_off: false,
+            repo: None,
+            land_ref: None,
+        };
         let cfg = cfg();
         incident::recorder::start();
         crate::log::capture::start();
@@ -403,7 +446,10 @@ mod tests {
 
         let said = crate::log::capture::take();
         let raised = incident::recorder::raised_text();
-        assert!(raised.starts_with("incident:queue-throttle-stall|1|"), "{raised:?} {said:?}");
+        assert!(
+            raised.starts_with("incident:queue-throttle-stall|1|"),
+            "{raised:?} {said:?}"
+        );
         assert!(!stamp.exists(), "a fault does not throttle admission");
     }
 }

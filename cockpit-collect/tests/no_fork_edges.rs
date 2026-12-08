@@ -7,7 +7,18 @@
 extern crate spira_test_id;
 use std::path::{Path, PathBuf};
 
-const BANNED: [&str; 10] = ["spira-lc", "bd", "bdq", "bash", "systemctl", "systemd-run", "tsd-write", "mail", "queue", "pgrep"];
+const BANNED: [&str; 10] = [
+    "spira-lc",
+    "bd",
+    "bdq",
+    "bash",
+    "systemctl",
+    "systemd-run",
+    "tsd-write",
+    "mail",
+    "queue",
+    "pgrep",
+];
 /// Children the in-process `now` probe must never start: both are read from files in-process.
 const NOW_PROBE_BANNED: [&str; 2] = ["overrides.sh", "release"];
 /// The generic runners: a call through one of these names its child as its first argument.
@@ -40,7 +51,9 @@ fn unmarked(name: &str, text: &str) -> Vec<String> {
     let lines: Vec<&str> = joined.lines().collect();
     let mut found = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let Some(open) = RUNNERS.iter().find(|r| line.contains(**r)) else { continue };
+        let Some(open) = RUNNERS.iter().find(|r| line.contains(**r)) else {
+            continue;
+        };
         let child = quoted_after(line, open);
         let hit = match child {
             Some(c) if BANNED.contains(&c) => true,
@@ -48,7 +61,9 @@ fn unmarked(name: &str, text: &str) -> Vec<String> {
             Some("timeout") => banned_in(&lines[i..(i + 4).min(lines.len())].join(" ")),
             _ => false,
         };
-        let marked = lines[i.saturating_sub(2)..=i].iter().any(|l| l.contains("FORK-EDGE:"));
+        let marked = lines[i.saturating_sub(2)..=i]
+            .iter()
+            .any(|l| l.contains("FORK-EDGE:"));
         if hit && !marked {
             found.push(format!("{name}:{}", i + 1));
         }
@@ -62,15 +77,30 @@ fn no_unmarked_spira_fork_edge_remains_in_src() {
     let mut files = Vec::new();
     rs_files(&testkit::manifest_dir().join("src"), &mut files);
     assert!(!files.is_empty(), "the scan read no sources");
-    let found: Vec<String> = files.iter().flat_map(|f| unmarked(&f.display().to_string(), &std::fs::read_to_string(f).unwrap())).collect();
-    assert!(found.is_empty(), "Spira fork edges with no FORK-EDGE reason:\n{}", found.join("\n"));
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|f| {
+            unmarked(
+                &f.display().to_string(),
+                &std::fs::read_to_string(f).unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "Spira fork edges with no FORK-EDGE reason:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test_id(tp2qlvq)]
 #[test]
 fn the_scan_catches_a_planted_site_and_passes_a_marked_one() {
     let planted = "fn f() {\n    let o = Command::new(\"spira-lc\").arg(\"list\");\n}\n";
-    assert_eq!(unmarked("planted.rs", planted), vec!["planted.rs:2".to_string()]);
+    assert_eq!(
+        unmarked("planted.rs", planted),
+        vec!["planted.rs:2".to_string()]
+    );
     let timeout = "let o = Command::new(\"timeout\")\n    .arg(\"5\")\n    .arg(\"systemctl\");\n";
     assert_eq!(unmarked("t.rs", timeout), vec!["t.rs:1".to_string()]);
     let runner = "let o = spira_config::bounded::bounded(\"tsd-write\");\n";
@@ -84,7 +114,9 @@ fn the_scan_catches_a_planted_site_and_passes_a_marked_one() {
 fn now_probe_tool_runs(name: &str, text: &str) -> Vec<String> {
     text.lines()
         .enumerate()
-        .filter(|(_, l)| quoted_after(l, "run_tool(").is_some_and(|c| NOW_PROBE_BANNED.contains(&c)))
+        .filter(|(_, l)| {
+            quoted_after(l, "run_tool(").is_some_and(|c| NOW_PROBE_BANNED.contains(&c))
+        })
         .map(|(i, _)| format!("{name}:{}", i + 1))
         .collect()
 }
@@ -94,14 +126,24 @@ fn now_probe_tool_runs(name: &str, text: &str) -> Vec<String> {
 fn the_now_probe_runs_neither_overrides_sh_nor_release() {
     let path = testkit::manifest_dir().join("src/probes/mod.rs");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("pub fn now_keys"), "the scan read the wrong file");
+    assert!(
+        text.contains("pub fn now_keys"),
+        "the scan read the wrong file"
+    );
     let found = now_probe_tool_runs(&path.display().to_string(), &text);
-    assert!(found.is_empty(), "the 5s probe starts a child it can read in-process:\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "the 5s probe starts a child it can read in-process:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test_id(twu1xzc)]
 #[test]
 fn the_now_probe_scan_catches_a_planted_run() {
     let planted = "let a = io::run_tool(\"release\", &[\"status\"], None);\nlet b = io::run_tool(\"overrides.sh\", &[\"list\"], None);\nlet c = io::run_tool(\"date\", &[], None);\n";
-    assert_eq!(now_probe_tool_runs("p.rs", planted), vec!["p.rs:1".to_string(), "p.rs:2".to_string()]);
+    assert_eq!(
+        now_probe_tool_runs("p.rs", planted),
+        vec!["p.rs:1".to_string(), "p.rs:2".to_string()]
+    );
 }

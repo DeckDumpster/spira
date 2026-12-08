@@ -32,7 +32,8 @@ pub(crate) fn free_mib(p: &Path) -> Option<u64> {
 /// The mount point holding `p`: the longest `/proc/self/mountinfo` mount that prefixes it.
 pub(crate) fn mount_point(p: &Path) -> PathBuf {
     let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let info = std::fs::read_to_string(format!("{}/mountinfo", system_paths::PROC_SELF)).unwrap_or_default();
+    let info = std::fs::read_to_string(format!("{}/mountinfo", system_paths::PROC_SELF))
+        .unwrap_or_default();
     info.lines()
         .filter_map(|l| l.split(' ').nth(4))
         .map(|m| PathBuf::from(m.replace("\\040", " ")))
@@ -196,9 +197,18 @@ pub(crate) fn reap_stale_test_scratch(
     let mut n = 0;
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(rest) = TEST_SCRATCH_PREFIXES.iter().find_map(|p| name.strip_prefix(p)) else { continue };
+        let Some(rest) = TEST_SCRATCH_PREFIXES
+            .iter()
+            .find_map(|p| name.strip_prefix(p))
+        else {
+            continue;
+        };
         let mut parts = rest.rsplitn(4, '-');
-        let (_nanos, _n, pid) = (parts.next(), parts.next(), parts.next().and_then(|p| p.parse::<u32>().ok()));
+        let (_nanos, _n, pid) = (
+            parts.next(),
+            parts.next(),
+            parts.next().and_then(|p| p.parse::<u32>().ok()),
+        );
         let Some(pid) = pid else { continue };
         if pid_alive(pid) {
             continue;
@@ -263,7 +273,10 @@ pub struct Request<'a> {
 pub fn acquire_warm(req: &Request, slots: usize, log: &dyn Fn(&str)) -> Option<Worktree> {
     let base = req.scratch;
     if let Err(e) = fs::create_dir_all(base) {
-        log(&format!("no warm slot: cannot create {}: {e}", base.display()));
+        log(&format!(
+            "no warm slot: cannot create {}: {e}",
+            base.display()
+        ));
         return None;
     }
     for i in 0..slots {
@@ -292,7 +305,11 @@ pub fn acquire_warm(req: &Request, slots: usize, log: &dyn Fn(&str)) -> Option<W
 /// The checkout a share keeps at `tree`, at `commit`: later calls rewrite only what differs.
 pub fn acquire_share(repo: &Path, tree: &Path, commit: &str) -> Result<Worktree, String> {
     prepare_slot(repo, tree, commit)?;
-    Ok(Worktree { path: tree.to_path_buf(), kind: Kind::Share, repo: repo.to_path_buf() })
+    Ok(Worktree {
+        path: tree.to_path_buf(),
+        kind: Kind::Share,
+        repo: repo.to_path_buf(),
+    })
 }
 
 pub fn acquire(req: &Request, log: &dyn Fn(&str)) -> Result<Worktree, String> {
@@ -316,7 +333,12 @@ pub fn acquire(req: &Request, log: &dyn Fn(&str)) -> Result<Worktree, String> {
     let base = req.scratch;
     fs::create_dir_all(base)
         .map_err(|e| format!("cannot create worktree directory {}: {e}", base.display()))?;
-    reap_stale_test_scratch(&std::env::temp_dir(), STALE_SCRATCH_AGE, &|pid| Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(), log);
+    reap_stale_test_scratch(
+        &std::env::temp_dir(),
+        STALE_SCRATCH_AGE,
+        &|pid| Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(),
+        log,
+    );
     for i in 0..req.slots {
         let slot = base.join(format!(".testenv-slot-{i}"));
         let Some(lock) = try_lock(&base.join(format!(".testenv-slot-{i}.lock"))) else {
@@ -361,7 +383,6 @@ pub fn acquire(req: &Request, log: &dyn Fn(&str)) -> Result<Worktree, String> {
 mod tests {
     use super::*;
 
-
     const LIST: &str = "worktree srv/harness\nHEAD aaa\nbranch refs/heads/main\n\nworktree run/worktree/sp-x\nHEAD bbb\nbranch refs/heads/spira/sp-x\n\nworktree run/worktree/round-5\nHEAD ccc\ndetached\n";
 
     #[test_id(ttjoiy8)]
@@ -381,11 +402,20 @@ mod tests {
         let alive = |pid: u32| pid == 222;
         let zero = std::time::Duration::ZERO;
         let day = std::time::Duration::from_secs(86400);
-        assert_eq!(reap_stale_test_scratch(&root, day, &alive, &|_| {}), 0, "too young");
+        assert_eq!(
+            reap_stale_test_scratch(&root, day, &alive, &|_| {}),
+            0,
+            "too young"
+        );
         assert_eq!(reap_stale_test_scratch(&root, zero, &alive, &|_| {}), 2);
         assert!(!root.join("sp-hh599-unit-env-cfg-mail-111-1-5").exists());
-        assert!(!root.join("sp-hh599-unit-env-cfg-gh-intake-333-3-7").exists());
-        assert!(root.join("sp-hh599-unit-env-call-svc-222-2-6").exists(), "pid held");
+        assert!(!root
+            .join("sp-hh599-unit-env-cfg-gh-intake-333-3-7")
+            .exists());
+        assert!(
+            root.join("sp-hh599-unit-env-call-svc-222-2-6").exists(),
+            "pid held"
+        );
         assert!(root.join("unrelated-444-4-8").exists());
         assert!(root.join("sp-hh599-unit-env-nopid").exists());
     }
@@ -395,7 +425,11 @@ mod tests {
     fn the_declared_scratch_root_is_used_whatever_tmp_is() {
         let root = testkit::TempDir::new("scratch-root");
         let r = root.display();
-        for declared in [format!("{r}/srv/test-disk/testenv-scratch"), format!("{r}/declared"), format!(" {r}/padded ")] {
+        for declared in [
+            format!("{r}/srv/test-disk/testenv-scratch"),
+            format!("{r}/declared"),
+            format!(" {r}/padded "),
+        ] {
             assert_eq!(scratch_root(&declared), Ok(PathBuf::from(declared.trim())));
         }
     }
@@ -405,10 +439,16 @@ mod tests {
     fn an_undeclared_or_relative_scratch_root_refuses_naming_the_key() {
         for declared in ["", "   "] {
             let e = scratch_root(declared).unwrap_err();
-            assert!(e.contains("SPIRA_TESTENV_SCRATCH_ROOT") && e.contains("not set"), "{e}");
+            assert!(
+                e.contains("SPIRA_TESTENV_SCRATCH_ROOT") && e.contains("not set"),
+                "{e}"
+            );
         }
         let e = scratch_root("scratch/slots").unwrap_err();
-        assert!(e.contains("SPIRA_TESTENV_SCRATCH_ROOT") && e.contains("absolute"), "{e}");
+        assert!(
+            e.contains("SPIRA_TESTENV_SCRATCH_ROOT") && e.contains("absolute"),
+            "{e}"
+        );
     }
 
     #[test_id(to5ngyy)]
@@ -422,18 +462,28 @@ mod tests {
             ("HOME", dir.display().to_string()),
             ("SPIRA_TOML", toml.display().to_string()),
             ("SPIRA_RELEASE", release.display().to_string()),
-            (SCRATCH_ROOT_KEY, format!("{}/never-read-from-the-environment", dir.display())),
+            (
+                SCRATCH_ROOT_KEY,
+                format!("{}/never-read-from-the-environment", dir.display()),
+            ),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
         let session = dwarf::restrict::restricted_env("sp-x", &handed, "rel/bin");
-        assert!(!session.contains_key(SCRATCH_ROOT_KEY), "positive control: the session carries no scratch root");
-        let edits: Vec<(&str, Option<&str>)> = [("SPIRA_TOML", "SPIRA_TOML"), ("SPIRA_RELEASE", "SPIRA_RELEASE"), ("HOME", "HOME")]
-            .iter()
-            .map(|(k, _)| (*k, session.get(*k).map(String::as_str)))
-            .chain([(SCRATCH_ROOT_KEY, None), ("SPIRA_HOME", None)])
-            .collect();
+        assert!(
+            !session.contains_key(SCRATCH_ROOT_KEY),
+            "positive control: the session carries no scratch root"
+        );
+        let edits: Vec<(&str, Option<&str>)> = [
+            ("SPIRA_TOML", "SPIRA_TOML"),
+            ("SPIRA_RELEASE", "SPIRA_RELEASE"),
+            ("HOME", "HOME"),
+        ]
+        .iter()
+        .map(|(k, _)| (*k, session.get(*k).map(String::as_str)))
+        .chain([(SCRATCH_ROOT_KEY, None), ("SPIRA_HOME", None)])
+        .collect();
         let _env = testkit::env(&edits);
         let got = spira_config::process::with_fresh(scratch_root_declared).unwrap();
         assert_eq!(got, Ok(PathBuf::from(&declared)));

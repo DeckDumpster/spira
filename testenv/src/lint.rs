@@ -17,7 +17,10 @@ pub fn record_path(run: &Path, tip: &str) -> PathBuf {
 }
 
 pub fn recorded(run: &Path, tip: &str) -> Option<String> {
-    std::fs::read_to_string(record_path(run, tip)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    std::fs::read_to_string(record_path(run, tip))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn record(run: &Path, tip: &str, what: &str) -> Result<(), String> {
@@ -25,7 +28,9 @@ fn record(run: &Path, tip: &str, what: &str) -> Result<(), String> {
     let dir = p.parent().unwrap_or(run);
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let tmp = dir.join(format!(".{tip}.{}", std::process::id()));
-    std::fs::write(&tmp, format!("{what}\n")).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| format!("cannot record {}: {e}", p.display()))
+    std::fs::write(&tmp, format!("{what}\n"))
+        .and_then(|_| std::fs::rename(&tmp, &p))
+        .map_err(|e| format!("cannot record {}: {e}", p.display()))
 }
 
 fn is_full_sha(s: &str) -> bool {
@@ -50,7 +55,10 @@ pub fn ensure(
     run_tiers: &dyn Fn(&[String]) -> (i32, String),
 ) -> (i32, String) {
     if !is_full_sha(tip) {
-        return (RC_FAULT, format!("lint: {tip}: not a full 40-hex commit name"));
+        return (
+            RC_FAULT,
+            format!("lint: {tip}: not a full 40-hex commit name"),
+        );
     }
     if let Some(r) = recorded(run, tip) {
         return (0, format!("lint: {tip} already passed ({r})"));
@@ -64,7 +72,10 @@ pub fn ensure(
     };
     if tiers.is_empty() {
         return match record(run, tip, "none") {
-            Ok(()) => (0, format!("lint: {tip}: its repository declares no lint tier")),
+            Ok(()) => (
+                0,
+                format!("lint: {tip}: its repository declares no lint tier"),
+            ),
             Err(e) => (RC_FAULT, format!("lint: {e}")),
         };
     }
@@ -80,15 +91,34 @@ pub fn ensure(
                 .find_map(|l| l.trim_start().strip_prefix("first error ("))
                 .map(|l| format!(" at {}", l.split_once("): ").map_or(l, |(_, e)| e)))
                 .unwrap_or_default();
-            (RC_RED, format!("refused: {tip} failed its compile-and-lint check ({}){first}\n{out}", tiers.join(", ")))
+            (
+                RC_RED,
+                format!(
+                    "refused: {tip} failed its compile-and-lint check ({}){first}\n{out}",
+                    tiers.join(", ")
+                ),
+            )
         }
-        n => (RC_FAULT, format!("lint: the check could not run (testenv rc={n}) — nothing recorded\n{out}")),
+        n => (
+            RC_FAULT,
+            format!("lint: the check could not run (testenv rc={n}) — nothing recorded\n{out}"),
+        ),
     }
 }
 
 fn git_show(repo: &Path, tip: &str) -> Option<String> {
-    let o = Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(["show", &format!("{tip}:{}", foreign::DECL)]).counted().output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    let o = Command::new("timeout")
+        .arg("5")
+        .arg("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["show", &format!("{tip}:{}", foreign::DECL)])
+        .counted()
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBuf>) -> i32 {
@@ -120,8 +150,20 @@ pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBu
     };
     let run_tiers = |tiers: &[String]| {
         // batch-job: runs the repository's own declared lint tiers, bounded by the tier timeouts
-        match Command::new(&exe).args(["--suites", &tiers.join(","), tip]).arg(&repo).counted().output() {
-            Ok(o) => (o.status.code().unwrap_or(RC_FAULT), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
+        match Command::new(&exe)
+            .args(["--suites", &tiers.join(","), tip])
+            .arg(&repo)
+            .counted()
+            .output()
+        {
+            Ok(o) => (
+                o.status.code().unwrap_or(RC_FAULT),
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+            ),
             Err(e) => (RC_FAULT, format!("cannot run testenv: {e}")),
         }
     };
@@ -151,10 +193,15 @@ mod tests {
     fn a_red_tip_is_refused_naming_the_first_error_and_records_nothing() {
         let tmp = dir("red");
         let run = tmp.path().to_path_buf();
-        let red = |_: &[String]| (1, "  lint   RED  after 3s\n  first error (lint): src/binder.rs:222:9: error: needless mut\n".to_string());
+        let red = |_: &[String]| {
+            (1, "  lint   RED  after 3s\n  first error (lint): src/binder.rs:222:9: error: needless mut\n".to_string())
+        };
         let (rc, msg) = ensure(&run, TIP, false, Some(DECL), &red);
         assert_eq!(rc, 1);
-        assert!(msg.starts_with("refused:") && msg.contains("src/binder.rs:222:9"), "{msg}");
+        assert!(
+            msg.starts_with("refused:") && msg.contains("src/binder.rs:222:9"),
+            "{msg}"
+        );
         assert_eq!(recorded(&run, TIP), None);
         assert_eq!(ensure(&run, TIP, true, Some(DECL), &red).0, 1);
     }
@@ -194,6 +241,9 @@ mod tests {
     fn a_tip_that_is_not_a_full_sha_is_a_fault() {
         let tmp = dir("sha");
         let run = tmp.path().to_path_buf();
-        assert_eq!(ensure(&run, "abc", false, None, &|_| (0, String::new())).0, 2);
+        assert_eq!(
+            ensure(&run, "abc", false, None, &|_| (0, String::new())).0,
+            2
+        );
     }
 }

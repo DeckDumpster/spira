@@ -25,9 +25,21 @@ pub struct Row {
 pub fn parse_row(text: &str) -> Option<Row> {
     let start = text.find(['[', '{'])?;
     let v: Value = serde_json::from_str(&text[start..]).ok()?;
-    let item = v.as_array().map(|a| a.first().cloned().unwrap_or(Value::Null)).unwrap_or(v);
+    let item = v
+        .as_array()
+        .map(|a| a.first().cloned().unwrap_or(Value::Null))
+        .unwrap_or(v);
     item.get("id")?;
-    let labels = item.get("labels").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    let labels = item
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     Some(Row { labels })
 }
 
@@ -37,7 +49,10 @@ pub fn parse_row(text: &str) -> Option<Row> {
 /// recorded it already, and bd still needs closing. No row: nothing says it was ever
 /// submitted, so it is left alone.
 pub fn should_close(state: Option<&str>) -> bool {
-    matches!(state, Some("SUBMITTED" | "CERTIFIED" | "IN_DELIVERY" | "LANDED"))
+    matches!(
+        state,
+        Some("SUBMITTED" | "CERTIFIED" | "IN_DELIVERY" | "LANDED")
+    )
 }
 
 /// Whether the landing still needs recording: a LANDED row already carries it.
@@ -66,7 +81,23 @@ pub fn show_row_via(id: &str, call: &mut Door) -> Option<Row> {
 }
 
 fn branch_exists(root: &str, branch: &str) -> bool {
-    state_store::phases::child("git", || crate::proc::command("timeout").map_err(std::io::Error::other)?.args([CALL_SECS, "git", "-C", root, "show-ref", "--verify", "-q", &format!("refs/heads/{branch}")]).status()).map(|s| s.success()).unwrap_or(false)
+    state_store::phases::child("git", || {
+        crate::proc::command("timeout")
+            .map_err(std::io::Error::other)?
+            .args([
+                CALL_SECS,
+                "git",
+                "-C",
+                root,
+                "show-ref",
+                "--verify",
+                "-q",
+                &format!("refs/heads/{branch}"),
+            ])
+            .status()
+    })
+    .map(|s| s.success())
+    .unwrap_or(false)
 }
 
 fn reap(id: &str, branch: &str, root: &str, why: &str) -> Result<(), String> {
@@ -75,7 +106,9 @@ fn reap(id: &str, branch: &str, root: &str, why: &str) -> Result<(), String> {
     if let Ok(f) = std::env::var("SPIRA_STATUS_FILE") {
         c.arg("--status-from").arg(f);
     }
-    c.args([id, branch, root, why]).stdin(Stdio::null()).stderr(Stdio::null());
+    c.args([id, branch, root, why])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
     match state_store::phases::child("hel", || c.output()) {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => {
@@ -91,7 +124,10 @@ fn reap(id: &str, branch: &str, root: &str, why: &str) -> Result<(), String> {
 pub fn record_landing(id: &str, sha: &str, record: &mut dyn FnMut(&str, &str) -> i32) -> i32 {
     let rc = record(id, &proof(sha));
     if rc != 0 {
-        println!("land-close {id}: lifecycle content-on-base {} not applied (rc={rc})", proof(sha));
+        println!(
+            "land-close {id}: lifecycle content-on-base {} not applied (rc={rc})",
+            proof(sha)
+        );
     }
     rc
 }
@@ -101,7 +137,12 @@ pub fn record_landing(id: &str, sha: &str, record: &mut dyn FnMut(&str, &str) ->
 /// `spira-lc content-on-base` reads them) and returns its exit code.
 /// `state(id)` reads the bead's lifecycle state (None: no row, or the machine cannot say).
 /// `labels(id)` reads the bead's planning labels (main.rs hands in [`show_row_via`] over the door).
-pub fn run(args: &[String], state: &mut dyn FnMut(&str) -> Option<String>, record: &mut dyn FnMut(&str, &str) -> i32, labels: &mut dyn FnMut(&str) -> Option<Row>) -> i32 {
+pub fn run(
+    args: &[String],
+    state: &mut dyn FnMut(&str) -> Option<String>,
+    record: &mut dyn FnMut(&str, &str) -> i32,
+    labels: &mut dyn FnMut(&str) -> Option<Row>,
+) -> i32 {
     let Some(id) = args.first().filter(|s| !s.is_empty()) else {
         eprintln!("spira-lc close-on-land: usage: close-on-land <bead-id> [sha]");
         return 2;
@@ -118,10 +159,21 @@ pub fn run(args: &[String], state: &mut dyn FnMut(&str) -> Option<String>, recor
     let shown = if sha.is_empty() { "unknown" } else { sha };
     println!("land-close {id}: landed at {shown}; reconcile-content closes it from the record");
 
-    let (Some(repo_label), Some(branch)) = (label_value(&row.labels, "repo:"), label_value(&row.labels, "branch:")) else { return 0 };
-    let Ok(home) = spira_config::resolve::locate_home_for_process() else { return 0 };
+    let (Some(repo_label), Some(branch)) = (
+        label_value(&row.labels, "repo:"),
+        label_value(&row.labels, "branch:"),
+    ) else {
+        return 0;
+    };
+    let Ok(home) = spira_config::resolve::locate_home_for_process() else {
+        return 0;
+    };
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let Some(root) = spira_config::repos::Registry::from_env(env, Path::new(&home)).root(repo_label) else { return 0 };
+    let Some(root) =
+        spira_config::repos::Registry::from_env(env, Path::new(&home)).root(repo_label)
+    else {
+        return 0;
+    };
     if !branch_exists(&root, branch) {
         return 0;
     }
@@ -142,10 +194,18 @@ mod tests {
         let mut sent = vec![];
         let row = show_row_via("sp-x", &mut |a| {
             sent.push(a.to_vec());
-            Some((0, r#"{"id":"sp-x","labels":["repo:r","branch:b"]}"#.to_string()))
+            Some((
+                0,
+                r#"{"id":"sp-x","labels":["repo:r","branch:b"]}"#.to_string(),
+            ))
         })
         .expect("a row");
-        assert_eq!(sent, [["content", "show", "sp-x", "--json"].map(String::from).to_vec()]);
+        assert_eq!(
+            sent,
+            [["content", "show", "sp-x", "--json"]
+                .map(String::from)
+                .to_vec()]
+        );
         assert_eq!(row.labels, ["repo:r", "branch:b"]);
         assert!(show_row_via("sp-x", &mut |_| Some((1, "no".into()))).is_none());
         assert!(show_row_via("sp-x", &mut |_| None).is_none());
@@ -159,15 +219,27 @@ mod tests {
         for s in ["SUBMITTED", "CERTIFIED", "IN_DELIVERY", "LANDED"] {
             assert!(should_close(Some(s)), "{s}");
         }
-        for s in ["READY", "WORKING", "REWORK", "DROPPED", "SUPERSEDED", "DONE"] {
+        for s in [
+            "READY",
+            "WORKING",
+            "REWORK",
+            "DROPPED",
+            "SUPERSEDED",
+            "DONE",
+        ] {
             assert!(!should_close(Some(s)), "{s}");
         }
         assert!(!should_close(None), "no row: nothing says it was submitted");
-        assert!(should_record(Some("CERTIFIED")) && !should_record(Some("LANDED")), "a LANDED row already carries the landing");
+        assert!(
+            should_record(Some("CERTIFIED")) && !should_record(Some("LANDED")),
+            "a LANDED row already carries the landing"
+        );
     }
 
     fn labelled(_: &str) -> Option<Row> {
-        Some(Row { labels: vec!["repo:nowhere".into()] })
+        Some(Row {
+            labels: vec!["repo:nowhere".into()],
+        })
     }
 
     /// The state is read before bd is: a bead the machine says is still WORKING is never
@@ -176,13 +248,18 @@ mod tests {
     #[test]
     fn a_working_bead_is_left_alone_and_its_labels_are_not_read() {
         let (mut recorded, mut read) = (false, false);
-        let rc = run(&["sp-w".to_string()], &mut |_| Some("WORKING".to_string()), &mut |_, _| {
-            recorded = true;
-            0
-        }, &mut |_| {
-            read = true;
-            None
-        });
+        let rc = run(
+            &["sp-w".to_string()],
+            &mut |_| Some("WORKING".to_string()),
+            &mut |_, _| {
+                recorded = true;
+                0
+            },
+            &mut |_| {
+                read = true;
+                None
+            },
+        );
         assert_eq!(rc, 0);
         assert!(!recorded && !read, "a WORKING bead was treated as landed");
     }
@@ -195,16 +272,34 @@ mod tests {
         w.file("sp-l", "task", None, &[]);
         w.ok(&["create-bead", "sp-l", "--submitted-tip", "abc"]);
         let mut m = &w;
-        let landed = callers::run("content-on-base", &["sp-l".to_string(), "landed:abc".to_string()], &mut m);
+        let landed = callers::run(
+            "content-on-base",
+            &["sp-l".to_string(), "landed:abc".to_string()],
+            &mut m,
+        );
         assert_eq!(landed.code, 0, "{landed:?}");
         let mut state = |id: &str| {
             let (rc, out) = (&w).call(&["show".to_string(), id.to_string()]);
-            (rc == 0).then(|| serde_json::from_str::<Value>(&out).unwrap()["bead"]["state"].as_str().unwrap().to_string())
+            (rc == 0).then(|| {
+                serde_json::from_str::<Value>(&out).unwrap()["bead"]["state"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
         };
         assert_eq!(state("sp-l").as_deref(), Some("LANDED"));
-        let rc = run(&["sp-l".to_string(), "abc".to_string()], &mut state, &mut |_, _| panic!("a LANDED record already carries the landing"), &mut labelled);
+        let rc = run(
+            &["sp-l".to_string(), "abc".to_string()],
+            &mut state,
+            &mut |_, _| panic!("a LANDED record already carries the landing"),
+            &mut labelled,
+        );
         assert_eq!(rc, 0);
-        assert!(w.writes.borrow().is_empty(), "close-on-land wrote bd status: {:?}", w.writes.borrow());
+        assert!(
+            w.writes.borrow().is_empty(),
+            "close-on-land wrote bd status: {:?}",
+            w.writes.borrow()
+        );
         let (mut m, mut b) = (&w, &w);
         let a = callers::reconcile_content(&["--apply".to_string()], &mut m, &mut b);
         assert_eq!(a.code, 0, "{a:?}");
@@ -215,10 +310,15 @@ mod tests {
     #[test]
     fn a_submitted_bead_whose_work_landed_has_the_landing_recorded_and_bd_left_alone() {
         let mut seen = Vec::new();
-        let rc = run(&["sp-s".to_string(), "abc".to_string()], &mut |_| Some("SUBMITTED".to_string()), &mut |id, p| {
-            seen.push((id.to_string(), p.to_string()));
-            0
-        }, &mut labelled);
+        let rc = run(
+            &["sp-s".to_string(), "abc".to_string()],
+            &mut |_| Some("SUBMITTED".to_string()),
+            &mut |id, p| {
+                seen.push((id.to_string(), p.to_string()));
+                0
+            },
+            &mut labelled,
+        );
         assert_eq!(rc, 0);
         assert_eq!(seen, vec![("sp-s".to_string(), "landed:abc".to_string())]);
     }
@@ -226,7 +326,10 @@ mod tests {
     #[test_id(tz60tkx)]
     #[test]
     fn parses_bd_json_after_a_warning_line() {
-        let r = parse_row("warning: x\n[{\"id\":\"sp-a\",\"status\":\"open\",\"labels\":[\"a\",\"repo:r\"]}]").unwrap();
+        let r = parse_row(
+            "warning: x\n[{\"id\":\"sp-a\",\"status\":\"open\",\"labels\":[\"a\",\"repo:r\"]}]",
+        )
+        .unwrap();
         assert_eq!(r.labels, vec!["a", "repo:r"]);
         assert!(parse_row("no json").is_none());
     }
@@ -234,7 +337,11 @@ mod tests {
     #[test_id(tufdy7l)]
     #[test]
     fn a_refused_landing_record_is_reported_back() {
-        assert_eq!(record_landing("sp-x", "abc", &mut |_, _| 3), 3, "a refusal is reported back, not swallowed");
+        assert_eq!(
+            record_landing("sp-x", "abc", &mut |_, _| 3),
+            3,
+            "a refusal is reported back, not swallowed"
+        );
         assert_eq!(proof(""), "landed:unknown");
     }
 
@@ -245,7 +352,13 @@ mod tests {
         // LANDED through the lifecycle record alone.
         let src = testkit::unwrapped_source(include_str!("close_on_land.rs"));
         let needle = ["landing-pass", "\"mark\""].join("\",");
-        assert!(testkit::unwrapped_source("x(&[\n    \"landing-pass\",\n    \"mark\",\n])").contains(&needle));
-        assert!(!src.contains(&needle), "close-on-land shells to the retired landstate writer again");
+        assert!(
+            testkit::unwrapped_source("x(&[\n    \"landing-pass\",\n    \"mark\",\n])")
+                .contains(&needle)
+        );
+        assert!(
+            !src.contains(&needle),
+            "close-on-land shells to the retired landstate writer again"
+        );
     }
 }

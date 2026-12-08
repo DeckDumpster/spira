@@ -51,7 +51,8 @@ fn repo(s: &str) -> bool {
 }
 
 fn bead(s: &str) -> bool {
-    s.strip_prefix("b-").is_some_and(|rest| rest.split('.').all(digits))
+    s.strip_prefix("b-")
+        .is_some_and(|rest| rest.split('.').all(digits))
 }
 
 fn hex(s: &str, n: usize) -> bool {
@@ -61,10 +62,15 @@ fn hex(s: &str, n: usize) -> bool {
 /// `<repo>-<YYYYMMDDTHHMMSSZ>`, `<repo>-r<n>-<MMDDTHHMMSS>`, `<repo>-q-<YYYYMMDDTHHMMSSZ>` or
 /// `<repo>-solo-<bead>`: the batch's own timestamp kept, its repo anonymised.
 fn batch(s: &str) -> bool {
-    let (Some(r), Some(rest)) = (s.get(..6), s.get(7..)) else { return false };
+    let (Some(r), Some(rest)) = (s.get(..6), s.get(7..)) else {
+        return false;
+    };
     let ts = |t: &str, date: usize| {
         let b = t.as_bytes();
-        b.len() == date + 7 && b[date] == b'T' && digits(&t[..date]) && digits(&t[date + 1..date + 7])
+        b.len() == date + 7
+            && b[date] == b'T'
+            && digits(&t[..date])
+            && digits(&t[date + 1..date + 7])
     };
     let full = |t: &str| t.len() == 16 && t.ends_with('Z') && ts(&t[..15], 8);
     repo(r)
@@ -72,7 +78,10 @@ fn batch(s: &str) -> bool {
         && (full(rest)
             || rest.strip_prefix("q-").is_some_and(full)
             || rest.strip_prefix("solo-").is_some_and(bead)
-            || rest.strip_prefix('r').and_then(|t| t.split_once('-')).is_some_and(|(n, t)| digits(n) && ts(t, 4)))
+            || rest
+                .strip_prefix('r')
+                .and_then(|t| t.split_once('-'))
+                .is_some_and(|(n, t)| digits(n) && ts(t, 4)))
 }
 
 checked_string!(Stamp, stamp, "a UTC stamp YYYY-MM-DDTHH:MM:SSZ");
@@ -391,7 +400,10 @@ fn parse<T: for<'de> Deserialize<'de>>(text: &str) -> Result<usize, String> {
 #[test]
 fn a_reason_outside_the_closed_set_is_refused() {
     let line = r#"{"at":"2026-10-31T00:00:00Z","kind":"bead","id":"b-1","from":"READY","to":"READY","event":"Hold","code":"some-host-name"}"#;
-    assert!(parse::<Transition>(line).is_err(), "an unknown code must be refused");
+    assert!(
+        parse::<Transition>(line).is_err(),
+        "an unknown code must be refused"
+    );
 }
 
 #[test_id(tris6ju)]
@@ -403,29 +415,46 @@ fn a_real_id_in_place_of_an_anonymised_one_is_refused() {
 }
 
 /// throughput-bounds §1's git land column for Pacific 10-12..10-31 (10-31 to the moment it was counted).
-const GIT_LAND: [i64; 20] = [77, 104, 158, 119, 180, 103, 108, 33, 100, 93, 65, 101, 77, 107, 34, 52, 72, 65, 65, 19];
-const CAUSES: [&str; 5] = ["hand-landing", "day-boundary", "relanded", "batch-multi-member", "unexplained"];
+const GIT_LAND: [i64; 20] = [
+    77, 104, 158, 119, 180, 103, 108, 33, 100, 93, 65, 101, 77, 107, 34, 52, 72, 65, 65, 19,
+];
+const CAUSES: [&str; 5] = [
+    "hand-landing",
+    "day-boundary",
+    "relanded",
+    "batch-multi-member",
+    "unexplained",
+];
 
 #[test_id(tg78702)]
 #[test]
 fn landed_20d_carries_the_git_column_and_a_cause_for_every_nonzero_delta() {
     let text = std::fs::read_to_string(root().join("landed-20d.tsv")).unwrap();
     let mut rows = text.lines().filter(|l| !l.starts_with('#'));
-    assert_eq!(rows.next(), Some("day\tlifecycle_landed\tgit_land\thand_landed_dir\tdelta\tcause"));
+    assert_eq!(
+        rows.next(),
+        Some("day\tlifecycle_landed\tgit_land\thand_landed_dir\tdelta\tcause")
+    );
     let rows: Vec<Vec<&str>> = rows.map(|l| l.split('\t').collect()).collect();
     assert_eq!(rows.len(), 20, "one row per Pacific day 10-12..10-31");
     let git: Vec<i64> = rows.iter().map(|r| r[2].parse().unwrap()).collect();
     assert_eq!(git, GIT_LAND);
     for r in &rows {
         assert_eq!(r.len(), 6, "{r:?}");
-        let n = |i: usize| r[i].parse::<i64>().unwrap_or_else(|e| panic!("{r:?} col {i}: {e}"));
+        let n = |i: usize| {
+            r[i].parse::<i64>()
+                .unwrap_or_else(|e| panic!("{r:?} col {i}: {e}"))
+        };
         assert_eq!(n(4), n(1) - n(2), "delta is lifecycle minus git: {r:?}");
         assert!(n(3) >= 0);
         if n(4) != 0 {
             assert_ne!(r[5], "-", "a nonzero delta has a cause: {r:?}");
         }
         if r[5] != "-" {
-            assert!(r[5].split('+').all(|c| CAUSES.contains(&c)), "cause outside the closed set: {r:?}");
+            assert!(
+                r[5].split('+').all(|c| CAUSES.contains(&c)),
+                "cause outside the closed set: {r:?}"
+            );
         }
     }
 }

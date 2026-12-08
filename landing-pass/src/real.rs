@@ -1,19 +1,19 @@
 //! Production implementations of the ports: bd, git, the lib.sh seam, the harness
 //! programs, /proc and the clock.
 
-use spira_config::bounded::Counted as _;
 use crate::model::{BeadRow, IncidentFiling, LandMode, Rebase, Recut, RepoRow, Settings};
 use crate::ports::{Beads, Clock, Git, ImageCheck, Lib, Procs, Tools};
 use crate::report::Reporter;
 use crate::seam::{self, Op, FIELD};
 use crate::util::{command, run_capture, unix_now};
+use spira_config::bounded::Counted as _;
+use spira_store::lifecycle_row::Delivery;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use spira_store::lifecycle_row::Delivery;
 
 // ──────────────────────────────────────────────────────────────────────────────
 // The lib.sh seam
@@ -37,18 +37,22 @@ impl<'a> SeamRunner<'a> {
         // (a rebase-stale library), spira_git_push (a queue-helpers library), bead_reopen/
         // bump_requeue/requeues_of (spira-claim's library), spira_event (bead's library).
         let mut c = command("bash");
-        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
         match spira_config::release_env::child_path_env_for_process() {
             Ok(e) => c.envs(e),
             Err(e) => {
-                self.out.log(&format!("landing: the lib.sh seam could not start ({e})"));
+                self.out
+                    .log(&format!("landing: the lib.sh seam could not start ({e})"));
                 return (-1, String::new());
             }
         };
         let mut child = match c.counted().spawn() {
             Ok(ch) => ch,
             Err(e) => {
-                self.out.log(&format!("landing: the lib.sh seam could not start ({e})"));
+                self.out
+                    .log(&format!("landing: the lib.sh seam could not start ({e})"));
                 return (-1, String::new());
             }
         };
@@ -72,10 +76,16 @@ impl<'a> SeamRunner<'a> {
 
 /// Resolve settings and every repository through lib.sh (seam S1): the one resolver.
 pub fn load_context(home: &Path, out: &Reporter) -> Result<(Settings, Vec<RepoRow>), String> {
-    let sr = SeamRunner { home: home.to_path_buf(), out };
+    let sr = SeamRunner {
+        home: home.to_path_buf(),
+        out,
+    };
     let (rc, answer) = sr.call(Op::Context, &[]);
     if rc != 0 {
-        return Err(format!("the context seam exited {rc} (is {}/lib.sh loadable?)", home.display()));
+        return Err(format!(
+            "the context seam exited {rc} (is {}/lib.sh loadable?)",
+            home.display()
+        ));
     }
     parse_context(&answer, home)
 }
@@ -101,7 +111,13 @@ fn resolve_base_refs(
     name: &str,
     path: &Path,
     mode: &LandMode,
-) -> (Option<String>, Option<String>, Option<String>, String, Option<String>) {
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+) {
     if path.as_os_str().is_empty() || !path.join(".git").exists() {
         return (None, None, None, String::new(), None);
     }
@@ -113,17 +129,26 @@ fn resolve_base_refs(
     let base_branch = spira_config::repos::ref_branch(&landref);
     let base_fq = spira_config::repos::qualify_base_ref(&landref, &path_s);
     let forge_ref = if *mode == LandMode::QueueLocal {
-        spira_config::repos::publish_forge(reg, name, &std::env::vars().collect()).map(|(remote, branch)| format!("refs/remotes/{remote}/{branch}"))
+        spira_config::repos::publish_forge(reg, name, &std::env::vars().collect())
+            .map(|(remote, branch)| format!("refs/remotes/{remote}/{branch}"))
     } else {
         Some(base_fq.clone())
     };
-    (Some(landref), Some(base_fq), base_remote, base_branch, forge_ref)
+    (
+        Some(landref),
+        Some(base_fq),
+        base_remote,
+        base_branch,
+        forge_ref,
+    )
 }
 
 pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow>), String> {
     let mut kv: BTreeMap<String, String> = BTreeMap::new();
     for rec in answer.split('\0') {
-        let Some((k, v)) = rec.split_once('=') else { continue };
+        let Some((k, v)) = rec.split_once('=') else {
+            continue;
+        };
         kv.insert(k.into(), v.into());
     }
     let run = kv.get("run").cloned().unwrap_or_default();
@@ -139,12 +164,26 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         .map(|name| {
             let path = reg.root(&name).map(PathBuf::from).unwrap_or_default();
             let mode = LandMode::parse(&reg.land(&name));
-            let (landref, base_fq, base_remote, base_branch, forge_ref) = resolve_base_refs(&reg, &name, &path, &mode);
-            RepoRow { name, path, mode, landref, base_fq, base_remote, base_branch, forge_ref }
+            let (landref, base_fq, base_remote, base_branch, forge_ref) =
+                resolve_base_refs(&reg, &name, &path, &mode);
+            RepoRow {
+                name,
+                path,
+                mode,
+                landref,
+                base_fq,
+                base_remote,
+                base_branch,
+                forge_ref,
+            }
         })
         .collect();
     let g = |k: &str| kv.get(k).cloned().unwrap_or_default();
-    let num = |k: &str, d: i64| kv.get(k).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(d);
+    let num = |k: &str, d: i64| {
+        kv.get(k)
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(d)
+    };
     let path_opt = |k: &str| kv.get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let s = Settings {
         home: path_opt("home").unwrap_or_else(|| home.to_path_buf()),
@@ -174,8 +213,14 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         path: kv.get("path").filter(|v| !v.is_empty()).cloned(),
         bdjson_fixture: path_opt("bdjson_fixture"),
         pr_refresh_max: num("pr_refresh_max", 5).max(0) as u32,
-        batcher_enable: kv.get("batcher_enable").map(|v| v.trim() != "0").unwrap_or(true),
-        batcher_forge_enable: kv.get("batcher_forge_enable").map(|v| v.trim() != "0").unwrap_or(true),
+        batcher_enable: kv
+            .get("batcher_enable")
+            .map(|v| v.trim() != "0")
+            .unwrap_or(true),
+        batcher_forge_enable: kv
+            .get("batcher_forge_enable")
+            .map(|v| v.trim() != "0")
+            .unwrap_or(true),
         toml: path_opt("toml"),
         // Empty only when conf.sh itself did not run (a stand-in lib.sh in a unit test);
         // in production conf.sh always sets SPIRA_ASK_LABEL before this seam reads it, so
@@ -191,7 +236,9 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         rebase_decompose_files: num("rebase_decompose_files", 4).max(1) as u32,
         rebase_generated_files: g("rebase_generated_files"),
         repo_map_ok: g("repo_map_ok") == "1",
-        text_only: crate::text_only::parse_allow(&spira_config::process::cfg("SPIRA_QUEUE_TEXT_ONLY")?),
+        text_only: crate::text_only::parse_allow(&spira_config::process::cfg(
+            "SPIRA_QUEUE_TEXT_ONLY",
+        )?),
     };
     Ok((s, repos))
 }
@@ -230,7 +277,9 @@ impl<'a> RealLib<'a> {
         let done = match self.lc() {
             Ok(c) => deliver_on(&c, id, d, d.actor()).map_err(|e| e.trim().to_string()),
             Err(e) => {
-                self.seam.out.log(&format!("landing-pass: {id}: the lifecycle store: {e}"));
+                self.seam
+                    .out
+                    .log(&format!("landing-pass: {id}: the lifecycle store: {e}"));
                 Err("the store could not be reached".to_string())
             }
         };
@@ -239,22 +288,36 @@ impl<'a> RealLib<'a> {
             Ok(Delivered::NotRecorded(why)) => why.to_string(),
             Err(e) => e,
         };
-        let line = format!("landing-pass: {id}: LIFECYCLE: spira-lc deliver {verb} did not happen ({why})");
+        let line = format!(
+            "landing-pass: {id}: LIFECYCLE: spira-lc deliver {verb} did not happen ({why})"
+        );
         self.seam.out.log(&line);
         eprintln!("{line}");
         false
     }
     fn content_on_base_checked(&self, id: &str, proof: &str) -> bool {
         use spira_store::lifecycle_row::{content_on_base_on, LandedRecord};
-        match self.lc().and_then(|c| content_on_base_on(&c, id, proof, "landing-pass")) {
+        match self
+            .lc()
+            .and_then(|c| content_on_base_on(&c, id, proof, "landing-pass"))
+        {
             Ok(LandedRecord::Recorded) => true,
             Ok(LandedRecord::Nothing { state }) => {
-                let why = if spira_store::lc_state::is_terminal(&state) { format!("already {state}") } else { format!("{state} and holding an ask") };
-                self.seam.out.log(&format!("landing-pass: {id}: {why} — no ContentOnBase sent"));
+                let why = if spira_store::lc_state::is_terminal(&state) {
+                    format!("already {state}")
+                } else {
+                    format!("{state} and holding an ask")
+                };
+                self.seam.out.log(&format!(
+                    "landing-pass: {id}: {why} — no ContentOnBase sent"
+                ));
                 false
             }
             Err(e) => {
-                self.seam.out.log(&format!("landing-pass: {id}: LIFECYCLE: spira-lc content-on-base did not happen: {}", e.trim()));
+                self.seam.out.log(&format!(
+                    "landing-pass: {id}: LIFECYCLE: spira-lc content-on-base did not happen: {}",
+                    e.trim()
+                ));
                 false
             }
         }
@@ -271,11 +334,22 @@ impl<'a> RealLib<'a> {
     /// (sp-gypjk: by bare name), so an escalation that silently drops a message would show
     /// up here, not three times over.
     #[allow(clippy::too_many_arguments)]
-    fn send_mail(&self, to: &str, from: &str, subject: &str, kind: &str, default: Option<&str>, bead: &str, body: &str) -> bool {
+    fn send_mail(
+        &self,
+        to: &str,
+        from: &str,
+        subject: &str,
+        kind: &str,
+        default: Option<&str>,
+        bead: &str,
+        body: &str,
+    ) -> bool {
         match mail_send(to, from, subject, kind, default, bead, body) {
             Ok(()) => true,
             Err(why) => {
-                self.seam.out.progress(&format!("mail send {to} refused: {why}"));
+                self.seam
+                    .out
+                    .progress(&format!("mail send {to} refused: {why}"));
                 false
             }
         }
@@ -284,42 +358,112 @@ impl<'a> RealLib<'a> {
     /// lib.sh `spira_ask_machinery` — a per-branch machinery-fault ask, deduped on
     /// "<branch> cannot be judged".
     #[allow(clippy::too_many_arguments)]
-    fn ask_machinery(&self, id: &str, branch: &str, repo: &str, outcome: &str, reason: &str, n: u32, out: &str) -> Result<(), String> {
+    fn ask_machinery(
+        &self,
+        id: &str,
+        branch: &str,
+        repo: &str,
+        outcome: &str,
+        reason: &str,
+        n: u32,
+        out: &str,
+    ) -> Result<(), String> {
         if self.ask_already_open(&crate::ask::machinery_subject(branch)) {
             return Ok(());
         }
         let ev = crate::util::tail_lines(out, 20);
-        let (subj, dflt, body) = crate::ask::machinery_mail(id, branch, repo, outcome, reason, n, &ev);
-        mail_send("operator", "Landing gate <gate@spira>", &subj, "question", Some(&dflt), id, &body)
+        let (subj, dflt, body) =
+            crate::ask::machinery_mail(id, branch, repo, outcome, reason, n, &ev);
+        mail_send(
+            "operator",
+            "Landing gate <gate@spira>",
+            &subj,
+            "question",
+            Some(&dflt),
+            id,
+            &body,
+        )
     }
 
     /// lib.sh `spira_ask_machinery_class` — one ask per (repo, reason) class, naming every
     /// branch it touched, deduped on "<repo> cannot be judged: <outcome> (<reason>)".
-    fn ask_machinery_class(&self, repo: &str, reason: &str, branches: &str, outcome: &str, n: u32, out: &str) -> Result<(), String> {
+    fn ask_machinery_class(
+        &self,
+        repo: &str,
+        reason: &str,
+        branches: &str,
+        outcome: &str,
+        n: u32,
+        out: &str,
+    ) -> Result<(), String> {
         if self.ask_already_open(&crate::ask::machinery_class_subject(repo, outcome, reason)) {
             return Ok(());
         }
         let ev = crate::util::tail_lines(out, 20);
-        let lead_bead = branches.split(',').next().unwrap_or("").rsplit('/').next().unwrap_or("");
-        let (subj, dflt, body) = crate::ask::machinery_class_mail(repo, reason, branches, outcome, n, &ev);
-        mail_send("operator", "Landing gate <gate@spira>", &subj, "question", Some(&dflt), lead_bead, &body)
+        let lead_bead = branches
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
+        let (subj, dflt, body) =
+            crate::ask::machinery_class_mail(repo, reason, branches, outcome, n, &ev);
+        mail_send(
+            "operator",
+            "Landing gate <gate@spira>",
+            &subj,
+            "question",
+            Some(&dflt),
+            lead_bead,
+            &body,
+        )
     }
 }
 
 /// `mail send <to> --from … --subject … --kind … [--default …] [--bead …]`, in-process through
 /// the mail library: the same validation, body and recorded send the `mail` CLI runs.
 #[allow(clippy::too_many_arguments)]
-fn mail_send(to: &str, from: &str, subject: &str, kind: &str, default: Option<&str>, bead: &str, body: &str) -> Result<(), String> {
+fn mail_send(
+    to: &str,
+    from: &str,
+    subject: &str,
+    kind: &str,
+    default: Option<&str>,
+    bead: &str,
+    body: &str,
+) -> Result<(), String> {
     let env = mail::env::Env::load()?;
     mail::maildir::mailbox_valid(to).map_err(|e| format!("send: {e}"))?;
     let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
-    let args = mail::cmds::SendArgs { mailbox: to, from: Some(from), subject, kind, default: default.unwrap_or(""), class: "", bead, urgent: false, digest: false, dry_run: false, requested_by: "" };
-    mail::cmds::send_recorded(&bd, &env, &args, body.to_string()).map(|_| ()).map_err(|e| format!("send: {e}"))
+    let args = mail::cmds::SendArgs {
+        mailbox: to,
+        from: Some(from),
+        subject,
+        kind,
+        default: default.unwrap_or(""),
+        class: "",
+        bead,
+        urgent: false,
+        digest: false,
+        dry_run: false,
+        requested_by: "",
+    };
+    mail::cmds::send_recorded(&bd, &env, &args, body.to_string())
+        .map(|_| ())
+        .map_err(|e| format!("send: {e}"))
 }
 
 fn class_window_closed(anchor: &Path, window: i64, now: u64) -> bool {
-    let Ok(md) = std::fs::metadata(anchor) else { return false };
-    let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let Ok(md) = std::fs::metadata(anchor) else {
+        return false;
+    };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     now.saturating_sub(mtime) as i64 >= window
 }
 
@@ -335,7 +479,15 @@ impl<'a> Lib for RealLib<'a> {
     /// container makes every branch fail identically; any other reason is per-branch. The
     /// class window resets after `noverdict_class_window` so a fault that went away and
     /// came back later escalates again rather than being silenced forever.
-    fn noverdict(&self, id: &str, branch: &str, repo: &str, reason: &str, outcome: &str, out: &str) {
+    fn noverdict(
+        &self,
+        id: &str,
+        branch: &str,
+        repo: &str,
+        reason: &str,
+        outcome: &str,
+        out: &str,
+    ) {
         self.bump_requeue(id, &format!("gate-no-verdict:{reason}"));
         let dir = self.s.run.join("noverdict");
         let _ = std::fs::create_dir_all(&dir);
@@ -357,7 +509,11 @@ impl<'a> Lib for RealLib<'a> {
             if !since.exists() {
                 let _ = std::fs::write(&since, "");
             }
-            let n = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0) + 1;
+            let n = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+                + 1;
             let _ = crate::util::atomic_write(&file, &n.to_string());
             let existing = std::fs::read_to_string(&branches_file).unwrap_or_default();
             if !existing.lines().any(|l| l == branch) {
@@ -373,7 +529,11 @@ impl<'a> Lib for RealLib<'a> {
                     .filter(|l| !l.is_empty())
                     .collect::<Vec<_>>()
                     .join(",");
-                let branches = if branches_csv.is_empty() { branch } else { &branches_csv };
+                let branches = if branches_csv.is_empty() {
+                    branch
+                } else {
+                    &branches_csv
+                };
                 match self.ask_machinery_class(repo, reason, branches, outcome, n as u32, out) {
                     Ok(()) => {
                         let _ = std::fs::write(&asked, "");
@@ -393,28 +553,43 @@ impl<'a> Lib for RealLib<'a> {
         let key = crate::util::branch_key(&format!("{branch}-{reason}"));
         let file = dir.join(&key);
         let asked = dir.join(format!("{key}.asked"));
-        let n = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0) + 1;
+        let n = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            + 1;
         let _ = crate::util::atomic_write(&file, &n.to_string());
         if n >= max && !asked.exists() {
             match self.ask_machinery(id, branch, repo, outcome, reason, n as u32, out) {
                 Ok(()) => {
                     let _ = std::fs::write(&asked, "");
-                    self.seam.out.progress(&format!("escalated {id} — {outcome} x{n} on {branch}"));
+                    self.seam
+                        .out
+                        .progress(&format!("escalated {id} — {outcome} x{n} on {branch}"));
                 }
-                Err(why) => self.seam.out.progress(&format!("escalation refused, will retry — {id} {outcome} x{n} on {branch}: {why}")),
+                Err(why) => self.seam.out.progress(&format!(
+                    "escalation refused, will retry — {id} {outcome} x{n} on {branch}: {why}"
+                )),
             }
         }
     }
     fn file_incident(&self, f: &IncidentFiling) -> Result<String, String> {
-        match incident::intake::file_payload_with_id(&f.title, f.body.as_bytes(), |e| incident_tune(f, e))? {
+        match incident::intake::file_payload_with_id(&f.title, f.body.as_bytes(), |e| {
+            incident_tune(f, e)
+        })? {
             Some(id) => Ok(id),
             None => Err("the intake filed nothing".into()),
         }
     }
     fn close_incident(&self, id: &str, evidence: &str) -> Result<(), String> {
-        spira_store::lifecycle_row::close_cleared(id, evidence, "landing").map_err(|e| e.to_string())
+        spira_store::lifecycle_row::close_cleared(id, evidence, "landing")
+            .map_err(|e| e.to_string())
     }
-    fn start_death_diagnosis(&self, case: &spira_config::gate_death::Case, case_path: &Path) -> Result<String, String> {
+    fn start_death_diagnosis(
+        &self,
+        case: &spira_config::gate_death::Case,
+        case_path: &Path,
+    ) -> Result<String, String> {
         let (title, body) = death_call(case, case_path);
         let labels = death_labels(&self.s, &case.repo);
         let reference = format!("gate-death:{}:{}", case.repo, case.tip);
@@ -437,13 +612,24 @@ impl<'a> Lib for RealLib<'a> {
     /// reported every time the caller's own escalate-at threshold fires.
     fn ask_rebase_loop(&self, args: &[&str]) {
         let get = |i: usize| args.get(i).copied().unwrap_or("");
-        let (id, branch, repo, n, conflicts, others) = (get(0), get(1), get(2), get(3), get(4), get(5));
+        let (id, branch, repo, n, conflicts, others) =
+            (get(0), get(1), get(2), get(3), get(4), get(5));
         let repo_dir = args.get(6).copied().filter(|s| !s.is_empty());
         let base = args.get(7).copied().filter(|s| !s.is_empty());
 
-        let row = self.beads.show(&[id.to_string()]).ok().and_then(|r| r.into_iter().next());
-        let bead_title = row.as_ref().map(|r| r.title.as_str()).filter(|t| !t.is_empty());
-        let bead_status = row.as_ref().map(|r| r.state.as_str()).filter(|s| !s.is_empty());
+        let row = self
+            .beads
+            .show(&[id.to_string()])
+            .ok()
+            .and_then(|r| r.into_iter().next());
+        let bead_title = row
+            .as_ref()
+            .map(|r| r.title.as_str())
+            .filter(|t| !t.is_empty());
+        let bead_status = row
+            .as_ref()
+            .map(|r| r.state.as_str())
+            .filter(|s| !s.is_empty());
 
         let (mut tip_short, mut ahead, mut nfiles) = (String::new(), String::new(), 0u32);
         if let (Some(rd), Some(base)) = (repo_dir, base) {
@@ -456,7 +642,11 @@ impl<'a> Lib for RealLib<'a> {
             ahead = git_out(c).unwrap_or_else(|| "?".into());
             let mut c = git(rd);
             c.args(["diff", "--name-only", &format!("{base}...{branch}")]);
-            nfiles = git_out(c).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).count() as u32;
+            nfiles = git_out(c)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count() as u32;
         }
         let rctx = crate::ask::RebaseLoopCtx {
             bead_title,
@@ -465,9 +655,28 @@ impl<'a> Lib for RealLib<'a> {
             ahead: Some(ahead.as_str()).filter(|s| !s.is_empty()),
             nfiles,
         };
-        let (subj, body) = crate::ask::rebase_loop_mail(id, branch, repo, n, conflicts, others, base, &rctx, self.s.rebase_decompose_files, &self.s.rebase_generated_files);
+        let (subj, body) = crate::ask::rebase_loop_mail(
+            id,
+            branch,
+            repo,
+            n,
+            conflicts,
+            others,
+            base,
+            &rctx,
+            self.s.rebase_decompose_files,
+            &self.s.rebase_generated_files,
+        );
         let (to, kind) = crate::ask::REBASE_LOOP_TO;
-        self.send_mail(to, "Landing gate <gate@spira>", &subj, kind, None, id, &body);
+        self.send_mail(
+            to,
+            "Landing gate <gate@spira>",
+            &subj,
+            kind,
+            None,
+            id,
+            &body,
+        );
     }
     /// lib.sh `spira_ask_red_recurring` — ported natively (sp-31hjr; was the S7 seam).
     fn ask_red_recurring(&self, id: &str, branch: &str, repo: &str, class: &str, first_at: &str) {
@@ -475,9 +684,21 @@ impl<'a> Lib for RealLib<'a> {
             return;
         }
         let first_epoch: i64 = first_at.trim().parse().unwrap_or(0);
-        let elapsed_h = if first_epoch > 0 { (unix_now() as i64 - first_epoch) / 3600 } else { 0 };
+        let elapsed_h = if first_epoch > 0 {
+            (unix_now() as i64 - first_epoch) / 3600
+        } else {
+            0
+        };
         let (subj, dflt, body) = crate::ask::red_recurring_mail(id, branch, repo, class, elapsed_h);
-        self.send_mail("operator", "Landing gate <gate@spira>", &subj, "question", Some(&dflt), id, &body);
+        self.send_mail(
+            "operator",
+            "Landing gate <gate@spira>",
+            &subj,
+            "question",
+            Some(&dflt),
+            id,
+            &body,
+        );
     }
     /// lib.sh `spira_ask_rebase_refused` — ported natively (sp-31hjr; was the S7 seam).
     fn ask_rebase_refused(&self, id: &str, branch: &str, repo: &str, reason: &str) {
@@ -485,7 +706,15 @@ impl<'a> Lib for RealLib<'a> {
             return;
         }
         let (subj, dflt, body) = crate::ask::rebase_refused_mail(id, branch, repo, reason);
-        self.send_mail("operator", "Landing gate <gate@spira>", &subj, "question", Some(&dflt), id, &body);
+        self.send_mail(
+            "operator",
+            "Landing gate <gate@spira>",
+            &subj,
+            "question",
+            Some(&dflt),
+            id,
+            &body,
+        );
     }
     /// lib.sh `spira_ask_budget_deferred` — ported natively (sp-31hjr; was the S7 seam).
     /// Kind `alert`, no `--default` (unlike every other ask in this family).
@@ -494,7 +723,15 @@ impl<'a> Lib for RealLib<'a> {
             return;
         }
         let (subj, body) = crate::ask::budget_deferred_mail(branch, repo, n);
-        self.send_mail("operator", "Landing gate <gate@spira>", &subj, "alert", None, branch.rsplit('/').next().unwrap_or(""), &body);
+        self.send_mail(
+            "operator",
+            "Landing gate <gate@spira>",
+            &subj,
+            "alert",
+            None,
+            branch.rsplit('/').next().unwrap_or(""),
+            &body,
+        );
     }
     fn ask_repo_unreadable(&self, repo: &str, path: &Path) {
         let subj = crate::ask::repo_unreadable_subject(repo);
@@ -502,7 +739,15 @@ impl<'a> Lib for RealLib<'a> {
             return;
         }
         let (subj, body) = crate::ask::repo_unreadable_mail(repo, path);
-        self.send_mail("operator", "Landing gate <gate@spira>", &subj, "alert", None, repo, &body);
+        self.send_mail(
+            "operator",
+            "Landing gate <gate@spira>",
+            &subj,
+            "alert",
+            None,
+            repo,
+            &body,
+        );
     }
     fn rebase(&self, branch: &str, onto: &str, repo: &Path, name: &str) -> Rebase {
         let (rc, ans) = self.seam.call(Op::Rebase, &[branch, onto, &p(repo), name]);
@@ -510,28 +755,59 @@ impl<'a> Lib for RealLib<'a> {
         let get = |i: usize| f.get(i).map(|s| s.to_string()).unwrap_or_default();
         let mut failure = get(0);
         if rc != 0 && failure.is_empty() {
-            failure = if rc == 96 { "no-lib".into() } else { "unknown".into() };
+            failure = if rc == 96 {
+                "no-lib".into()
+            } else {
+                "unknown".into()
+            };
         }
-        Rebase { ok: rc == 0, failure: if rc == 0 { String::new() } else { failure }, conflicts: get(1), refused_reason: get(2) }
+        Rebase {
+            ok: rc == 0,
+            failure: if rc == 0 { String::new() } else { failure },
+            conflicts: get(1),
+            refused_reason: get(2),
+        }
     }
     fn recut(&self, branch: &str, onto: &str, repo: &Path, name: &str) -> Recut {
         let (rc, ans) = self.seam.call(Op::Recut, &[branch, onto, &p(repo), name]);
         let (a, c) = ans.split_once(FIELD).unwrap_or((ans.as_str(), ""));
-        Recut { ok: rc == 0, applied: a.trim().parse().unwrap_or(0), conflicts: c.to_string() }
+        Recut {
+            ok: rc == 0,
+            applied: a.trim().parse().unwrap_or(0),
+            conflicts: c.to_string(),
+        }
     }
     fn bump_requeue(&self, id: &str, reason: &str) {
         self.seam.call(Op::BumpRequeue, &[id, reason]);
     }
     fn requeues_of(&self, id: &str) -> u32 {
-        self.seam.call(Op::RequeuesOf, &[id]).1.trim().parse().unwrap_or(0)
+        self.seam
+            .call(Op::RequeuesOf, &[id])
+            .1
+            .trim()
+            .parse()
+            .unwrap_or(0)
     }
     /// lib.sh `conflict_reopen_note` — ported natively (sp-81t4d, "wave 4.17": family R;
     /// was the S10 seam). `args`: `<repo> <br> <base> <name> <conflicts> <actor> [rq_n]`,
     /// exactly `push.rs`'s own call shape.
     fn conflict_note(&self, args: &[&str]) -> String {
         let get = |i: usize| args.get(i).copied().unwrap_or("");
-        let rq_n = args.get(6).copied().filter(|s| !s.is_empty()).unwrap_or("1");
-        crate::land_verify::conflict_reopen_note(&RealGit, Path::new(get(0)), get(1), get(2), get(3), get(4), get(5), rq_n)
+        let rq_n = args
+            .get(6)
+            .copied()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("1");
+        crate::land_verify::conflict_reopen_note(
+            &RealGit,
+            Path::new(get(0)),
+            get(1),
+            get(2),
+            get(3),
+            get(4),
+            get(5),
+            rq_n,
+        )
     }
     /// lib.sh `other_beads_on_conflicts` — ported natively (sp-81t4d, "wave 4.17": family
     /// R; was the S10 seam).
@@ -551,7 +827,11 @@ impl<'a> Lib for RealLib<'a> {
     }
     fn push(&self, tree: &Path, remote: &str, refspec: &str) -> Result<(), String> {
         let (rc, err) = self.seam.call(Op::Push, &[&p(tree), remote, refspec]);
-        if rc == 0 { Ok(()) } else { Err(err) }
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(err)
+        }
     }
     /// lib.sh `land_subject` — ported natively (sp-81t4d, "wave 4.17": family R; was the
     /// S14 seam). The bead's title comes from this crate's own bd read, not a second
@@ -567,13 +847,29 @@ impl<'a> Lib for RealLib<'a> {
         crate::land_verify::land_subject(id, &title)
     }
     fn deliver_delivered(&self, id: &str, sha: &str) {
-        self.deliver_checked(&Delivery::PushDelivered { sha: sha.to_string() }, id);
+        self.deliver_checked(
+            &Delivery::PushDelivered {
+                sha: sha.to_string(),
+            },
+            id,
+        );
     }
     /// The bash close-on-land — ported natively (sp-81t4d, "wave 4.17": family R; was
     /// the S16 seam's second half — `gh_issue_closeout`, S16's other half, is unchanged).
     fn close_on_land(&self, id: &str, sha: &str) {
-        let row = self.beads.show(&[id.to_string()]).ok().and_then(|rows| rows.into_iter().next());
-        crate::land_verify::close_on_land(&RealGit, self.seam.out, &self.s.home, row.as_ref(), id, sha);
+        let row = self
+            .beads
+            .show(&[id.to_string()])
+            .ok()
+            .and_then(|rows| rows.into_iter().next());
+        crate::land_verify::close_on_land(
+            &RealGit,
+            self.seam.out,
+            &self.s.home,
+            row.as_ref(),
+            id,
+            sha,
+        );
     }
     /// `hel prune <repo>`, in-process: hel's own worktree prune, logged to its reap log.
     fn content_on_base(&self, id: &str, proof: &str) -> bool {
@@ -587,7 +883,15 @@ impl<'a> Lib for RealLib<'a> {
     }
     /// lib.sh `spira_ask_refresh_loop` — ported natively (sp-31hjr; was the S19 seam).
     /// Deduped on the bead id ("<id> refresh cap"), not the branch — one alert per cap.
-    fn ask_refresh_loop(&self, repo: &Path, name: &str, branch: &str, id: &str, base_fq: &str, n: u32) {
+    fn ask_refresh_loop(
+        &self,
+        repo: &Path,
+        name: &str,
+        branch: &str,
+        id: &str,
+        base_fq: &str,
+        n: u32,
+    ) {
         if self.ask_already_open(&crate::ask::refresh_loop_subject(id)) {
             return;
         }
@@ -595,15 +899,36 @@ impl<'a> Lib for RealLib<'a> {
         c.args(["rev-list", "--count", &format!("{branch}..{base_fq}")]);
         let behind = git_out(c).unwrap_or_else(|| "?".into());
         let ctx = self.beads.context(id, unix_now() as i64);
-        let (subj, dflt, body) = crate::ask::refresh_loop_mail(id, branch, name, base_fq, &behind, n, self.s.pr_refresh_max, &ctx);
-        self.send_mail("operator", "Landing gate <gate@spira>", &subj, "question", Some(&dflt), id, &body);
+        let (subj, dflt, body) = crate::ask::refresh_loop_mail(
+            id,
+            branch,
+            name,
+            base_fq,
+            &behind,
+            n,
+            self.s.pr_refresh_max,
+            &ctx,
+        );
+        self.send_mail(
+            "operator",
+            "Landing gate <gate@spira>",
+            &subj,
+            "question",
+            Some(&dflt),
+            id,
+            &body,
+        );
     }
     fn deliver_pr_merged(&self, repo: &Path, id: &str, branch: &str, merge_sha: &str) -> bool {
         self.deliver_checked(&crate::pr::merged_delivery(repo, branch, merge_sha), id)
     }
     fn force_push(&self, repo: &Path, remote: &str, branch: &str) -> Result<(), String> {
         let (rc, err) = self.seam.call(Op::ForcePush, &[&p(repo), remote, branch]);
-        if rc == 0 { Ok(()) } else { Err(err) }
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(err)
+        }
     }
 }
 
@@ -655,18 +980,29 @@ impl RealBeads {
         }
         let c = self.lc()?;
         let lc = if rows.len() == 1 {
-            spira_store::lc_state::row_on(&c, &rows[0].id)?.into_iter().collect()
+            spira_store::lc_state::row_on(&c, &rows[0].id)?
+                .into_iter()
+                .collect()
         } else {
             let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
             spira_store::lc_state::list_ids_on(&c, &ids)?
         };
         let lc = spira_store::lc_state::index(lc);
         for r in rows.iter_mut() {
-            r.state = lc.get(&r.id).map(|x| x.state.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "-".into());
+            r.state = lc
+                .get(&r.id)
+                .map(|x| x.state.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "-".into());
             r.express = lc.get(&r.id).is_some_and(|x| x.express);
             r.holds = lc.get(&r.id).map(|x| x.holds.clone()).unwrap_or_default();
             r.reason = lc.get(&r.id).and_then(|x| x.reason.clone());
-            r.red = lc.get(&r.id).and_then(|x| Some(crate::model::JudgedRed { tip: x.tip.clone()?, deny: x.red_deny.clone()? }));
+            r.red = lc.get(&r.id).and_then(|x| {
+                Some(crate::model::JudgedRed {
+                    tip: x.tip.clone()?,
+                    deny: x.red_deny.clone()?,
+                })
+            });
         }
         Ok(())
     }
@@ -680,12 +1016,23 @@ impl RealBeads {
         let fail = |rc: i32, why: String| (rc, why);
         if let Some(fx) = &self.fixture {
             let mut c = command("bdsim");
-            c.arg(fx).arg("show").args(ids).arg("--json").stdin(Stdio::null());
+            c.arg(fx)
+                .arg("show")
+                .args(ids)
+                .arg("--json")
+                .stdin(Stdio::null());
             let (rc, so, _) = run_capture(c);
-            return if rc == 0 { Ok(String::from_utf8_lossy(&so).into_owned()) } else { Err(fail(rc, format!("bdsim exited {rc}"))) };
+            return if rc == 0 {
+                Ok(String::from_utf8_lossy(&so).into_owned())
+            } else {
+                Err(fail(rc, format!("bdsim exited {rc}")))
+            };
         }
         // The store's `content show`, in-process over the lifecycle socket (no `bdq` child).
-        let lc = self.lc().map_err(|e| fail(spira_store::lc_call::CANNOT_TELL, e))?.within(std::time::Duration::from_secs(self.timeout));
+        let lc = self
+            .lc()
+            .map_err(|e| fail(spira_store::lc_call::CANNOT_TELL, e))?
+            .within(std::time::Duration::from_secs(self.timeout));
         let mut argv: Vec<&str> = vec!["content", "show"];
         argv.extend(ids.iter().map(String::as_str));
         argv.push("--json");
@@ -703,7 +1050,10 @@ impl RealBeads {
                 break;
             }
         }
-        Err((last_rc, format!("bd show failed: {}", last.lines().next().unwrap_or(""))))
+        Err((
+            last_rc,
+            format!("bd show failed: {}", last.lines().next().unwrap_or("")),
+        ))
     }
 
     /// The open asks: their control-plane records (`spira-lc list-asks`), each titled from its
@@ -711,15 +1061,22 @@ impl RealBeads {
     fn open_asks(&self, label: &str) -> Result<Vec<serde_json::Value>, String> {
         let (rc, raw) = match &self.fixture {
             Some(fx) => {
-                let [flag, open] = spira_config::nonwork::status_args(spira_config::nonwork::Kind::Ask, spira_config::nonwork::Which::Open);
+                let [flag, open] = spira_config::nonwork::status_args(
+                    spira_config::nonwork::Kind::Ask,
+                    spira_config::nonwork::Which::Open,
+                );
                 let mut c = command("bdsim");
-                c.arg(fx).args(["list", &flag, &open, "--label", label, "--limit", "0", "--json"]);
+                c.arg(fx).args([
+                    "list", &flag, &open, "--label", label, "--limit", "0", "--json",
+                ]);
                 c.stdin(Stdio::null());
                 let (rc, so, _) = run_capture(c);
                 (rc, String::from_utf8_lossy(&so).into_owned())
             }
             None => {
-                let lc = self.lc()?.within(std::time::Duration::from_secs(self.timeout));
+                let lc = self
+                    .lc()?
+                    .within(std::time::Duration::from_secs(self.timeout));
                 let (rc, so, _) = crate::lifecycle::run(&lc, &["list-asks"]);
                 (rc, so)
             }
@@ -727,12 +1084,15 @@ impl RealBeads {
         if rc != 0 {
             return Err(format!("open asks: exited {rc}"));
         }
-        let v: serde_json::Value = serde_json::from_str(json_only(&raw)).map_err(|e| format!("open asks: not JSON ({e})"))?;
+        let v: serde_json::Value = serde_json::from_str(json_only(&raw))
+            .map_err(|e| format!("open asks: not JSON ({e})"))?;
         Ok(match v {
-            serde_json::Value::Object(mut o) if o.contains_key("items") => match o.remove("items") {
-                Some(serde_json::Value::Array(a)) => a,
-                _ => Vec::new(),
-            },
+            serde_json::Value::Object(mut o) if o.contains_key("items") => {
+                match o.remove("items") {
+                    Some(serde_json::Value::Array(a)) => a,
+                    _ => Vec::new(),
+                }
+            }
             serde_json::Value::Array(a) => a,
             o @ serde_json::Value::Object(_) => vec![o],
             _ => Vec::new(),
@@ -748,22 +1108,34 @@ const MAX_HALVINGS: u32 = 3;
 impl RealBeads {
     /// A chunk the store could not answer (exit 2, e.g. past its deadline) is read as two halves; one id that still
     /// times out is an error.
-    fn show_into(&self, ids: &[String], out: &mut Vec<BeadRow>, halvings: u32) -> Result<(), String> {
+    fn show_into(
+        &self,
+        ids: &[String],
+        out: &mut Vec<BeadRow>,
+        halvings: u32,
+    ) -> Result<(), String> {
         let raw = match self.show_call(ids) {
-            Err((rc, _)) if ids.len() > 1 && halvings > 0 && spira_store::lc_call::cannot_tell(rc) => {
+            Err((rc, _))
+                if ids.len() > 1 && halvings > 0 && spira_store::lc_call::cannot_tell(rc) =>
+            {
                 let (a, b) = ids.split_at(ids.len() / 2);
                 self.show_into(a, out, halvings - 1)?;
                 return self.show_into(b, out, halvings - 1);
             }
             r => r.map_err(|(_, why)| why)?,
         };
-        let v: serde_json::Value = serde_json::from_str(json_only(&raw)).map_err(|e| format!("bd show: not JSON ({e})"))?;
+        let v: serde_json::Value = serde_json::from_str(json_only(&raw))
+            .map_err(|e| format!("bd show: not JSON ({e})"))?;
         let items = match v {
             serde_json::Value::Array(a) => a,
             o @ serde_json::Value::Object(_) => vec![o],
             _ => Vec::new(),
         };
-        out.extend(items.iter().filter_map(|i| BeadRow::from_json(i, &self.home_repo)));
+        out.extend(
+            items
+                .iter()
+                .filter_map(|i| BeadRow::from_json(i, &self.home_repo)),
+        );
         Ok(())
     }
 }
@@ -793,14 +1165,24 @@ impl Beads for RealBeads {
         }
         let Ok(c) = self.lc() else { return false };
         let (rc, so, _) = crate::lifecycle::run(&c, &["show", id]);
-        rc == 0 && crate::pr::delivery_of(so.trim().as_bytes()).is_some_and(|(state, _)| spira_store::lc_state::DeliveryState::from_str(&state) == Some(spira_store::lc_state::DeliveryState::Batched))
+        rc == 0
+            && crate::pr::delivery_of(so.trim().as_bytes()).is_some_and(|(state, _)| {
+                spira_store::lc_state::DeliveryState::from_str(&state)
+                    == Some(spira_store::lc_state::DeliveryState::Batched)
+            })
     }
     fn ask_open(&self, label: &str, subject: &str) -> bool {
         if subject.is_empty() {
             return false;
         }
-        let Ok(items) = self.open_asks(label) else { return false };
-        items.iter().any(|i| i.get("title").and_then(|t| t.as_str()).is_some_and(|t| t.contains(subject)))
+        let Ok(items) = self.open_asks(label) else {
+            return false;
+        };
+        items.iter().any(|i| {
+            i.get("title")
+                .and_then(|t| t.as_str())
+                .is_some_and(|t| t.contains(subject))
+        })
     }
     fn context(&self, id: &str, now: i64) -> String {
         let Ok(raw) = self.show_raw(&[id.to_string()]) else {
@@ -818,18 +1200,49 @@ impl Beads for RealBeads {
         let Some(item) = item else {
             return "(could not read the bead — say so rather than pretend)".into();
         };
-        let status = item.get("status").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let priority = item.get("priority").and_then(|x| x.as_i64()).unwrap_or(9999);
-        let created_at = item.get("created_at").and_then(|x| x.as_str()).map(String::from);
-        let title = item.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let status = item
+            .get("status")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let priority = item
+            .get("priority")
+            .and_then(|x| x.as_i64())
+            .unwrap_or(9999);
+        let created_at = item
+            .get("created_at")
+            .and_then(|x| x.as_str())
+            .map(String::from);
+        let title = item
+            .get("title")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         let labels: Vec<String> = item
             .get("labels")
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|l| l.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|l| l.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
-        let description = item.get("description").and_then(|x| x.as_str()).map(String::from);
+        let description = item
+            .get("description")
+            .and_then(|x| x.as_str())
+            .map(String::from);
         let notes = item.get("notes").cloned();
-        crate::ask::bead_context(id, &status, priority, created_at.as_deref(), &title, &labels, description.as_deref(), notes.as_ref(), now)
+        crate::ask::bead_context(
+            id,
+            &status,
+            priority,
+            created_at.as_deref(),
+            &title,
+            &labels,
+            description.as_deref(),
+            notes.as_ref(),
+            now,
+        )
     }
 }
 
@@ -840,7 +1253,9 @@ impl Beads for RealBeads {
 fn parse_image_check(out: &str) -> ImageCheck {
     match out.trim().split_once(' ') {
         None if out.trim() == "present" => ImageCheck::Present,
-        Some(("absent", tag)) if !tag.trim().is_empty() => ImageCheck::Absent(tag.trim().to_string()),
+        Some(("absent", tag)) if !tag.trim().is_empty() => {
+            ImageCheck::Absent(tag.trim().to_string())
+        }
         _ => ImageCheck::Unreadable(format!("unrecognised image-check answer {:?}", out.trim())),
     }
 }
@@ -883,14 +1298,27 @@ fn git_out(c: std::process::Command) -> Option<String> {
     if rc == -1 {
         unanswered();
     }
-    if rc == 0 { Some(String::from_utf8_lossy(&so).trim_end_matches('\n').to_string()) } else { None }
+    if rc == 0 {
+        Some(
+            String::from_utf8_lossy(&so)
+                .trim_end_matches('\n')
+                .to_string(),
+        )
+    } else {
+        None
+    }
 }
 
 /// Only the branches directly under `spira/`, as the `refs/heads/spira/*` glob listed them: a nested
 /// name (`spira/queue/<stamp>`, `spira/batcher-attr/...`) is never a bead, and asked of the bead store
 /// it fails the whole read, blinding the pass to the repository (sp-veeeum, regressed by sp-07ykrd).
 fn direct_spira_children(tips: Vec<(String, String)>) -> Vec<(String, String)> {
-    tips.into_iter().filter(|(name, _)| name.strip_prefix("spira/").is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))).collect()
+    tips.into_iter()
+        .filter(|(name, _)| {
+            name.strip_prefix("spira/")
+                .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+        })
+        .collect()
 }
 
 impl Git for RealGit {
@@ -899,22 +1327,38 @@ impl Git for RealGit {
             return direct_spira_children(tips);
         }
         let mut c = git(repo);
-        c.args(["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/spira/*"]);
+        c.args([
+            "for-each-ref",
+            "--format=%(refname:short) %(objectname)",
+            "refs/heads/spira/*",
+        ]);
         git_out(c)
             .unwrap_or_default()
             .lines()
-            .filter_map(|l| l.split_once(' ').map(|(a, b)| (a.to_string(), b.to_string())))
+            .filter_map(|l| {
+                l.split_once(' ')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+            })
             .filter(|(a, b)| !a.is_empty() && !b.is_empty())
             .collect()
     }
     fn merged_spira_refs(&self, repo: &Path, base: &str) -> std::collections::HashSet<String> {
         let mut c = git(repo);
-        c.args(["for-each-ref", "--merged", base, "--format=%(refname:short)", "refs/heads/spira/*"]);
+        c.args([
+            "for-each-ref",
+            "--merged",
+            base,
+            "--format=%(refname:short)",
+            "refs/heads/spira/*",
+        ]);
         let Some(out) = git_out(c) else {
             unanswered();
             return Default::default();
         };
-        out.lines().filter(|l| !l.is_empty()).map(String::from).collect()
+        out.lines()
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect()
     }
     fn unanswered(&self) -> u64 {
         UNANSWERED.load(Ordering::SeqCst)
@@ -924,7 +1368,12 @@ impl Git for RealGit {
             return exists;
         }
         let mut c = git(repo);
-        c.args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]);
+        c.args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ]);
         git_ok(c)
     }
     fn rev_parse(&self, repo: &Path, rev: &str) -> Option<String> {
@@ -941,7 +1390,9 @@ impl Git for RealGit {
         git_ok(c)
     }
     fn content_on_base(&self, repo: &Path, branch: &str, base: &str) -> bool {
-        let Some(ahead) = self.count(repo, &format!("{base}..{branch}")) else { return false };
+        let Some(ahead) = self.count(repo, &format!("{base}..{branch}")) else {
+            return false;
+        };
         // An ancestor branch is landed: every commit is already reachable from the base.
         if self.is_ancestor(repo, branch, base) {
             return true;
@@ -950,13 +1401,24 @@ impl Git for RealGit {
             return false;
         }
         let mut c = git(repo);
-        c.args(["-c", &format!("attr.tree={base}"), "merge-tree", "--write-tree", base, branch]);
-        let Some(merged) = git_out(c) else { return false };
+        c.args([
+            "-c",
+            &format!("attr.tree={base}"),
+            "merge-tree",
+            "--write-tree",
+            base,
+            branch,
+        ]);
+        let Some(merged) = git_out(c) else {
+            return false;
+        };
         let merged = merged.lines().next().unwrap_or("").to_string();
         if merged.is_empty() {
             return false;
         }
-        self.rev_parse(repo, &format!("{base}^{{tree}}")).map(|t| t == merged).unwrap_or(false)
+        self.rev_parse(repo, &format!("{base}^{{tree}}"))
+            .map(|t| t == merged)
+            .unwrap_or(false)
     }
     fn count(&self, repo: &Path, range: &str) -> Option<u64> {
         let mut c = git(repo);
@@ -1011,28 +1473,46 @@ impl Git for RealGit {
             let _ = fs::create_dir_all(d);
         }
         let mut c = git(repo);
-        c.args(["worktree", "add", "-q", "--detach"]).arg(tree).arg(at);
+        c.args(["worktree", "add", "-q", "--detach"])
+            .arg(tree)
+            .arg(at);
         let _ = git_ok(c);
     }
     fn tree_on_landing(&self, tree: &Path, base: &str) -> bool {
         git_refs::head_branch(tree).as_deref() == Some("landing")
-            && git_refs::head_sha(tree).is_some_and(|head| git_refs::sha_of(tree, base) == Some(head))
+            && git_refs::head_sha(tree)
+                .is_some_and(|head| git_refs::sha_of(tree, base) == Some(head))
     }
     fn tree_checkout_landing(&self, tree: &Path, base: &str) -> bool {
         let mut c = git(tree);
         c.args(["checkout", "-q", "-B", "landing", base]);
         git_ok(c)
     }
-    fn tree_merge(&self, tree: &Path, subject: &str, branch: &str, name: &str, email: &str) -> Result<(), String> {
+    fn tree_merge(
+        &self,
+        tree: &Path,
+        subject: &str,
+        branch: &str,
+        name: &str,
+        email: &str,
+    ) -> Result<(), String> {
         let mut c = git(tree);
-        c.arg("-c").arg(format!("user.name={name}")).arg("-c").arg(format!("user.email={email}"));
+        c.arg("-c")
+            .arg(format!("user.name={name}"))
+            .arg("-c")
+            .arg(format!("user.email={email}"));
         c.args(["merge", "--no-edit", "-q", "-m", subject, branch]);
         if git_ok(c) {
             return Ok(());
         }
         let mut d = git(tree);
         d.args(["diff", "--name-only", "--diff-filter=U"]);
-        let files = git_out(d).unwrap_or_default().split('\n').filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        let files = git_out(d)
+            .unwrap_or_default()
+            .split('\n')
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         self.tree_merge_abort(tree);
         Err(files)
     }
@@ -1051,13 +1531,19 @@ impl Git for RealGit {
     }
     fn delete_branch(&self, repo: &Path, branch: &str) -> bool {
         let mut c = git(repo);
-        c.env("SPIRA_REF_SANCTIONED", "1").args(["branch", "-D", branch]);
+        c.env("SPIRA_REF_SANCTIONED", "1")
+            .args(["branch", "-D", branch]);
         git_ok(c)
     }
     fn refs_matching(&self, repo: &Path, pattern: &str) -> Vec<String> {
         let mut c = git(repo);
         c.args(["for-each-ref", "--format=%(refname:short)", pattern]);
-        git_out(c).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect()
+        git_out(c)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect()
     }
 }
 
@@ -1078,8 +1564,19 @@ pub struct RealTools {
 }
 
 impl RealTools {
-    pub fn new(home: PathBuf, queue_bin: Option<PathBuf>, containers: Option<PathBuf>, admission: Option<PathBuf>) -> RealTools {
-        RealTools { home, queue_bin, containers, admission, pool: GatePool::new(&crate::util::GATE_CHILDREN) }
+    pub fn new(
+        home: PathBuf,
+        queue_bin: Option<PathBuf>,
+        containers: Option<PathBuf>,
+        admission: Option<PathBuf>,
+    ) -> RealTools {
+        RealTools {
+            home,
+            queue_bin,
+            containers,
+            admission,
+            pool: GatePool::new(&crate::util::GATE_CHILDREN),
+        }
     }
 }
 
@@ -1097,7 +1594,13 @@ pub struct GatePool {
 impl GatePool {
     pub fn new(children: &'static crate::util::ChildSet) -> GatePool {
         let (tx, rx) = std::sync::mpsc::channel();
-        GatePool { tx, rx, next: std::cell::Cell::new(1), running: std::cell::Cell::new(0), children }
+        GatePool {
+            tx,
+            rx,
+            next: std::cell::Cell::new(1),
+            running: std::cell::Cell::new(0),
+            children,
+        }
     }
 
     /// Start a prepared command (stdout and stderr into one capture, as `combined`).
@@ -1118,7 +1621,9 @@ impl GatePool {
             fail(String::new());
             return ticket;
         };
-        c.stdout(Stdio::from(w)).stderr(Stdio::from(w2)).stdin(Stdio::null());
+        c.stdout(Stdio::from(w))
+            .stderr(Stdio::from(w2))
+            .stdin(Stdio::null());
         let mut child = match c.counted().spawn() {
             Ok(ch) => ch,
             Err(e) => {
@@ -1163,7 +1668,12 @@ pub fn admission_free(dir: &Path, par: usize) -> usize {
     }
     (1..=par)
         .filter(|k| {
-            let Ok(f) = fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join(format!("slot.{k}.lock"))) else {
+            let Ok(f) = fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(dir.join(format!("slot.{k}.lock")))
+            else {
                 return false;
             };
             // RELEASED BY LOCK_UN, NEVER BY THE CLOSE. A flock belongs to the open file
@@ -1199,7 +1709,9 @@ fn combined(c: std::process::Command) -> (i32, String) {
         Ok(w2) => w2,
         Err(_) => return (-1, String::new()),
     };
-    c.stdout(Stdio::from(w)).stderr(Stdio::from(w2)).stdin(Stdio::null());
+    c.stdout(Stdio::from(w))
+        .stderr(Stdio::from(w2))
+        .stdin(Stdio::null());
     let mut child = match c.counted().spawn() {
         Ok(ch) => ch,
         Err(e) => return (-1, e.to_string()),
@@ -1245,13 +1757,24 @@ pub fn lint_command(tip: &str, repo: &Path, verify: bool) -> Result<std::process
 }
 
 pub fn executable(p: &Path) -> bool {
-    fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 impl RealTools {
-    fn gate_command(&self, branch: &str, repo: &str, lock_wait: &str, bead: &str) -> std::process::Command {
+    fn gate_command(
+        &self,
+        branch: &str,
+        repo: &str,
+        lock_wait: &str,
+        bead: &str,
+    ) -> std::process::Command {
         let mut c = command("gate.sh");
-        c.arg(branch).arg(repo).env("SPIRA_GATE_LOCK_WAIT", lock_wait).env("SPIRA_GATE_BEAD", bead);
+        c.arg(branch)
+            .arg(repo)
+            .env("SPIRA_GATE_LOCK_WAIT", lock_wait)
+            .env("SPIRA_GATE_BEAD", bead);
         self.with_env(&mut c);
         c
     }
@@ -1279,7 +1802,9 @@ impl Tools for RealTools {
             .counted()
             .output()
         {
-            Ok(o) if o.status.code() == Some(0) => parse_image_check(&String::from_utf8_lossy(&o.stdout)),
+            Ok(o) if o.status.code() == Some(0) => {
+                parse_image_check(&String::from_utf8_lossy(&o.stdout))
+            }
             Ok(o) => ImageCheck::Unreadable(String::from_utf8_lossy(&o.stderr).trim().to_string()),
             Err(e) => ImageCheck::Unreadable(format!("cannot run round-vm: {e}")),
         }
@@ -1297,7 +1822,8 @@ impl Tools for RealTools {
         combined(self.gate_command(branch, repo, lock_wait, bead))
     }
     fn gate_start(&self, branch: &str, repo: &str, lock_wait: &str, bead: &str) -> u64 {
-        self.pool.start(self.gate_command(branch, repo, lock_wait, bead))
+        self.pool
+            .start(self.gate_command(branch, repo, lock_wait, bead))
     }
     fn gate_wait_any(&self) -> Option<(u64, i32, String)> {
         self.pool.wait_any()
@@ -1311,7 +1837,14 @@ impl Tools for RealTools {
         self.with_env(&mut c);
         combined(c)
     }
-    fn confine(&self, id: &str, branch: &str, repo: &Path, base: &str, labels: &str) -> (i32, String) {
+    fn confine(
+        &self,
+        id: &str,
+        branch: &str,
+        repo: &Path,
+        base: &str,
+        labels: &str,
+    ) -> (i32, String) {
         let mut c = command("confine.sh");
         c.arg(id).arg(branch).arg(repo).arg(base).arg(labels);
         let (rc, s) = combined(c);
@@ -1329,7 +1862,10 @@ impl Tools for RealTools {
             command(script)
         } else {
             if !executable(script) {
-                return vec![format!("landing: {} is not an executable file — not run", script.display())];
+                return vec![format!(
+                    "landing: {} is not an executable file — not run",
+                    script.display()
+                )];
             }
             if script.extension().is_some_and(|e| e == "sh") {
                 // FORK-EDGE: an installed ensure script (systemd/), run by bash because it is *.sh; needs the
@@ -1355,14 +1891,30 @@ impl Tools for RealTools {
     }
     fn forge_pr_state(&self, repo: &Path, selector: &str) -> Option<String> {
         let mut c = command("forge");
-        c.arg("pr-state").arg(repo).arg(selector).stdin(Stdio::null());
+        c.arg("pr-state")
+            .arg(repo)
+            .arg(selector)
+            .stdin(Stdio::null());
         let (rc, so, _) = run_capture(c);
-        if rc == 0 { Some(String::from_utf8_lossy(&so).trim().to_string()) } else { None }
+        if rc == 0 {
+            Some(String::from_utf8_lossy(&so).trim().to_string())
+        } else {
+            None
+        }
     }
-    fn forge_pr_create(&self, repo: &Path, head: &str, base: &str, title: &str, body: &str) -> Option<u64> {
+    fn forge_pr_create(
+        &self,
+        repo: &Path,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Option<u64> {
         let mut c = command("forge");
         c.arg("pr-create").arg(repo).arg(head).arg(base).arg(title);
-        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         let mut child = c.counted().spawn().ok()?;
         if let Some(mut si) = child.stdin.take() {
             use std::io::Write;
@@ -1391,9 +1943,16 @@ impl Tools for RealTools {
     }
     fn forge_pr_mergeability(&self, repo: &Path, selector: &str) -> Option<String> {
         let mut c = command("forge");
-        c.arg("pr-mergeability").arg(repo).arg(selector).stdin(Stdio::null());
+        c.arg("pr-mergeability")
+            .arg(repo)
+            .arg(selector)
+            .stdin(Stdio::null());
         let (rc, so, _) = run_capture(c);
-        if rc == 0 { Some(String::from_utf8_lossy(&so).trim().to_string()) } else { None }
+        if rc == 0 {
+            Some(String::from_utf8_lossy(&so).trim().to_string())
+        } else {
+            None
+        }
     }
     fn forge_pr_red(&self, repo: &Path, selector: &str) -> Option<crate::ports::PrRed> {
         let mut c = command("forge");
@@ -1406,14 +1965,21 @@ impl Tools for RealTools {
     }
     fn forge_pr_automerge(&self, repo: &Path, selector: &str) -> Result<(), String> {
         let mut c = command("forge");
-        c.arg("pr-automerge").arg(repo).arg(selector).stdin(Stdio::null());
+        c.arg("pr-automerge")
+            .arg(repo)
+            .arg(selector)
+            .stdin(Stdio::null());
         let (rc, so, _) = run_capture(c);
         arm_answer(rc, &so)
     }
 }
 
 fn arm_answer(rc: i32, stdout: &[u8]) -> Result<(), String> {
-    if rc == 0 { Ok(()) } else { Err(String::from_utf8_lossy(stdout).trim().to_string()) }
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(stdout).trim().to_string())
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1426,7 +1992,9 @@ pub struct RealProcs {
 
 pub fn pid_alive(pid: &str) -> bool {
     let pid = pid.trim();
-    !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()) && Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
+    !pid.is_empty()
+        && pid.chars().all(|c| c.is_ascii_digit())
+        && Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
 }
 
 impl Procs for RealProcs {
@@ -1460,17 +2028,34 @@ mod ref_read_tests {
         let t = testkit::TempDir::new("landing-pass-ref-files");
         let (tip, base) = ("a".repeat(40), "b".repeat(40));
         let dotgit = t.path().join(".git");
-        for (name, sha) in [("refs/heads/spira/sp-a", &tip), ("refs/remotes/origin/main", &base)] {
+        for (name, sha) in [
+            ("refs/heads/spira/sp-a", &tip),
+            ("refs/remotes/origin/main", &base),
+        ] {
             fs::create_dir_all(dotgit.join(name).parent().unwrap()).unwrap();
             fs::write(dotgit.join(name), format!("{sha}\n")).unwrap();
         }
         fs::write(dotgit.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        assert_eq!(RealGit.spira_refs(t.path()), vec![("spira/sp-a".to_string(), tip)]);
+        assert_eq!(
+            RealGit.spira_refs(t.path()),
+            vec![("spira/sp-a".to_string(), tip)]
+        );
         assert!(RealGit.branch_exists(t.path(), "spira/sp-a"));
         assert!(!RealGit.branch_exists(t.path(), "spira/sp-b"));
-        assert_eq!(branch_in_files(t.path(), "spira/sp-b"), Some(false), "absence needs no git");
-        assert_eq!(branch_in_files(t.path(), "spira/sp"), Some(false), "a prefix of a branch is not that branch");
-        assert_eq!(RealGit.rev_parse(t.path(), "refs/remotes/origin/main"), Some(base));
+        assert_eq!(
+            branch_in_files(t.path(), "spira/sp-b"),
+            Some(false),
+            "absence needs no git"
+        );
+        assert_eq!(
+            branch_in_files(t.path(), "spira/sp"),
+            Some(false),
+            "a prefix of a branch is not that branch"
+        );
+        assert_eq!(
+            RealGit.rev_parse(t.path(), "refs/remotes/origin/main"),
+            Some(base)
+        );
     }
 
     #[test_id(tr8ufri)]
@@ -1479,12 +2064,20 @@ mod ref_read_tests {
         let t = testkit::TempDir::new("landing-pass-nested-refs");
         let tip = "a".repeat(40);
         let dotgit = t.path().join(".git");
-        for name in ["refs/heads/spira/sp-a", "refs/heads/spira/queue/20261013T075150Z", "refs/heads/spira/batcher-attr/x/y"] {
+        for name in [
+            "refs/heads/spira/sp-a",
+            "refs/heads/spira/queue/20261013T075150Z",
+            "refs/heads/spira/batcher-attr/x/y",
+        ] {
             fs::create_dir_all(dotgit.join(name).parent().unwrap()).unwrap();
             fs::write(dotgit.join(name), format!("{tip}\n")).unwrap();
         }
         fs::write(dotgit.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        assert_eq!(RealGit.spira_refs(t.path()), vec![("spira/sp-a".to_string(), tip)], "only direct children of spira/ are bead branches");
+        assert_eq!(
+            RealGit.spira_refs(t.path()),
+            vec![("spira/sp-a".to_string(), tip)],
+            "only direct children of spira/ are bead branches"
+        );
     }
 }
 
@@ -1513,7 +2106,9 @@ mod holder_alive_tests {
     fn holder_alive_checks_the_hold_pidfile_by_pid_only() {
         let run = testkit::TempDir::new("landing-pass-holder-alive");
         std::fs::write(run.join("hold-sp-h1.pid"), std::process::id().to_string()).unwrap();
-        let procs = RealProcs { run: run.to_path_buf() };
+        let procs = RealProcs {
+            run: run.to_path_buf(),
+        };
         assert!(procs.holder_alive("sp-h1"));
         assert!(!procs.holder_alive("sp-h2"));
     }
@@ -1522,11 +2117,27 @@ mod holder_alive_tests {
     #[test]
     fn holder_alive_requires_a_running_lease_for_an_dwarf_pidfile() {
         let run = testkit::TempDir::new("landing-pass-holder-alive-dwarf");
-        std::fs::write(run.join("dwarf-builder-sp-a1.pid"), std::process::id().to_string()).unwrap();
-        let procs = RealProcs { run: run.to_path_buf() };
-        assert!(!procs.holder_alive("sp-a1"), "a live pid with no lease must not count");
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        std::fs::write(run.join("dwarf-builder-sp-a1.lease"), (now + 60).to_string()).unwrap();
+        std::fs::write(
+            run.join("dwarf-builder-sp-a1.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        let procs = RealProcs {
+            run: run.to_path_buf(),
+        };
+        assert!(
+            !procs.holder_alive("sp-a1"),
+            "a live pid with no lease must not count"
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            run.join("dwarf-builder-sp-a1.lease"),
+            (now + 60).to_string(),
+        )
+        .unwrap();
         assert!(procs.holder_alive("sp-a1"));
     }
 }
@@ -1555,7 +2166,13 @@ mod mail_refusal_tests {
         let f = d.join("since");
         assert!(!class_window_closed(&f, 0, u64::MAX));
         std::fs::write(&f, "").unwrap();
-        let mtime = std::fs::metadata(&f).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let mtime = std::fs::metadata(&f)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         assert!(!class_window_closed(&f, 3600, mtime + 10));
         assert!(class_window_closed(&f, 3600, mtime + 3600));
     }
@@ -1576,30 +2193,52 @@ mod store_tests {
     }
 
     impl Transport for Store {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: std::time::Duration,
+        ) -> Result<Reply, String> {
             self.seen.lock().unwrap().push(argv.join(" "));
             let (code, out) = (self.reply)(argv);
-            Ok(Reply { code, out, err: String::new(), read_ended: false })
+            Ok(Reply {
+                code,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
     fn store(reply: fn(&[String]) -> (i32, String)) -> (Arc<Store>, LcClient) {
-        let s = Arc::new(Store { seen: Mutex::new(Vec::new()), reply });
+        let s = Arc::new(Store {
+            seen: Mutex::new(Vec::new()),
+            reply,
+        });
         (s.clone(), LcClient::over(s, true))
     }
 
     fn beads(c: &LcClient) -> RealBeads {
-        RealBeads { home: PathBuf::from(system_paths::NONEXISTENT), timeout: 5, home_repo: "spira".into(), fixture: None, lc_bin: None, client: Some(c.clone()) }
+        RealBeads {
+            home: PathBuf::from(system_paths::NONEXISTENT),
+            timeout: 5,
+            home_repo: "spira".into(),
+            fixture: None,
+            lc_bin: None,
+            client: Some(c.clone()),
+        }
     }
 
     #[test_id(tbj730v)]
     #[test]
     fn a_bead_whose_delivery_is_batched_is_in_a_round_and_any_other_is_not() {
-        let (_, c) = store(|a| match a.join(" ").as_str() {
+        let (_, c) = store(|a| {
+            match a.join(" ").as_str() {
             "show sp-a" => (0, "{\"bead\":{\"bead_id\":\"sp-a\",\"state\":\"SUBMITTED\"},\"delivery\":{\"state\":\"BATCHED\",\"version\":3}}".into()),
             "show sp-b" => (0, "{\"bead\":{\"bead_id\":\"sp-b\",\"state\":\"SUBMITTED\"},\"delivery\":{\"state\":\"QUEUED\",\"version\":1}}".into()),
             "show sp-c" => (0, "{\"bead\":{\"bead_id\":\"sp-c\",\"state\":\"SUBMITTED\"},\"delivery\":null}".into()),
             _ => (1, String::new()),
+        }
         });
         let b = beads(&c);
         assert!(b.in_round("sp-a"));
@@ -1612,26 +2251,43 @@ mod store_tests {
     #[test]
     fn the_bead_read_and_its_state_are_the_stores_verbs_in_process() {
         let (s, c) = store(|a| match a.join(" ").as_str() {
-            "content show sp-a --json" => (0, "[{\"id\":\"sp-a\",\"title\":\"t\",\"status\":\"open\",\"labels\":[]}]".into()),
-            "show sp-a" => (0, "{\"bead\":{\"bead_id\":\"sp-a\",\"state\":\"SUBMITTED\"}}".into()),
+            "content show sp-a --json" => (
+                0,
+                "[{\"id\":\"sp-a\",\"title\":\"t\",\"status\":\"open\",\"labels\":[]}]".into(),
+            ),
+            "show sp-a" => (
+                0,
+                "{\"bead\":{\"bead_id\":\"sp-a\",\"state\":\"SUBMITTED\"}}".into(),
+            ),
             _ => (1, String::new()),
         });
         let rows = beads(&c).show(&["sp-a".into()]).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].state, "SUBMITTED");
-        assert_eq!(*s.seen.lock().unwrap(), vec!["content show sp-a --json", "show sp-a"]);
+        assert_eq!(
+            *s.seen.lock().unwrap(),
+            vec!["content show sp-a --json", "show sp-a"]
+        );
     }
 
     #[test_id(t7rep2w)]
     #[test]
     fn the_stores_tip_and_deny_list_of_a_red_are_the_beads_red() {
-        let (_, c) = store(|a| match a.join(" ").as_str() {
+        let (_, c) = store(|a| {
+            match a.join(" ").as_str() {
             "content show sp-a --json" => (0, "[{\"id\":\"sp-a\",\"title\":\"t\",\"status\":\"open\",\"labels\":[]}]".into()),
             "show sp-a" => (0, "{\"bead\":{\"bead_id\":\"sp-a\",\"state\":\"REWORK\",\"tip\":\"t1\",\"red_deny\":\"d1\"}}".into()),
             _ => (1, String::new()),
+        }
         });
         let rows = beads(&c).show(&["sp-a".into()]).unwrap();
-        assert_eq!(rows[0].red, Some(crate::model::JudgedRed { tip: "t1".into(), deny: "d1".into() }));
+        assert_eq!(
+            rows[0].red,
+            Some(crate::model::JudgedRed {
+                tip: "t1".into(),
+                deny: "d1".into()
+            })
+        );
     }
 
     #[test_id(tys9soo)]
@@ -1644,7 +2300,14 @@ mod store_tests {
                 if n > 8 {
                     return (2, "cannot tell: deadline".into());
                 }
-                let rows: Vec<String> = a[2..2 + n].iter().map(|i| format!("{{\"id\":\"{i}\",\"title\":\"t\",\"status\":\"open\",\"labels\":[]}}")).collect();
+                let rows: Vec<String> = a[2..2 + n]
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "{{\"id\":\"{i}\",\"title\":\"t\",\"status\":\"open\",\"labels\":[]}}"
+                        )
+                    })
+                    .collect();
                 return (0, format!("[{}]", rows.join(",")));
             }
             (0, "[]".into())
@@ -1652,7 +2315,12 @@ mod store_tests {
         let rows = beads(&c).show(&ids).unwrap();
         let got: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(got, ids.iter().map(String::as_str).collect::<Vec<_>>());
-        assert!(s.seen.lock().unwrap().iter().any(|l| l.starts_with("content show") && l.split(' ').count() <= 11));
+        assert!(s
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.starts_with("content show") && l.split(' ').count() <= 11));
     }
 
     #[test_id(tgwkd65)]
@@ -1667,7 +2335,13 @@ mod store_tests {
     #[test_id(t4648w3)]
     #[test]
     fn a_bead_read_that_answers_no_json_is_an_error_not_no_beads() {
-        let (_s, c) = store(|a| if a[0] == "content" { (0, "warning: slow store\n".into()) } else { (1, String::new()) });
+        let (_s, c) = store(|a| {
+            if a[0] == "content" {
+                (0, "warning: slow store\n".into())
+            } else {
+                (1, String::new())
+            }
+        });
         let e = beads(&c).show(&["sp-a".into()]).unwrap_err();
         assert!(e.contains("not JSON"), "{e}");
     }
@@ -1677,24 +2351,52 @@ mod store_tests {
     fn a_delivery_goes_to_the_store_and_a_refusal_is_reported_not_swallowed() {
         let (s, c) = store(|a| match (a[0].as_str(), a.get(1).map(String::as_str)) {
             ("deliver", _) => (2, "usage: spira-lc show <bead-id> | …".into()),
-            ("show", Some("sp-a")) => (0, r#"{"bead":{"bead_id":"sp-a","state":"CERTIFIED","version":3},"delivery":null}"#.into()),
-            ("show", _) => (0, r#"{"bead":{"bead_id":"sp-b","state":"SUBMITTED","version":4},"delivery":null}"#.into()),
+            ("show", Some("sp-a")) => (
+                0,
+                r#"{"bead":{"bead_id":"sp-a","state":"CERTIFIED","version":3},"delivery":null}"#
+                    .into(),
+            ),
+            ("show", _) => (
+                0,
+                r#"{"bead":{"bead_id":"sp-b","state":"SUBMITTED","version":4},"delivery":null}"#
+                    .into(),
+            ),
             ("event", _) => (0, String::new()),
             _ => (0, String::new()),
         });
         let t = testkit::TempDir::new("landing-pass-deliver");
         let out = Reporter::capture(None);
         let st = Settings::for_run(t.path().to_path_buf());
-        let lib = RealLib { seam: SeamRunner { home: t.path().to_path_buf(), out: &out }, s: st, beads: beads(&c) };
+        let lib = RealLib {
+            seam: SeamRunner {
+                home: t.path().to_path_buf(),
+                out: &out,
+            },
+            s: st,
+            beads: beads(&c),
+        };
         lib.deliver_delivered("sp-a", "abc");
         assert!(!lib.deliver_pr_merged(Path::new("r"), "sp-b", "spira/sp-b", "def"));
         lib.note("sp-a", "a note");
         let seen = s.seen.lock().unwrap().clone();
         assert!(seen.iter().all(|l| !l.starts_with("deliver")), "{seen:?}");
         let sent = r#"event bead sp-a --expect CERTIFIED --version 3 --actor landing.sh --kind {"ContentOnBase":{"proof":"ancestry:abc"}}"#;
-        assert_eq!(seen.iter().filter(|l| l.as_str() == sent).count(), 1, "{seen:?}");
-        assert!(!seen.iter().any(|l| l.starts_with("event delivery")), "{seen:?}");
-        assert!(out.lines().iter().any(|l| l.contains("sp-b: LIFECYCLE: spira-lc deliver pr-merged did not happen")), "{:?}", out.lines());
+        assert_eq!(
+            seen.iter().filter(|l| l.as_str() == sent).count(),
+            1,
+            "{seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|l| l.starts_with("event delivery")),
+            "{seen:?}"
+        );
+        assert!(
+            out.lines()
+                .iter()
+                .any(|l| l.contains("sp-b: LIFECYCLE: spira-lc deliver pr-merged did not happen")),
+            "{:?}",
+            out.lines()
+        );
     }
 
     #[test_id(tr6lr9s)]
@@ -1703,37 +2405,73 @@ mod store_tests {
         let proof = "settle-landed:abc ancestor-of:refs/heads/local/main@def";
         let (s, c) = store(|a| match a[0].as_str() {
             "content-on-base" => (2, "usage: spira-lc show <bead-id> | …".into()),
-            "show" => (0, r#"{"bead":{"bead_id":"sp-a","state":"SUBMITTED","version":7},"delivery":null}"#.into()),
+            "show" => (
+                0,
+                r#"{"bead":{"bead_id":"sp-a","state":"SUBMITTED","version":7},"delivery":null}"#
+                    .into(),
+            ),
             "event" => (0, String::new()),
             _ => (2, "cannot tell".into()),
         });
         let t = testkit::TempDir::new("landing-pass-cob");
         let out = Reporter::capture(None);
-        let lib = RealLib { seam: SeamRunner { home: t.path().to_path_buf(), out: &out }, s: Settings::for_run(t.path().to_path_buf()), beads: beads(&c) };
+        let lib = RealLib {
+            seam: SeamRunner {
+                home: t.path().to_path_buf(),
+                out: &out,
+            },
+            s: Settings::for_run(t.path().to_path_buf()),
+            beads: beads(&c),
+        };
         assert!(lib.content_on_base("sp-a", proof));
         let seen = s.seen.lock().unwrap();
         let want = format!("event bead sp-a --expect SUBMITTED --version 7 --actor landing-pass --kind {{\"ContentOnBase\":{{\"proof\":\"{proof}\"}}}}");
         assert!(seen.contains(&want), "{seen:?}");
-        assert!(!seen.iter().any(|l| l.starts_with("content-on-base")), "{seen:?}");
+        assert!(
+            !seen.iter().any(|l| l.starts_with("content-on-base")),
+            "{seen:?}"
+        );
     }
 
     #[test_id(trlahl0)]
     #[test]
     fn a_content_on_base_for_a_landed_row_sends_no_event_and_says_it_is_already_landed() {
         let (s, c) = store(|a| match a[0].as_str() {
-            "show" => (0, r#"{"bead":{"bead_id":"sp-a","state":"LANDED","version":8},"delivery":null}"#.into()),
+            "show" => (
+                0,
+                r#"{"bead":{"bead_id":"sp-a","state":"LANDED","version":8},"delivery":null}"#
+                    .into(),
+            ),
             "event" => (3, "refused: Terminal".into()),
             _ => (2, "cannot tell".into()),
         });
         let t = testkit::TempDir::new("landing-pass-cob-landed");
         let out = Reporter::capture(None);
-        let lib = RealLib { seam: SeamRunner { home: t.path().to_path_buf(), out: &out }, s: Settings::for_run(t.path().to_path_buf()), beads: beads(&c) };
+        let lib = RealLib {
+            seam: SeamRunner {
+                home: t.path().to_path_buf(),
+                out: &out,
+            },
+            s: Settings::for_run(t.path().to_path_buf()),
+            beads: beads(&c),
+        };
         assert!(!lib.content_on_base("sp-a", "p"));
         let seen = s.seen.lock().unwrap();
-        assert!(!seen.iter().any(|l| l.starts_with("event bead")), "{seen:?}");
+        assert!(
+            !seen.iter().any(|l| l.starts_with("event bead")),
+            "{seen:?}"
+        );
         let lines = out.lines();
-        assert!(lines.iter().any(|l| l.contains("landing-pass: sp-a: already LANDED — no ContentOnBase sent")), "{lines:?}");
-        assert!(!lines.iter().any(|l| l.contains("did not happen")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("landing-pass: sp-a: already LANDED — no ContentOnBase sent")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("did not happen")),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tpeotxf)]
@@ -1742,47 +2480,104 @@ mod store_tests {
         let (_s, c) = store(|_| (1, String::new()));
         let t = testkit::TempDir::new("landing-pass-cob-norow");
         let out = Reporter::capture(None);
-        let lib = RealLib { seam: SeamRunner { home: t.path().to_path_buf(), out: &out }, s: Settings::for_run(t.path().to_path_buf()), beads: beads(&c) };
+        let lib = RealLib {
+            seam: SeamRunner {
+                home: t.path().to_path_buf(),
+                out: &out,
+            },
+            s: Settings::for_run(t.path().to_path_buf()),
+            beads: beads(&c),
+        };
         assert!(!lib.content_on_base("sp-a", "p"));
         let lines = out.lines();
-        assert_eq!(lines.iter().filter(|l| l.contains("content-on-base did not happen")).count(), 1, "{lines:?}");
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains("content-on-base did not happen"))
+                .count(),
+            1,
+            "{lines:?}"
+        );
     }
 
     #[test_id(tg8hex5)]
     #[test]
     fn a_content_on_base_the_store_refuses_carries_the_stores_text_to_the_log() {
         let (_s, c) = store(|a| match a[0].as_str() {
-            "show" => (0, r#"{"bead":{"bead_id":"sp-a","state":"SUBMITTED","version":7}}"#.into()),
+            "show" => (
+                0,
+                r#"{"bead":{"bead_id":"sp-a","state":"SUBMITTED","version":7}}"#.into(),
+            ),
             _ => (3, "version conflict".into()),
         });
         let t = testkit::TempDir::new("landing-pass-cob-refused");
         let out = Reporter::capture(None);
-        let lib = RealLib { seam: SeamRunner { home: t.path().to_path_buf(), out: &out }, s: Settings::for_run(t.path().to_path_buf()), beads: beads(&c) };
+        let lib = RealLib {
+            seam: SeamRunner {
+                home: t.path().to_path_buf(),
+                out: &out,
+            },
+            s: Settings::for_run(t.path().to_path_buf()),
+            beads: beads(&c),
+        };
         assert!(!lib.content_on_base("sp-a", "p"));
-        assert!(out.lines().iter().any(|l| l.contains("did not happen") && l.contains("version conflict")), "{:?}", out.lines());
+        assert!(
+            out.lines()
+                .iter()
+                .any(|l| l.contains("did not happen") && l.contains("version conflict")),
+            "{:?}",
+            out.lines()
+        );
     }
 
     #[test_id(tsnsw98)]
     #[test]
     fn the_lifecycle_waiting_read_and_certify_are_store_calls() {
-        let (s, c) = store(|a| match a[0].as_str() {
+        let (s, c) = store(|a| {
+            match a[0].as_str() {
             "list" => (0, r#"[{"bead_id":"sp-a","repo":"r","tip":"t1"},{"bead_id":"sp-b","repo":"r","tip":""}]"#.into()),
             "certify" => (0, "certified\n".into()),
             _ => (2, "cannot tell".into()),
+        }
         });
-        let lc = RealLc { bin: None, client: Some(c) };
-        assert_eq!(lc.waiting(), Ok(vec![crate::lifecycle::Waiting { repo: "r".into(), id: "sp-a".into(), tip: "t1".into() }]));
-        assert_eq!(lc.certify("sp-a", "t", "pass", "d").as_deref(), Ok("certified"));
+        let lc = RealLc {
+            bin: None,
+            client: Some(c),
+        };
+        assert_eq!(
+            lc.waiting(),
+            Ok(vec![crate::lifecycle::Waiting {
+                repo: "r".into(),
+                id: "sp-a".into(),
+                tip: "t1".into()
+            }])
+        );
+        assert_eq!(
+            lc.certify("sp-a", "t", "pass", "d").as_deref(),
+            Ok("certified")
+        );
         let e = lc.resubmit_submitted("sp-a", "t").unwrap_err();
         assert!(e.contains("exited 2: cannot tell"), "{e}");
-        assert_eq!(s.seen.lock().unwrap()[0], "list --state SUBMITTED,CERTIFIED");
+        assert_eq!(
+            s.seen.lock().unwrap()[0],
+            "list --state SUBMITTED,CERTIFIED"
+        );
     }
 
     #[test_id(t3x0t45)]
     #[test]
     fn lifting_a_wait_is_the_stores_unhold_under_the_pass_as_actor() {
-        let (s, c) = store(|a| if a[0] == "unhold" { (0, "applied\n".into()) } else { (2, "cannot tell".into()) });
-        let lc = RealLc { bin: None, client: Some(c) };
+        let (s, c) = store(|a| {
+            if a[0] == "unhold" {
+                (0, "applied\n".into())
+            } else {
+                (2, "cannot tell".into())
+            }
+        });
+        let lc = RealLc {
+            bin: None,
+            client: Some(c),
+        };
         assert_eq!(lc.unhold("sp-a", "wait").as_deref(), Ok("applied"));
         assert_eq!(s.seen.lock().unwrap()[0], "unhold sp-a wait landing-pass");
     }
@@ -1792,19 +2587,38 @@ mod store_tests {
 pub(crate) fn pressure_in(dir: &Path) -> String {
     ["cpu", "memory", "io"]
         .iter()
-        .filter_map(|k| std::fs::read_to_string(dir.join(k)).ok().map(|t| t.lines().map(|l| format!("{k} {l}")).collect::<Vec<_>>().join("\n")))
+        .filter_map(|k| {
+            std::fs::read_to_string(dir.join(k)).ok().map(|t| {
+                t.lines()
+                    .map(|l| format!("{k} {l}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
 /// The labels that call a mender to the bead, and the repository it works in.
 pub(crate) fn death_labels(s: &Settings, repo: &str) -> String {
-    [s.scope_label.as_str(), s.mender_label.as_str()].into_iter().filter(|l| !l.is_empty()).map(str::to_string).chain([format!("repo:{repo}")]).collect::<Vec<_>>().join(",")
+    [s.scope_label.as_str(), s.mender_label.as_str()]
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .chain([format!("repo:{repo}")])
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The bead that calls a mender: its title and its body, which names the case as `spec:`.
-pub(crate) fn death_call(case: &spira_config::gate_death::Case, case_path: &Path) -> (String, String) {
-    let title = format!("judge {}'s dead gate on {} at {}", case.repo, case.bead, case.tip);
+pub(crate) fn death_call(
+    case: &spira_config::gate_death::Case,
+    case_path: &Path,
+) -> (String, String) {
+    let title = format!(
+        "judge {}'s dead gate on {} at {}",
+        case.repo, case.bead, case.tip
+    );
     let body = format!(
         "{}'s certification gate died twice running on {} ({} at {}) and has judged nothing. Say whether the branch or the host killed it.\n\nspec: {}\nKind: {}\nDeadline: unix {}; an answer after it is not read.\nAnswer with `work mender death verdict <spec> branch|host|unsure --evidence <what you relied on>`, the diagnosis on stdin.\n",
         case.repo,
@@ -1838,7 +2652,10 @@ mod death_call_tests {
         let mut s = Settings::for_run(PathBuf::from("run"));
         s.mender_label = "judge-me".into();
         s.scope_label = "scope-x".into();
-        assert_eq!(death_labels(&s, "dumpstar"), "scope-x,judge-me,repo:dumpstar");
+        assert_eq!(
+            death_labels(&s, "dumpstar"),
+            "scope-x,judge-me,repo:dumpstar"
+        );
         s.scope_label = String::new();
         assert_eq!(death_labels(&s, "dumpstar"), "judge-me,repo:dumpstar");
         let path = spira_config::gate_death::case_path(Path::new("run"), "spira/sp-a", "t1");
@@ -1855,8 +2672,15 @@ mod death_call_tests {
             sccache: String::new(),
         };
         let (title, body) = death_call(&case, &path);
-        assert!(title.contains("sp-a") && title.contains("dumpstar"), "{title}");
-        assert!(body.lines().any(|l| l == format!("spec: {}", path.display())), "{body}");
+        assert!(
+            title.contains("sp-a") && title.contains("dumpstar"),
+            "{title}"
+        );
+        assert!(
+            body.lines()
+                .any(|l| l == format!("spec: {}", path.display())),
+            "{body}"
+        );
         assert!(body.contains("work mender death verdict"), "{body}");
     }
 
@@ -1864,10 +2688,21 @@ mod death_call_tests {
     #[test]
     fn the_pressure_reading_is_each_files_lines_prefixed_by_its_resource() {
         let dir = testkit::TempDir::new("pressure-dir");
-        std::fs::write(dir.join("cpu"), "some avg10=1.00 avg60=2.00 avg300=3.00 total=9\n").unwrap();
+        std::fs::write(
+            dir.join("cpu"),
+            "some avg10=1.00 avg60=2.00 avg300=3.00 total=9\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("io"), "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=4.00 avg60=5.00 avg300=6.00 total=2\n").unwrap();
         let got = pressure_in(dir.path());
-        assert_eq!(got.lines().collect::<Vec<_>>(), vec!["cpu some avg10=1.00 avg60=2.00 avg300=3.00 total=9", "io some avg10=0.00 avg60=0.00 avg300=0.00 total=1", "io full avg10=4.00 avg60=5.00 avg300=6.00 total=2"]);
+        assert_eq!(
+            got.lines().collect::<Vec<_>>(),
+            vec![
+                "cpu some avg10=1.00 avg60=2.00 avg300=3.00 total=9",
+                "io some avg10=0.00 avg60=0.00 avg300=0.00 total=1",
+                "io full avg10=4.00 avg60=5.00 avg300=6.00 total=2"
+            ]
+        );
         assert_eq!(pressure_in(&dir.join("absent")), "");
     }
 }
@@ -1890,10 +2725,19 @@ mod incident_tests {
     fn ops_matches(labels: &str, home: &Path) -> bool {
         use spira_config::runes::{bucket_match, rune_predicate, split_csv};
         let p = rune_predicate(home, "ops").expect("ops predicate");
-        assert!(!p.labels.is_empty(), "the ops predicate resolved empty: {p:?}");
+        assert!(
+            !p.labels.is_empty(),
+            "the ops predicate resolved empty: {p:?}"
+        );
         let have = split_csv(labels);
         let have: Vec<&str> = have.iter().map(String::as_str).collect();
-        bucket_match(&have, &split_csv(&p.labels), &split_csv(&p.exclude_labels), &[], "ops")
+        bucket_match(
+            &have,
+            &split_csv(&p.labels),
+            &split_csv(&p.exclude_labels),
+            &[],
+            "ops",
+        )
     }
 
     #[test_id(th3amfx)]
@@ -1902,7 +2746,10 @@ mod incident_tests {
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let dir = testkit::TempDir::new("landing-pass-basered-labels");
         let runes = home.join("runes");
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUNES_DIR", runes.to_str().unwrap())]);
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_RUNES_DIR", runes.to_str().unwrap())],
+        );
         let _g = testkit::env(&[
             ("SPIRA_HOME", home.to_str()),
             ("SPIRA_TOML", toml.to_str()),
@@ -1913,9 +2760,17 @@ mod incident_tests {
         let f = crate::pass::base_red_filing("spira", "basefail:spira:test-x.sh", "t", "b");
         let mut env = incident::intake::Env::load();
         incident_tune(&f, &mut env);
-        assert!(ops_matches(&env.labels, &home), "ops cannot claim labels {:?}", env.labels);
+        assert!(
+            ops_matches(&env.labels, &home),
+            "ops cannot claim labels {:?}",
+            env.labels
+        );
         assert_eq!(env.cause, "base-suite-red");
-        assert_eq!(env.clear, incident::clear::no_clear(), "a red base has no detector of the landing pass to see it end");
+        assert_eq!(
+            env.clear,
+            incident::clear::no_clear(),
+            "a red base has no detector of the landing pass to see it end"
+        );
         let personas: Vec<(String, String)> = spira_config::runes::rune_names(&home)
             .into_iter()
             .map(|n| {
@@ -1936,7 +2791,10 @@ mod incident_tests {
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let dir = testkit::TempDir::new("landing-pass-unjudged-labels");
         let runes = home.join("runes");
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUNES_DIR", runes.to_str().unwrap())]);
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_RUNES_DIR", runes.to_str().unwrap())],
+        );
         let _g = testkit::env(&[
             ("SPIRA_HOME", home.to_str()),
             ("SPIRA_TOML", toml.to_str()),
@@ -1946,11 +2804,28 @@ mod incident_tests {
         ]);
         let mut env = incident::intake::Env::load();
         incident_tune(&filing(), &mut env);
-        assert!(ops_matches(&env.labels, &home), "ops cannot claim labels {:?}", env.labels);
+        assert!(
+            ops_matches(&env.labels, &home),
+            "ops cannot claim labels {:?}",
+            env.labels
+        );
         assert_eq!(env.cause, "gate-unjudged");
-        assert_eq!(env.clear, incident::clear::by(incident::clear::GATE_UNJUDGED));
-        assert_eq!((env.actor.as_deref(), env.kind.as_str(), env.priority.as_str()), (Some("landing"), "bug", "1"));
-        assert_eq!(env.reference.as_deref(), Some("gate-unjudged:spira:deadline"));
+        assert_eq!(
+            env.clear,
+            incident::clear::by(incident::clear::GATE_UNJUDGED)
+        );
+        assert_eq!(
+            (
+                env.actor.as_deref(),
+                env.kind.as_str(),
+                env.priority.as_str()
+            ),
+            (Some("landing"), "bug", "1")
+        );
+        assert_eq!(
+            env.reference.as_deref(),
+            Some("gate-unjudged:spira:deadline")
+        );
     }
 }
 
@@ -1963,7 +2838,14 @@ mod ensure_tests {
     }
 
     fn which_echo() -> PathBuf {
-        [system_paths::BIN_ECHO.to_string(), format!("{}/echo", system_paths::USR_BIN)].iter().map(PathBuf::from).find(|p| p.exists()).unwrap()
+        [
+            system_paths::BIN_ECHO.to_string(),
+            format!("{}/echo", system_paths::USR_BIN),
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.exists())
+        .unwrap()
     }
 
     #[test_id(tfqqqvq)]
@@ -2016,7 +2898,10 @@ mod context_tests {
     fn the_pass_reads_the_declared_text_only_paths() {
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let dir = testkit::TempDir::new("landing-pass-text-only");
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_QUEUE_TEXT_ONLY", "notes/ X.txt")]);
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_QUEUE_TEXT_ONLY", "notes/ X.txt")],
+        );
         let release = dir.path().join("release");
         fs::create_dir_all(release.join("bin")).unwrap();
         testkit::write_exe(release.join("bin/queue"), "#!/bin/sh\n");

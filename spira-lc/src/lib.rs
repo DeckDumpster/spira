@@ -19,7 +19,9 @@ pub const REFUSED: i32 = 3;
 
 /// The refusal for a verb served only over the socket, when it arrives as the command line's own argv.
 pub fn cli_refusal(args: &[String]) -> Option<(i32, String)> {
-    let verb = args.first().filter(|v| matches!(v.as_str(), "dep-add" | "dep-remove"))?;
+    let verb = args
+        .first()
+        .filter(|v| matches!(v.as_str(), "dep-add" | "dep-remove"))?;
     Some((
         REFUSED,
         format!(
@@ -30,18 +32,31 @@ pub fn cli_refusal(args: &[String]) -> Option<(i32, String)> {
 }
 
 pub fn flag(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 /// Rows per page when an admin verb reads the whole lifecycle table.
 pub const PAGE_ROWS: usize = 1_000;
 
 /// Every lifecycle row `filter` keeps, read as pages by cursor through `call` until a short page.
-pub fn list_pages(filter: &[&str], mut call: impl FnMut(&[String]) -> (i32, String)) -> Result<Vec<serde_json::Value>, String> {
+pub fn list_pages(
+    filter: &[&str],
+    mut call: impl FnMut(&[String]) -> (i32, String),
+) -> Result<Vec<serde_json::Value>, String> {
     let mut all: Vec<serde_json::Value> = Vec::new();
     loop {
-        let mut args: Vec<String> = std::iter::once("list").chain(filter.iter().copied()).map(String::from).collect();
-        if let Some(last) = all.last().and_then(|r| r.get("bead_id")).and_then(|i| i.as_str()) {
+        let mut args: Vec<String> = std::iter::once("list")
+            .chain(filter.iter().copied())
+            .map(String::from)
+            .collect();
+        if let Some(last) = all
+            .last()
+            .and_then(|r| r.get("bead_id"))
+            .and_then(|i| i.as_str())
+        {
             args.extend(["--after".into(), last.to_string()]);
         } else if !all.is_empty() {
             return Err("lifecycle list is not a JSON array of rows".into());
@@ -116,11 +131,22 @@ mod cli_refusal_tests {
     #[test_id(tcn2jbm)]
     #[test]
     fn a_hand_typed_edge_verb_is_refused_and_names_the_content_door() {
-        for a in [&["dep-add", "sp-a", "sp-b"][..], &["dep-add", "sp-a", "sp-b", "--type", "blocks"], &["dep-remove", "sp-a", "sp-b"]] {
+        for a in [
+            &["dep-add", "sp-a", "sp-b"][..],
+            &["dep-add", "sp-a", "sp-b", "--type", "blocks"],
+            &["dep-remove", "sp-a", "sp-b"],
+        ] {
             let got = cli_refusal(&argv(a));
-            assert!(matches!(&got, Some((REFUSED, m)) if m.contains("bead.sh dep add")), "{a:?}: {got:?}");
+            assert!(
+                matches!(&got, Some((REFUSED, m)) if m.contains("bead.sh dep add")),
+                "{a:?}: {got:?}"
+            );
         }
-        for a in [&["show", "sp-a"][..], &["content", "dep", "add", "sp-a", "sp-b"], &["create-bead", "sp-a"]] {
+        for a in [
+            &["show", "sp-a"][..],
+            &["content", "dep", "add", "sp-a", "sp-b"],
+            &["create-bead", "sp-a"],
+        ] {
             assert_eq!(cli_refusal(&argv(a)), None, "{a:?}");
         }
     }
@@ -131,7 +157,10 @@ mod watch_hold_tests {
     #[test_id(thug090)]
     #[test]
     fn the_clients_watch_hold_is_the_services_cap() {
-        assert_eq!(spira_store::lc_call::WATCH_HOLD_MS, state_store::MAX_WATCH_WAIT_MS);
+        assert_eq!(
+            spira_store::lc_call::WATCH_HOLD_MS,
+            state_store::MAX_WATCH_WAIT_MS
+        );
     }
 }
 
@@ -141,37 +170,33 @@ mod backfill_claim;
 mod backfill_repo;
 mod bd;
 mod callers;
-mod cite_check;
 #[cfg(test)]
 mod child_spans;
+mod cite_check;
 mod claim_sync;
 mod composed;
 mod content;
 mod content_sql;
 mod content_write;
 // Reached only with SPIRA_LC_STORE_PATH set; parts of it are used only by later verbs yet.
+mod admin_create_beads;
+mod admin_indexes;
+mod admin_login;
+mod admin_reader;
+mod admin_root;
+mod admin_store;
+mod admin_writer;
+mod client;
+mod close_on_land;
+mod compact;
 #[cfg_attr(not(test), allow(dead_code))]
 mod control;
 #[cfg(test)]
 mod counting;
-mod plan;
-mod proc;
-mod compact;
-mod store_gc;
-mod store_gauges;
-mod client;
-mod close_on_land;
 mod cutover;
 mod db;
 mod deadline;
 mod disk;
-mod admin_create_beads;
-mod admin_login;
-mod admin_store;
-mod admin_reader;
-mod admin_root;
-mod admin_writer;
-mod admin_indexes;
 mod durability;
 mod facts;
 mod followups;
@@ -180,30 +205,32 @@ mod gitobj;
 mod journal;
 mod mend_watch;
 mod mending;
+mod net;
 mod ops;
 mod passes;
 #[cfg(test)]
 mod peak_alloc;
+mod plan;
 mod plane;
+mod proc;
 mod reconcile_content;
-mod wire;
 mod repo_config;
 mod rows;
-mod net;
 mod serve;
 mod settle;
 mod skew;
 mod slow;
+mod store_gauges;
+mod store_gc;
 mod store_write;
 mod task_reads;
 mod unpublished;
 #[cfg(test)]
 mod verbs_on_store;
+mod wire;
 mod work;
 
 use serde_json::Value;
-
-
 
 fn run_deadline(verb: &str, args: &[String]) -> (i32, String) {
     let url = match spira_config::process::cfg("SPIRA_VICTORIALOGS_URL") {
@@ -260,64 +287,99 @@ pub fn run_cli() -> i32 {
             // `show`, whatever the switch says — never bd's status.
             let mut lc = Live;
             let mut state = |id: &str| {
-                let (rc, out) = callers::Machine::call(&mut lc, &["show".to_string(), id.to_string()]);
+                let (rc, out) =
+                    callers::Machine::call(&mut lc, &["show".to_string(), id.to_string()]);
                 if rc != 0 {
                     return None;
                 }
-                spira_store::lc_state::parse_show(&out).ok().flatten().map(|r| r.state)
+                spira_store::lc_state::parse_show(&out)
+                    .ok()
+                    .flatten()
+                    .map(|r| r.state)
             };
-            return close_on_land::run(&args[1..], &mut state, &mut record, &mut |id| close_on_land::show_row_via(id, &mut |a| Some(client::try_socket(a).unwrap_or_else(|| dispatch(a)))))
+            return close_on_land::run(&args[1..], &mut state, &mut record, &mut |id| {
+                close_on_land::show_row_via(id, &mut |a| {
+                    Some(client::try_socket(a).unwrap_or_else(|| dispatch(a)))
+                })
+            });
         }
         // The operator's restore and the drill read local files only, never the live store.
         Some("admin-restore") => {
             let (code, out) = durability::admin_restore(&args[1..]);
             println!("{out}");
-            return code
+            return code;
         }
         Some("admin-drill") => {
             let (code, out) = durability::admin_drill(&args[1..], lifecycle_run_dir);
             println!("{out}");
-            return code
+            return code;
         }
         Some("admin-store") => return admin_store::run(&args[1..]),
         // Run by install before any service exists, so never sent over the socket.
         Some("admin-create-beads") => {
             let (code, out) = admin_create_beads::run(&args[1..]);
-            if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            return code
+            if code == 0 {
+                println!("{out}")
+            } else {
+                eprintln!("{out}")
+            }
+            return code;
         }
         Some("admin-store-compact") => {
             let (code, out) = compact::admin_store_compact(&args[1..]);
             println!("{out}");
-            return code
+            return code;
         }
         Some("admin-store-gc") => {
             if let Err(e) = pin_answer_limits(spira_config::process::cfg) {
                 eprintln!("spira-lc: admin-store-gc: {e}");
-                return 2
+                return 2;
             }
             let (code, out) = store_gc::admin_store_gc(&args[1..]);
-            if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            return code
+            if code == 0 {
+                println!("{out}")
+            } else {
+                eprintln!("{out}")
+            }
+            return code;
         }
         Some(verb @ ("admin-dolt-ship" | "admin-dolt-assemble")) => {
-            let run = if verb == "admin-dolt-ship" { durability::admin_dolt_ship } else { durability::admin_dolt_assemble };
+            let run = if verb == "admin-dolt-ship" {
+                durability::admin_dolt_ship
+            } else {
+                durability::admin_dolt_assemble
+            };
             let (code, out) = run(&args[1..]);
-            if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            return code
+            if code == 0 {
+                println!("{out}")
+            } else {
+                eprintln!("{out}")
+            }
+            return code;
         }
         Some("admin-archive-put") => {
             let (code, out) = match spira_config::process::cfg("SPIRA_LC_BACKUP_URL") {
                 Ok(url) => durability::admin_archive_put(&args[1..], &url),
-                Err(e) => (CANNOT_TELL, format!("admin-archive-put: SPIRA_LC_BACKUP_URL: {e}")),
+                Err(e) => (
+                    CANNOT_TELL,
+                    format!("admin-archive-put: SPIRA_LC_BACKUP_URL: {e}"),
+                ),
             };
-            if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            return code
+            if code == 0 {
+                println!("{out}")
+            } else {
+                eprintln!("{out}")
+            }
+            return code;
         }
         Some(verb @ ("deadline-check" | "deadline")) => {
             let (code, out) = run_deadline(verb, &args[1..]);
-            if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            return code
+            if code == 0 {
+                println!("{out}")
+            } else {
+                eprintln!("{out}")
+            }
+            return code;
         }
         Some("work-run") if args.len() == 1 => return work::run_queue().0,
         Some("work-exec") if args.len() == 2 => {
@@ -325,14 +387,22 @@ pub fn run_cli() -> i32 {
             if !out.is_empty() {
                 eprintln!("{out}");
             }
-            return code
+            return code;
         }
         Some("work-exec") => {
             eprintln!("spira-lc work-exec: usage: work-exec <request-id>");
             return 2;
         }
         Some("content-landed") if args.len() == 4 => {
-            return if git_evidence::content_on_base(std::path::Path::new(&args[1]), &args[2], &args[3]) { 0 } else { 1 }
+            return if git_evidence::content_on_base(
+                std::path::Path::new(&args[1]),
+                &args[2],
+                &args[3],
+            ) {
+                0
+            } else {
+                1
+            }
         }
         Some("content-landed") => {
             eprintln!("spira-lc content-landed: usage: content-landed <repo> <branch> <base>");
@@ -346,13 +416,23 @@ pub fn run_cli() -> i32 {
     if args.first().is_some_and(|v| composed::is_served(v)) {
         let mut stdin = || {
             let mut t = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut t).map(|_| t).map_err(|e| e.to_string())
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)
+                .map(|_| t)
+                .map_err(|e| e.to_string())
         };
         match client::route() {
             Ok(client::Route::Service(socket)) => {
                 let (argv, body) = composed::client_request(&args, &mut stdin);
                 let (code, out, err) = client::served(&socket, &argv, body.as_deref());
-                return emit(&[], callers::Answer { code, stdout: out, stderr: err, ..Default::default() });
+                return emit(
+                    &[],
+                    callers::Answer {
+                        code,
+                        stdout: out,
+                        stderr: err,
+                        ..Default::default()
+                    },
+                );
             }
             Ok(client::Route::Direct) => {
                 let ports = composed::Ports {
@@ -395,7 +475,11 @@ pub fn run_cli() -> i32 {
     let args = cutover::inline_stdin_payload(args);
     if let Some(parsed) = journal::parse_sweep_args(&args) {
         let (code, out) = match parsed {
-            Ok((dry_run, from)) => journal::sweep_until_done(&mut |a| client::try_socket(a).unwrap_or_else(|| dispatch(a)), dry_run, from),
+            Ok((dry_run, from)) => journal::sweep_until_done(
+                &mut |a| client::try_socket(a).unwrap_or_else(|| dispatch(a)),
+                dry_run,
+                from,
+            ),
             Err(refused) => refused,
         };
         spira_store::lc_call::print_answer(code, &out);
@@ -442,7 +526,9 @@ fn emit(args: &[String], ans: callers::Answer) -> i32 {
     }
     if !ans.owed.is_empty() {
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        callers::settle_owed_with(&ans.owed, &mut |id, reason| reconcile_content::settle_owed(&mut bd::LiveBd, id, reason));
+        callers::settle_owed_with(&ans.owed, &mut |id, reason| {
+            reconcile_content::settle_owed(&mut bd::LiveBd, id, reason)
+        });
     }
     ans.code
 }
@@ -454,7 +540,9 @@ fn emit(args: &[String], ans: callers::Answer) -> i32 {
 pub(crate) fn lifecycle_run_dir() -> Result<std::path::PathBuf, String> {
     let dir = spira_config::process::cfg("SPIRA_RUN")?;
     if dir.is_empty() {
-        return Err("spira.run is empty in the config file — refusing to guess a run directory".to_string());
+        return Err(
+            "spira.run is empty in the config file — refusing to guess a run directory".to_string(),
+        );
     }
     let instance = spira_config::process::cfg("SPIRA_INSTANCE")?;
     let workspaces = spira_config::process::cfg("SPIRA_WORKSPACES")?;
@@ -467,7 +555,10 @@ pub(crate) fn lifecycle_run_dir() -> Result<std::path::PathBuf, String> {
 /// `oldest_unshipped`: `{"rev": R, "since_ms": T}`, or null with nothing waiting.
 fn ship_status() -> (i32, String) {
     let said = || -> Result<serde_json::Value, String> {
-        let head = control::served::store()?.contract().head().map_err(|e| e.to_string())?;
+        let head = control::served::store()?
+            .contract()
+            .head()
+            .map_err(|e| e.to_string())?;
         let waiting = durability::served_oldest_unshipped(head).transpose()?;
         Ok(durability::status_json(head, waiting))
     };
@@ -496,7 +587,9 @@ pub fn dispatch(args: &[String]) -> (i32, String) {
             Ok(p) => p,
             Err(e) => return (CANNOT_TELL, format!("cannot tell: create-bead: {e}")),
         };
-        if let Some(refused) = cutover::refuse_no_record_type(&prefix, &args[1..], &mut |ids| plan::fetch(ids)) {
+        if let Some(refused) =
+            cutover::refuse_no_record_type(&prefix, &args[1..], &mut |ids| plan::fetch(ids))
+        {
             return refused;
         }
     }
@@ -546,7 +639,11 @@ pub fn dispatch(args: &[String]) -> (i32, String) {
 pub(crate) fn kind_name(evidence: &Value) -> String {
     match evidence {
         Value::String(s) => s.clone(),
-        Value::Object(m) => m.keys().next().cloned().unwrap_or_else(|| "unknown".to_string()),
+        Value::Object(m) => m
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string()),
         _ => "unknown".to_string(),
     }
 }
@@ -594,7 +691,14 @@ mod tests {
         let d = testkit::TempDir::new("cli-pin");
         let log = d.join("s.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
-        pin_answer_limits(|k| Ok(if k == "SPIRA_LC_ANSWER_MS" { "100".into() } else { "watch,admin-store-gc".into() })).unwrap();
+        pin_answer_limits(|k| {
+            Ok(if k == "SPIRA_LC_ANSWER_MS" {
+                "100".into()
+            } else {
+                "watch,admin-store-gc".into()
+            })
+        })
+        .unwrap();
         name_cli_call(&["admin-store-gc".to_string()]);
         slow::record(std::time::Duration::from_millis(5000), "CALL DOLT_GC()");
         assert!(!log.exists());
@@ -608,12 +712,26 @@ mod tests {
         let d = testkit::TempDir::new("cli-name");
         let log = d.join("s.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
-        name_cli_call(&["admin-store-gc".to_string(), "--db".to_string(), "spira".to_string()]);
-        slow::pin_limits(slow::Limits { answer_ms: 100, waiting: vec![] });
+        name_cli_call(&[
+            "admin-store-gc".to_string(),
+            "--db".to_string(),
+            "spira".to_string(),
+        ]);
+        slow::pin_limits(slow::Limits {
+            answer_ms: 100,
+            waiting: vec![],
+        });
         slow::record(std::time::Duration::from_millis(5000), "CALL DOLT_GC()");
         let got = std::fs::read_to_string(&log).unwrap();
         let f: Vec<&str> = got.trim_end().split('\t').collect();
-        assert_eq!((f[1], f[2].to_string()), ("admin-store-gc", slow::caller_of_pid(std::process::id() as i32)), "{got}");
+        assert_eq!(
+            (f[1], f[2].to_string()),
+            (
+                "admin-store-gc",
+                slow::caller_of_pid(std::process::id() as i32)
+            ),
+            "{got}"
+        );
         assert_ne!(f[2], "-");
     }
 
@@ -631,13 +749,21 @@ mod tests {
     #[test]
     fn the_deleted_dolt_verbs_are_unknown_and_a_kept_one_still_answers() {
         let argv = |v: &str| vec![v.to_string()];
-        for gone in ["live-check", "backfill-titles", "backfill-repos", "backfill-deps"] {
+        for gone in [
+            "live-check",
+            "backfill-titles",
+            "backfill-repos",
+            "backfill-deps",
+        ] {
             let (rc, out) = dispatch(&argv(gone));
             assert_eq!(rc, CANNOT_TELL, "{gone}");
             assert!(out.starts_with("usage:"), "{gone}: {out}");
         }
         let (rc, out) = dispatch(&argv("ops-graph"));
-        assert_eq!(rc, 0, "the control: a kept verb is not refused as unknown: {out}");
+        assert_eq!(
+            rc, 0,
+            "the control: a kept verb is not refused as unknown: {out}"
+        );
     }
 
     #[test_id(ths131p)]
@@ -645,20 +771,41 @@ mod tests {
     fn every_refusal_name_fits_the_event_column() {
         let s = || String::new();
         let all = vec![
-            lifecycle::Refusal::BreakGlassIncomplete { missing: "reason (--reason) and more text well past the column".into() },
+            lifecycle::Refusal::BreakGlassIncomplete {
+                missing: "reason (--reason) and more text well past the column".into(),
+            },
             lifecycle::Refusal::NotManuallyHeld,
-            lifecycle::Refusal::ManualHoldReason { reason: s(), exit: s() },
+            lifecycle::Refusal::ManualHoldReason {
+                reason: s(),
+                exit: s(),
+            },
             lifecycle::Refusal::MalformedTip { tip: s() },
             lifecycle::Refusal::EjectedRedTip { tip: s() },
             lifecycle::Refusal::StackUnchanged { prereqs: vec![] },
             lifecycle::Refusal::StackStale { prereqs: vec![] },
-            lifecycle::Refusal::StackTarget { prereq: s(), why: s() },
+            lifecycle::Refusal::StackTarget {
+                prereq: s(),
+                why: s(),
+            },
             lifecycle::Refusal::MendRefused { reasons: vec![] },
             lifecycle::Refusal::DeadlinePassed { deadline: 0, at: 0 },
-            lifecycle::Refusal::AwaitingReply { event: s(), exit: s() },
-            lifecycle::Refusal::PassRunning { state: s(), exit: s() },
-            lifecycle::Refusal::NotHolder { actor: s(), holder: None },
-            lifecycle::Refusal::LateBoundary { state: s(), event: s(), pass: 0 },
+            lifecycle::Refusal::AwaitingReply {
+                event: s(),
+                exit: s(),
+            },
+            lifecycle::Refusal::PassRunning {
+                state: s(),
+                exit: s(),
+            },
+            lifecycle::Refusal::NotHolder {
+                actor: s(),
+                holder: None,
+            },
+            lifecycle::Refusal::LateBoundary {
+                state: s(),
+                event: s(),
+                pass: 0,
+            },
         ];
         for r in all {
             let n = refusal_name(&r);
@@ -670,7 +817,9 @@ mod tests {
     #[test]
     fn a_unit_variant_and_a_struct_variant_are_both_named() {
         let unit = serde_json::to_value(lifecycle::bead::BeadEventKind::Release).unwrap();
-        let strukt = serde_json::to_value(lifecycle::bead::BeadEventKind::Submit { tip: "abc".into() }).unwrap();
+        let strukt =
+            serde_json::to_value(lifecycle::bead::BeadEventKind::Submit { tip: "abc".into() })
+                .unwrap();
         assert_eq!(kind_name(&unit), "Release");
         assert_eq!(kind_name(&strukt), "Submit");
     }
@@ -683,9 +832,19 @@ mod deadline_verb_tests {
     fn the_deadline_verb_reads_the_configured_victorialogs() {
         let logs = spira_otel::vlogs::fake::FakeLogs::start();
         let dir = testkit::TempDir::new("lc-deadline-verb");
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_VICTORIALOGS_URL", &logs.url())]);
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_VICTORIALOGS_URL", &logs.url())],
+        );
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
-        let (code, out) = spira_config::process::with_fresh(|| crate::run_deadline("deadline-check", &["--ms".to_string(), "1000".to_string()])).unwrap();
-        assert_eq!((code, logs.queries().len()), (crate::CANNOT_TELL, 1), "{out}");
+        let (code, out) = spira_config::process::with_fresh(|| {
+            crate::run_deadline("deadline-check", &["--ms".to_string(), "1000".to_string()])
+        })
+        .unwrap();
+        assert_eq!(
+            (code, logs.queries().len()),
+            (crate::CANNOT_TELL, 1),
+            "{out}"
+        );
     }
 }

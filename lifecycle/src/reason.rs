@@ -228,7 +228,11 @@ mod tests {
         GateRedReason::Timeout,
         GateRedReason::Confine,
     ];
-    const ALL_DROP: [DropReason; 3] = [DropReason::ClosedNoBranch, DropReason::Unwanted, DropReason::Cleared];
+    const ALL_DROP: [DropReason; 3] = [
+        DropReason::ClosedNoBranch,
+        DropReason::Unwanted,
+        DropReason::Cleared,
+    ];
     const ALL_HOLD_CAUSE: [HoldCause; 8] = [
         HoldCause::AttemptsExhausted,
         HoldCause::OperatorQuestion,
@@ -262,7 +266,10 @@ mod tests {
         assert_eq!(GateRedReason::ImageBuild.as_str(), "image-build");
         let json = serde_json::to_string(&GateRedReason::ImageBuild).unwrap();
         assert_eq!(json, "\"image-build\"");
-        assert_eq!(serde_json::from_str::<GateRedReason>(&json).unwrap(), GateRedReason::ImageBuild);
+        assert_eq!(
+            serde_json::from_str::<GateRedReason>(&json).unwrap(),
+            GateRedReason::ImageBuild
+        );
     }
 
     #[test_id(tvc89nz)]
@@ -296,11 +303,23 @@ mod tests {
         // must fail here, not silently become a new, uncounted reason.
         let bogus = r#"{"GateRed":{"tip":"t1","reason":"flaky"}}"#;
         let parsed: Result<crate::bead::BeadEventKind, _> = serde_json::from_str(bogus);
-        assert!(parsed.is_err(), "an unrecognized gate_red reason must be refused, not accepted as {parsed:?}");
+        assert!(
+            parsed.is_err(),
+            "an unrecognized gate_red reason must be refused, not accepted as {parsed:?}"
+        );
 
         let known = r#"{"GateRed":{"tip":"t1","reason":"suites-failed"}}"#;
         let parsed: crate::bead::BeadEventKind =
             serde_json::from_str(known).expect("a known reason must still parse");
-        assert_eq!(parsed, crate::bead::BeadEventKind::GateRed { tip: "t1".into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None });
+        assert_eq!(
+            parsed,
+            crate::bead::BeadEventKind::GateRed {
+                tip: "t1".into(),
+                reason: GateRedReason::SuitesFailed,
+                step: None,
+                message: None,
+                deny: None
+            }
+        );
     }
 }

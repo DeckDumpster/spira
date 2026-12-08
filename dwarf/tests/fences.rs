@@ -1710,7 +1710,8 @@ fn the_bash_stdin_hook_reads_stdin_prints_the_rewrite_and_always_exits_zero() {
     let (code, out) = run(r#"{"tool_name":"Bash","tool_input":{"command":"cat <<E\nE"}}"#);
     assert_eq!(code, Some(0));
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&out).unwrap()["hookSpecificOutput"]["updatedInput"],
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["hookSpecificOutput"]
+            ["updatedInput"],
         serde_json::json!({"command": "exec 0</dev/null\ncat <<E\nE"}),
     );
     assert_eq!(run("not json <<"), (Some(0), String::new()));
@@ -1747,12 +1748,20 @@ fn a_boundary_check_over_a_document_without_its_markers_fails_naming_it() {
             && err.contains(&doc.display().to_string()),
         "{err}"
     );
-    assert!(!text(&o).contains("fence: boundary checked"), "{}", text(&o));
+    assert!(
+        !text(&o).contains("fence: boundary checked"),
+        "{}",
+        text(&o)
+    );
 
     std::fs::write(&doc, "<!-- BOUNDARY:BEGIN -->\n<!-- BOUNDARY:END -->\n").unwrap();
     let wrote = run("write");
     assert_eq!(wrote.status.code(), Some(0), "{}", text(&wrote));
     let ok = run("check");
     assert_eq!(ok.status.code(), Some(0), "{}", text(&ok));
-    assert!(text(&ok).contains("fence: boundary checked 1 shipped paths"), "{}", text(&ok));
+    assert!(
+        text(&ok).contains("fence: boundary checked 1 shipped paths"),
+        "{}",
+        text(&ok)
+    );
 }

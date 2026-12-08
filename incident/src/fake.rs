@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::decide::{BeadRow, BeadStatus, Scope};
 use crate::ports::{Bd, Clock, Mailer, Rows};
-use spira_store::incident::{self, Payload, Recorded, Row};
 use crate::run::FileConfig;
+use spira_store::incident::{self, Payload, Recorded, Row};
 
 /// The incident rows in memory, moved by the same rules the store verb applies.
 #[derive(Default)]
@@ -21,7 +21,11 @@ pub(crate) struct FakeRows {
 
 impl FakeRows {
     fn up(&self) -> Result<(), String> {
-        if self.down.get() { Err("store not running".into()) } else { Ok(()) }
+        if self.down.get() {
+            Err("store not running".into())
+        } else {
+            Ok(())
+        }
     }
 
     /// The one row held, for a test that expects exactly one.
@@ -32,7 +36,11 @@ impl FakeRows {
     }
 
     fn row(&self, key: &str) -> Result<Row, String> {
-        self.held.borrow().get(key).cloned().ok_or_else(|| "no such incident".into())
+        self.held
+            .borrow()
+            .get(key)
+            .cloned()
+            .ok_or_else(|| "no such incident".into())
     }
 }
 
@@ -64,14 +72,23 @@ impl Rows for &FakeRows {
     fn retry(&self, only: Option<&str>) -> Result<usize, String> {
         self.up()?;
         let mut held = self.held.borrow_mut();
-        let due: Vec<(String, Row)> = held.iter().filter(|(k, _)| only.is_none_or(|o| o == k.as_str())).filter_map(|(k, r)| incident::retry(r).map(|n| (k.clone(), n))).collect();
+        let due: Vec<(String, Row)> = held
+            .iter()
+            .filter(|(k, _)| only.is_none_or(|o| o == k.as_str()))
+            .filter_map(|(k, r)| incident::retry(r).map(|n| (k.clone(), n)))
+            .collect();
         let n = due.len();
         held.extend(due);
         Ok(n)
     }
     fn list(&self) -> Result<Vec<(String, Row)>, String> {
         self.up()?;
-        let mut rows: Vec<(String, Row)> = self.held.borrow().iter().map(|(k, r)| (k.clone(), r.clone())).collect();
+        let mut rows: Vec<(String, Row)> = self
+            .held
+            .borrow()
+            .iter()
+            .map(|(k, r)| (k.clone(), r.clone()))
+            .collect();
         rows.sort_by(|a, b| (a.1.first_at, &a.0).cmp(&(b.1.first_at, &b.0)));
         Ok(rows)
     }
@@ -115,14 +132,28 @@ pub(crate) struct FakeBd {
 
 impl FakeBd {
     pub(crate) fn new() -> FakeBd {
-        FakeBd { reachable: true, next_id: RefCell::new(1), ..Default::default() }
+        FakeBd {
+            reachable: true,
+            next_id: RefCell::new(1),
+            ..Default::default()
+        }
     }
 
     fn door(&self, labels: &str, body: &str) -> Result<(), String> {
-        let Some(map) = &self.admits else { return Ok(()) };
-        let repo = labels.split(',').find_map(|l| l.strip_prefix("repo:")).ok_or("bead: --repo <name> required")?;
-        if bead::rune_partition(labels) == Some(spira_config::Lane::Plan) && !bead::has_build_spec(body) {
-            return Err(format!("bead: refusing: a bead for builder must name what to build under a `{}` heading", bead::BUILD_HEADING));
+        let Some(map) = &self.admits else {
+            return Ok(());
+        };
+        let repo = labels
+            .split(',')
+            .find_map(|l| l.strip_prefix("repo:"))
+            .ok_or("bead: --repo <name> required")?;
+        if bead::rune_partition(labels) == Some(spira_config::Lane::Plan)
+            && !bead::has_build_spec(body)
+        {
+            return Err(format!(
+                "bead: refusing: a bead for builder must name what to build under a `{}` heading",
+                bead::BUILD_HEADING
+            ));
         }
         match bead::lane_check(labels, repo, &bead::repos_by_name(map), false) {
             bead::LaneCheck::Admitted => Ok(()),
@@ -136,25 +167,56 @@ impl Bd for FakeBd {
         Box::new(&self.incidents)
     }
     // A row's `status` stands for its lifecycle row's state (decide::status_of_lc).
-    fn list(&self, _db: &str, scope: Scope, label: Option<&str>, closed_after: Option<&str>, external_ref: Option<&str>) -> Result<Vec<BeadRow>, String> {
+    fn list(
+        &self,
+        _db: &str,
+        scope: Scope,
+        label: Option<&str>,
+        closed_after: Option<&str>,
+        external_ref: Option<&str>,
+    ) -> Result<Vec<BeadRow>, String> {
         let owned = |s: Option<&str>| s.map(str::to_string);
-        self.lists.borrow_mut().push((scope, owned(label), owned(closed_after), owned(external_ref)));
+        self.lists.borrow_mut().push((
+            scope,
+            owned(label),
+            owned(closed_after),
+            owned(external_ref),
+        ));
         if self.lc_down {
             return Err("spira-lc: down".into());
         }
-        if self.unfiltered_handed_on_times_out && scope == Scope::HandedOn && label.is_none() && external_ref.is_none() {
+        if self.unfiltered_handed_on_times_out
+            && scope == Scope::HandedOn
+            && label.is_none()
+            && external_ref.is_none()
+        {
             return Err("cannot tell: deadline".into());
         }
         let rows = self.rows.borrow();
         Ok(rows
             .iter()
-            .filter(|r| scope.holds(r.status) && label.map(|l| r.labels.iter().any(|x| x == l)).unwrap_or(true))
-                .filter(|r| closed_after.is_none_or(|d| r.closed_at.as_deref().is_some_and(|c| c >= d)))
+            .filter(|r| {
+                scope.holds(r.status)
+                    && label
+                        .map(|l| r.labels.iter().any(|x| x == l))
+                        .unwrap_or(true)
+            })
+            .filter(|r| closed_after.is_none_or(|d| r.closed_at.as_deref().is_some_and(|c| c >= d)))
             .filter(|r| external_ref.is_none_or(|x| r.external_ref.as_deref() == Some(x)))
             .cloned()
             .collect())
     }
-    fn create(&self, _db: &str, title: &str, _kind: &str, _priority: &str, labels: &str, external_ref: &str, _body: &str, _actor: Option<&str>) -> Result<String, String> {
+    fn create(
+        &self,
+        _db: &str,
+        title: &str,
+        _kind: &str,
+        _priority: &str,
+        labels: &str,
+        external_ref: &str,
+        _body: &str,
+        _actor: Option<&str>,
+    ) -> Result<String, String> {
         *self.create_calls.borrow_mut() += 1;
         if let Some(e) = &self.create_error {
             return Err(e.clone());
@@ -163,9 +225,15 @@ impl Bd for FakeBd {
         let mut n = self.next_id.borrow_mut();
         let id = format!("sp-fake{n}");
         *n += 1;
-        self.created.borrow_mut().push((title.to_string(), external_ref.to_string()));
-        self.bodies.borrow_mut().insert(id.clone(), _body.to_string());
-        self.create_labels.borrow_mut().insert(id.clone(), labels.to_string());
+        self.created
+            .borrow_mut()
+            .push((title.to_string(), external_ref.to_string()));
+        self.bodies
+            .borrow_mut()
+            .insert(id.clone(), _body.to_string());
+        self.create_labels
+            .borrow_mut()
+            .insert(id.clone(), labels.to_string());
         self.rows.borrow_mut().push(BeadRow {
             id: id.clone(),
             status: BeadStatus::Open,
@@ -176,7 +244,11 @@ impl Bd for FakeBd {
         Ok(id)
     }
     fn label_add(&self, _db: &str, id: &str, label: &str) -> bool {
-        self.labels.borrow_mut().entry(id.to_string()).or_default().push(label.to_string());
+        self.labels
+            .borrow_mut()
+            .entry(id.to_string())
+            .or_default()
+            .push(label.to_string());
         if let Some(row) = self.rows.borrow_mut().iter_mut().find(|r| r.id == id) {
             row.labels.push(label.to_string());
         }
@@ -189,10 +261,19 @@ impl Bd for FakeBd {
         true
     }
     fn label_list(&self, _db: &str, id: &str) -> Vec<String> {
-        self.rows.borrow().iter().find(|r| r.id == id).map(|r| r.labels.clone()).unwrap_or_default()
+        self.rows
+            .borrow()
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.labels.clone())
+            .unwrap_or_default()
     }
     fn note(&self, _db: &str, id: &str, text: &str) -> bool {
-        self.notes.borrow_mut().entry(id.to_string()).or_default().push(text.to_string());
+        self.notes
+            .borrow_mut()
+            .entry(id.to_string())
+            .or_default()
+            .push(text.to_string());
         true
     }
     fn reopen(&self, _db: &str, id: &str, _cause: &str) -> bool {
@@ -204,22 +285,30 @@ impl Bd for FakeBd {
         true
     }
     fn relate(&self, _db: &str, a: &str, b: &str) -> bool {
-        self.related.borrow_mut().push((a.to_string(), b.to_string()));
+        self.related
+            .borrow_mut()
+            .push((a.to_string(), b.to_string()));
         true
     }
     fn duplicate(&self, _db: &str, id: &str, survivor: &str) -> bool {
-        self.duplicated.borrow_mut().push((id.to_string(), survivor.to_string()));
+        self.duplicated
+            .borrow_mut()
+            .push((id.to_string(), survivor.to_string()));
         true
     }
     fn live_successor(&self, _db: &str, id: &str) -> Option<String> {
         self.successors.borrow().get(id).cloned()
     }
     fn show_closed_at(&self, _db: &str, id: &str) -> Option<String> {
-            *self.shows.borrow_mut() += 1;
-        self.rows.borrow().iter().find(|r| r.id == id).and_then(|r| r.closed_at.clone())
+        *self.shows.borrow_mut() += 1;
+        self.rows
+            .borrow()
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.closed_at.clone())
     }
     fn show_created_at(&self, _db: &str, _id: &str) -> Option<String> {
-            *self.shows.borrow_mut() += 1;
+        *self.shows.borrow_mut() += 1;
         None
     }
     fn reachable(&self, _db: &str) -> bool {
@@ -229,11 +318,19 @@ impl Bd for FakeBd {
         if self.fact_fails {
             return false;
         }
-        self.facts.borrow_mut().push((id.into(), kind.to_string(), cause.into()));
+        self.facts
+            .borrow_mut()
+            .push((id.into(), kind.to_string(), cause.into()));
         true
     }
     fn fact_count(&self, id: &str, kind: &str) -> Option<usize> {
-        Some(self.facts.borrow().iter().filter(|(i, k, _)| i == id && k == kind).count())
+        Some(
+            self.facts
+                .borrow()
+                .iter()
+                .filter(|(i, k, _)| i == id && k == kind)
+                .count(),
+        )
     }
 }
 
@@ -284,4 +381,3 @@ pub(crate) fn cfg<'a>(known: &'a [String]) -> FileConfig<'a> {
         clear_label: None,
     }
 }
-

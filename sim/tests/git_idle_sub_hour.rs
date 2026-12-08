@@ -26,7 +26,8 @@ const SUB_HOUR: [&str; 12] = [
 ];
 
 fn probe_kv(f: &Fixture, probe: &str) -> String {
-    let out: serde_json::Value = serde_json::from_str(&last_output(f, "cockpit-tier-600s.observe")).unwrap_or_default();
+    let out: serde_json::Value =
+        serde_json::from_str(&last_output(f, "cockpit-tier-600s.observe")).unwrap_or_default();
     out["fragments"][probe]["kv"].to_string()
 }
 

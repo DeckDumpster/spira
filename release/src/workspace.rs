@@ -23,23 +23,37 @@ pub fn expected_bins(worktree: &Path) -> Result<Vec<String>, String> {
         .ok_or_else(|| format!("{} has no [workspace].members array", root_toml.display()))?;
     let mut names = Vec::new();
     for m in members {
-        let rel = m.as_str().ok_or_else(|| format!("{} has a non-string workspace member", root_toml.display()))?;
+        let rel = m
+            .as_str()
+            .ok_or_else(|| format!("{} has a non-string workspace member", root_toml.display()))?;
         let dir = worktree.join(rel);
         let manifest = dir.join("Cargo.toml");
         let doc = read_toml(&manifest)?;
-        let bins = doc.get("bin").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let bins = doc
+            .get("bin")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
         if bins.is_empty() {
             if dir.join("src").join("main.rs").is_file() {
                 let name = doc
                     .get("package")
                     .and_then(|p| p.get("name"))
                     .and_then(|n| n.as_str())
-                    .ok_or_else(|| format!("{} has src/main.rs but no [package].name", manifest.display()))?;
+                    .ok_or_else(|| {
+                        format!(
+                            "{} has src/main.rs but no [package].name",
+                            manifest.display()
+                        )
+                    })?;
                 names.push(name.to_string());
             }
         } else {
             for b in &bins {
-                let name = b.get("name").and_then(|n| n.as_str()).ok_or_else(|| format!("{} has a [[bin]] with no name", manifest.display()))?;
+                let name = b
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .ok_or_else(|| format!("{} has a [[bin]] with no name", manifest.display()))?;
                 names.push(name.to_string());
             }
         }
@@ -50,6 +64,8 @@ pub fn expected_bins(worktree: &Path) -> Result<Vec<String>, String> {
 }
 
 fn read_toml(path: &Path) -> Result<toml::Value, String> {
-    let src = fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    src.parse::<toml::Value>().map_err(|e| format!("cannot parse {}: {e}", path.display()))
+    let src =
+        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    src.parse::<toml::Value>()
+        .map_err(|e| format!("cannot parse {}: {e}", path.display()))
 }

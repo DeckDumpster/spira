@@ -37,14 +37,24 @@ fn sequential_requests_are_served_by_one_worker_thread() {
             }
             stop.signal();
         });
-        started = accept_counting_idle(&listener, path.to_str().unwrap(), scope, stop, |stream| {
-            let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
-            reply(&stream, "ok");
-        }, idle.clone());
+        started = accept_counting_idle(
+            &listener,
+            path.to_str().unwrap(),
+            scope,
+            stop,
+            |stream| {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                reply(&stream, "ok");
+            },
+            idle.clone(),
+        );
         client.join().unwrap();
     });
-    assert_eq!(started, 1, "idle traffic starts no thread beyond the first worker");
+    assert_eq!(
+        started, 1,
+        "idle traffic starts no thread beyond the first worker"
+    );
 }
 
 #[test_id(tr7q2np)]
@@ -62,19 +72,28 @@ fn a_request_that_calls_back_into_the_socket_does_not_deadlock() {
             assert_eq!(ask(path, "outer"), "outer+inner\n");
             stop.signal();
         });
-        started = accept_until_stopped(&listener, path.to_str().unwrap(), scope, stop, move |stream| {
-            let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
-            if line == "outer\n" {
-                let inner = ask(path, "inner");
-                reply(&stream, &format!("outer+{}", inner.trim()));
-            } else {
-                reply(&stream, "inner");
-            }
-        });
+        started = accept_until_stopped(
+            &listener,
+            path.to_str().unwrap(),
+            scope,
+            stop,
+            move |stream| {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                if line == "outer\n" {
+                    let inner = ask(path, "inner");
+                    reply(&stream, &format!("outer+{}", inner.trim()));
+                } else {
+                    reply(&stream, "inner");
+                }
+            },
+        );
         client.join().unwrap();
     });
-    assert_eq!(started, 2, "the nested request found every worker busy and started one");
+    assert_eq!(
+        started, 2,
+        "the nested request found every worker busy and started one"
+    );
 }
 
 #[test_id(tc5v8wd)]
@@ -100,27 +119,41 @@ fn a_reused_worker_registers_each_connection_as_its_own_flight() {
             }
             stop.signal();
         });
-        accept_counting_idle(&listener, path.to_str().unwrap(), scope, stop, move |stream| {
-            flights.serve(stream, |stream| {
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).unwrap();
-                let current = CURRENT.with(|c| c.borrow().clone()).expect("a connection's slot is set while it is served");
-                seen.lock().unwrap().push((current, flights.len()));
-                reply(&stream, "ok");
-            })
-        }, idle.clone());
+        accept_counting_idle(
+            &listener,
+            path.to_str().unwrap(),
+            scope,
+            stop,
+            move |stream| {
+                flights.serve(stream, |stream| {
+                    let mut line = String::new();
+                    BufReader::new(&stream).read_line(&mut line).unwrap();
+                    let current = CURRENT
+                        .with(|c| c.borrow().clone())
+                        .expect("a connection's slot is set while it is served");
+                    seen.lock().unwrap().push((current, flights.len()));
+                    reply(&stream, "ok");
+                })
+            },
+            idle.clone(),
+        );
         client.join().unwrap();
     });
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 2);
-    assert!(!Arc::ptr_eq(&seen[0].0, &seen[1].0), "the second connection has its own slot");
+    assert!(
+        !Arc::ptr_eq(&seen[0].0, &seen[1].0),
+        "the second connection has its own slot"
+    );
     assert_eq!(seen[1].1, 1, "the first connection left the drain's list");
     assert!(CURRENT.with(|c| c.borrow().is_none()));
 }
 
 fn send_head(path: &std::path::Path, argv: &[&str], request_id: Option<&str>) -> String {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-    let head = spira_store::lc_call::request_head(&argv, None, &Default::default(), None, request_id).unwrap();
+    let head =
+        spira_store::lc_call::request_head(&argv, None, &Default::default(), None, request_id)
+            .unwrap();
     ask(path, &head)
 }
 
@@ -132,7 +165,11 @@ fn request_work_reuses_runner_threads_beside_parked_watches() {
     if std::env::var_os(ALONE).is_none() {
         let me = std::thread::current().name().unwrap().to_string();
         let _env = testkit::env_read();
-        let out = std::process::Command::new(std::env::current_exe().unwrap()).args([&me, "--exact"]).env(ALONE, "1").output().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&me, "--exact"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}");
         return;
@@ -155,20 +192,39 @@ fn request_work_reuses_runner_threads_beside_parked_watches() {
                 parked_tx.send(()).unwrap();
                 let _ = release_rx.lock().unwrap().recv();
             }
-            crate::callers::Answer { code: 0, stdout: "ok".into(), ..Default::default() }
+            crate::callers::Answer {
+                code: 0,
+                stdout: "ok".into(),
+                ..Default::default()
+            }
         })
     };
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: super::Deadlines::of(Duration::from_secs(60)), task_reads: None });
+    let door = Arc::new(super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines: super::Deadlines::of(Duration::from_secs(60)),
+        task_reads: None,
+    });
     std::thread::scope(|scope| {
         let (stop, path) = (&stop, &path);
         let waiting = idle.clone();
         let client = scope.spawn(move || {
-            let parked: Vec<_> = (0..2).map(|_| scope.spawn(move || send_head(path, &["list", "park"], None))).collect();
+            let parked: Vec<_> = (0..2)
+                .map(|_| scope.spawn(move || send_head(path, &["list", "park"], None)))
+                .collect();
             for _ in 0..2 {
                 parked_rx.recv().unwrap();
             }
             for i in 0..50 {
-                let reply = if i % 2 == 0 { send_head(path, &["list"], None) } else { send_head(path, &["content", "note", "sp-a", "x"], Some(&format!("req-{i}"))) };
+                let reply = if i % 2 == 0 {
+                    send_head(path, &["list"], None)
+                } else {
+                    send_head(
+                        path,
+                        &["content", "note", "sp-a", "x"],
+                        Some(&format!("req-{i}")),
+                    )
+                };
                 assert!(reply.contains(r#""exit_code":0"#), "request {i}: {reply}");
                 while waiting.load(Ordering::SeqCst) == 0 {
                     std::thread::yield_now();
@@ -183,9 +239,14 @@ fn request_work_reuses_runner_threads_beside_parked_watches() {
             stop.signal();
         });
         let door = &door;
-        accept_counting_idle(&listener, path.to_str().unwrap(), scope, stop, move |stream| {
-            super::serve_one(stream, None, Instant::now(), door)
-        }, idle.clone());
+        accept_counting_idle(
+            &listener,
+            path.to_str().unwrap(),
+            scope,
+            stop,
+            move |stream| super::serve_one(stream, None, Instant::now(), door),
+            idle.clone(),
+        );
         client.join().unwrap();
     });
     let distinct = ran.lock().unwrap().len();

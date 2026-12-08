@@ -27,12 +27,25 @@ pub fn parse_proposal(text: &str) -> Option<Proposal> {
     let stack = v
         .get("stack")
         .and_then(|s| s.as_object())
-        .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
         .unwrap_or_default();
     let stack_depth = v.get("stack_depth").and_then(|n| n.as_u64()).unwrap_or(0) as u32;
-    let stack_max_depth = v.get("stack_max_depth").and_then(|n| n.as_u64()).unwrap_or(0) as u32;
+    let stack_max_depth = v
+        .get("stack_max_depth")
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0) as u32;
     let reason = v.get("reason").and_then(|r| r.as_str()).map(str::to_string);
-    Some(Proposal { claimable, reason, stack, stack_depth, stack_max_depth })
+    Some(Proposal {
+        claimable,
+        reason,
+        stack,
+        stack_depth,
+        stack_max_depth,
+    })
 }
 
 /// The two prerequisites (or "the landing ref" for the first merge in the chain) whose
@@ -55,19 +68,43 @@ impl Conflict {
 /// unchanged when `stack` is empty. Each certified tip already carries its own
 /// prerequisites merged in (it was built the same way), so only the direct entries named
 /// here are ever merged — never a transitive walk.
-pub fn build_stacked_base(git: &dyn Git, repo: &Path, base_fq: &str, stack: &BTreeMap<String, String>) -> Result<String, Conflict> {
+pub fn build_stacked_base(
+    git: &dyn Git,
+    repo: &Path,
+    base_fq: &str,
+    stack: &BTreeMap<String, String>,
+) -> Result<String, Conflict> {
     let mut cur = base_fq.to_string();
     let mut last_label = "the landing ref".to_string();
     for (prereq, tip) in stack {
-        let mt = git.git(repo, &["-c", &format!("attr.tree={cur}"), "merge-tree", "--write-tree", &cur, tip]);
+        let mt = git.git(
+            repo,
+            &[
+                "-c",
+                &format!("attr.tree={cur}"),
+                "merge-tree",
+                "--write-tree",
+                &cur,
+                tip,
+            ],
+        );
         let tree = mt.stdout.lines().next().unwrap_or("").trim().to_string();
         if !mt.success() || tree.is_empty() {
-            return Err(Conflict { a: last_label, b: prereq.clone() });
+            return Err(Conflict {
+                a: last_label,
+                b: prereq.clone(),
+            });
         }
         let msg = format!("stacked base: merge {prereq} ({tip}) onto {cur}");
-        let ct = git.git(repo, &["commit-tree", &tree, "-p", &cur, "-p", tip, "-m", &msg]);
+        let ct = git.git(
+            repo,
+            &["commit-tree", &tree, "-p", &cur, "-p", tip, "-m", &msg],
+        );
         if !ct.success() {
-            return Err(Conflict { a: last_label, b: prereq.clone() });
+            return Err(Conflict {
+                a: last_label,
+                b: prereq.clone(),
+            });
         }
         cur = ct.text().trim().to_string();
         last_label = prereq.clone();
@@ -90,7 +127,10 @@ mod tests {
     #[test_id(ttmnja7)]
     #[test]
     fn parse_proposal_reads_claimable_and_stack() {
-        let p = parse_proposal(r#"{"claimable":true,"stack":{"sp-a":"tipA"},"stack_depth":1,"stack_max_depth":4}"#).unwrap();
+        let p = parse_proposal(
+            r#"{"claimable":true,"stack":{"sp-a":"tipA"},"stack_depth":1,"stack_max_depth":4}"#,
+        )
+        .unwrap();
         assert!(p.claimable);
         assert_eq!(p.stack.get("sp-a").map(String::as_str), Some("tipA"));
         assert_eq!((p.stack_depth, p.stack_max_depth), (1, 4));
@@ -118,20 +158,29 @@ mod tests {
     }
     impl Git for FakeGit {
         fn git(&self, _d: &Path, args: &[&str]) -> Out {
-            self.calls.lock().unwrap().push(args.iter().map(|s| s.to_string()).collect());
+            self.calls
+                .lock()
+                .unwrap()
+                .push(args.iter().map(|s| s.to_string()).collect());
             self.answers.lock().unwrap().remove(0)
         }
     }
 
     fn fg(answers: Vec<Out>) -> FakeGit {
-        FakeGit { calls: std::sync::Mutex::new(vec![]), answers: std::sync::Mutex::new(answers) }
+        FakeGit {
+            calls: std::sync::Mutex::new(vec![]),
+            answers: std::sync::Mutex::new(answers),
+        }
     }
 
     #[test_id(tnjhe2n)]
     #[test]
     fn empty_stack_is_the_base_unchanged() {
         let git = fg(vec![]);
-        assert_eq!(build_stacked_base(&git, &PathBuf::from("r"), "origin/main", &BTreeMap::new()), Ok("origin/main".into()));
+        assert_eq!(
+            build_stacked_base(&git, &PathBuf::from("r"), "origin/main", &BTreeMap::new()),
+            Ok("origin/main".into())
+        );
         assert!(git.calls.lock().unwrap().is_empty());
     }
 
@@ -141,21 +190,56 @@ mod tests {
         let git = fg(vec![Out::ok("treeoid\n"), Out::ok("mergesha\n")]);
         let mut stack = BTreeMap::new();
         stack.insert("sp-a".to_string(), "tipA".to_string());
-        assert_eq!(build_stacked_base(&git, &PathBuf::from("r"), "origin/main", &stack), Ok("mergesha".into()));
+        assert_eq!(
+            build_stacked_base(&git, &PathBuf::from("r"), "origin/main", &stack),
+            Ok("mergesha".into())
+        );
         let calls = git.calls.lock().unwrap();
-        assert_eq!(calls[0], vec!["-c", "attr.tree=origin/main", "merge-tree", "--write-tree", "origin/main", "tipA"]);
-        assert_eq!(calls[1], vec!["commit-tree", "treeoid", "-p", "origin/main", "-p", "tipA", "-m", "stacked base: merge sp-a (tipA) onto origin/main"]);
+        assert_eq!(
+            calls[0],
+            vec![
+                "-c",
+                "attr.tree=origin/main",
+                "merge-tree",
+                "--write-tree",
+                "origin/main",
+                "tipA"
+            ]
+        );
+        assert_eq!(
+            calls[1],
+            vec![
+                "commit-tree",
+                "treeoid",
+                "-p",
+                "origin/main",
+                "-p",
+                "tipA",
+                "-m",
+                "stacked base: merge sp-a (tipA) onto origin/main"
+            ]
+        );
     }
 
     #[test_id(tmbi21l)]
     #[test]
     fn a_conflicting_second_tip_names_the_first_stacked_prereq_and_itself() {
-        let git = fg(vec![Out::ok("tree1\n"), Out::ok("merge1\n"), Out::fail(1, "CONFLICT")]);
+        let git = fg(vec![
+            Out::ok("tree1\n"),
+            Out::ok("merge1\n"),
+            Out::fail(1, "CONFLICT"),
+        ]);
         let mut stack = BTreeMap::new();
         stack.insert("sp-a".to_string(), "tipA".to_string());
         stack.insert("sp-b".to_string(), "tipB".to_string());
         let err = build_stacked_base(&git, &PathBuf::from("r"), "origin/main", &stack).unwrap_err();
-        assert_eq!(err, Conflict { a: "sp-a".into(), b: "sp-b".into() });
+        assert_eq!(
+            err,
+            Conflict {
+                a: "sp-a".into(),
+                b: "sp-b".into()
+            }
+        );
         assert_eq!(err.note(), "stack conflict: sp-a x sp-b");
     }
 

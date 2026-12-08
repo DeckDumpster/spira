@@ -44,7 +44,9 @@ pub fn cargo_home_env(get: impl Fn(&str) -> Option<String>) -> Vec<(String, Stri
 pub fn cargo_home_env_from_process() -> Vec<(String, String)> {
     cargo_home_env(|k| {
         crate::process::cfg(k)
-            .map_err(|e| eprintln!("spira_config::build: {k}: {e} — cargo runs under its default home"))
+            .map_err(|e| {
+                eprintln!("spira_config::build: {k}: {e} — cargo runs under its default home")
+            })
             .ok()
     })
 }
@@ -105,8 +107,15 @@ impl Store {
                 return None;
             }
         };
-        let endpoint = if addr.contains("://") { addr } else { format!("http://{addr}") };
-        Some(Store { endpoint, key_prefix: "/".to_string() })
+        let endpoint = if addr.contains("://") {
+            addr
+        } else {
+            format!("http://{addr}")
+        };
+        Some(Store {
+            endpoint,
+            key_prefix: "/".to_string(),
+        })
     }
 
     /// [`Store::from_values`], resolved in-process from this binary's own environment and
@@ -133,8 +142,27 @@ pub const SERVER_UNIT: &str = "spira-sccache-server";
 
 /// `systemd-run` arguments that run the sccache server in the foreground as [`SERVER_UNIT`].
 pub fn server_unit_args(sccache_bin: &Path, store: &Store, tmp: &Path) -> Vec<String> {
-    let mut args: Vec<String> = ["--user", "--quiet", "--collect", &format!("--unit={SERVER_UNIT}"), "--property=Restart=always", "--property=RestartSec=2", "--setenv=SCCACHE_START_SERVER=1", "--setenv=SCCACHE_NO_DAEMON=1", "--setenv=SCCACHE_IDLE_TIMEOUT=0", &format!("--setenv=TMPDIR={}", tmp.display())].iter().map(|s| s.to_string()).collect();
-    args.extend(store.env_pairs().iter().map(|(k, v)| format!("--setenv={k}={v}")));
+    let mut args: Vec<String> = [
+        "--user",
+        "--quiet",
+        "--collect",
+        &format!("--unit={SERVER_UNIT}"),
+        "--property=Restart=always",
+        "--property=RestartSec=2",
+        "--setenv=SCCACHE_START_SERVER=1",
+        "--setenv=SCCACHE_NO_DAEMON=1",
+        "--setenv=SCCACHE_IDLE_TIMEOUT=0",
+        &format!("--setenv=TMPDIR={}", tmp.display()),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    args.extend(
+        store
+            .env_pairs()
+            .iter()
+            .map(|(k, v)| format!("--setenv={k}={v}")),
+    );
     args.push(sccache_bin.display().to_string());
     args
 }
@@ -149,11 +177,19 @@ struct SystemEffectors;
 
 impl ServerEffectors for SystemEffectors {
     fn start_unit(&self, args: &[String]) {
-        let _ = crate::bounded::bounded(Path::new("systemd-run")).args(args).output();
+        let _ = crate::bounded::bounded(Path::new("systemd-run"))
+            .args(args)
+            .output();
     }
 
     fn unit_active(&self) -> bool {
-        let active = || crate::bounded::bounded(Path::new("systemctl")).args(["--user", "is-active", "--quiet", SERVER_UNIT]).output().map(|o| o.status.success()).unwrap_or(false);
+        let active = || {
+            crate::bounded::bounded(Path::new("systemctl"))
+                .args(["--user", "is-active", "--quiet", SERVER_UNIT])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
         // A server that cannot bind its port fails moments after the start: active must hold across polls.
         for _ in 0..3 {
             if !active() {
@@ -175,7 +211,9 @@ enum ServerUnit {
 /// The folder the unit's server's temporary files live in: its own, so no session's removed
 /// `TMPDIR` can break a compile. Created here, before the unit starts, and recreated if gone.
 fn server_tmp_dir() -> Result<PathBuf, String> {
-    let dir = Path::new(&crate::process::cfg("SPIRA_RUN")?).join("sccache-server").join("tmp");
+    let dir = Path::new(&crate::process::cfg("SPIRA_RUN")?)
+        .join("sccache-server")
+        .join("tmp");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     Ok(dir)
 }
@@ -183,7 +221,12 @@ fn server_tmp_dir() -> Result<PathBuf, String> {
 /// Starts [`SERVER_UNIT`] and never stops a server: a unit that is not active (restarting, or
 /// failed) leaves this build compiling uncached, which sccache does by itself when no server
 /// answers.
-fn ensure_server_unit(fx: &dyn ServerEffectors, sccache_bin: &Path, store: &Store, tmp: &Path) -> ServerUnit {
+fn ensure_server_unit(
+    fx: &dyn ServerEffectors,
+    sccache_bin: &Path,
+    store: &Store,
+    tmp: &Path,
+) -> ServerUnit {
     fx.start_unit(&server_unit_args(sccache_bin, store, tmp));
     if fx.unit_active() {
         return ServerUnit::Running;
@@ -208,7 +251,12 @@ impl Wrapper {
         self.env_with(&SystemEffectors, store.map(|_| server_tmp_dir()), store)
     }
 
-    fn env_with(&self, fx: &dyn ServerEffectors, tmp: Option<Result<PathBuf, String>>, store: Option<&Store>) -> Vec<(String, String)> {
+    fn env_with(
+        &self,
+        fx: &dyn ServerEffectors,
+        tmp: Option<Result<PathBuf, String>>,
+        store: Option<&Store>,
+    ) -> Vec<(String, String)> {
         match self {
             Wrapper::Sccache(p) => {
                 let mut v = vec![
@@ -240,14 +288,18 @@ impl Wrapper {
                  DESIGN-build-cache.md §2.5)",
                 p.display()
             ),
-            Wrapper::Off => format!("build cache: OFF ({CACHE_ENV}=off) — every dependency compiles cold"),
+            Wrapper::Off => {
+                format!("build cache: OFF ({CACHE_ENV}=off) — every dependency compiles cold")
+            }
         }
     }
 }
 
 fn executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    std::fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 /// The first executable `name` on `path` (a PATH string), as an absolute path.
@@ -283,7 +335,10 @@ pub fn wrapper_from_env() -> Result<Wrapper, String> {
 /// (write-heavy, useless to a build that is not repeated in place). A `--config` switch, not
 /// `CARGO_INCREMENTAL=0`, so the dependencies' cache keys match an interactive build's.
 pub fn one_shot(profile: &str) -> [String; 2] {
-    ["--config".into(), format!("profile.{profile}.incremental=false")]
+    [
+        "--config".into(),
+        format!("profile.{profile}.incremental=false"),
+    ]
 }
 
 /// [`one_shot`] as shell words, for a command string.
@@ -296,8 +351,14 @@ pub fn one_shot_words(profile: &str) -> String {
 /// dev incremental off, and every gate and check build also opts out per call ([`one_shot`]).
 pub fn session_env() -> [(String, String); 2] {
     [
-        ("CARGO_BUILD_JOBS".into(), crate::admission::RUN_CARGO_JOBS.to_string()),
-        ("RUST_TEST_THREADS".into(), crate::admission::RUN_TEST_THREADS.to_string()),
+        (
+            "CARGO_BUILD_JOBS".into(),
+            crate::admission::RUN_CARGO_JOBS.to_string(),
+        ),
+        (
+            "RUST_TEST_THREADS".into(),
+            crate::admission::RUN_TEST_THREADS.to_string(),
+        ),
     ]
 }
 
@@ -315,11 +376,18 @@ pub fn host_drift(text: &str) -> Vec<String> {
     if doc.get("build").and_then(|b| b.get("jobs")).is_some() {
         out.push("build.jobs".to_string());
     }
-    if doc.get("env").and_then(|e| e.get("RUST_TEST_THREADS")).is_some() {
+    if doc
+        .get("env")
+        .and_then(|e| e.get("RUST_TEST_THREADS"))
+        .is_some()
+    {
         out.push("env.RUST_TEST_THREADS".to_string());
     }
     if let Some(toml::Value::String(w)) = doc.get("build").and_then(|b| b.get("rustc-wrapper")) {
-        if Path::new(w).file_name().is_some_and(|n| n == crate::admission::BIN) {
+        if Path::new(w)
+            .file_name()
+            .is_some_and(|n| n == crate::admission::BIN)
+        {
             out.insert(0, "build.rustc-wrapper".into());
         }
     }
@@ -343,7 +411,9 @@ pub fn on_tmpfs(p: &Path) -> bool {
     let mut cur = Some(p);
     while let Some(d) = cur {
         if d.exists() {
-            let Ok(c) = std::ffi::CString::new(d.as_os_str().as_encoded_bytes()) else { return false };
+            let Ok(c) = std::ffi::CString::new(d.as_os_str().as_encoded_bytes()) else {
+                return false;
+            };
             // SAFETY: statfs into a zeroed struct we own, on a NUL-terminated path.
             let mut st: libc::statfs = unsafe { std::mem::zeroed() };
             let r = unsafe { libc::statfs(c.as_ptr(), &mut st) };
@@ -366,7 +436,9 @@ pub fn size_of(p: &Path) -> u64 {
 
 fn within(p: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
-    let Ok(md) = std::fs::symlink_metadata(p) else { return 0 };
+    let Ok(md) = std::fs::symlink_metadata(p) else {
+        return 0;
+    };
     if !md.is_dir() {
         return md.blocks() * 512;
     }
@@ -374,7 +446,9 @@ fn within(p: &Path) -> u64 {
 }
 
 fn entries_size(p: &Path) -> u64 {
-    std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| within(&e.path())).sum()).unwrap_or(0)
+    std::fs::read_dir(p)
+        .map(|rd| rd.flatten().map(|e| within(&e.path())).sum())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -435,7 +509,10 @@ codegen-units = 4
     fn session_env_is_the_harness_jobs_and_test_threads() {
         assert_eq!(
             session_env(),
-            [("CARGO_BUILD_JOBS".to_string(), "6".to_string()), ("RUST_TEST_THREADS".to_string(), "4".to_string())]
+            [
+                ("CARGO_BUILD_JOBS".to_string(), "6".to_string()),
+                ("RUST_TEST_THREADS".to_string(), "4".to_string())
+            ]
         );
     }
 
@@ -450,7 +527,10 @@ codegen-units = 4
     #[test]
     fn cargo_home_env_carries_a_set_key_and_nothing_for_an_empty_one() {
         let set = cargo_home_env(|k| (k == "SPIRA_CARGO_HOME").then(|| "vol/cargo".to_string()));
-        assert_eq!(set, vec![("CARGO_HOME".to_string(), "vol/cargo".to_string())]);
+        assert_eq!(
+            set,
+            vec![("CARGO_HOME".to_string(), "vol/cargo".to_string())]
+        );
         assert!(cargo_home_env(|_| Some(String::new())).is_empty());
         assert!(cargo_home_env(|_| None).is_empty());
     }
@@ -465,11 +545,17 @@ codegen-units = 4
     fn size_counts_blocks_so_a_sparse_file_holds_nothing() {
         let d = testkit::TempDir::new("warm-sparse");
         let sparse = d.path().join("sparse");
-        std::fs::File::create(&sparse).unwrap().set_len(512 * 1024).unwrap();
+        std::fs::File::create(&sparse)
+            .unwrap()
+            .set_len(512 * 1024)
+            .unwrap();
         let dense = d.path().join("dense");
         fill(&dense, 512);
         assert_eq!(std::fs::metadata(&sparse).unwrap().len(), 512 * 1024);
-        assert!(size_of(&sparse) < 512 * 1024, "length is not usage: unallocated blocks do not count");
+        assert!(
+            size_of(&sparse) < 512 * 1024,
+            "length is not usage: unallocated blocks do not count"
+        );
         assert!(size_of(&dense) >= 512 * 1024, "allocated blocks count");
     }
 
@@ -484,8 +570,14 @@ codegen-units = 4
         std::os::unix::fs::symlink(&elsewhere, real.join("inner")).unwrap();
         let link = d.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        assert!(size_of(&link) >= 512 * 1024, "a linked build directory holds what its target holds");
-        assert!(size_of(&link) < 1024 * 1024, "a link below the root is not followed");
+        assert!(
+            size_of(&link) >= 512 * 1024,
+            "a linked build directory holds what its target holds"
+        );
+        assert!(
+            size_of(&link) < 1024 * 1024,
+            "a link below the root is not followed"
+        );
         assert_eq!(size_of(&link), size_of(&real));
     }
 
@@ -509,7 +601,10 @@ codegen-units = 4
         let (_d, path) = bin_dir(false);
         let e = wrapper(&path, None).unwrap_err();
         assert!(e.contains("sccache is not on the build's PATH"), "{e}");
-        assert!(e.contains("spira/deps.toml") && e.contains("SPIRA_BUILD_CACHE=off"), "{e}");
+        assert!(
+            e.contains("spira/deps.toml") && e.contains("SPIRA_BUILD_CACHE=off"),
+            "{e}"
+        );
         // A relative PATH entry is never searched.
         assert!(wrapper("relative/dir", None).is_err());
     }
@@ -520,23 +615,51 @@ codegen-units = 4
         let (_d, path) = bin_dir(false);
         let w = wrapper(&path, Some("off")).unwrap();
         assert_eq!(w, Wrapper::Off);
-        assert_eq!(w.env(None), vec![("RUSTC_WRAPPER".to_string(), String::new())]);
+        assert_eq!(
+            w.env(None),
+            vec![("RUSTC_WRAPPER".to_string(), String::new())]
+        );
         assert!(w.describe().contains("OFF"));
         // Off ignores a configured store too — there is no wrapper to point at it.
-        let store = Store { endpoint: "http://box:9431".into(), key_prefix: "/".into() };
-        assert_eq!(w.env(Some(&store)), vec![("RUSTC_WRAPPER".to_string(), String::new())]);
+        let store = Store {
+            endpoint: "http://box:9431".into(),
+            key_prefix: "/".into(),
+        };
+        assert_eq!(
+            w.env(Some(&store)),
+            vec![("RUSTC_WRAPPER".to_string(), String::new())]
+        );
     }
 
     #[test_id(tu9skdk)]
     #[test]
     fn the_shared_server_runs_as_its_own_foreground_unit_on_the_configured_store() {
-        let store = Store { endpoint: "http://box:9431".into(), key_prefix: "/".into() };
+        let store = Store {
+            endpoint: "http://box:9431".into(),
+            key_prefix: "/".into(),
+        };
         let args = server_unit_args(Path::new("opt/bin/sccache"), &store, Path::new("run/tmp"));
-        assert!(args.contains(&"--user".to_string()) && args.contains(&format!("--unit={SERVER_UNIT}")), "{args:?}");
-        for want in ["--setenv=SCCACHE_START_SERVER=1", "--setenv=SCCACHE_NO_DAEMON=1", "--setenv=SCCACHE_WEBDAV_ENDPOINT=http://box:9431", "--setenv=SCCACHE_WEBDAV_KEY_PREFIX=/", "--setenv=TMPDIR=run/tmp", "--setenv=SCCACHE_IDLE_TIMEOUT=0", "--property=Restart=always", "--property=RestartSec=2"] {
+        assert!(
+            args.contains(&"--user".to_string()) && args.contains(&format!("--unit={SERVER_UNIT}")),
+            "{args:?}"
+        );
+        for want in [
+            "--setenv=SCCACHE_START_SERVER=1",
+            "--setenv=SCCACHE_NO_DAEMON=1",
+            "--setenv=SCCACHE_WEBDAV_ENDPOINT=http://box:9431",
+            "--setenv=SCCACHE_WEBDAV_KEY_PREFIX=/",
+            "--setenv=TMPDIR=run/tmp",
+            "--setenv=SCCACHE_IDLE_TIMEOUT=0",
+            "--property=Restart=always",
+            "--property=RestartSec=2",
+        ] {
             assert!(args.contains(&want.to_string()), "{want} in {args:?}");
         }
-        assert_eq!(args.last().map(String::as_str), Some("opt/bin/sccache"), "the command comes after every option");
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("opt/bin/sccache"),
+            "the command comes after every option"
+        );
     }
 
     struct Recorder {
@@ -555,9 +678,20 @@ codegen-units = 4
     }
 
     fn ensure_with(active: bool) -> (ServerUnit, Vec<&'static str>) {
-        let fx = Recorder { calls: Default::default(), active };
-        let store = Store { endpoint: "http://box:9431".into(), key_prefix: "/".into() };
-        let r = ensure_server_unit(&fx, Path::new("opt/bin/sccache"), &store, Path::new("run/tmp"));
+        let fx = Recorder {
+            calls: Default::default(),
+            active,
+        };
+        let store = Store {
+            endpoint: "http://box:9431".into(),
+            key_prefix: "/".into(),
+        };
+        let r = ensure_server_unit(
+            &fx,
+            Path::new("opt/bin/sccache"),
+            &store,
+            Path::new("run/tmp"),
+        );
         (r, fx.calls.into_inner())
     }
 
@@ -573,11 +707,27 @@ codegen-units = 4
     #[test]
     fn env_with_an_inactive_unit_runs_only_the_start_and_still_carries_the_store() {
         let run = testkit::TempDir::new("spira-config-env-run");
-        let fx = Recorder { calls: Default::default(), active: false };
-        let store = Store { endpoint: "http://box:9431".into(), key_prefix: "/".into() };
-        let env = Wrapper::Sccache("opt/bin/sccache".into()).env_with(&fx, Some(Ok(run.to_path_buf())), Some(&store));
+        let fx = Recorder {
+            calls: Default::default(),
+            active: false,
+        };
+        let store = Store {
+            endpoint: "http://box:9431".into(),
+            key_prefix: "/".into(),
+        };
+        let env = Wrapper::Sccache("opt/bin/sccache".into()).env_with(
+            &fx,
+            Some(Ok(run.to_path_buf())),
+            Some(&store),
+        );
         assert_eq!(fx.calls.into_inner(), ["start", "is-active"]);
-        assert!(env.contains(&("SCCACHE_WEBDAV_ENDPOINT".to_string(), "http://box:9431".to_string())), "{env:?}");
+        assert!(
+            env.contains(&(
+                "SCCACHE_WEBDAV_ENDPOINT".to_string(),
+                "http://box:9431".to_string()
+            )),
+            "{env:?}"
+        );
     }
 
     #[test_id(tuiycp7)]
@@ -593,21 +743,32 @@ codegen-units = 4
     #[test_id(ts44ha2)]
     #[test]
     fn store_from_values_defaults_the_scheme_and_fixes_the_key_prefix() {
-        let v: std::collections::BTreeMap<_, _> = [(STORE_ADDR_ENV.to_string(), "192.168.1.56:9431".to_string())].into();
+        let v: std::collections::BTreeMap<_, _> =
+            [(STORE_ADDR_ENV.to_string(), "192.168.1.56:9431".to_string())].into();
         let s = Store::from_values(|k| v.get(k).cloned()).expect("an address was given");
         assert_eq!(s.endpoint, "http://192.168.1.56:9431");
         assert_eq!(s.key_prefix, "/");
 
-        let v2: std::collections::BTreeMap<_, _> = [(STORE_ADDR_ENV.to_string(), "https://box:9431".to_string())].into();
+        let v2: std::collections::BTreeMap<_, _> =
+            [(STORE_ADDR_ENV.to_string(), "https://box:9431".to_string())].into();
         let s2 = Store::from_values(|k| v2.get(k).cloned()).unwrap();
-        assert_eq!(s2.endpoint, "https://box:9431", "a scheme already present is kept, not doubled");
+        assert_eq!(
+            s2.endpoint, "https://box:9431",
+            "a scheme already present is kept, not doubled"
+        );
     }
 
     #[test_id(t45074w)]
     #[test]
     fn store_from_values_is_none_when_the_operator_never_named_a_store() {
         assert!(Store::from_values(|_| None).is_none(), "absent key");
-        assert!(Store::from_values(|_| Some("   ".to_string())).is_none(), "blank value");
-        assert!(Store::from_values(|_| Some(String::new())).is_none(), "empty value");
+        assert!(
+            Store::from_values(|_| Some("   ".to_string())).is_none(),
+            "blank value"
+        );
+        assert!(
+            Store::from_values(|_| Some(String::new())).is_none(),
+            "empty value"
+        );
     }
 }

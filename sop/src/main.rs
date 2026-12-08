@@ -45,7 +45,11 @@ fn build_env() -> Result<Env, String> {
     let why_cap: usize = env_or("SOP_WHY_CAP", "400").parse().unwrap_or(400);
     let actor = std::env::var("BEADS_ACTOR")
         .ok()
-        .or_else(|| std::env::var("SPIRA_DWARF").ok().map(|a| format!("dwarf-{a}")))
+        .or_else(|| {
+            std::env::var("SPIRA_DWARF")
+                .ok()
+                .map(|a| format!("dwarf-{a}"))
+        })
         .or_else(|| std::env::var("USER").ok())
         .unwrap_or_else(|| "unknown".to_string());
     // sp-kt4l3: spira/cockpit.sh is retired (-> the cockpit-collect crate); the default
@@ -53,13 +57,21 @@ fn build_env() -> Result<Env, String> {
     // `real.rs::metric_probe` inserts the `probe` arg itself for this (non-overridden)
     // path — an override still runs bare, unchanged (a test's own fixture script, taking
     // just the subcmd, same as before).
-    let cockpit_override = std::env::var("SOP_METRIC_COCKPIT").ok().filter(|v| !v.is_empty());
+    let cockpit_override = std::env::var("SOP_METRIC_COCKPIT")
+        .ok()
+        .filter(|v| !v.is_empty());
     let cockpit_bash_prefix = cockpit_override.is_some();
     let cockpit_bin = match cockpit_override {
         Some(c) => c,
         None => spira_config::release_env::tool("cockpit-collect")?,
     };
-    Ok(Env { word_cap, why_cap, actor, cockpit_bin, cockpit_bash_prefix })
+    Ok(Env {
+        word_cap,
+        why_cap,
+        actor,
+        cockpit_bin,
+        cockpit_bash_prefix,
+    })
 }
 
 /// The declared harness home: `SPIRA_HOME`, else `$SPIRA_RELEASE/spira`; neither set is a
@@ -77,10 +89,12 @@ fn ledger_path() -> PathBuf {
     // unset (law-a-binary-resolves-the-config-it-reads). REFUSES, named, rather than
     // guessing, when `spira_config` itself cannot resolve.
     let env_map: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    let run = harness_home().and_then(|home| spira_config::resolve::resolve_run_dir(&env_map, &home)).unwrap_or_else(|e| {
-        eprintln!("sop: FATAL: {e}");
-        spira_otel::metrics::process::finish_and_exit(1);
-    });
+    let run = harness_home()
+        .and_then(|home| spira_config::resolve::resolve_run_dir(&env_map, &home))
+        .unwrap_or_else(|e| {
+            eprintln!("sop: FATAL: {e}");
+            spira_otel::metrics::process::finish_and_exit(1);
+        });
     run.join("sop").join("applied.jsonl")
 }
 
@@ -100,7 +114,10 @@ fn cfg_or_exit(key: &str) -> Result<String, ExitCode> {
 /// that way.
 fn synth_out_path() -> Result<Option<String>, ExitCode> {
     let wiki = cfg_or_exit("SPIRA_WIKI")?;
-    Ok(resolve_out_path(std::env::var("SOP_PAGE").ok().as_deref(), Some(wiki.as_str())))
+    Ok(resolve_out_path(
+        std::env::var("SOP_PAGE").ok().as_deref(),
+        Some(wiki.as_str()),
+    ))
 }
 
 fn print_report(r: &logic::Report) -> ExitCode {
@@ -118,13 +135,19 @@ fn print_report(r: &logic::Report) -> ExitCode {
 /// mode, sp-upubz/sp-iku03) even when `$SPIRA_TOML` cannot resolve at all, so this is never
 /// called at the top of `main` unconditionally.
 fn make_clock() -> Result<RealClock, ExitCode> {
-    Ok(RealClock { tz: cfg_or_exit("SPIRA_TZ")? })
+    Ok(RealClock {
+        tz: cfg_or_exit("SPIRA_TZ")?,
+    })
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let op = args.first().cloned().unwrap_or_else(|| "usage".into());
-    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-sop", &op);
+    spira_otel::metrics::process::begin(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "spira-sop",
+        &op,
+    );
     let code = dispatch(&args);
     let ok = format!("{code:?}") == format!("{:?}", ExitCode::SUCCESS);
     if ok && matches!(op.as_str(), "write" | "retire" | "applied") {
@@ -161,7 +184,12 @@ fn dispatch(args: &[String]) -> ExitCode {
             };
             let revive = args[2..].iter().any(|a| a == "--revive");
             let rest: Vec<&String> = args[2..].iter().filter(|a| *a != "--revive").collect();
-            if let Some(extra) = rest.iter().skip(1).chain(rest.iter().filter(|a| a.starts_with("--"))).next() {
+            if let Some(extra) = rest
+                .iter()
+                .skip(1)
+                .chain(rest.iter().filter(|a| a.starts_with("--")))
+                .next()
+            {
                 eprintln!("sop: write: unexpected argument: {extra}");
                 return ExitCode::from(1);
             }
@@ -194,7 +222,13 @@ fn dispatch(args: &[String]) -> ExitCode {
                 let sr = logic::synth(&bd, &clock, out.as_deref());
                 print_report(&sr);
                 if let (0, Some(o)) = (sr.code, out.as_deref()) {
-                    match sop::real::commit_page(o, &format!("refactor: regenerate SOP shelf — {}", sop::shelf::slugify(key))) {
+                    match sop::real::commit_page(
+                        o,
+                        &format!(
+                            "refactor: regenerate SOP shelf — {}",
+                            sop::shelf::slugify(key)
+                        ),
+                    ) {
                         Ok(Some(m)) => println!("{m}"),
                         Ok(None) => {}
                         Err(e) => {
@@ -307,7 +341,14 @@ fn dispatch(args: &[String]) -> ExitCode {
                 }
             };
             let lp = ledger_path();
-            let a = AppliedArgs { key, bead, pass, check, held, why: why_text.as_deref() };
+            let a = AppliedArgs {
+                key,
+                bead,
+                pass,
+                check,
+                held,
+                why: why_text.as_deref(),
+            };
             let clock = match make_clock() {
                 Ok(c) => c,
                 Err(c) => return c,
@@ -315,7 +356,13 @@ fn dispatch(args: &[String]) -> ExitCode {
             print_report(&logic::applied(&bd, &proc, &clock, &env, &lp, &a))
         }
         "log" => {
-            let mut f = sop::ledger::LogFilter { bead: None, pass: None, sop: None, check: None, since: None };
+            let mut f = sop::ledger::LogFilter {
+                bead: None,
+                pass: None,
+                sop: None,
+                check: None,
+                since: None,
+            };
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -338,7 +385,10 @@ fn dispatch(args: &[String]) -> ExitCode {
                     "--since" if i + 1 < args.len() => {
                         f.since = args[i + 1].parse().ok();
                         if f.since.is_none() {
-                            eprintln!("sop: log: --since takes a unix epoch, not '{}'", args[i + 1]);
+                            eprintln!(
+                                "sop: log: --since takes a unix epoch, not '{}'",
+                                args[i + 1]
+                            );
                             return ExitCode::from(1);
                         }
                         i += 2;
@@ -393,7 +443,11 @@ fn dispatch(args: &[String]) -> ExitCode {
                 let sr = logic::synth(&bd, &clock, out.as_deref());
                 print_report(&sr);
                 if let (0, Some(o)) = (sr.code, out.as_deref()) {
-                    let subject = format!("refactor: retire SOP {} — {}", sop::shelf::slugify(key).trim_start_matches("sop-"), reason.trim());
+                    let subject = format!(
+                        "refactor: retire SOP {} — {}",
+                        sop::shelf::slugify(key).trim_start_matches("sop-"),
+                        reason.trim()
+                    );
                     match sop::real::commit_page(o, &subject) {
                         Ok(Some(m)) => println!("{m}"),
                         Ok(None) => {}

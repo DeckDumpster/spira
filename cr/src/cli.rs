@@ -157,10 +157,23 @@ fn parse_verb(argv: &[String], first: Option<&str>) -> Result<Cmd, String> {
     let names: Vec<&str> = VERBS.iter().map(|v| v.0).collect();
     let verb = match first {
         Some(v) if names.contains(&v) => v,
-        Some(other) => return Err(format!("unknown command `{other}`; the commands are {} (see -h)", names.join(", "))),
-        None => return Err(format!("no command; use one of {} (see -h)", names.join(", "))),
+        Some(other) => {
+            return Err(format!(
+                "unknown command `{other}`; the commands are {} (see -h)",
+                names.join(", ")
+            ))
+        }
+        None => {
+            return Err(format!(
+                "no command; use one of {} (see -h)",
+                names.join(", ")
+            ))
+        }
     };
-    let (_, valued, bare) = VERBS.iter().find(|v| v.0 == verb).expect("verb is in the table");
+    let (_, valued, bare) = VERBS
+        .iter()
+        .find(|v| v.0 == verb)
+        .expect("verb is in the table");
     let mut values: std::collections::BTreeMap<&str, String> = Default::default();
     let mut paths: Vec<String> = Vec::new();
     let mut set: Vec<&str> = Vec::new();
@@ -187,16 +200,26 @@ fn parse_verb(argv: &[String], first: Option<&str>) -> Result<Cmd, String> {
                 "count" => "--regex",
                 _ => "--aim",
             };
-            return Err(format!("positional argument `{arg}` is not accepted; name it: `{hint} {arg}`"));
+            return Err(format!(
+                "positional argument `{arg}` is not accepted; name it: `{hint} {arg}`"
+            ));
         }
     }
     let seed = match values.get("--seed") {
-        Some(v) => Some(v.parse().map_err(|_| format!("--seed {v:?} is not a non-negative integer"))?),
+        Some(v) => Some(
+            v.parse()
+                .map_err(|_| format!("--seed {v:?} is not a non-negative integer"))?,
+        ),
         None => None,
     };
-    let review = || -> Result<u32, String> { record::parse_number(values.get("--review").ok_or("--review <NNN> is required")?) };
+    let review = || -> Result<u32, String> {
+        record::parse_number(values.get("--review").ok_or("--review <NNN> is required")?)
+    };
     let limit = match values.get("--limit") {
-        Some(v) => Some(v.parse().map_err(|_| format!("--limit {v:?} is not a non-negative integer"))?),
+        Some(v) => Some(
+            v.parse()
+                .map_err(|_| format!("--limit {v:?} is not a non-negative integer"))?,
+        ),
         None => None,
     };
     let thread = || -> Result<String, String> {
@@ -207,23 +230,48 @@ fn parse_verb(argv: &[String], first: Option<&str>) -> Result<Cmd, String> {
         Ok(v.clone())
     };
     Ok(match verb {
-        "thread" => Cmd::Thread { number: review()?, thread: thread()? },
-        "reply" => Cmd::Reply { number: review()?, thread: thread()? },
-        "count" => Cmd::Count(CountArgs { regex: values.get("--regex").cloned(), paths, limit }),
-        "pick" => Cmd::Pick(Args { aim: values.get("--aim").cloned(), seed }),
+        "thread" => Cmd::Thread {
+            number: review()?,
+            thread: thread()?,
+        },
+        "reply" => Cmd::Reply {
+            number: review()?,
+            thread: thread()?,
+        },
+        "count" => Cmd::Count(CountArgs {
+            regex: values.get("--regex").cloned(),
+            paths,
+            limit,
+        }),
+        "pick" => Cmd::Pick(Args {
+            aim: values.get("--aim").cloned(),
+            seed,
+        }),
         "open" => {
             let count = match values.get("--count") {
-                Some(v) => v.parse::<usize>().map_err(|_| format!("--count {v:?} is not a positive integer"))?,
+                Some(v) => v
+                    .parse::<usize>()
+                    .map_err(|_| format!("--count {v:?} is not a positive integer"))?,
                 None => 1,
             };
-            Cmd::Open(review::OpenArgs { count, aim: values.get("--aim").cloned(), seed, scheduled: set.contains(&"--scheduled") })
+            Cmd::Open(review::OpenArgs {
+                count,
+                aim: values.get("--aim").cloned(),
+                seed,
+                scheduled: set.contains(&"--scheduled"),
+            })
         }
         "seal" => Cmd::Seal(review()?),
         "unseal" => Cmd::Unseal(review()?),
         "close" => Cmd::Close(review()?),
         "finding" => Cmd::Finding(review()?),
-        "findings" => Cmd::Findings { number: review()?, post: set.contains(&"--post") },
-        _ => Cmd::Status { json: set.contains(&"--json") },
+        "findings" => Cmd::Findings {
+            number: review()?,
+            post: set.contains(&"--post"),
+        },
+        _ => Cmd::Status {
+            json: set.contains(&"--json"),
+        },
     })
 }
 
@@ -235,16 +283,31 @@ pub fn wants_json(argv: &[String]) -> bool {
     parse(argv).1
 }
 
-fn fail(code: i32, json: bool, msg: &str, tried: &[String], seed: Option<u64>, commit: Option<&str>) -> Outcome {
+fn fail(
+    code: i32,
+    json: bool,
+    msg: &str,
+    tried: &[String],
+    seed: Option<u64>,
+    commit: Option<&str>,
+) -> Outcome {
     if json {
         let v = json!({"ok": false, "code": code, "error": msg, "tried": tried, "seed": seed, "commit": commit});
-        Outcome { code, stdout: format!("{v}\n"), stderr: String::new() }
+        Outcome {
+            code,
+            stdout: format!("{v}\n"),
+            stderr: String::new(),
+        }
     } else {
         let mut e = format!("cr: {msg}\n");
         for t in tried {
             e.push_str(&format!("  tried {t}\n"));
         }
-        Outcome { code, stdout: String::new(), stderr: e }
+        Outcome {
+            code,
+            stdout: String::new(),
+            stderr: e,
+        }
     }
 }
 
@@ -255,7 +318,13 @@ pub fn error_outcome(code: i32, json: bool, msg: &str) -> Outcome {
 pub fn run(argv: &[String], ports: &Ports) -> Outcome {
     let (parsed, json) = parse(argv);
     let args = match parsed {
-        Ok(Cmd::Help) => return Outcome { code: 0, stdout: HELP.to_string(), stderr: String::new() },
+        Ok(Cmd::Help) => {
+            return Outcome {
+                code: 0,
+                stdout: HELP.to_string(),
+                stderr: String::new(),
+            }
+        }
         Ok(Cmd::Count(c)) => return run_count(c, json, ports),
         Ok(Cmd::Pick(a)) => a,
         Ok(Cmd::Open(a)) => return review::open(&a, ports),
@@ -270,7 +339,15 @@ pub fn run(argv: &[String], ports: &Ports) -> Outcome {
         Err(e) => return fail(2, json, &e, &[], None, None),
     };
     let now = ports.clock.now_ms();
-    let seed = args.seed.or_else(|| ports.env_seed.as_deref().and_then(|s| s.trim().parse().ok())).unwrap_or(now);
+    let seed = args
+        .seed
+        .or_else(|| {
+            ports
+                .env_seed
+                .as_deref()
+                .and_then(|s| s.trim().parse().ok())
+        })
+        .unwrap_or(now);
     let ix = match Index::build(ports.tree.as_ref()) {
         Ok(i) => i,
         Err(e) => return fail(1, json, &e, &[], Some(seed), None),
@@ -284,9 +361,20 @@ pub fn run(argv: &[String], ports: &Ports) -> Outcome {
         Some(aim) => match pick::resolve_aim(&ix, &all, aim) {
             Ok(m) => {
                 aim_note = Some((aim.clone(), m.resolution.name(), m.unit_ids.len()));
-                all.into_iter().filter(|u| m.unit_ids.contains(&u.id)).collect()
+                all.into_iter()
+                    .filter(|u| m.unit_ids.contains(&u.id))
+                    .collect()
             }
-            Err(tried) => return fail(2, json, &format!("--aim {aim:?} matched nothing at commit {commit}"), &tried, Some(seed), Some(&commit)),
+            Err(tried) => {
+                return fail(
+                    2,
+                    json,
+                    &format!("--aim {aim:?} matched nothing at commit {commit}"),
+                    &tried,
+                    Some(seed),
+                    Some(&commit),
+                )
+            }
         },
     };
 
@@ -296,24 +384,52 @@ pub fn run(argv: &[String], ports: &Ports) -> Outcome {
     };
     let mut rng = SeededRng::new(seed);
     let Some((i, stratum)) = pick::draw(&scored, &ledger, &mut rng) else {
-        let why = if args.aim.is_some() { "every unit the aim matched is excluded or reviewed at its current blob or in flight" } else { "no unit is drawable: all are excluded or reviewed at their current blobs or in flight" };
+        let why = if args.aim.is_some() {
+            "every unit the aim matched is excluded or reviewed at its current blob or in flight"
+        } else {
+            "no unit is drawable: all are excluded or reviewed at their current blobs or in flight"
+        };
         return fail(1, json, why, &[], Some(seed), Some(&commit));
     };
     let chosen = &scored[i];
-    let body = describe(chosen, &ix, &stratum, &aim_note, seed, &commit, ports.config.size_unit_lines);
+    let body = describe(
+        chosen,
+        &ix,
+        &stratum,
+        &aim_note,
+        seed,
+        &commit,
+        ports.config.size_unit_lines,
+    );
     if json {
-        Outcome { code: 0, stdout: format!("{}\n", body.0), stderr: String::new() }
+        Outcome {
+            code: 0,
+            stdout: format!("{}\n", body.0),
+            stderr: String::new(),
+        }
     } else {
-        Outcome { code: 0, stdout: body.1, stderr: String::new() }
+        Outcome {
+            code: 0,
+            stdout: body.1,
+            stderr: String::new(),
+        }
     }
 }
 
 fn count_fail(code: i32, json: bool, msg: &str, commit: Option<&str>) -> Outcome {
     if json {
         let v = json!({"total": null, "files": null, "searched": null, "skipped_comments": null, "commit": commit, "sites": [], "more": null, "error": msg});
-        Outcome { code, stdout: format!("{v}\n"), stderr: String::new() }
+        Outcome {
+            code,
+            stdout: format!("{v}\n"),
+            stderr: String::new(),
+        }
     } else {
-        Outcome { code, stdout: String::new(), stderr: format!("cr: {msg}\n") }
+        Outcome {
+            code,
+            stdout: String::new(),
+            stderr: format!("cr: {msg}\n"),
+        }
     }
 }
 
@@ -323,29 +439,65 @@ fn run_count(a: CountArgs, json: bool, ports: &Ports) -> Outcome {
     };
     let re = match regex::Regex::new(&pattern) {
         Ok(r) => r,
-        Err(e) => return count_fail(2, json, &format!("--regex {pattern:?} is not a valid regular expression: {e}"), None),
+        Err(e) => {
+            return count_fail(
+                2,
+                json,
+                &format!("--regex {pattern:?} is not a valid regular expression: {e}"),
+                None,
+            )
+        }
     };
     let limit = a.limit.unwrap_or(ports.config.count_limit);
-    let c = match count::count(ports.tree.as_ref(), &re, &a.paths, &ports.config.exclude, limit) {
+    let c = match count::count(
+        ports.tree.as_ref(),
+        &re,
+        &a.paths,
+        &ports.config.exclude,
+        limit,
+    ) {
         Ok(c) => c,
         Err(e) => return count_fail(1, json, &e, None),
     };
     if json {
-        let sites: Vec<Value> = c.sites.iter().map(|s| json!({"path": s.path, "line": s.line, "text": s.text})).collect();
+        let sites: Vec<Value> = c
+            .sites
+            .iter()
+            .map(|s| json!({"path": s.path, "line": s.line, "text": s.text}))
+            .collect();
         let v = json!({"total": c.total, "files": c.files, "searched": c.searched, "skipped_comments": c.skipped_comments, "commit": c.commit, "sites": sites, "more": c.more});
-        return Outcome { code: 0, stdout: format!("{v}\n"), stderr: String::new() };
+        return Outcome {
+            code: 0,
+            stdout: format!("{v}\n"),
+            stderr: String::new(),
+        };
     }
-    let mut t = format!("total {} lines in {} files ({} files searched, {} comment lines skipped) at {}\n", c.total, c.files, c.searched, c.skipped_comments, c.commit);
+    let mut t = format!(
+        "total {} lines in {} files ({} files searched, {} comment lines skipped) at {}\n",
+        c.total, c.files, c.searched, c.skipped_comments, c.commit
+    );
     for s in &c.sites {
         t.push_str(&format!("{}:{}: {}\n", s.path, s.line, s.text));
     }
     if c.more > 0 {
         t.push_str(&format!("… {} more\n", c.more));
     }
-    Outcome { code: 0, stdout: t, stderr: String::new() }
+    Outcome {
+        code: 0,
+        stdout: t,
+        stderr: String::new(),
+    }
 }
 
-fn describe(c: &Scored, ix: &Index, st: &Stratum, aim: &Option<(String, &'static str, usize)>, seed: u64, commit: &str, size_unit_lines: u32) -> (Value, String) {
+fn describe(
+    c: &Scored,
+    ix: &Index,
+    st: &Stratum,
+    aim: &Option<(String, &'static str, usize)>,
+    seed: u64,
+    commit: &str,
+    size_unit_lines: u32,
+) -> (Value, String) {
     let w = &c.weight;
     let review = match w.days_since_reviewed {
         None => "never reviewed".to_string(),
@@ -353,9 +505,17 @@ fn describe(c: &Scored, ix: &Index, st: &Stratum, aim: &Option<(String, &'static
     };
     let stratum_reason = match st.last_sent_ms {
         None => format!("{} has never been sent", st.kind.as_str()),
-        Some(t) => format!("{} was last sent at {t} ms, the oldest of the kinds", st.kind.as_str()),
+        Some(t) => format!(
+            "{} was last sent at {t} ms, the oldest of the kinds",
+            st.kind.as_str()
+        ),
     };
-    let files: Vec<Value> = c.unit.files.iter().map(|f| json!({"path": f.path, "lines": ix.lines(&f.path)})).collect();
+    let files: Vec<Value> = c
+        .unit
+        .files
+        .iter()
+        .map(|f| json!({"path": f.path, "lines": ix.lines(&f.path)}))
+        .collect();
     let v = json!({
         "ok": true,
         "unit": {"id": c.unit.id, "kind": c.unit.kind.as_str(), "title": c.unit.title, "files": files},
@@ -379,7 +539,12 @@ fn describe(c: &Scored, ix: &Index, st: &Stratum, aim: &Option<(String, &'static
         "seed": seed,
         "commit": commit,
     });
-    let mut t = format!("unit: {}\nkind: {}\ntitle: {}\nfiles:\n", c.unit.id, c.unit.kind.as_str(), c.unit.title);
+    let mut t = format!(
+        "unit: {}\nkind: {}\ntitle: {}\nfiles:\n",
+        c.unit.id,
+        c.unit.kind.as_str(),
+        c.unit.title
+    );
     for f in &c.unit.files {
         t.push_str(&format!("  {} ({} lines)\n", f.path, ix.lines(&f.path)));
     }

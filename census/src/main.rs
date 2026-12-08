@@ -30,7 +30,11 @@ fn main() -> ExitCode {
 fn cmd_pipeline(w: &dyn census::ports::World, args: &[String]) -> i32 {
     use std::io::Read;
     let mut stdin = String::new();
-    let file = |i: usize| args.get(i).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let file = |i: usize| {
+        args.get(i)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default()
+    };
     let mut read_stdin = || {
         let _ = std::io::stdin().read_to_string(&mut stdin);
         std::mem::take(&mut stdin)
@@ -62,15 +66,28 @@ fn cmd_pipeline(w: &dyn census::ports::World, args: &[String]) -> i32 {
 /// other caller in this crate.
 fn cmd_sql(w: &dyn census::ports::World, args: &[String]) -> i32 {
     let since_formatted = |i: usize| -> Option<String> {
-        args.get(i).and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0).map(|n| w.format_epoch_utc(n))
+        args.get(i)
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|n| *n > 0)
+            .map(|n| w.format_epoch_utc(n))
     };
     match args.first().map(String::as_str) {
         Some("events") => {
-            println!("{}", census::sql::events_sql(since_formatted(1).as_deref(), &w.deliberate_cause_names()));
+            println!(
+                "{}",
+                census::sql::events_sql(since_formatted(1).as_deref(), &w.deliberate_cause_names())
+            );
             0
         }
         Some("event-rows") => {
-            println!("{}", census::sql::event_rows_sql(since_formatted(1).as_deref(), &w.deliberate_cause_names(), &[]));
+            println!(
+                "{}",
+                census::sql::event_rows_sql(
+                    since_formatted(1).as_deref(),
+                    &w.deliberate_cause_names(),
+                    &[]
+                )
+            );
             0
         }
         Some("handwritten") => {
@@ -78,7 +95,13 @@ fn cmd_sql(w: &dyn census::ports::World, args: &[String]) -> i32 {
             0
         }
         Some("deliberate") => {
-            println!("{}", census::sql::deliberate_sql(since_formatted(1).as_deref(), &w.deliberate_cause_names()));
+            println!(
+                "{}",
+                census::sql::deliberate_sql(
+                    since_formatted(1).as_deref(),
+                    &w.deliberate_cause_names()
+                )
+            );
             0
         }
         Some("class-fold-map") => {
@@ -86,7 +109,10 @@ fn cmd_sql(w: &dyn census::ports::World, args: &[String]) -> i32 {
             0
         }
         Some("deliberate-causes") => {
-            println!("{}", census::sql::deliberate_causes_sql_list(&w.deliberate_cause_names()));
+            println!(
+                "{}",
+                census::sql::deliberate_causes_sql_list(&w.deliberate_cause_names())
+            );
             0
         }
         // The retry-aware RUNNERS — `census_events_run_sql`/`census_handwritten_run_sql`/
@@ -136,5 +162,7 @@ fn cmd_sql(w: &dyn census::ports::World, args: &[String]) -> i32 {
 /// `[ -n "${1:-}" ] && [ "${1:-0}" -gt 0 ]` guard `_census_events_sql`/`_census_deliberate_sql`
 /// shared in the bash, now shared by the two pure-text subcommands and the two runners.
 fn epoch(i: usize, args: &[String]) -> Option<i64> {
-    args.get(i).and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0)
+    args.get(i)
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|n| *n > 0)
 }

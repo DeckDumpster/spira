@@ -8,15 +8,24 @@ use serde_json::Value;
 use spira_store::lc_call::LcClient;
 
 pub fn goodput_keys() -> Kv {
-    let Some(client) = crate::store::client() else { return Kv::new() };
+    let Some(client) = crate::store::client() else {
+        return Kv::new();
+    };
     keys_at(&store_view::through_views(client))
 }
 
 /// The live snapshot's goodput keys: the rate, observed times and freshness are read off its sections.
 pub fn keys_at(client: &LcClient) -> Kv {
-    let Some(snap) = crate::store::answer_on(client, &["section", "snapshot"]).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { return Kv::new() };
+    let Some(snap) = crate::store::answer_on(client, &["section", "snapshot"])
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    else {
+        return Kv::new();
+    };
     let mut out = Kv::new();
-    let entries: Vec<&Value> = snap["sections"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+    let entries: Vec<&Value> = snap["sections"]
+        .as_array()
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
     let sections: Vec<&Value> = entries.iter().filter_map(|e| e.get("section")).collect();
     let by_ref = |r: &str| sections.iter().find(|s| section_ref(s) == r).copied();
 
@@ -25,12 +34,18 @@ pub fn keys_at(client: &LcClient) -> Kv {
         push(&mut out, "SP_GP_RATE", n);
     }
     if let Some(s) = lifecycle {
-        push(&mut out, "SP_GP_TARGET", number(&s["spec"]["goodput_rate_floor"]["value"]).unwrap_or_else(|| "-".to_string()));
+        push(
+            &mut out,
+            "SP_GP_TARGET",
+            number(&s["spec"]["goodput_rate_floor"]["value"]).unwrap_or_else(|| "-".to_string()),
+        );
     }
 
     push(&mut out, "SP_GP_SEC_N", sections.len().to_string());
     for (i, entry) in entries.iter().enumerate() {
-        let Some(s) = entry.get("section") else { continue };
+        let Some(s) = entry.get("section") else {
+            continue;
+        };
         let r = section_ref(s);
         let fresh = entry["freshness"]["state"].as_str().map(str::to_lowercase);
         push(&mut out, &format!("SP_GP_SEC{i}_REF"), plain(&r));
@@ -47,17 +62,27 @@ pub fn keys_at(client: &LcClient) -> Kv {
 /// The supervisor's merge quotes every value, so only a line break could escape it; `@` in a step's
 /// `member@tip` target must survive, which the allowlist in `quoting::sanitize` would not allow.
 fn plain(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 fn section_ref(s: &Value) -> String {
-    format!("{}/{}", s["kind"].as_str().unwrap_or("?"), s["metadata"]["name"].as_str().unwrap_or("?"))
+    format!(
+        "{}/{}",
+        s["kind"].as_str().unwrap_or("?"),
+        s["metadata"]["name"].as_str().unwrap_or("?")
+    )
 }
 
 /// A JSON number as text, whole values without a fraction; `None` for anything that is not one.
 fn number(v: &Value) -> Option<String> {
     let f = v.as_f64()?;
-    Some(if f.fract() == 0.0 { format!("{f:.0}") } else { format!("{f:.1}") })
+    Some(if f.fract() == 0.0 {
+        format!("{f:.0}")
+    } else {
+        format!("{f:.1}")
+    })
 }
 
 #[cfg(test)]
@@ -66,7 +91,14 @@ mod tests {
     use crate::store::scripted::client;
     use serde_json::json;
 
-    fn section(kind: &str, name: &str, status: serde_json::Value, observed: Option<&str>, actions: serde_json::Value, distance: bool) -> serde_json::Value {
+    fn section(
+        kind: &str,
+        name: &str,
+        status: serde_json::Value,
+        observed: Option<&str>,
+        actions: serde_json::Value,
+        distance: bool,
+    ) -> serde_json::Value {
         let mut s = json!({ "apiVersion": "spira/v1", "kind": kind, "metadata": { "name": name, "owner": "o", "target_latency": "5m", "max_age": "15m" }, "status": status, "actions": actions });
         if let Some(at) = observed {
             s["metadata"]["observedAt"] = json!(at);
@@ -105,10 +137,27 @@ mod tests {
         let k = keys(&snapshot());
         assert_eq!(k["SP_GP_RATE"], "74");
         assert_eq!(k["SP_GP_SEC_N"], "3");
-        let row = |i: usize| ["REF", "AT", "FRESH"].map(|f| k.get(&format!("SP_GP_SEC{i}_{f}")).cloned());
-        assert_eq!(row(0), [Some("DwarfFleet/pokebot".into()), Some(stamp("2026-11-12T14:09:48Z")), Some("fresh".into())]);
-        assert_eq!(row(2), [Some("Alarms/all".into()), None, Some("stale".into())], "an unpublished section has no age");
-        assert!(!k.keys().any(|key| key.ends_with("_DIST") || key.contains("BINDING") || key.contains("STEP")), "no loop's ranking is shown: {k:?}");
+        let row =
+            |i: usize| ["REF", "AT", "FRESH"].map(|f| k.get(&format!("SP_GP_SEC{i}_{f}")).cloned());
+        assert_eq!(
+            row(0),
+            [
+                Some("DwarfFleet/pokebot".into()),
+                Some(stamp("2026-11-12T14:09:48Z")),
+                Some("fresh".into())
+            ]
+        );
+        assert_eq!(
+            row(2),
+            [Some("Alarms/all".into()), None, Some("stale".into())],
+            "an unpublished section has no age"
+        );
+        assert!(
+            !k.keys().any(|key| key.ends_with("_DIST")
+                || key.contains("BINDING")
+                || key.contains("STEP")),
+            "no loop's ranking is shown: {k:?}"
+        );
     }
 
     #[test_id(tdg6f6u)]
@@ -139,7 +188,10 @@ mod tests {
         let mut snap: serde_json::Value = serde_json::from_str(&snapshot()).unwrap();
         snap["sections"][0]["section"]["metadata"]["observedAt"] = json!("yesterday");
         let k = keys(&snap.to_string());
-        assert!(!k.contains_key("SP_GP_SEC0_AT"), "an unparseable time is no time: {k:?}");
+        assert!(
+            !k.contains_key("SP_GP_SEC0_AT"),
+            "an unparseable time is no time: {k:?}"
+        );
     }
 
     #[test_id(tmzcxd6)]

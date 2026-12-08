@@ -13,8 +13,13 @@ pub fn declared(dir: &Path) -> Result<bool, String> {
         Err(e) => return Err(format!("overrides: cannot read {}: {e}", dir.display())),
     };
     for entry in entries {
-        let name = entry.map_err(|e| format!("overrides: cannot read {}: {e}", dir.display()))?.file_name();
-        if name.to_str().is_some_and(|n| !n.starts_with('.') && n.ends_with(".override")) {
+        let name = entry
+            .map_err(|e| format!("overrides: cannot read {}: {e}", dir.display()))?
+            .file_name();
+        if name
+            .to_str()
+            .is_some_and(|n| !n.starts_with('.') && n.ends_with(".override"))
+        {
             return Ok(true);
         }
     }
@@ -32,7 +37,11 @@ mod tests {
         assert_eq!(declared(d.path()), Ok(false), "an empty directory");
         fs::write(d.join("note.txt"), "").unwrap();
         fs::write(d.join(".hidden.override"), "").unwrap();
-        assert_eq!(declared(d.path()), Ok(false), "neither a stray file nor a hidden one is a spec");
+        assert_eq!(
+            declared(d.path()),
+            Ok(false),
+            "neither a stray file nor a hidden one is a spec"
+        );
         fs::write(d.join("hold.override"), "").unwrap();
         assert_eq!(declared(d.path()), Ok(true));
     }

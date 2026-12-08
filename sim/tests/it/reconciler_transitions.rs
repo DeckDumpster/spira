@@ -26,7 +26,10 @@ struct Broker(Arc<Mutex<BTreeMap<String, Vec<u8>>>>);
 impl Broker {
     fn publish(&self, id: &str, state: &str, at: i64) {
         let payload = json!({ "state": state, "from": null, "actor": null, "at": at }).to_string();
-        self.0.lock().unwrap().insert(format!("bead/{id}/state"), payload.into_bytes());
+        self.0
+            .lock()
+            .unwrap()
+            .insert(format!("bead/{id}/state"), payload.into_bytes());
     }
 
     /// What a consumer subscribing now is handed first.
@@ -57,7 +60,10 @@ impl Store {
 
     /// Records a transition; its own publish reaches the broker only when `delivered`.
     fn record(&self, id: &str, state: &str, at: i64, delivered: bool) {
-        self.records.lock().unwrap().insert(id.to_string(), (state.to_string(), at));
+        self.records
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), (state.to_string(), at));
         self.changed.lock().unwrap().push(id.to_string());
         if delivered {
             self.broker.publish(id, state, at);
@@ -74,7 +80,14 @@ struct Calls(Arc<Store>);
 impl Transport for Calls {
     fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
         let store = &self.0;
-        let out = |out: String| Ok(Reply { code: 0, out, err: String::new(), read_ended: false });
+        let out = |out: String| {
+            Ok(Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
+        };
         match argv[0].as_str() {
             "rc" => out(r#"{"ok":{"items":[],"list_rev":4}}"#.into()),
             "watch" => {
@@ -87,13 +100,26 @@ impl Transport for Calls {
                 out(json!({ "events": events, "through": 9, "rows": rows }).to_string())
             }
             "list" if argv.get(1).map(String::as_str) == Some("--live") => {
-                let live: Vec<String> = store.records.lock().unwrap().iter().filter(|(_, (s, _))| !spira_store::lc_state::is_terminal(s)).map(|(id, _)| id.clone()).collect();
+                let live: Vec<String> = store
+                    .records
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, (s, _))| !spira_store::lc_state::is_terminal(s))
+                    .map(|(id, _)| id.clone())
+                    .collect();
                 out(store.rows(live.into_iter()).to_string())
             }
             "list" => out(store.rows(argv[2].split(',').map(String::from)).to_string()),
             "republish-state" => {
                 let id = argv[1].clone();
-                let (state, since) = store.records.lock().unwrap().get(&id).cloned().ok_or("no record")?;
+                let (state, since) = store
+                    .records
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .cloned()
+                    .ok_or("no record")?;
                 store.broker.publish(&id, &state, since);
                 store.republished.lock().unwrap().push(id);
                 out("{}".into())
@@ -121,10 +147,24 @@ impl Rig {
         store.changed.lock().unwrap().clear();
         let clock = VirtualClock::new(0);
         let (base, seen) = (Instant::now(), clock.clone());
-        let projection = Arc::new(Projection::new(LcClient::over(Arc::new(Calls(store.clone())), true), Duration::from_millis(STALE), Arc::new(move || base + Duration::from_millis(seen.now_ms()))));
+        let projection = Arc::new(Projection::new(
+            LcClient::over(Arc::new(Calls(store.clone())), true),
+            Duration::from_millis(STALE),
+            Arc::new(move || base + Duration::from_millis(seen.now_ms())),
+        ));
         projection.poll().unwrap();
-        let cfg = EngineConfig { backstop_ms: BACKSTOP, step_budget: 3, handoff: 3, grace_ms: 600 * SECOND };
-        let mut engine = Engine::new(cfg, Arc::new(clock.clone()), Box::new(MemRecords::default()), Box::new(MemIncidents::default()));
+        let cfg = EngineConfig {
+            backstop_ms: BACKSTOP,
+            step_budget: 3,
+            handoff: 3,
+            grace_ms: 600 * SECOND,
+        };
+        let mut engine = Engine::new(
+            cfg,
+            Arc::new(clock.clone()),
+            Box::new(MemRecords::default()),
+            Box::new(MemIncidents::default()),
+        );
         let (views, broker, now) = (projection.clone(), store.broker.clone(), clock.clone());
         let row = transition_row(
             move || Some(views.clone()),
@@ -133,19 +173,32 @@ impl Rig {
             move || (now.now_ms() / SECOND) as i64,
         );
         engine.register_parts(row).unwrap();
-        Rig { store, projection, clock, engine: Arc::new(Mutex::new(engine)), found_by_timer: Arc::default() }
+        Rig {
+            store,
+            projection,
+            clock,
+            engine: Arc::new(Mutex::new(engine)),
+            found_by_timer: Arc::default(),
+        }
     }
 
     /// At `at`, `act` happens, then the store's watch is polled and its wakes delivered.
     fn at(&self, sim: &mut Sim, name: &'static str, at: u64, act: impl Fn(&Store) + 'static) {
-        let (store, projection, clock, engine, found) = (self.store.clone(), self.projection.clone(), self.clock.clone(), self.engine.clone(), self.found_by_timer.clone());
+        let (store, projection, clock, engine, found) = (
+            self.store.clone(),
+            self.projection.clone(),
+            self.clock.clone(),
+            self.engine.clone(),
+            self.found_by_timer.clone(),
+        );
         sim.add_scenario(
             name,
             Box::new(move |s| {
                 clock.advance_to(s.now);
                 act(&store);
                 for wake in wakes(&projection.poll().unwrap()) {
-                    *found.lock().unwrap() += engine.lock().unwrap().wake(&wake).found_by_timer.len();
+                    *found.lock().unwrap() +=
+                        engine.lock().unwrap().wake(&wake).found_by_timer.len();
                 }
             }),
         );
@@ -154,7 +207,11 @@ impl Rig {
 
     /// The backstop, or nothing when it is not due, at `at`.
     fn tick(&self, sim: &mut Sim, name: &'static str, at: u64) {
-        let (clock, engine, found) = (self.clock.clone(), self.engine.clone(), self.found_by_timer.clone());
+        let (clock, engine, found) = (
+            self.clock.clone(),
+            self.engine.clone(),
+            self.found_by_timer.clone(),
+        );
         sim.add_scenario(
             name,
             Box::new(move |s| {
@@ -177,11 +234,16 @@ impl Rig {
 fn a_transition_whose_message_was_dropped_is_republished_within_one_backstop_period() {
     let rig = Rig::working(&["sp-a", "sp-b"]);
     let mut sim = Sim::new(51);
-    rig.at(&mut sim, "submitted-unheard", MOVED_AT, |s| s.record("sp-a", "SUBMITTED", 10, false));
+    rig.at(&mut sim, "submitted-unheard", MOVED_AT, |s| {
+        s.record("sp-a", "SUBMITTED", 10, false)
+    });
     rig.tick(&mut sim, "backstop", BACKSTOP);
     sim.run();
     assert_eq!(rig.republished(), ["sp-a"]);
-    assert_eq!(rig.store.broker.retained("sp-a"), Some(("SUBMITTED".to_string(), 10)));
+    assert_eq!(
+        rig.store.broker.retained("sp-a"),
+        Some(("SUBMITTED".to_string(), 10))
+    );
     assert_eq!(*rig.found_by_timer.lock().unwrap(), 1);
 }
 
@@ -190,7 +252,9 @@ fn a_transition_whose_message_was_dropped_is_republished_within_one_backstop_per
 fn a_transition_whose_message_was_delivered_takes_no_step_on_any_pass() {
     let rig = Rig::working(&["sp-a"]);
     let mut sim = Sim::new(52);
-    rig.at(&mut sim, "submitted-heard", MOVED_AT, |s| s.record("sp-a", "SUBMITTED", 10, true));
+    rig.at(&mut sim, "submitted-heard", MOVED_AT, |s| {
+        s.record("sp-a", "SUBMITTED", 10, true)
+    });
     rig.tick(&mut sim, "first-backstop", BACKSTOP);
     rig.tick(&mut sim, "second-backstop", 2 * BACKSTOP);
     sim.run();
@@ -204,14 +268,23 @@ fn a_consumer_stopped_across_a_dropped_message_reads_the_republished_value_when_
     let rig = Rig::working(&["sp-a"]);
     let mut sim = Sim::new(53);
     // The consumer is down from before the transition until after the backstop: it keeps nothing.
-    rig.at(&mut sim, "landed-unheard", MOVED_AT, |s| s.record("sp-a", "LANDED", 10, false));
+    rig.at(&mut sim, "landed-unheard", MOVED_AT, |s| {
+        s.record("sp-a", "LANDED", 10, false)
+    });
     rig.tick(&mut sim, "backstop", BACKSTOP);
     let (broker, read) = (rig.store.broker.clone(), Arc::new(Mutex::new(None)));
     let heard = read.clone();
-    sim.add_scenario("consumer-starts", Box::new(move |_| *heard.lock().unwrap() = broker.retained("sp-a")));
+    sim.add_scenario(
+        "consumer-starts",
+        Box::new(move |_| *heard.lock().unwrap() = broker.retained("sp-a")),
+    );
     sim.schedule_step(BACKSTOP + SECOND, "consumer-starts");
     sim.run();
-    assert_eq!(*read.lock().unwrap(), Some(("LANDED".to_string(), 10)), "a terminal transition leaves the live rows and is still redelivered");
+    assert_eq!(
+        *read.lock().unwrap(),
+        Some(("LANDED".to_string(), 10)),
+        "a terminal transition leaves the live rows and is still redelivered"
+    );
 }
 
 #[test_id(tx85qui)]
@@ -219,11 +292,18 @@ fn a_consumer_stopped_across_a_dropped_message_reads_the_republished_value_when_
 fn several_dropped_messages_are_republished_one_a_step_each_judged_before_the_next() {
     let rig = Rig::working(&["sp-a", "sp-b", "sp-c"]);
     let mut sim = Sim::new(54);
-    rig.at(&mut sim, "all-unheard", MOVED_AT, |s| ["sp-a", "sp-b", "sp-c"].iter().for_each(|id| s.record(id, "SUBMITTED", 10, false)));
+    rig.at(&mut sim, "all-unheard", MOVED_AT, |s| {
+        ["sp-a", "sp-b", "sp-c"]
+            .iter()
+            .for_each(|id| s.record(id, "SUBMITTED", 10, false))
+    });
     rig.tick(&mut sim, "backstop", BACKSTOP);
     let after_one = Arc::new(Mutex::new(0));
     let (store, seen) = (rig.store.clone(), after_one.clone());
-    sim.add_scenario("count", Box::new(move |_| *seen.lock().unwrap() = store.republished.lock().unwrap().len()));
+    sim.add_scenario(
+        "count",
+        Box::new(move |_| *seen.lock().unwrap() = store.republished.lock().unwrap().len()),
+    );
     sim.schedule_step(BACKSTOP + 1, "count");
     for (name, n) in [("due-1", 1), ("due-2", 2)] {
         let (clock, engine) = (rig.clock.clone(), rig.engine.clone());
@@ -231,14 +311,21 @@ fn several_dropped_messages_are_republished_one_a_step_each_judged_before_the_ne
             name,
             Box::new(move |s| {
                 clock.advance_to(s.now);
-                engine.lock().unwrap().wake(&reconciler_engine::table::Wake::Due);
+                engine
+                    .lock()
+                    .unwrap()
+                    .wake(&reconciler_engine::table::Wake::Due);
             }),
         );
         sim.schedule_step(BACKSTOP + n * 10 * SECOND, name);
     }
     sim.run();
     assert_eq!(*after_one.lock().unwrap(), 1);
-    assert_eq!(rig.republished(), ["sp-a", "sp-b", "sp-c"], "all within the one period, with no backoff after a step that worked");
+    assert_eq!(
+        rig.republished(),
+        ["sp-a", "sp-b", "sp-c"],
+        "all within the one period, with no backoff after a step that worked"
+    );
 }
 
 #[test_id(t8737ms)]
@@ -248,13 +335,25 @@ fn a_retained_value_that_cannot_be_read_leaves_the_row_unknown_and_stepless() {
     rig.store.record("sp-a", "SUBMITTED", 10, false);
     rig.projection.poll().unwrap();
     let mut engine = Engine::new(
-        EngineConfig { backstop_ms: BACKSTOP, step_budget: 3, handoff: 3, grace_ms: 600 * SECOND },
+        EngineConfig {
+            backstop_ms: BACKSTOP,
+            step_budget: 3,
+            handoff: 3,
+            grace_ms: 600 * SECOND,
+        },
         Arc::new(rig.clock.clone()),
         Box::new(MemRecords::default()),
         Box::new(MemIncidents::default()),
     );
     let views = rig.projection.clone();
-    engine.register_parts(transition_row(move || Some(views.clone()), || Err("no broker".into()), LcClient::over(Arc::new(Calls(rig.store.clone())), true), || 300)).unwrap();
+    engine
+        .register_parts(transition_row(
+            move || Some(views.clone()),
+            || Err("no broker".into()),
+            LcClient::over(Arc::new(Calls(rig.store.clone())), true),
+            || 300,
+        ))
+        .unwrap();
     let report = engine.wake(&reconciler_engine::table::Wake::Backstop);
     assert_eq!(report.unknown, ["transition-topics"]);
     assert_eq!(rig.republished(), Vec::<String>::new());
@@ -289,7 +388,10 @@ fn a_bead_dropped_before_it_ever_published_has_that_transition_published() {
     });
     rig.tick(&mut sim, "backstop", BACKSTOP);
     sim.run();
-    assert_eq!(rig.store.broker.retained("sp-new"), Some(("DROPPED".to_string(), 20)));
+    assert_eq!(
+        rig.store.broker.retained("sp-new"),
+        Some(("DROPPED".to_string(), 20))
+    );
 }
 
 #[test_id(ta3gzsi)]
@@ -299,8 +401,13 @@ fn a_dropped_beads_correction_to_done_is_republished_over_the_terminal_value_hel
     rig.store.record("sp-a", "DROPPED", 0, true);
     rig.store.changed.lock().unwrap().clear();
     let mut sim = Sim::new(57);
-    rig.at(&mut sim, "corrected-unheard", MOVED_AT, |s| s.record("sp-a", "DONE", 10, false));
+    rig.at(&mut sim, "corrected-unheard", MOVED_AT, |s| {
+        s.record("sp-a", "DONE", 10, false)
+    });
     rig.tick(&mut sim, "backstop", BACKSTOP);
     sim.run();
-    assert_eq!(rig.store.broker.retained("sp-a"), Some(("DONE".to_string(), 10)));
+    assert_eq!(
+        rig.store.broker.retained("sp-a"),
+        Some(("DONE".to_string(), 10))
+    );
 }

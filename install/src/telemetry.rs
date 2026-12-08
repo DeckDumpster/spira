@@ -28,7 +28,11 @@ pub fn meter_to(operation: &str, f: impl FnOnce() -> (ExitCode, Endpoint)) -> Ex
     meter_with(endpoint, operation, f)
 }
 
-fn meter_with(process: impl FnOnce() -> Option<String>, operation: &str, f: impl FnOnce() -> (ExitCode, Endpoint)) -> ExitCode {
+fn meter_with(
+    process: impl FnOnce() -> Option<String>,
+    operation: &str,
+    f: impl FnOnce() -> (ExitCode, Endpoint),
+) -> ExitCode {
     let operation = known(operation);
     let mut run = spira_otel::metrics::Run::begin(None, COMPONENT, operation);
     let (code, to) = f();
@@ -58,7 +62,13 @@ mod tests {
         let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
         spira_otel::metrics::Run::begin(Some(&addr), COMPONENT, "units-install").end("error");
         let body = h.join().unwrap();
-        for want in ["spira_component_invocations", "spira_component_duration_seconds", "install", "units-install", "error"] {
+        for want in [
+            "spira_component_invocations",
+            "spira_component_duration_seconds",
+            "install",
+            "units-install",
+            "error",
+        ] {
             assert!(body.contains(want), "{want} missing from the push");
         }
     }
@@ -67,29 +77,48 @@ mod tests {
     #[test]
     fn a_derived_endpoint_is_the_only_one_a_run_pushes_to() {
         use std::time::Duration;
-        let sink = |ms| spira_otel::metrics::fixture::fixture_sink_within(Duration::from_millis(ms));
+        let sink =
+            |ms| spira_otel::metrics::fixture::fixture_sink_within(Duration::from_millis(ms));
         let ran = |to| move || (ExitCode::SUCCESS, to);
 
         let (addr, derived) = sink(2000);
         meter_with(|| None, "install", ran(Endpoint::Derived(Some(addr))));
-        assert!(derived.join().unwrap().is_some_and(|b| b.contains("spira_component_invocations")));
+        assert!(derived
+            .join()
+            .unwrap()
+            .is_some_and(|b| b.contains("spira_component_invocations")));
 
         let (addr, process) = sink(50);
         meter_with(|| Some(addr), "install", ran(Endpoint::Derived(None)));
-        assert_eq!(process.join().unwrap(), None, "a derived run fell back to the process config");
+        assert_eq!(
+            process.join().unwrap(),
+            None,
+            "a derived run fell back to the process config"
+        );
     }
 
     #[test_id(tqktz6p)]
     #[test]
     fn a_process_run_pushes_to_the_process_endpoint() {
-        let (addr, sink) = spira_otel::metrics::fixture::fixture_sink_within(std::time::Duration::from_secs(2));
-        meter_with(|| Some(addr), "install", || (ExitCode::SUCCESS, Endpoint::Process));
-        assert!(sink.join().unwrap().is_some_and(|b| b.contains("spira_component_invocations")));
+        let (addr, sink) =
+            spira_otel::metrics::fixture::fixture_sink_within(std::time::Duration::from_secs(2));
+        meter_with(
+            || Some(addr),
+            "install",
+            || (ExitCode::SUCCESS, Endpoint::Process),
+        );
+        assert!(sink
+            .join()
+            .unwrap()
+            .is_some_and(|b| b.contains("spira_component_invocations")));
     }
 
     #[test_id(t8ajy35)]
     #[test]
     fn a_run_through_the_wrapper_keeps_its_exit_code() {
-        assert!(format!("{:?}", metered("nope", || ExitCode::from(2))) == format!("{:?}", ExitCode::from(2)));
+        assert!(
+            format!("{:?}", metered("nope", || ExitCode::from(2)))
+                == format!("{:?}", ExitCode::from(2))
+        );
     }
 }

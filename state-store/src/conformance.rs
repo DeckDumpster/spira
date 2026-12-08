@@ -14,7 +14,9 @@ use crate::contract::{
 };
 use crate::gc::{Controller, ORPHANS_PER_PASS};
 use crate::limits::{self, MAX_REQUEST_BYTES, MAX_TXN_COMPARES, MAX_TXN_OPS};
-use crate::{events_key, request_key, Error, Limit, Object, Result, Rev, HISTORY_PREFIX, ORPHANS_PREFIX};
+use crate::{
+    events_key, request_key, Error, Limit, Object, Result, Rev, HISTORY_PREFIX, ORPHANS_PREFIX,
+};
 
 pub trait Rig {
     type B: Backend + 'static;
@@ -87,7 +89,10 @@ impl<B: Backend> Interpose<B> {
     }
 
     fn record(&self, rows: &[(String, Version)]) {
-        self.returned.lock().unwrap().extend(rows.iter().map(|(k, _)| k.clone()));
+        self.returned
+            .lock()
+            .unwrap()
+            .extend(rows.iter().map(|(k, _)| k.clone()));
     }
 
     pub fn after_next_range(&self, f: impl FnOnce() + Send + 'static) {
@@ -197,20 +202,47 @@ impl<B: Backend> Backend for Interpose<B> {
         self.record(&rows);
         Ok(rows)
     }
-    fn range_newest_opened(&self, prefix: &str, since: i64, limit: usize, at: u64) -> Result<Vec<(String, Version)>> {
+    fn range_newest_opened(
+        &self,
+        prefix: &str,
+        since: i64,
+        limit: usize,
+        at: u64,
+    ) -> Result<Vec<(String, Version)>> {
         self.inner.range_newest_opened(prefix, since, limit, at)
     }
-    fn range_by_seq(&self, prefix: &str, after_seq: u64, limit: usize, at: u64) -> Result<Vec<(String, Version)>> {
+    fn range_by_seq(
+        &self,
+        prefix: &str,
+        after_seq: u64,
+        limit: usize,
+        at: u64,
+    ) -> Result<Vec<(String, Version)>> {
         self.inner.range_by_seq(prefix, after_seq, limit, at)
     }
-    fn range_kind_since(&self, prefix: &str, kind: &str, since: i64, after: Option<(i64, &str)>, limit: usize, at: u64) -> Result<Vec<(String, Version)>> {
-        self.inner.range_kind_since(prefix, kind, since, after, limit, at)
+    fn range_kind_since(
+        &self,
+        prefix: &str,
+        kind: &str,
+        since: i64,
+        after: Option<(i64, &str)>,
+        limit: usize,
+        at: u64,
+    ) -> Result<Vec<(String, Version)>> {
+        self.inner
+            .range_kind_since(prefix, kind, since, after, limit, at)
     }
     fn due(&self, now: u64, limit: usize, at: u64) -> Result<Vec<String>> {
         self.inner.due(now, limit, at)
     }
 
-    fn owned_by(&self, owner: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<String>> {
+    fn owned_by(
+        &self,
+        owner: &str,
+        after: Option<&str>,
+        limit: usize,
+        at: u64,
+    ) -> Result<Vec<String>> {
         self.inner.owned_by(owner, after, limit, at)
     }
 }
@@ -589,14 +621,19 @@ pub fn a_value_overwritten_or_deleted_inside_the_ring_reads_as_of_a_revision_bet
     let c = open(rig.fresh(), &clock);
     let r1 = c
         .txn(
-            &Txn::new().put("h/a", obj(json!(1))).put("h/b", obj(json!("b"))),
+            &Txn::new()
+                .put("h/a", obj(json!(1)))
+                .put("h/b", obj(json!("b"))),
             &req("1"),
         )
         .unwrap()
         .rev;
     put(&c, "h/a", obj(json!(2)), "2");
     let r3 = c
-        .txn(&Txn::new().delete("h/b").put("h/c", obj(json!(3))), &req("3"))
+        .txn(
+            &Txn::new().delete("h/b").put("h/c", obj(json!(3))),
+            &req("3"),
+        )
         .unwrap()
         .rev;
     let at = |key: &str, rev: u64| c.get_at(key, rev).unwrap().map(|i| i.value.data);
@@ -610,10 +647,22 @@ pub fn a_value_overwritten_or_deleted_inside_the_ring_reads_as_of_a_revision_bet
             .map(|i| (i.key, i.value.data))
             .collect()
     };
-    assert_eq!(keys(r1), [("h/a".to_string(), json!(1)), ("h/b".to_string(), json!("b"))]);
-    assert_eq!(keys(r3), [("h/a".to_string(), json!(2)), ("h/c".to_string(), json!(3))]);
+    assert_eq!(
+        keys(r1),
+        [
+            ("h/a".to_string(), json!(1)),
+            ("h/b".to_string(), json!("b"))
+        ]
+    );
+    assert_eq!(
+        keys(r3),
+        [("h/a".to_string(), json!(2)), ("h/c".to_string(), json!(3))]
+    );
     let page = c.range_at("h/", Some("h/a"), 1, r1).unwrap();
-    assert_eq!(page.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["h/b"]);
+    assert_eq!(
+        page.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(),
+        ["h/b"]
+    );
 }
 
 pub fn a_lock_expires_on_the_virtual_clock<R: Rig>(rig: &R) {
@@ -792,9 +841,17 @@ pub fn a_finalizer_blocks_delete_until_the_write_clearing_it_removes_the_key<R: 
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| (s["key"].as_str().unwrap().to_string(), s["op"].as_str().unwrap().to_string()))
+        .map(|s| {
+            (
+                s["key"].as_str().unwrap().to_string(),
+                s["op"].as_str().unwrap().to_string(),
+            )
+        })
         .collect();
-    assert!(ops.contains(&("rec/1".to_string(), "delete".to_string())), "{ops:?}");
+    assert!(
+        ops.contains(&("rec/1".to_string(), "delete".to_string())),
+        "{ops:?}"
+    );
 }
 
 pub fn an_owner_reference_orphan_is_collected<R: Rig>(rig: &R) {
@@ -830,7 +887,10 @@ pub fn an_owner_deleted_with_more_dependents_than_a_pass_is_drained_over_passes<
     for (n, chunk) in (0..DEPENDENTS).collect::<Vec<_>>().chunks(100).enumerate() {
         let mut t = Txn::new();
         for i in chunk {
-            t = t.put(&format!("deps/{i:05}"), obj(json!(1)).with_owners(&["owners/o"]));
+            t = t.put(
+                &format!("deps/{i:05}"),
+                obj(json!(1)).with_owners(&["owners/o"]),
+            );
         }
         assert!(c.txn(&t, &req(&format!("d{n}"))).unwrap().succeeded);
     }
@@ -839,10 +899,25 @@ pub fn an_owner_deleted_with_more_dependents_than_a_pass_is_drained_over_passes<
     for _ in 0..3 {
         passes.push(gc.tick(c.now_ms()).unwrap().orphans.len());
     }
-    assert_eq!(passes, [ORPHANS_PER_PASS, ORPHANS_PER_PASS, DEPENDENTS - 2 * ORPHANS_PER_PASS]);
+    assert_eq!(
+        passes,
+        [
+            ORPHANS_PER_PASS,
+            ORPHANS_PER_PASS,
+            DEPENDENTS - 2 * ORPHANS_PER_PASS
+        ]
+    );
     let head = c.head().unwrap();
-    assert!(c.backend().range("deps/", None, 1, head).unwrap().is_empty());
-    assert!(c.backend().range(ORPHANS_PREFIX, None, 1, head).unwrap().is_empty());
+    assert!(c
+        .backend()
+        .range("deps/", None, 1, head)
+        .unwrap()
+        .is_empty());
+    assert!(c
+        .backend()
+        .range(ORPHANS_PREFIX, None, 1, head)
+        .unwrap()
+        .is_empty());
 }
 
 pub fn a_put_naming_an_owner_the_batch_writes_or_one_that_lives_queues_no_marker<R: Rig>(rig: &R) {
@@ -852,10 +927,24 @@ pub fn a_put_naming_an_owner_the_batch_writes_or_one_that_lives_queues_no_marker
         .put("owners/o", obj(json!(1)))
         .put("deps/a", obj(json!(1)).with_owners(&["owners/o"]));
     assert!(c.txn(&t, &req("1")).unwrap().succeeded);
-    put(&c, "deps/b", obj(json!(1)).with_owners(&["owners/o", "owners/gone"]), "2");
+    put(
+        &c,
+        "deps/b",
+        obj(json!(1)).with_owners(&["owners/o", "owners/gone"]),
+        "2",
+    );
     let head = c.head().unwrap();
-    assert!(c.backend().range(ORPHANS_PREFIX, None, 1, head).unwrap().is_empty());
-    put(&c, "deps/c", obj(json!(1)).with_owners(&["owners/gone"]), "3");
+    assert!(c
+        .backend()
+        .range(ORPHANS_PREFIX, None, 1, head)
+        .unwrap()
+        .is_empty());
+    put(
+        &c,
+        "deps/c",
+        obj(json!(1)).with_owners(&["owners/gone"]),
+        "3",
+    );
     let head = c.head().unwrap();
     let markers = c.backend().range(ORPHANS_PREFIX, None, 10, head).unwrap();
     assert_eq!(markers.len(), 1);
@@ -873,7 +962,11 @@ pub fn an_owner_recreated_before_collection_keeps_its_dependents<R: Rig>(rig: &R
     assert!(gc.tick(c.now_ms()).unwrap().orphans.is_empty());
     assert!(c.get("deps/a").unwrap().is_some());
     let head = c.head().unwrap();
-    assert!(c.backend().range(ORPHANS_PREFIX, None, 1, head).unwrap().is_empty());
+    assert!(c
+        .backend()
+        .range(ORPHANS_PREFIX, None, 1, head)
+        .unwrap()
+        .is_empty());
     c.delete("owners/o", None, &req("5")).unwrap();
     assert_eq!(gc.tick(c.now_ms()).unwrap().orphans, ["deps/a"]);
 }
@@ -883,7 +976,12 @@ pub fn owned_by_names_a_keys_dependents_until_they_drop_the_reference<R: Rig>(ri
     let c = open(rig.fresh(), &clock);
     put(&c, "owners/o", obj(json!(1)), "1");
     put(&c, "deps/a", obj(json!(1)).with_owners(&["owners/o"]), "2");
-    put(&c, "deps/b", obj(json!(1)).with_owners(&["owners/o", "owners/p"]), "3");
+    put(
+        &c,
+        "deps/b",
+        obj(json!(1)).with_owners(&["owners/o", "owners/p"]),
+        "3",
+    );
     put(&c, "deps/c", obj(json!(1)).with_owners(&["owners/p"]), "4");
     let b = c.backend();
     let head = c.head().unwrap();
@@ -1178,8 +1276,18 @@ pub fn a_retained_prefix_put_may_carry_a_ttl_and_expires_only_with_one<R: Rig>(r
     let c = open(rig.fresh(), &clock);
     let gc = Controller::new(&c);
     put(&c, "runtime/effect/t/pending", obj(json!(1)), "1");
-    put(&c, "runtime/effect/t/closed", obj(json!(1)).with_ttl(3_600), "2");
-    put(&c, "runtime/resolved/r1", obj(json!({})).with_ttl(3_600), "3");
+    put(
+        &c,
+        "runtime/effect/t/closed",
+        obj(json!(1)).with_ttl(3_600),
+        "2",
+    );
+    put(
+        &c,
+        "runtime/resolved/r1",
+        obj(json!({})).with_ttl(3_600),
+        "3",
+    );
     clock.advance(HOUR_MS - 1);
     gc.tick(c.now_ms()).unwrap();
     assert!(c.get("runtime/effect/t/closed").unwrap().is_some());
@@ -1189,14 +1297,22 @@ pub fn a_retained_prefix_put_may_carry_a_ttl_and_expires_only_with_one<R: Rig>(r
     expired.sort();
     assert_eq!(expired, ["runtime/effect/t/closed", "runtime/resolved/r1"]);
     for m in before + 1..=c.head().unwrap() {
-        assert!(c.get(&events_key(m)).unwrap().is_none(), "expiry at {m} was evented");
+        assert!(
+            c.get(&events_key(m)).unwrap().is_none(),
+            "expiry at {m} was evented"
+        );
     }
     clock.advance(1_000 * HOUR_MS);
     gc.tick(c.now_ms()).unwrap();
     assert!(c.get("runtime/effect/t/pending").unwrap().is_some());
     assert_eq!(
-        c.txn(&Txn::new().put("runtime/state/t/k", obj(json!(1)).with_ttl(60)), &req("s")),
-        Err(Error::TtlNotAllowed { key: "runtime/state/t/k".into() })
+        c.txn(
+            &Txn::new().put("runtime/state/t/k", obj(json!(1)).with_ttl(60)),
+            &req("s")
+        ),
+        Err(Error::TtlNotAllowed {
+            key: "runtime/state/t/k".into()
+        })
     );
 }
 
@@ -1365,7 +1481,9 @@ pub fn a_cut_at_the_member_cap_passes_the_limits_and_one_more_is_refused<R: Rig>
     let c = open(rig.fresh(), &clock);
     assert!(limits::cut_fits(limits::MAX_CUT_MEMBERS, 0));
     assert!(!limits::cut_fits(limits::MAX_CUT_MEMBERS + 1, 0));
-    let at = c.txn(&cut(limits::MAX_CUT_MEMBERS, "at"), &req("at")).unwrap();
+    let at = c
+        .txn(&cut(limits::MAX_CUT_MEMBERS, "at"), &req("at"))
+        .unwrap();
     assert!(at.succeeded);
     let head = c.head().unwrap();
     assert!(matches!(
@@ -1544,7 +1662,10 @@ pub fn a_txn_acquiring_a_lock_held_by_another_holder_fails_whole<R: Rig>(rig: &R
     assert!(r.fences.is_empty());
     assert_eq!(data(&c, "lifecycle/x"), Some(json!("open")));
     assert_eq!(data(&c, "markers/x"), Some(json!("refused")));
-    assert_eq!(c.get("locks/lifecycle/x").unwrap().unwrap().create_rev, b.token);
+    assert_eq!(
+        c.get("locks/lifecycle/x").unwrap().unwrap().create_rev,
+        b.token
+    );
     assert_eq!(
         data(&c, &events_key(r.rev)).unwrap()["refused"],
         json!(true)
@@ -1736,7 +1857,9 @@ pub fn a_state_filtered_range_reads_the_keys_in_that_state_at_the_head_and_below
     assert!(keys("B", None, 10, head).is_empty(), "p/b left B");
     assert_eq!(keys("A", None, 10, then), ["p/a", "p/c"]);
     assert_eq!(keys("B", None, 10, then), ["p/b"]);
-    let read = c.range_in_state("p/", "A", None, 10, head).expect("range_in_state");
+    let read = c
+        .range_in_state("p/", "A", None, 10, head)
+        .expect("range_in_state");
     assert_eq!(read[0].value.data, json!({ "state": "A" }));
     assert_eq!(read[0].mod_rev.main, head - 1, "p/b as rewritten");
 }
@@ -1770,25 +1893,53 @@ pub fn a_kind_since_range_reads_the_keys_of_that_kind_after_that_time_at_the_hea
             .map(|i| i.key)
             .collect()
     };
-    assert_eq!(keys(i64::MIN, None, 10, head), ["facts/f", "facts/c", "facts/b"]);
+    assert_eq!(
+        keys(i64::MIN, None, 10, head),
+        ["facts/f", "facts/c", "facts/b"]
+    );
     assert_eq!(keys(25, None, 10, head), ["facts/c", "facts/b"]);
-    assert_eq!(keys(i64::MIN, Some((25, "facts/f")), 10, head), ["facts/c", "facts/b"]);
+    assert_eq!(
+        keys(i64::MIN, Some((25, "facts/f")), 10, head),
+        ["facts/c", "facts/b"]
+    );
     assert_eq!(keys(i64::MIN, None, 1, head), ["facts/f"]);
     assert!(keys(i64::MAX, None, 10, head).is_empty());
-    assert_eq!(keys(i64::MIN, None, 10, then), ["facts/b", "facts/f", "facts/a", "facts/c"]);
+    assert_eq!(
+        keys(i64::MIN, None, 10, then),
+        ["facts/b", "facts/f", "facts/a", "facts/c"]
+    );
     assert_eq!(keys(10, Some((30, "facts/a")), 10, then), ["facts/c"]);
-    for (since, after, limit, at) in [(i64::MIN, None, 2, head), (20, Some((25, "facts/f")), 5, then), (i64::MIN, None, 3, then)] {
-        let by_scan = crate::backend::range_kind_since_by_scan(c.backend(), "facts/", "k", since, after, limit, at)
-            .expect("scan");
-        let read = c.range_kind_since("facts/", "k", since, after, limit, at).expect("range_kind_since");
-        assert_eq!(read.iter().map(|i| i.key.clone()).collect::<Vec<_>>(), by_scan.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
+    for (since, after, limit, at) in [
+        (i64::MIN, None, 2, head),
+        (20, Some((25, "facts/f")), 5, then),
+        (i64::MIN, None, 3, then),
+    ] {
+        let by_scan = crate::backend::range_kind_since_by_scan(
+            c.backend(),
+            "facts/",
+            "k",
+            since,
+            after,
+            limit,
+            at,
+        )
+        .expect("scan");
+        let read = c
+            .range_kind_since("facts/", "k", since, after, limit, at)
+            .expect("range_kind_since");
+        assert_eq!(
+            read.iter().map(|i| i.key.clone()).collect::<Vec<_>>(),
+            by_scan.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>()
+        );
     }
 }
 
 /// A seq range answers exactly the keys under the prefix with an integer `data.seq` above
 /// `after_seq`, ascending by `(seq, key)`, at the head and at an older revision, as the scan
 /// default does.
-pub fn a_seq_range_reads_the_keys_above_a_seq_in_seq_order_at_the_head_and_below_it<R: Rig>(rig: &R) {
+pub fn a_seq_range_reads_the_keys_above_a_seq_in_seq_order_at_the_head_and_below_it<R: Rig>(
+    rig: &R,
+) {
     let clock = VirtualClock::new(T0);
     let c = open(rig.fresh(), &clock);
     let seq = |s: serde_json::Value| obj(json!({ "seq": s }));
@@ -1803,17 +1954,31 @@ pub fn a_seq_range_reads_the_keys_above_a_seq_in_seq_order_at_the_head_and_below
     c.delete("history/a", None, &req("9")).expect("delete");
     let head = c.head().expect("head");
     let keys = |after: u64, limit: usize, at: u64| -> Vec<String> {
-        c.range_by_seq("history/", after, limit, at).expect("range_by_seq").into_iter().map(|i| i.key).collect()
+        c.range_by_seq("history/", after, limit, at)
+            .expect("range_by_seq")
+            .into_iter()
+            .map(|i| i.key)
+            .collect()
     };
     assert_eq!(keys(0, 10, head), ["history/f", "history/c", "history/b"]);
     assert_eq!(keys(25, 10, head), ["history/c", "history/b"]);
     assert_eq!(keys(0, 1, head), ["history/f"]);
     assert!(keys(50, 10, head).is_empty());
-    assert_eq!(keys(0, 10, then), ["history/b", "history/f", "history/a", "history/c"]);
+    assert_eq!(
+        keys(0, 10, then),
+        ["history/b", "history/f", "history/a", "history/c"]
+    );
     for (after, limit, at) in [(0, 2, head), (10, 5, then), (0, 3, then)] {
-        let by_scan = crate::backend::range_by_seq_by_scan(c.backend(), "history/", after, limit, at).expect("scan");
-        let read = c.range_by_seq("history/", after, limit, at).expect("range_by_seq");
-        assert_eq!(read.iter().map(|i| i.key.clone()).collect::<Vec<_>>(), by_scan.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
+        let by_scan =
+            crate::backend::range_by_seq_by_scan(c.backend(), "history/", after, limit, at)
+                .expect("scan");
+        let read = c
+            .range_by_seq("history/", after, limit, at)
+            .expect("range_by_seq");
+        assert_eq!(
+            read.iter().map(|i| i.key.clone()).collect::<Vec<_>>(),
+            by_scan.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>()
+        );
     }
 }
 
@@ -1847,7 +2012,10 @@ pub fn gc_range_skips_the_history_prefix<R: Rig>(rig: &R) {
         let mut after: Option<String> = None;
         loop {
             let head = c.head().expect("head");
-            let page = c.backend().gc_range(after.as_deref(), 500, head).expect("gc_range");
+            let page = c
+                .backend()
+                .gc_range(after.as_deref(), 500, head)
+                .expect("gc_range");
             assert!(
                 page.iter().all(|(k, _)| !k.starts_with(HISTORY_PREFIX)),
                 "gc_range visited a history key"
@@ -1873,7 +2041,9 @@ pub fn run_all<R: Rig>(rig: &R) {
 
 type Scenario<R> = fn(&R);
 
-pub fn committed_at_is_the_wall_time_of_the_first_audited_commit_at_or_after_a_main<R: Rig>(rig: &R) {
+pub fn committed_at_is_the_wall_time_of_the_first_audited_commit_at_or_after_a_main<R: Rig>(
+    rig: &R,
+) {
     let clock = VirtualClock::new(T0);
     let c = open(rig.fresh(), &clock);
     let r1 = put(&c, "c/a", obj(json!(1)), "1");
@@ -1881,7 +2051,11 @@ pub fn committed_at_is_the_wall_time_of_the_first_audited_commit_at_or_after_a_m
     let r2 = put(&c, "c/b", obj(json!(2)), "2");
     assert_eq!(c.committed_at(r1).unwrap(), Some(T0));
     assert_eq!(c.committed_at(r2).unwrap(), Some(T0 + 5_000));
-    assert_eq!(c.committed_at(r2 + 1).unwrap(), None, "no record above the last");
+    assert_eq!(
+        c.committed_at(r2 + 1).unwrap(),
+        None,
+        "no record above the last"
+    );
     clock.advance(1_000);
     let tele = put(&c, "telemetry/c", obj(json!(3)).with_ttl(60), "3");
     clock.advance(1_000);
@@ -1906,7 +2080,10 @@ pub fn get_many_answers_what_get_answers_per_key_at_the_head_and_below_it<R: Rig
     let keys = ["gone", "kept", "absent", "over", "late", "kept"];
     for at in [c.head().unwrap(), before] {
         let many = c.backend().get_many(&keys, at).unwrap();
-        let each: Vec<_> = keys.iter().map(|k| c.backend().get(k, at).unwrap()).collect();
+        let each: Vec<_> = keys
+            .iter()
+            .map(|k| c.backend().get(k, at).unwrap())
+            .collect();
         assert_eq!(many, each, "backend at {at}");
         let items = c.get_many_at(&keys, at).unwrap();
         let each: Vec<_> = keys.iter().map(|k| c.get_at(k, at).unwrap()).collect();

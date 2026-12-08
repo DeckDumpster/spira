@@ -17,6 +17,9 @@ fn a_broken_repository_is_reported_with_gits_status_and_stderr() {
         RealGit.is_ancestor(&dir, sha, sha).unwrap_err(),
     ];
     for m in said {
-        assert!(m.contains("exit status: 128") && m.contains("fatal: not a git repository"), "{m}");
+        assert!(
+            m.contains("exit status: 128") && m.contains("fatal: not a git repository"),
+            "{m}"
+        );
     }
 }

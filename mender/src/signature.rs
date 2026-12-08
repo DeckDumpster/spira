@@ -9,11 +9,23 @@ pub struct Signature {
 pub const SIGNATURES: &[Signature] = &[
     Signature {
         name: "EAGAIN",
-        needles: &["Resource temporarily unavailable", "EAGAIN", "fork: retry", "Cannot fork", "cannot allocate memory"],
+        needles: &[
+            "Resource temporarily unavailable",
+            "EAGAIN",
+            "fork: retry",
+            "Cannot fork",
+            "cannot allocate memory",
+        ],
     },
     Signature {
         name: "fixture-server-never-started",
-        needles: &["server did not start", "server never started", "fixture server", "dolt sql-server: not ready", "timed out waiting for the server"],
+        needles: &[
+            "server did not start",
+            "server never started",
+            "fixture server",
+            "dolt sql-server: not ready",
+            "timed out waiting for the server",
+        ],
     },
     Signature {
         name: "no-space",
@@ -33,8 +45,15 @@ pub fn scan(output: &str) -> Vec<Hit> {
     for (i, text) in output.lines().enumerate() {
         let lower = text.to_ascii_lowercase();
         for s in SIGNATURES {
-            if s.needles.iter().any(|n| lower.contains(&n.to_ascii_lowercase())) {
-                hits.push(Hit { name: s.name, line: i + 1, text: text.trim().chars().take(200).collect() });
+            if s.needles
+                .iter()
+                .any(|n| lower.contains(&n.to_ascii_lowercase()))
+            {
+                hits.push(Hit {
+                    name: s.name,
+                    line: i + 1,
+                    text: text.trim().chars().take(200).collect(),
+                });
             }
         }
     }
@@ -51,7 +70,11 @@ mod tests {
         for s in SIGNATURES {
             for n in s.needles {
                 let hits = scan(&format!("ok\nsomething: {n} (os error)\nok"));
-                assert_eq!(hits.iter().map(|h| (h.name, h.line)).collect::<Vec<_>>(), vec![(s.name, 2)], "{n}");
+                assert_eq!(
+                    hits.iter().map(|h| (h.name, h.line)).collect::<Vec<_>>(),
+                    vec![(s.name, 2)],
+                    "{n}"
+                );
             }
         }
     }

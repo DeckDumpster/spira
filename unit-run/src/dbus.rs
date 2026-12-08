@@ -68,7 +68,10 @@ impl Val {
 
     pub fn as_bytes(&self) -> Option<Vec<u8>> {
         match self {
-            Val::Arr(a) => a.iter().map(|v| v.as_u64().and_then(|u| u8::try_from(u).ok())).collect(),
+            Val::Arr(a) => a
+                .iter()
+                .map(|v| v.as_u64().and_then(|u| u8::try_from(u).ok()))
+                .collect(),
             Val::Var(v) => v.as_bytes(),
             _ => None,
         }
@@ -81,7 +84,9 @@ impl Val {
             Val::Arr(entries) => entries
                 .iter()
                 .filter_map(|e| match e {
-                    Val::Struct(kv) if kv.len() == 2 => Some((kv[0].as_str()?.to_string(), kv[1].clone())),
+                    Val::Struct(kv) if kv.len() == 2 => {
+                        Some((kv[0].as_str()?.to_string(), kv[1].clone()))
+                    }
                     _ => None,
                 })
                 .collect(),
@@ -134,17 +139,40 @@ fn put_field(buf: &mut Vec<u8>, code: u8, sig: &str, s: &str) {
 }
 
 /// A METHOD_CALL, optionally carrying one string argument.
-pub fn encode_call(serial: u32, dest: &str, path: &str, iface: &str, member: &str, arg: Option<&str>) -> Vec<u8> {
+pub fn encode_call(
+    serial: u32,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    member: &str,
+    arg: Option<&str>,
+) -> Vec<u8> {
     let mut body = Vec::new();
     if let Some(a) = arg {
         put_str(&mut body, a);
     }
-    encode_call_with(serial, dest, path, iface, member, if arg.is_some() { "s" } else { "" }, &body)
+    encode_call_with(
+        serial,
+        dest,
+        path,
+        iface,
+        member,
+        if arg.is_some() { "s" } else { "" },
+        &body,
+    )
 }
 
 /// A METHOD_CALL whose body is already marshalled: `sig` is its D-Bus signature (empty for no
 /// arguments) and `body` its little-endian bytes, aligned from offset 0.
-pub fn encode_call_with(serial: u32, dest: &str, path: &str, iface: &str, member: &str, sig: &str, body: &[u8]) -> Vec<u8> {
+pub fn encode_call_with(
+    serial: u32,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    member: &str,
+    sig: &str,
+    body: &[u8],
+) -> Vec<u8> {
     let mut fields = Vec::new();
     put_field(&mut fields, 1, "o", path);
     put_field(&mut fields, 2, "s", iface);
@@ -173,7 +201,11 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], String> {
-        let end = self.pos.checked_add(n).filter(|e| *e <= self.buf.len()).ok_or("message truncated")?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|e| *e <= self.buf.len())
+            .ok_or("message truncated")?;
         let s = &self.buf[self.pos..end];
         self.pos = end;
         Ok(s)
@@ -186,11 +218,17 @@ impl Reader<'_> {
 
     fn u32(&mut self) -> Result<u32, String> {
         self.align(4)?;
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| "u32")?))
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().map_err(|_| "u32")?,
+        ))
     }
 
     fn string(&mut self, long: bool) -> Result<String, String> {
-        let n = if long { self.u32()? as usize } else { self.take(1)?[0] as usize };
+        let n = if long {
+            self.u32()? as usize
+        } else {
+            self.take(1)?[0] as usize
+        };
         let s = String::from_utf8_lossy(self.take(n)?).into_owned();
         self.take(1)?;
         Ok(s)
@@ -236,9 +274,15 @@ fn value(sig: &[u8], i: &mut usize, r: &mut Reader, depth: u32) -> Result<Val, S
         b'q' => Val::U(u16::from_le_bytes(r.take(2)?.try_into().map_err(|_| "u16")?) as u64),
         b'i' => Val::I(i32::from_le_bytes(r.take(4)?.try_into().map_err(|_| "i32")?) as i64),
         b'u' => Val::U(r.u32()? as u64),
-        b'x' => Val::I(i64::from_le_bytes(r.take(8)?.try_into().map_err(|_| "i64")?)),
-        b't' => Val::U(u64::from_le_bytes(r.take(8)?.try_into().map_err(|_| "u64")?)),
-        b'd' => Val::U(u64::from_le_bytes(r.take(8)?.try_into().map_err(|_| "f64")?)),
+        b'x' => Val::I(i64::from_le_bytes(
+            r.take(8)?.try_into().map_err(|_| "i64")?,
+        )),
+        b't' => Val::U(u64::from_le_bytes(
+            r.take(8)?.try_into().map_err(|_| "u64")?,
+        )),
+        b'd' => Val::U(u64::from_le_bytes(
+            r.take(8)?.try_into().map_err(|_| "f64")?,
+        )),
         b's' | b'o' => Val::S(r.string(true)?),
         b'g' => Val::S(r.string(false)?),
         b'v' => {
@@ -251,7 +295,11 @@ fn value(sig: &[u8], i: &mut usize, r: &mut Reader, depth: u32) -> Result<Val, S
             let elem = *i;
             *i = type_end(sig, elem)?;
             r.align(alignment(*sig.get(elem).ok_or("signature truncated")?))?;
-            let end = r.pos.checked_add(n).filter(|e| *e <= r.buf.len()).ok_or("array truncated")?;
+            let end = r
+                .pos
+                .checked_add(n)
+                .filter(|e| *e <= r.buf.len())
+                .ok_or("array truncated")?;
             let mut out = Vec::new();
             while r.pos < end {
                 let mut j = elem;
@@ -296,9 +344,21 @@ pub fn decode(buf: &[u8]) -> Result<Msg, String> {
     }
     let body_len = u32::from_le_bytes(buf[4..8].try_into().map_err(|_| "len")?) as usize;
     let fields_len = u32::from_le_bytes(buf[12..16].try_into().map_err(|_| "len")?) as usize;
-    let mut m = Msg { kind: buf[1], serial: u32::from_le_bytes(buf[8..12].try_into().map_err(|_| "serial")?), reply_serial: None, path: None, interface: None, member: None, error: None, body: Vec::new() };
+    let mut m = Msg {
+        kind: buf[1],
+        serial: u32::from_le_bytes(buf[8..12].try_into().map_err(|_| "serial")?),
+        reply_serial: None,
+        path: None,
+        interface: None,
+        member: None,
+        error: None,
+        body: Vec::new(),
+    };
     let mut sig = String::new();
-    let mut r = Reader { buf: &buf[..16 + fields_len], pos: 16 };
+    let mut r = Reader {
+        buf: &buf[..16 + fields_len],
+        pos: 16,
+    };
     while r.pos < 16 + fields_len {
         r.align(8)?;
         if r.pos >= 16 + fields_len {
@@ -326,7 +386,10 @@ pub fn decode(buf: &[u8]) -> Result<Msg, String> {
         }
     }
     let start = (16 + fields_len).div_ceil(8) * 8;
-    let mut br = Reader { buf: &buf[start..start + body_len], pos: 0 };
+    let mut br = Reader {
+        buf: &buf[start..start + body_len],
+        pos: 0,
+    };
     let mut i = 0;
     while i < sig.len() {
         m.body.push(value(sig.as_bytes(), &mut i, &mut br, 0)?);
@@ -362,7 +425,8 @@ pub fn bus_path() -> Result<String, String> {
             return Ok(p.split(',').next().unwrap_or(p).to_string());
         }
     }
-    let rt = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "neither DBUS_SESSION_BUS_ADDRESS nor XDG_RUNTIME_DIR is set".to_string())?;
+    let rt = std::env::var("XDG_RUNTIME_DIR")
+        .map_err(|_| "neither DBUS_SESSION_BUS_ADDRESS nor XDG_RUNTIME_DIR is set".to_string())?;
     Ok(format!("{rt}/bus"))
 }
 
@@ -377,7 +441,14 @@ fn uid() -> Result<u32, String> {
 }
 
 /// A SIGNAL carrying a marshalled body (see [`encode_call_with`]).
-pub fn encode_signal(serial: u32, path: &str, iface: &str, member: &str, sig: &str, body: &[u8]) -> Vec<u8> {
+pub fn encode_signal(
+    serial: u32,
+    path: &str,
+    iface: &str,
+    member: &str,
+    sig: &str,
+    body: &[u8],
+) -> Vec<u8> {
     let mut fields = Vec::new();
     put_field(&mut fields, 1, "o", path);
     put_field(&mut fields, 2, "s", iface);
@@ -415,13 +486,22 @@ pub fn encode_empty_return(serial: u32, reply_serial: u32) -> Vec<u8> {
 impl Conn {
     /// A connection over a socket already past authentication.
     pub fn over(sock: UnixStream) -> Conn {
-        Conn { sock, buf: Vec::new(), serial: 0, pending: VecDeque::new(), on_pending: None }
+        Conn {
+            sock,
+            buf: Vec::new(),
+            serial: 0,
+            pending: VecDeque::new(),
+            on_pending: None,
+        }
     }
 
     /// A duplicate of the socket's descriptor, readable exactly when the socket is: for waiting on
     /// the bus, never for reading it.
     pub fn try_clone_fd(&self) -> Result<OwnedFd, String> {
-        self.sock.try_clone().map(OwnedFd::from).map_err(|e| format!("bus fd: {e}"))
+        self.sock
+            .try_clone()
+            .map(OwnedFd::from)
+            .map_err(|e| format!("bus fd: {e}"))
     }
 
     /// `f` is called each time a call queues a signal it read while waiting for its reply, and
@@ -442,10 +522,17 @@ impl Conn {
 
     pub fn connect(path: &str) -> Result<Conn, String> {
         let mut sock = UnixStream::connect(path).map_err(|e| format!("{path}: {e}"))?;
-        sock.set_read_timeout(Some(CALL_DEADLINE)).map_err(|e| e.to_string())?;
-        sock.set_write_timeout(Some(CALL_DEADLINE)).map_err(|e| e.to_string())?;
-        let hex: String = uid()?.to_string().bytes().map(|b| format!("{b:02x}")).collect();
-        sock.write_all(format!("\0AUTH EXTERNAL {hex}\r\n").as_bytes()).map_err(|e| e.to_string())?;
+        sock.set_read_timeout(Some(CALL_DEADLINE))
+            .map_err(|e| e.to_string())?;
+        sock.set_write_timeout(Some(CALL_DEADLINE))
+            .map_err(|e| e.to_string())?;
+        let hex: String = uid()?
+            .to_string()
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        sock.write_all(format!("\0AUTH EXTERNAL {hex}\r\n").as_bytes())
+            .map_err(|e| e.to_string())?;
         let mut line = Vec::new();
         let mut b = [0u8; 1];
         while !line.ends_with(b"\r\n") {
@@ -456,31 +543,69 @@ impl Conn {
             }
         }
         if !line.starts_with(b"OK") {
-            return Err(format!("auth refused: {}", String::from_utf8_lossy(&line).trim()));
+            return Err(format!(
+                "auth refused: {}",
+                String::from_utf8_lossy(&line).trim()
+            ));
         }
         sock.write_all(b"BEGIN\r\n").map_err(|e| e.to_string())?;
         let mut c = Conn::over(sock);
-        c.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", None)?;
+        c.call(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "Hello",
+            None,
+        )?;
         Ok(c)
     }
 
-    pub fn call(&mut self, dest: &str, path: &str, iface: &str, member: &str, arg: Option<&str>) -> Result<Vec<Val>, String> {
+    pub fn call(
+        &mut self,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        arg: Option<&str>,
+    ) -> Result<Vec<Val>, String> {
         let mut body = Vec::new();
         if let Some(a) = arg {
             put_str(&mut body, a);
         }
-        self.call_body(dest, path, iface, member, if arg.is_some() { "s" } else { "" }, &body)
+        self.call_body(
+            dest,
+            path,
+            iface,
+            member,
+            if arg.is_some() { "s" } else { "" },
+            &body,
+        )
     }
 
     /// A call of any arity: `sig` and `body` are the marshalled arguments (see [`encode_call_with`]).
     /// The signature is refused before anything is sent when it is longer than D-Bus allows.
-    pub fn call_body(&mut self, dest: &str, path: &str, iface: &str, member: &str, sig: &str, body: &[u8]) -> Result<Vec<Val>, String> {
+    pub fn call_body(
+        &mut self,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        sig: &str,
+        body: &[u8],
+    ) -> Result<Vec<Val>, String> {
         if sig.len() > 255 {
-            return Err(format!("{member}: a signature of {} bytes is over D-Bus's 255", sig.len()));
+            return Err(format!(
+                "{member}: a signature of {} bytes is over D-Bus's 255",
+                sig.len()
+            ));
         }
         self.serial += 1;
         let serial = self.serial;
-        self.sock.write_all(&encode_call_with(serial, dest, path, iface, member, sig, body)).map_err(|e| format!("{member}: {e}"))?;
+        self.sock
+            .write_all(&encode_call_with(
+                serial, dest, path, iface, member, sig, body,
+            ))
+            .map_err(|e| format!("{member}: {e}"))?;
         let reply = self.await_reply(member, serial);
         if self.buffered_message() {
             self.announce();
@@ -492,10 +617,17 @@ impl Conn {
         let deadline = Instant::now() + CALL_DEADLINE;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let Some(m) = self.read_msg(left)? else { return Err(format!("{member}: no reply within {}s", CALL_DEADLINE.as_secs())) };
+            let Some(m) = self.read_msg(left)? else {
+                return Err(format!(
+                    "{member}: no reply within {}s",
+                    CALL_DEADLINE.as_secs()
+                ));
+            };
             match (m.kind, m.reply_serial) {
                 (METHOD_RETURN, Some(s)) if s == serial => return Ok(m.body),
-                (ERROR, Some(s)) if s == serial => return Err(format!("{member}: {}", m.error.unwrap_or_default())),
+                (ERROR, Some(s)) if s == serial => {
+                    return Err(format!("{member}: {}", m.error.unwrap_or_default()))
+                }
                 (SIGNAL, _) => {
                     self.pending.push_back(m);
                     self.announce();
@@ -540,16 +672,27 @@ impl Conn {
             let read = if left.is_zero() {
                 self.sock.set_nonblocking(true).map_err(|e| e.to_string())?;
                 let r = self.sock.read(&mut chunk);
-                self.sock.set_nonblocking(false).map_err(|e| e.to_string())?;
+                self.sock
+                    .set_nonblocking(false)
+                    .map_err(|e| e.to_string())?;
                 r
             } else {
-                self.sock.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
+                self.sock
+                    .set_read_timeout(Some(left))
+                    .map_err(|e| e.to_string())?;
                 self.sock.read(&mut chunk)
             };
             match read {
                 Ok(0) => return Err("bus closed the connection".into()),
                 Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(None),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None)
+                }
                 Err(e) => return Err(format!("bus read: {e}")),
             }
         }
@@ -602,7 +745,13 @@ mod tests {
         let raw = signal("/org/freedesktop/systemd1/unit/x_2eservice", "sa{sv}as", &b);
         assert_eq!(message_len(&raw).unwrap(), Some(raw.len()));
         let m = decode(&raw).unwrap();
-        assert_eq!((m.path.as_deref(), m.member.as_deref()), (Some("/org/freedesktop/systemd1/unit/x_2eservice"), Some("PropertiesChanged")));
+        assert_eq!(
+            (m.path.as_deref(), m.member.as_deref()),
+            (
+                Some("/org/freedesktop/systemd1/unit/x_2eservice"),
+                Some("PropertiesChanged")
+            )
+        );
         assert_eq!(m.body[0].as_str(), Some("org.freedesktop.systemd1.Unit"));
         let d = m.body[1].dict();
         assert_eq!(d[0].0, "ActiveState");
@@ -624,10 +773,20 @@ mod tests {
     #[test_id(t7qneo1)]
     #[test]
     fn a_call_encodes_a_header_of_the_declared_length() {
-        let raw = encode_call(3, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", Some("type='signal'"));
+        let raw = encode_call(
+            3,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "AddMatch",
+            Some("type='signal'"),
+        );
         assert_eq!(message_len(&raw).unwrap(), Some(raw.len()));
         let m = decode(&raw).unwrap();
-        assert_eq!((m.kind, m.serial, m.member.as_deref()), (METHOD_CALL, 3, Some("AddMatch")));
+        assert_eq!(
+            (m.kind, m.serial, m.member.as_deref()),
+            (METHOD_CALL, 3, Some("AddMatch"))
+        );
         assert_eq!(m.body[0].as_str(), Some("type='signal'"));
     }
 
@@ -636,8 +795,14 @@ mod tests {
     fn a_one_string_call_is_the_general_encoder_with_signature_s() {
         let mut body = Vec::new();
         put_str(&mut body, "x");
-        assert_eq!(encode_call(4, "d", "/p", "i", "M", Some("x")), encode_call_with(4, "d", "/p", "i", "M", "s", &body)); // not a path: a D-Bus object path
-        assert_eq!(encode_call(4, "d", "/p", "i", "M", None), encode_call_with(4, "d", "/p", "i", "M", "", &[])); // not a path: a D-Bus object path
+        assert_eq!(
+            encode_call(4, "d", "/p", "i", "M", Some("x")),
+            encode_call_with(4, "d", "/p", "i", "M", "s", &body)
+        ); // not a path: a D-Bus object path
+        assert_eq!(
+            encode_call(4, "d", "/p", "i", "M", None),
+            encode_call_with(4, "d", "/p", "i", "M", "", &[])
+        ); // not a path: a D-Bus object path
     }
 
     #[test_id(t44p8bk)]
@@ -647,23 +812,50 @@ mod tests {
         put_str(&mut body, "a.service");
         put_str(&mut body, "fail");
         put_u32(&mut body, 7);
-        let raw = encode_call_with(5, "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "M", "ssu", &body);
+        let raw = encode_call_with(
+            5,
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "M",
+            "ssu",
+            &body,
+        );
         assert_eq!(message_len(&raw).unwrap(), Some(raw.len()));
         let m = decode(&raw).unwrap();
-        assert_eq!(m.body, vec![Val::S("a.service".into()), Val::S("fail".into()), Val::U(7)]);
+        assert_eq!(
+            m.body,
+            vec![Val::S("a.service".into()), Val::S("fail".into()), Val::U(7)]
+        );
     }
 
     #[test_id(tbi9th8)]
     #[test]
     fn a_unit_name_escapes_to_its_object_path_and_back() {
-        for name in ["x.service", "spira-run-czar_2dpass-r7.service", "a@b:c.timer", "unit\u{e9}.scope"] {
+        for name in [
+            "x.service",
+            "spira-run-czar_2dpass-r7.service",
+            "a@b:c.timer",
+            "unit\u{e9}.scope",
+        ] {
             let p = unit_object_path(name);
             assert!(p.starts_with("/org/freedesktop/systemd1/unit/"), "{p}");
-            assert!(p["/org/freedesktop/systemd1/unit/".len()..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "{p}");
+            assert!(
+                p["/org/freedesktop/systemd1/unit/".len()..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                "{p}"
+            );
             assert_eq!(crate::watch::unit_name(&p).as_deref(), Some(name));
         }
-        assert_eq!(unit_object_path("x.service"), "/org/freedesktop/systemd1/unit/x_2eservice");
-        assert_eq!(unit_object_path("job-x.service"), "/org/freedesktop/systemd1/unit/job_2dx_2eservice");
+        assert_eq!(
+            unit_object_path("x.service"),
+            "/org/freedesktop/systemd1/unit/x_2eservice"
+        );
+        assert_eq!(
+            unit_object_path("job-x.service"),
+            "/org/freedesktop/systemd1/unit/job_2dx_2eservice"
+        );
     }
 
     #[test_id(t9trfpt)]
@@ -712,10 +904,21 @@ mod tests {
         let mut body = Vec::new();
         put_str(&mut body, "a");
         put_str(&mut body, "b");
-        assert_eq!(c.call_body("d", "/p", "i", "Two", "ss", &body).unwrap(), vec![Val::S("/job/1".into())]); // not a path: a D-Bus object path
+        assert_eq!(
+            c.call_body("d", "/p", "i", "Two", "ss", &body).unwrap(),
+            vec![Val::S("/job/1".into())]
+        ); // not a path: a D-Bus object path
         let sent = peer.join().unwrap();
-        assert_eq!((sent.member.as_deref(), sent.body.clone()), (Some("Two"), vec![Val::S("a".into()), Val::S("b".into())]));
-        assert!(c.call_body("d", "/p", "i", "Long", &"s".repeat(256), &[]).unwrap_err().contains("255"), "refused before anything is sent"); // not a path: a D-Bus object path
+        assert_eq!(
+            (sent.member.as_deref(), sent.body.clone()),
+            (Some("Two"), vec![Val::S("a".into()), Val::S("b".into())])
+        );
+        assert!(
+            c.call_body("d", "/p", "i", "Long", &"s".repeat(256), &[])
+                .unwrap_err()
+                .contains("255"),
+            "refused before anything is sent"
+        ); // not a path: a D-Bus object path
     }
 
     #[test_id(tlc5235)]
@@ -723,15 +926,36 @@ mod tests {
     fn a_signal_already_on_the_socket_is_returned_by_a_zero_wait() {
         let (a, mut b) = UnixStream::pair().unwrap();
         let mut c = Conn::over(a);
-        assert!(c.next_signal(Duration::ZERO).unwrap().is_none(), "an empty socket is none, not a wait");
-        b.write_all(&encode_signal(7, "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "JobRemoved", "", &[])).unwrap();
-        let m = c.next_signal(Duration::ZERO).unwrap().expect("the signal the socket holds");
+        assert!(
+            c.next_signal(Duration::ZERO).unwrap().is_none(),
+            "an empty socket is none, not a wait"
+        );
+        b.write_all(&encode_signal(
+            7,
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "JobRemoved",
+            "",
+            &[],
+        ))
+        .unwrap();
+        let m = c
+            .next_signal(Duration::ZERO)
+            .unwrap()
+            .expect("the signal the socket holds");
         assert_eq!(m.member.as_deref(), Some("JobRemoved"));
         assert!(c.next_signal(Duration::ZERO).unwrap().is_none());
         b.write_all(&[1]).unwrap();
-        assert!(c.next_signal(Duration::ZERO).unwrap().is_none(), "half a message is not one");
+        assert!(
+            c.next_signal(Duration::ZERO).unwrap().is_none(),
+            "half a message is not one"
+        );
         let probe = c.try_clone_fd().map(UnixStream::from).unwrap();
-        assert_eq!(probe.read_timeout().unwrap(), c.sock.read_timeout().unwrap(), "one description, so the zero wait restored blocking mode");
+        assert_eq!(
+            probe.read_timeout().unwrap(),
+            c.sock.read_timeout().unwrap(),
+            "one description, so the zero wait restored blocking mode"
+        );
     }
 
     #[test_id(tzkj9lu)]
@@ -752,7 +976,16 @@ mod tests {
         });
         c.call_body("d", "/p", "i", "M", "", &[]).unwrap(); // not a path: a D-Bus object path
         peer.join().unwrap();
-        assert!(heard.try_recv().is_ok(), "the socket no longer announces the trailing signal, so the call must");
-        assert_eq!(c.next_signal(Duration::ZERO).unwrap().and_then(|m| m.member).as_deref(), Some("Tail"));
+        assert!(
+            heard.try_recv().is_ok(),
+            "the socket no longer announces the trailing signal, so the call must"
+        );
+        assert_eq!(
+            c.next_signal(Duration::ZERO)
+                .unwrap()
+                .and_then(|m| m.member)
+                .as_deref(),
+            Some("Tail")
+        );
     }
 }

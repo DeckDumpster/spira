@@ -29,20 +29,38 @@ pub fn subscriber_unit(name: &str, instance: &str) -> String {
 
 /// Map an installed unit file name back to its template, given the templates a release
 /// carries. `None`: not a unit any template makes.
-pub fn template_for(installed: &str, templates: &BTreeSet<String>, instance: &str) -> Option<Mapped> {
-    let mapped = |t: &str, w: Option<String>| Some(Mapped { installed: installed.into(), template: t.into(), watcher: w });
+pub fn template_for(
+    installed: &str,
+    templates: &BTreeSet<String>,
+    instance: &str,
+) -> Option<Mapped> {
+    let mapped = |t: &str, w: Option<String>| {
+        Some(Mapped {
+            installed: installed.into(),
+            template: t.into(),
+            watcher: w,
+        })
+    };
     if !installed.starts_with("spira-") {
-        return if templates.contains(installed) { mapped(installed, None) } else { None };
+        return if templates.contains(installed) {
+            mapped(installed, None)
+        } else {
+            None
+        };
     }
     for ext in [".service", ".timer", ".socket"] {
-        let Some(stem) = installed.strip_suffix(ext) else { continue };
+        let Some(stem) = installed.strip_suffix(ext) else {
+            continue;
+        };
         let base = stem.strip_suffix(&format!("-{instance}"))?;
         let t = format!("{base}{ext}");
         if templates.contains(&t) && !t.ends_with("@.service") {
             return mapped(&t, None);
         }
         if ext == ".service" {
-            let subscriber = SUBSCRIBERS.into_iter().find(|name| installed == subscriber_unit(name, instance));
+            let subscriber = SUBSCRIBERS
+                .into_iter()
+                .find(|name| installed == subscriber_unit(name, instance));
             if let Some(name) = subscriber.filter(|_| templates.contains(SUB_TEMPLATE)) {
                 return mapped(SUB_TEMPLATE, Some(name.to_string()));
             }
@@ -65,7 +83,11 @@ pub fn templates(rel: &Path) -> Result<BTreeSet<String>, String> {
     let mut out = BTreeSet::new();
     for e in rd.flatten() {
         let n = e.file_name().to_string_lossy().to_string();
-        if [".service", ".timer", ".socket"].iter().any(|x| n.ends_with(x)) && e.path().is_file() {
+        if [".service", ".timer", ".socket"]
+            .iter()
+            .any(|x| n.ends_with(x))
+            && e.path().is_file()
+        {
             out.insert(n);
         }
     }
@@ -185,7 +207,10 @@ pub const OPTIONAL_UNIT_GATES: &[(&str, &str)] = &[("sccache-dav.service", SCCAC
 
 /// The host key gating `template_name`'s installation, if it has one.
 pub fn gate_key(template_name: &str) -> Option<&'static str> {
-    OPTIONAL_UNIT_GATES.iter().find(|(t, _)| *t == template_name).map(|(_, k)| *k)
+    OPTIONAL_UNIT_GATES
+        .iter()
+        .find(|(t, _)| *t == template_name)
+        .map(|(_, k)| *k)
 }
 
 /// Whether `template_name` may be installed or re-rendered: true when it carries no gate at
@@ -205,17 +230,32 @@ pub fn gate_open(template_name: &str, host: &BTreeMap<String, String>) -> bool {
 /// `SPIRA_LC_PASSWORD_FILE` (empty until a same-user credential exists; spira-lc then reads
 /// SPIRA_LC_PASSWORD), and `SPIRA_LC_STORE_PATH` (empty when no control store is configured;
 /// lc-serve's `ConditionPathExists=` is then no condition).
-const OPTIONAL_EMPTY: &[&str] = &["SPIRA_PATH_TAIL", "SPIRA_REPO_MAP", "SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_STORE_PATH"];
+const OPTIONAL_EMPTY: &[&str] = &[
+    "SPIRA_PATH_TAIL",
+    "SPIRA_REPO_MAP",
+    "SPIRA_LC_PASSWORD_FILE",
+    "SPIRA_LC_STORE_PATH",
+];
 
 /// Render one template against release `rel` (systemd/render.py's rules, in Rust).
 /// `host` supplies the host keys. A placeholder no key fills, or a key the template uses
 /// with an empty value, is an error naming it — except [`OPTIONAL_EMPTY`].
-pub fn render(template_name: &str, text: &str, rel: &Path, host: &BTreeMap<String, String>, watcher: Option<&str>, instance: &str) -> Result<String, String> {
+pub fn render(
+    template_name: &str,
+    text: &str,
+    rel: &Path,
+    host: &BTreeMap<String, String>,
+    watcher: Option<&str>,
+    instance: &str,
+) -> Result<String, String> {
     let mut rv = release_values(rel);
     if text.contains("@SPIRA_REPO@") {
         let env: BTreeMap<String, String> = std::env::vars().collect();
         let mapped = spira_config::repos::Registry::from_env(env, &rel.join("spira")).root("");
-        rv.insert("SPIRA_REPO".into(), units_repo(mapped, rel, |p| p.join(".git").exists()));
+        rv.insert(
+            "SPIRA_REPO".into(),
+            units_repo(mapped, rel, |p| p.join(".git").exists()),
+        );
     }
     let lookup = |k: &str| -> Option<String> {
         if let Some(v) = rv.get(k) {
@@ -226,22 +266,41 @@ pub fn render(template_name: &str, text: &str, rel: &Path, host: &BTreeMap<Strin
         }
         host.get(k).cloned()
     };
-    render_from_lookup(template_name, text, lookup, watcher, instance).map(|out| pin_documentation(&out, rel))
+    render_from_lookup(template_name, text, lookup, watcher, instance)
+        .map(|out| pin_documentation(&out, rel))
 }
 
 /// `Documentation=` lines name the release by its `current` link, not its sha: they are the one
 /// per-release difference in a unit whose behaviour did not change.
 fn pin_documentation(text: &str, rel: &Path) -> String {
-    let Some(parent) = rel.parent() else { return text.to_string() };
-    let (from, to) = (rel.display().to_string(), parent.join("current").display().to_string());
-    let mut out: String = text.lines().map(|l| if l.starts_with("Documentation=") { l.replace(&from, &to) } else { l.to_string() }).collect::<Vec<_>>().join("\n");
+    let Some(parent) = rel.parent() else {
+        return text.to_string();
+    };
+    let (from, to) = (
+        rel.display().to_string(),
+        parent.join("current").display().to_string(),
+    );
+    let mut out: String = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("Documentation=") {
+                l.replace(&from, &to)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     out.push('\n');
     out
 }
 
 /// A unit's text without its `Documentation=` lines: what decides whether it changed.
 pub fn without_documentation(text: &str) -> String {
-    text.lines().filter(|l| !l.starts_with("Documentation=")).map(|l| format!("{l}\n")).collect()
+    text.lines()
+        .filter(|l| !l.starts_with("Documentation="))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 /// The shared core of [`render`] and of `install`'s general-purpose renderer (which has no
@@ -251,8 +310,20 @@ pub fn without_documentation(text: &str) -> String {
 /// ([`OPTIONAL_EMPTY`] aside), `%i` becomes the watcher name, a `spira-*.timer`'s
 /// `Unit=spira-<x>.service` gains the instance suffix, and the output carries exactly one
 /// trailing newline.
-pub fn render_from_values(template_name: &str, text: &str, values: &BTreeMap<String, String>, watcher: Option<&str>, instance: &str) -> Result<String, String> {
-    render_from_lookup(template_name, text, |k| values.get(k).cloned(), watcher, instance)
+pub fn render_from_values(
+    template_name: &str,
+    text: &str,
+    values: &BTreeMap<String, String>,
+    watcher: Option<&str>,
+    instance: &str,
+) -> Result<String, String> {
+    render_from_lookup(
+        template_name,
+        text,
+        |k| values.get(k).cloned(),
+        watcher,
+        instance,
+    )
 }
 
 /// Optional keys a host map may omit entirely; they render empty. A host map written before a
@@ -260,7 +331,13 @@ pub fn render_from_values(template_name: &str, text: &str, values: &BTreeMap<Str
 /// predecessor's activation — must not be refused for lacking a value that may be empty anyway.
 const ABSENT_IS_EMPTY: &[&str] = &["SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_STORE_PATH"];
 
-fn render_from_lookup(template_name: &str, text: &str, lookup: impl Fn(&str) -> Option<String>, watcher: Option<&str>, instance: &str) -> Result<String, String> {
+fn render_from_lookup(
+    template_name: &str,
+    text: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+    watcher: Option<&str>,
+    instance: &str,
+) -> Result<String, String> {
     let lookup = |k: &str| lookup(k).or_else(|| ABSENT_IS_EMPTY.contains(&k).then(String::new));
     let mut unknown = Vec::new();
     let mut empty = Vec::new();
@@ -272,10 +349,16 @@ fn render_from_lookup(template_name: &str, text: &str, lookup: impl Fn(&str) -> 
         }
     }
     if !unknown.is_empty() {
-        return Err(format!("{template_name} has placeholders nothing fills: {}", unknown.join(", ")));
+        return Err(format!(
+            "{template_name} has placeholders nothing fills: {}",
+            unknown.join(", ")
+        ));
     }
     if !empty.is_empty() {
-        return Err(format!("{template_name} uses {} but no value is set for it (environment or host config)", empty.join(", ")));
+        return Err(format!(
+            "{template_name} uses {} but no value is set for it (environment or host config)",
+            empty.join(", ")
+        ));
     }
     let mut out = substitute(text, lookup);
     if let Some(w) = watcher {
@@ -284,11 +367,21 @@ fn render_from_lookup(template_name: &str, text: &str, lookup: impl Fn(&str) -> 
     if template_name.starts_with("spira-") && template_name.ends_with(".timer") {
         out = out
             .lines()
-            .map(|l| match l.strip_prefix("Unit=spira-").and_then(|r| r.strip_suffix(".service")) {
-                Some(name) if !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') => {
-                    format!("Unit=spira-{name}-{instance}.service")
+            .map(|l| {
+                match l
+                    .strip_prefix("Unit=spira-")
+                    .and_then(|r| r.strip_suffix(".service"))
+                {
+                    Some(name)
+                        if !name.is_empty()
+                            && name
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') =>
+                    {
+                        format!("Unit=spira-{name}-{instance}.service")
+                    }
+                    _ => l.to_string(),
                 }
-                _ => l.to_string(),
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -304,13 +397,22 @@ pub fn normalize(text: &str) -> String {
 
 /// The `Exec*=` lines of a unit (what it runs), in order.
 pub fn exec_lines(text: &str) -> Vec<String> {
-    text.lines().filter(|l| l.starts_with("Exec") && l.contains('=')).map(str::to_string).collect()
+    text.lines()
+        .filter(|l| l.starts_with("Exec") && l.contains('='))
+        .map(str::to_string)
+        .collect()
 }
 
 /// The program the first `ExecStart=` line runs, without systemd's prefixes.
 pub fn exec_start_program(text: &str) -> Option<String> {
-    let line = exec_lines(text).into_iter().find(|l| l.starts_with("ExecStart="))?;
-    line["ExecStart=".len()..].trim_start_matches(['-', '@', '+', '!', ':']).split_whitespace().next().map(str::to_string)
+    let line = exec_lines(text)
+        .into_iter()
+        .find(|l| l.starts_with("ExecStart="))?;
+    line["ExecStart=".len()..]
+        .trim_start_matches(['-', '@', '+', '!', ':'])
+        .split_whitespace()
+        .next()
+        .map(str::to_string)
 }
 
 /// Why the process running `exe` has outlived `prog`, or `None`. A file that cannot be read
@@ -318,7 +420,12 @@ pub fn exec_start_program(text: &str) -> Option<String> {
 pub fn outlived(exe: &Path, prog: &Path) -> Option<String> {
     let (have, want) = match (fs::read(exe), fs::read(prog)) {
         (Ok(have), Ok(want)) => (have, want),
-        _ => return Some(format!("cannot compare its running executable with {}", prog.display())),
+        _ => {
+            return Some(format!(
+                "cannot compare its running executable with {}",
+                prog.display()
+            ))
+        }
     };
     // A script's process runs its interpreter, so its bytes never match the script's.
     if want.starts_with(b"#!") {
@@ -351,7 +458,11 @@ pub fn depended_on(set: &[(String, String)]) -> BTreeSet<String> {
     let names: BTreeSet<&str> = set.iter().map(|(n, _)| n.as_str()).collect();
     let mut out = BTreeSet::new();
     for (n, t) in set {
-        out.extend(dependencies(t).into_iter().filter(|d| d != n && names.contains(d.as_str())));
+        out.extend(
+            dependencies(t)
+                .into_iter()
+                .filter(|d| d != n && names.contains(d.as_str())),
+        );
     }
     out
 }
@@ -359,11 +470,22 @@ pub fn depended_on(set: &[(String, String)]) -> BTreeSet<String> {
 /// `set`'s units in the order to restart them: `first`, then each unit after every unit of
 /// `set` its text depends on. A dependency cycle falls back to the order given.
 pub fn restart_order(first: &str, set: &[(String, String)]) -> Vec<String> {
-    let mut pending: Vec<&(String, String)> = set.iter().filter(|(n, _)| n == first).chain(set.iter().filter(|(n, _)| n != first)).collect();
+    let mut pending: Vec<&(String, String)> = set
+        .iter()
+        .filter(|(n, _)| n == first)
+        .chain(set.iter().filter(|(n, _)| n != first))
+        .collect();
     let names: BTreeSet<&str> = set.iter().map(|(n, _)| n.as_str()).collect();
     let mut order: Vec<String> = Vec::new();
     while !pending.is_empty() {
-        let ready = pending.iter().position(|(n, t)| dependencies(t).iter().all(|d| d == n || !names.contains(d.as_str()) || order.contains(d))).unwrap_or(0);
+        let ready = pending
+            .iter()
+            .position(|(n, t)| {
+                dependencies(t)
+                    .iter()
+                    .all(|d| d == n || !names.contains(d.as_str()) || order.contains(d))
+            })
+            .unwrap_or(0);
         order.push(pending.remove(ready).0.clone());
     }
     order
@@ -379,8 +501,14 @@ pub fn own_log(unit_text: &str) -> Option<PathBuf> {
             in_service = l.eq_ignore_ascii_case("[Service]");
             continue;
         }
-        let Some((k, v)) = l.split_once('=').filter(|_| in_service) else { continue };
-        let path = v.trim().strip_prefix("append:").map(str::trim).filter(|p| !p.is_empty());
+        let Some((k, v)) = l.split_once('=').filter(|_| in_service) else {
+            continue;
+        };
+        let path = v
+            .trim()
+            .strip_prefix("append:")
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
         match (k.trim(), path) {
             ("StandardError", Some(p)) => err = Some(PathBuf::from(p)),
             ("StandardOutput", Some(p)) => out = Some(PathBuf::from(p)),
@@ -404,18 +532,33 @@ pub fn check_binaries(rel: &Path) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
     for t in templates(rel)? {
         let p = rel.join("systemd").join(&t);
-        let text = fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-        let text = substitute(&text, |k| rv.get(k).cloned().or_else(|| bin_for_key(k).map(|b| format!("{root}/bin/{b}"))));
+        let text =
+            fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+        let text = substitute(&text, |k| {
+            rv.get(k)
+                .cloned()
+                .or_else(|| bin_for_key(k).map(|b| format!("{root}/bin/{b}")))
+        });
         for line in exec_lines(&text) {
             let (_, cmd) = line.split_once('=').unwrap_or(("", ""));
-            let prog = cmd.trim_start_matches(['-', '@', '+', '!', ':']).split_whitespace().next().unwrap_or("");
-            if prog.starts_with(&format!("{root}/")) && !crate::fsutil::is_executable(Path::new(prog)) {
-                problems.push(format!("{t}: runs {prog}, which is not an executable file in the release"));
+            let prog = cmd
+                .trim_start_matches(['-', '@', '+', '!', ':'])
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            if prog.starts_with(&format!("{root}/"))
+                && !crate::fsutil::is_executable(Path::new(prog))
+            {
+                problems.push(format!(
+                    "{t}: runs {prog}, which is not an executable file in the release"
+                ));
             }
             let mut rest = cmd;
             while let Some(i) = rest.find(&format!("{root}/")) {
                 let tail = &rest[i..];
-                let end = tail.find(|c: char| c.is_whitespace() || c == '\'' || c == '"' || c == ';').unwrap_or(tail.len());
+                let end = tail
+                    .find(|c: char| c.is_whitespace() || c == '\'' || c == '"' || c == ';')
+                    .unwrap_or(tail.len());
                 let path = &tail[..end];
                 if path != prog && fs::symlink_metadata(path).is_err() {
                     problems.push(format!("{t}: names {path}, which is not in the release"));
@@ -434,9 +577,23 @@ mod absent_is_empty_tests {
     #[test_id(t45h5d1)]
     #[test]
     fn an_omitted_lc_password_file_renders_empty_and_an_omitted_other_key_still_refuses() {
-        let ok = render_from_lookup("x.service", "Environment=SPIRA_LC_PASSWORD_FILE=@SPIRA_LC_PASSWORD_FILE@\n", |_| None, None, "prod").unwrap();
+        let ok = render_from_lookup(
+            "x.service",
+            "Environment=SPIRA_LC_PASSWORD_FILE=@SPIRA_LC_PASSWORD_FILE@\n",
+            |_| None,
+            None,
+            "prod",
+        )
+        .unwrap();
         assert_eq!(ok, "Environment=SPIRA_LC_PASSWORD_FILE=\n");
-        let err = render_from_lookup("x.service", "Environment=SPIRA_DB=@SPIRA_DB@\n", |_| None, None, "prod").unwrap_err();
+        let err = render_from_lookup(
+            "x.service",
+            "Environment=SPIRA_DB=@SPIRA_DB@\n",
+            |_| None,
+            None,
+            "prod",
+        )
+        .unwrap_err();
         assert!(err.contains("SPIRA_DB"), "{err}");
     }
 
@@ -444,12 +601,26 @@ mod absent_is_empty_tests {
 
     #[test_id(tmkg4k3)]
     #[test]
-    fn an_omitted_or_empty_lc_store_path_renders_no_condition_and_an_omitted_other_key_still_refuses() {
+    fn an_omitted_or_empty_lc_store_path_renders_no_condition_and_an_omitted_other_key_still_refuses(
+    ) {
         let omitted = render_from_lookup("x.service", STORE_CONDITION, |_| None, None, "prod");
         assert_eq!(omitted.as_deref(), Ok("ConditionPathExists=\n"));
-        let empty = render_from_lookup("x.service", STORE_CONDITION, |_| Some(String::new()), None, "prod");
+        let empty = render_from_lookup(
+            "x.service",
+            STORE_CONDITION,
+            |_| Some(String::new()),
+            None,
+            "prod",
+        );
         assert_eq!(empty.as_deref(), Ok("ConditionPathExists=\n"));
-        let err = render_from_lookup("x.service", "Environment=SPIRA_DB=@SPIRA_DB@\n", |_| None, None, "prod").unwrap_err();
+        let err = render_from_lookup(
+            "x.service",
+            "Environment=SPIRA_DB=@SPIRA_DB@\n",
+            |_| None,
+            None,
+            "prod",
+        )
+        .unwrap_err();
         assert!(err.contains("SPIRA_DB"), "{err}");
     }
 }
@@ -486,12 +657,22 @@ mod units_repo_tests {
 /// puts a directory outside `releases` ahead of the release, holding an executable the
 /// release also ships in `bin/` or `spira/` — the unit would run that copy, not the release's.
 pub fn path_shadows(unit_dir: &Path, rel: &Path, releases: &Path) -> Vec<String> {
-    let shipped = |name: &str| ["bin", "spira"].iter().any(|d| crate::fsutil::is_executable(&rel.join(d).join(name)));
+    let shipped = |name: &str| {
+        ["bin", "spira"]
+            .iter()
+            .any(|d| crate::fsutil::is_executable(&rel.join(d).join(name)))
+    };
     let mut files = Vec::new();
     for e in fs::read_dir(unit_dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() {
-            files.extend(fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+            files.extend(
+                fs::read_dir(&p)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path()),
+            );
         } else {
             files.push(p);
         }
@@ -499,10 +680,17 @@ pub fn path_shadows(unit_dir: &Path, rel: &Path, releases: &Path) -> Vec<String>
     files.sort();
     let mut out = Vec::new();
     for f in files {
-        let Ok(text) = fs::read_to_string(&f) else { continue };
+        let Ok(text) = fs::read_to_string(&f) else {
+            continue;
+        };
         for line in text.lines() {
-            let l = line.trim().trim_start_matches("Environment=").trim_matches('"');
-            let Some(path) = l.strip_prefix("PATH=") else { continue };
+            let l = line
+                .trim()
+                .trim_start_matches("Environment=")
+                .trim_matches('"');
+            let Some(path) = l.strip_prefix("PATH=") else {
+                continue;
+            };
             for dir in path.trim_matches('"').split(':').filter(|d| !d.is_empty()) {
                 let d = Path::new(dir);
                 if d.starts_with(releases) {
@@ -533,10 +721,22 @@ mod own_log_tests {
     #[test]
     fn own_log_reads_the_append_path_from_either_directive_and_none_from_the_journal() {
         let p = |s: &str| Some(PathBuf::from(s));
-        assert_eq!(own_log("[Service]\nStandardError=append:r/a.log\n"), p("r/a.log"));
-        assert_eq!(own_log("[Service]\nStandardOutput=append:r/o.log\n"), p("r/o.log"));
-        assert_eq!(own_log("[Service]\nStandardOutput=append:r/o.log\nStandardError=append:r/e.log\n"), p("r/e.log"));
-        assert_eq!(own_log("[Service]\nStandardError=journal\nStandardOutput=journal\n"), None);
+        assert_eq!(
+            own_log("[Service]\nStandardError=append:r/a.log\n"),
+            p("r/a.log")
+        );
+        assert_eq!(
+            own_log("[Service]\nStandardOutput=append:r/o.log\n"),
+            p("r/o.log")
+        );
+        assert_eq!(
+            own_log("[Service]\nStandardOutput=append:r/o.log\nStandardError=append:r/e.log\n"),
+            p("r/e.log")
+        );
+        assert_eq!(
+            own_log("[Service]\nStandardError=journal\nStandardOutput=journal\n"),
+            None
+        );
         assert_eq!(own_log("[Unit]\nStandardError=append:r/a.log\n"), None);
         assert_eq!(own_log("[Service]\nExecStart=/bin/true\n"), None);
     }
@@ -550,14 +750,23 @@ mod outlived_tests {
     #[test_id(tpybzi5)]
     #[test]
     fn exec_start_program_strips_systemds_prefixes_and_drops_the_arguments() {
-        assert_eq!(exec_start_program("[Service]\nExecStart=-x/prog a\n").as_deref(), Some("x/prog"));
-        assert_eq!(exec_start_program("ExecStart=-@+!:x/prog\n").as_deref(), Some("x/prog"));
+        assert_eq!(
+            exec_start_program("[Service]\nExecStart=-x/prog a\n").as_deref(),
+            Some("x/prog")
+        );
+        assert_eq!(
+            exec_start_program("ExecStart=-@+!:x/prog\n").as_deref(),
+            Some("x/prog")
+        );
     }
 
     #[test_id(teqwpo9)]
     #[test]
     fn exec_start_program_skips_exec_start_pre_and_is_none_without_exec_start() {
-        assert_eq!(exec_start_program("ExecStartPre=x/pre\nExecStart=x/prog\n").as_deref(), Some("x/prog"));
+        assert_eq!(
+            exec_start_program("ExecStartPre=x/pre\nExecStart=x/prog\n").as_deref(),
+            Some("x/prog")
+        );
         assert_eq!(exec_start_program("ExecStartPre=x/pre\n"), None);
     }
 
@@ -578,7 +787,13 @@ mod outlived_tests {
         let (exe, prog) = (t.path().join("exe"), t.path().join("prog"));
         fs::write(&exe, "V1").unwrap();
         fs::write(&prog, "V2").unwrap();
-        assert_eq!(outlived(&exe, &prog), Some(format!("its running process's executable is not {}", prog.display())));
+        assert_eq!(
+            outlived(&exe, &prog),
+            Some(format!(
+                "its running process's executable is not {}",
+                prog.display()
+            ))
+        );
     }
 
     #[test_id(tko2r03)]
@@ -587,8 +802,20 @@ mod outlived_tests {
         let t = testkit::TempDir::new("release-outlived-unreadable");
         let (there, gone) = (t.path().join("there"), t.path().join("gone"));
         fs::write(&there, "V1").unwrap();
-        assert_eq!(outlived(&gone, &there), Some(format!("cannot compare its running executable with {}", there.display())));
-        assert_eq!(outlived(&there, &gone), Some(format!("cannot compare its running executable with {}", gone.display())));
+        assert_eq!(
+            outlived(&gone, &there),
+            Some(format!(
+                "cannot compare its running executable with {}",
+                there.display()
+            ))
+        );
+        assert_eq!(
+            outlived(&there, &gone),
+            Some(format!(
+                "cannot compare its running executable with {}",
+                gone.display()
+            ))
+        );
     }
 
     #[test_id(tteh5db)]

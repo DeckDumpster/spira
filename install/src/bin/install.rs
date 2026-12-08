@@ -44,7 +44,17 @@ struct Opts {
 }
 
 fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, String> {
-    let mut o = Opts { instance: None, dry: false, ephemeral: false, laptop: false, skip_build: false, no_session_hook: false, system_user: false, proc_starts: false, channel_plugin: false };
+    let mut o = Opts {
+        instance: None,
+        dry: false,
+        ephemeral: false,
+        laptop: false,
+        skip_build: false,
+        no_session_hook: false,
+        system_user: false,
+        proc_starts: false,
+        channel_plugin: false,
+    };
     for a in args {
         match a.as_str() {
             "--dry-run" | "--dry" => o.dry = true,
@@ -129,7 +139,9 @@ fn sccache_tar_member(target: &str) -> String {
 /// does (doctor/src/lib.rs) — reimplemented rather than shared, since install does not
 /// otherwise depend on the doctor crate (it invokes doctor as an external binary, phase 0).
 fn sccache_help_has_webdav(help: &str) -> bool {
-    help.lines().find(|l| l.trim_start().starts_with("WebDAV:")).is_some_and(|l| l.trim_end().ends_with("true"))
+    help.lines()
+        .find(|l| l.trim_start().starts_with("WebDAV:"))
+        .is_some_and(|l| l.trim_end().ends_with("true"))
 }
 
 /// Deadline for a tool's first run on a cold machine, in seconds as `timeout` takes them.
@@ -164,10 +176,17 @@ fn dependencies(dry: bool) -> Result<(), String> {
     if dolt_metrics_disabled(&dolt_global) {
         skip("dolt metrics.disabled already true");
     } else if dry {
-        would(&format!("set metrics.disabled true in {}", dolt_global.display()));
+        would(&format!(
+            "set metrics.disabled true in {}",
+            dolt_global.display()
+        ));
     } else {
-        set_dolt_metrics_disabled(&dolt_global).map_err(|e| format!("cannot set dolt metrics.disabled: {e}"))?;
-        info(&format!("set dolt metrics.disabled true ({})", dolt_global.display()));
+        set_dolt_metrics_disabled(&dolt_global)
+            .map_err(|e| format!("cannot set dolt metrics.disabled: {e}"))?;
+        info(&format!(
+            "set dolt metrics.disabled true ({})",
+            dolt_global.display()
+        ));
     }
 
     fetch_duckdb(dry, &bin)?;
@@ -189,7 +208,8 @@ fn read_dolt_global(path: &Path) -> Result<serde_json::Map<String, serde_json::V
 }
 
 fn dolt_metrics_disabled(path: &Path) -> bool {
-    read_dolt_global(path).is_ok_and(|m| m.get("metrics.disabled").and_then(|v| v.as_str()) == Some("true"))
+    read_dolt_global(path)
+        .is_ok_and(|m| m.get("metrics.disabled").and_then(|v| v.as_str()) == Some("true"))
 }
 
 fn set_dolt_metrics_disabled(path: &Path) -> Result<(), String> {
@@ -227,10 +247,16 @@ fn build_spira_env(dry: bool, home: &str, release_root: Option<&Path>) -> Result
         return Ok(());
     }
     let root = root.expect("a plan to build implies a flake");
-    let gc = match gc_plan(spira_config::process::cfg("SPIRA_NIX_PROFILE_BIN"), spira_config::process::cfg("SPIRA_RUN"), root) {
+    let gc = match gc_plan(
+        spira_config::process::cfg("SPIRA_NIX_PROFILE_BIN"),
+        spira_config::process::cfg("SPIRA_RUN"),
+        root,
+    ) {
         Ok(g) => Some(g),
         Err(e) => {
-            warn(&format!("nix garbage will not be collected by this install: {e}"));
+            warn(&format!(
+                "nix garbage will not be collected by this install: {e}"
+            ));
             None
         }
     };
@@ -238,7 +264,9 @@ fn build_spira_env(dry: bool, home: &str, release_root: Option<&Path>) -> Result
     let units = match &backend {
         Ok(b) => Some(b.units()),
         Err(e) => {
-            warn(&format!("nix garbage will not be collected by this install: {e}"));
+            warn(&format!(
+                "nix garbage will not be collected by this install: {e}"
+            ));
             None
         }
     };
@@ -247,21 +275,40 @@ fn build_spira_env(dry: bool, home: &str, release_root: Option<&Path>) -> Result
 
 use release::spira_env::{collect_nix_garbage, gc_plan, GcPlan, Runner};
 
-fn build_spira_env_with(dry: bool, home: &str, root: &Path, run: Runner, units: Option<&dyn runtime::units::Units>, gc: Option<&GcPlan>) -> Result<(), String> {
+fn build_spira_env_with(
+    dry: bool,
+    home: &str,
+    root: &Path,
+    run: Runner,
+    units: Option<&dyn runtime::units::Units>,
+    gc: Option<&GcPlan>,
+) -> Result<(), String> {
     let out = Path::new(home).join(spira_config::SPIRA_ENV_REL);
     if dry {
         let target = release::spira_env::target(root);
         would(&format!("run: nix build {target} -o {}", out.display()));
-        would("start nix-collect-garbage as a background unit once the previous spira-env is rooted");
+        would(
+            "start nix-collect-garbage as a background unit once the previous spira-env is rooted",
+        );
         return Ok(());
     }
     let run = |prog: &str, args: &[&str]| {
-        run(prog, args).map_err(|e| if prog == "nix" { format!("cannot build spira-env (is nix installed?): {e}") } else { e })
+        run(prog, args).map_err(|e| {
+            if prog == "nix" {
+                format!("cannot build spira-env (is nix installed?): {e}")
+            } else {
+                e
+            }
+        })
     };
     let built = release::spira_env::build(&release::spira_env::Argv(&run), root, Path::new(home))?;
     if let Some(old) = built.replaced() {
         let prev = Path::new(home).join(spira_config::SPIRA_ENV_PREV_REL);
-        info(&format!("kept previous spira-env {} as a GC root at {}", old.display(), prev.display()));
+        info(&format!(
+            "kept previous spira-env {} as a GC root at {}",
+            old.display(),
+            prev.display()
+        ));
     }
     info(&format!("built spira-env at {}", out.display()));
     if let (Some(units), Some(gc)) = (units, gc) {
@@ -275,7 +322,11 @@ fn build_spira_env_with(dry: bool, home: &str, root: &Path, run: Runner, units: 
 
 /// Fetch duckdb into ~/.local/bin when no duckdb is on PATH.
 fn fetch_duckdb(dry: bool, bin: &Path) -> Result<(), String> {
-    let have_duckdb = Command::new("timeout").args([FIRST_RUN_SECS, "duckdb", "--version"]).output().map(|o| o.status.success()).unwrap_or(false);
+    let have_duckdb = Command::new("timeout")
+        .args([FIRST_RUN_SECS, "duckdb", "--version"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
     if have_duckdb {
         skip("duckdb on PATH");
         return Ok(());
@@ -288,7 +339,10 @@ fn fetch_duckdb(dry: bool, bin: &Path) -> Result<(), String> {
     let url = format!("https://github.com/duckdb/duckdb/releases/download/v{DUCKDB_VERSION}/duckdb_cli-linux-{arch}.gz");
     let dest = bin.join("duckdb");
     if dry {
-        would(&format!("fetch duckdb {DUCKDB_VERSION} from {url} into {}", dest.display()));
+        would(&format!(
+            "fetch duckdb {DUCKDB_VERSION} from {url} into {}",
+            dest.display()
+        ));
         return Ok(());
     }
     std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
@@ -296,25 +350,53 @@ fn fetch_duckdb(dry: bool, bin: &Path) -> Result<(), String> {
     // batch-job: install downloads a pinned dependency once per host; bounded by curl --max-time 300.
     run_ok(
         "curl",
-        &["-fsSL", "--retry", "3", "--retry-all-errors", "--connect-timeout", "10", "--max-time", "300", "-o", &gz.to_string_lossy(), &url],
+        &[
+            "-fsSL",
+            "--retry",
+            "3",
+            "--retry-all-errors",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "300",
+            "-o",
+            &gz.to_string_lossy(),
+            &url,
+        ],
     )
     .map_err(|e| format!("cannot fetch duckdb from {url}: {e}"))?;
     // batch-job: unpacking the downloaded duckdb once per install; bounded at 120 s.
-    let out = Command::new("timeout").args(["120", "gunzip", "-c", &gz.to_string_lossy()]).output().map_err(|e| format!("gunzip: {e}"))?;
+    let out = Command::new("timeout")
+        .args(["120", "gunzip", "-c", &gz.to_string_lossy()])
+        .output()
+        .map_err(|e| format!("gunzip: {e}"))?;
     let _ = std::fs::remove_file(&gz);
     if !out.status.success() || out.stdout.is_empty() {
         return Err(format!("cannot unpack duckdb from {url}"));
     }
     let tmp = bin.join(".duckdb.new");
-    std::fs::write(&tmp, &out.stdout).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, &out.stdout)
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("chmod duckdb: {e}"))?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod duckdb: {e}"))?;
     std::fs::rename(&tmp, &dest).map_err(|e| format!("cannot install {}: {e}", dest.display()))?;
-    let ok = Command::new("timeout").args([FIRST_RUN_SECS, dest.to_str().unwrap_or("duckdb"), "--version"]).output().map(|o| o.status.success()).unwrap_or(false);
+    let ok = Command::new("timeout")
+        .args([
+            FIRST_RUN_SECS,
+            dest.to_str().unwrap_or("duckdb"),
+            "--version",
+        ])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
     if !ok {
         return Err(format!("installed {} does not run", dest.display()));
     }
-    info(&format!("installed duckdb {DUCKDB_VERSION} at {}", dest.display()));
+    info(&format!(
+        "installed duckdb {DUCKDB_VERSION} at {}",
+        dest.display()
+    ));
     Ok(())
 }
 
@@ -340,7 +422,10 @@ fn fetch_sccache(dry: bool, bin: &Path) -> Result<(), String> {
     let url = sccache_url(target);
     let dest = bin.join("sccache");
     if dry {
-        would(&format!("fetch sccache {SCCACHE_VERSION} from {url} into {}", dest.display()));
+        would(&format!(
+            "fetch sccache {SCCACHE_VERSION} from {url} into {}",
+            dest.display()
+        ));
         return Ok(());
     }
     std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
@@ -348,26 +433,53 @@ fn fetch_sccache(dry: bool, bin: &Path) -> Result<(), String> {
     // batch-job: install downloads a pinned dependency once per host; bounded by curl --max-time 300.
     run_ok(
         "curl",
-        &["-fsSL", "--retry", "3", "--retry-all-errors", "--connect-timeout", "10", "--max-time", "300", "-o", &tgz.to_string_lossy(), &url],
+        &[
+            "-fsSL",
+            "--retry",
+            "3",
+            "--retry-all-errors",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "300",
+            "-o",
+            &tgz.to_string_lossy(),
+            &url,
+        ],
     )
     .map_err(|e| format!("cannot fetch sccache from {url}: {e}"))?;
     let member = sccache_tar_member(target);
     // batch-job: pulling the one binary member out of the downloaded tarball; bounded at 60 s.
-    let out = Command::new("timeout").args(["60", "tar", "-xzf", &tgz.to_string_lossy(), "-O", &member]).output().map_err(|e| format!("tar: {e}"))?;
+    let out = Command::new("timeout")
+        .args(["60", "tar", "-xzf", &tgz.to_string_lossy(), "-O", &member])
+        .output()
+        .map_err(|e| format!("tar: {e}"))?;
     let _ = std::fs::remove_file(&tgz);
     if !out.status.success() || out.stdout.is_empty() {
         return Err(format!("cannot unpack sccache from {url}"));
     }
     let tmp = bin.join(".sccache.new");
-    std::fs::write(&tmp, &out.stdout).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, &out.stdout)
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("chmod sccache: {e}"))?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod sccache: {e}"))?;
     std::fs::rename(&tmp, &dest).map_err(|e| format!("cannot install {}: {e}", dest.display()))?;
-    let help = Command::new("timeout").args([FIRST_RUN_SECS, dest.to_str().unwrap_or("sccache"), "--help"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let help = Command::new("timeout")
+        .args([FIRST_RUN_SECS, dest.to_str().unwrap_or("sccache"), "--help"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
     if !sccache_help_has_webdav(&help) {
-        return Err(format!("installed {} does not report the webdav backend", dest.display()));
+        return Err(format!(
+            "installed {} does not report the webdav backend",
+            dest.display()
+        ));
     }
-    info(&format!("installed sccache {SCCACHE_VERSION} (webdav) at {}", dest.display()));
+    info(&format!(
+        "installed sccache {SCCACHE_VERSION} (webdav) at {}",
+        dest.display()
+    ));
     Ok(())
 }
 
@@ -383,7 +495,10 @@ fn fetch_inotifywait(dry: bool, bin: &Path) -> Result<(), String> {
     let url = inotify_tools_url(arch);
     let dest = bin.join("inotifywait");
     if dry {
-        would(&format!("fetch inotifywait {INOTIFY_TOOLS_VERSION} from {url} into {}", dest.display()));
+        would(&format!(
+            "fetch inotifywait {INOTIFY_TOOLS_VERSION} from {url} into {}",
+            dest.display()
+        ));
         return Ok(());
     }
     std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
@@ -391,27 +506,62 @@ fn fetch_inotifywait(dry: bool, bin: &Path) -> Result<(), String> {
     // batch-job: install downloads a pinned dependency once per host; bounded by curl --max-time 300.
     run_ok(
         "curl",
-        &["-fsSL", "--retry", "3", "--retry-all-errors", "--connect-timeout", "10", "--max-time", "300", "-o", &tgz.to_string_lossy(), &url],
+        &[
+            "-fsSL",
+            "--retry",
+            "3",
+            "--retry-all-errors",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "300",
+            "-o",
+            &tgz.to_string_lossy(),
+            &url,
+        ],
     )
     .map_err(|e| format!("cannot fetch inotify-tools from {url}: {e}"))?;
     // batch-job: pulling the one binary member out of the downloaded tarball; bounded at 60 s.
-    let out = Command::new("timeout").args(["60", "tar", "-xzf", &tgz.to_string_lossy(), "-O", "usr/bin/inotifywait"]).output().map_err(|e| format!("tar: {e}"))?;
+    let out = Command::new("timeout")
+        .args([
+            "60",
+            "tar",
+            "-xzf",
+            &tgz.to_string_lossy(),
+            "-O",
+            "usr/bin/inotifywait",
+        ])
+        .output()
+        .map_err(|e| format!("tar: {e}"))?;
     let _ = std::fs::remove_file(&tgz);
     if !out.status.success() || out.stdout.is_empty() {
         return Err(format!("cannot unpack inotifywait from {url}"));
     }
     let tmp = bin.join(".inotifywait.new");
-    std::fs::write(&tmp, &out.stdout).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, &out.stdout)
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("chmod inotifywait: {e}"))?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod inotifywait: {e}"))?;
     std::fs::rename(&tmp, &dest).map_err(|e| format!("cannot install {}: {e}", dest.display()))?;
     // inotifywait --help exits 1 by design (inotify-tools' own release check relies on this
     // too); its first line names the binary, which is all that is worth asserting here.
-    let help = Command::new("timeout").args([FIRST_RUN_SECS, dest.to_str().unwrap_or("inotifywait"), "--help"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let help = Command::new("timeout")
+        .args([
+            FIRST_RUN_SECS,
+            dest.to_str().unwrap_or("inotifywait"),
+            "--help",
+        ])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
     if !help.contains("inotifywait") {
         return Err(format!("installed {} does not run", dest.display()));
     }
-    info(&format!("installed inotifywait {INOTIFY_TOOLS_VERSION} at {}", dest.display()));
+    info(&format!(
+        "installed inotifywait {INOTIFY_TOOLS_VERSION} at {}",
+        dest.display()
+    ));
     Ok(())
 }
 
@@ -431,7 +581,11 @@ fn warn(s: &str) {
 /// Run a bare-name tool, inheriting stdio, returning its exit code (127 on a spawn failure).
 fn tool_status(name: &str, args: &[&str]) -> i32 {
     // batch-job: this runs whatever its caller names, as long as that takes
-    Command::new(name).args(args).status().map(|s| s.code().unwrap_or(1)).unwrap_or(127)
+    Command::new(name)
+        .args(args)
+        .status()
+        .map(|s| s.code().unwrap_or(1))
+        .unwrap_or(127)
 }
 
 struct ChannelPlugin<'a> {
@@ -457,14 +611,22 @@ fn channel_plugin_phase(it: ChannelPlugin, warn: &mut dyn FnMut(&str)) -> Result
         claude_channel::Mode::Dry
     } else {
         info("installing the spira-sub channel plugin");
-        claude_channel::Mode::Run { claude_on_path: it.claude.is_some() }
+        claude_channel::Mode::Run {
+            claude_on_path: it.claude.is_some(),
+        }
     };
     let ran = claude_channel::phase(Path::new(it.releases), mode, &mut would, &mut |argv| {
-        tool_status(it.claude.unwrap_or("claude"), &argv.iter().map(String::as_str).collect::<Vec<_>>())
+        tool_status(
+            it.claude.unwrap_or("claude"),
+            &argv.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
     })?;
-    let admitted = std::fs::read_to_string(it.managed).is_ok_and(|text| spira_config::claude_channel::admits_spira_sub(&text).is_ok());
+    let admitted = std::fs::read_to_string(it.managed)
+        .is_ok_and(|text| spira_config::claude_channel::admits_spira_sub(&text).is_ok());
     if !admitted {
-        warn(&spira_config::claude_channel::how_to_admit(&it.managed.display().to_string()));
+        warn(&spira_config::claude_channel::how_to_admit(
+            &it.managed.display().to_string(),
+        ));
     }
     Ok(ran)
 }
@@ -491,7 +653,14 @@ fn tool_output(name: &str, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, S
         c.env(k, v);
     }
     match c.output() {
-        Ok(o) => (o.status.code().unwrap_or(1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
+        Ok(o) => (
+            o.status.code().unwrap_or(1),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        ),
         Err(e) => (127, format!("cannot run {name}: {e}")),
     }
 }
@@ -520,13 +689,22 @@ fn refuse_instance(c: &install::guards::Conflict) -> ExitCode {
 /// without either. The release's `bin/`+`spira/` go ahead of the operator's PATH, and the
 /// releases directory is the config's `spira.releases`.
 fn require_declared_config_and_release() -> Result<(), String> {
-    let root = install::guards::require_declared(nonempty_env("SPIRA_TOML").as_deref(), nonempty_env(spira_config::RELEASE_ENV).as_deref())?;
+    let root = install::guards::require_declared(
+        nonempty_env("SPIRA_TOML").as_deref(),
+        nonempty_env(spira_config::RELEASE_ENV).as_deref(),
+    )?;
     let path = std::env::var("PATH").unwrap_or_default();
     let bin = root.join("bin");
     if !path.split(':').any(|p| Path::new(p) == bin) {
-        std::env::set_var("PATH", format!("{}:{}:{path}", bin.display(), root.join("spira").display()));
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}:{path}", bin.display(), root.join("spira").display()),
+        );
     }
-    std::env::set_var("SPIRA_RELEASES", spira_config::process::cfg("SPIRA_RELEASES")?);
+    std::env::set_var(
+        "SPIRA_RELEASES",
+        spira_config::process::cfg("SPIRA_RELEASES")?,
+    );
     Ok(())
 }
 
@@ -542,7 +720,11 @@ fn run_main() -> (ExitCode, Endpoint) {
             return (ExitCode::from(2), Endpoint::Process);
         }
     };
-    match proc_starts_or_declared(opts.proc_starts, opts.system_user, require_declared_config_and_release) {
+    match proc_starts_or_declared(
+        opts.proc_starts,
+        opts.system_user,
+        require_declared_config_and_release,
+    ) {
         Ok(true) => standalone_proc_starts(opts.instance.as_deref(), opts.dry),
         Ok(false) => (run_declared(opts), Endpoint::Process),
         Err(e) => {
@@ -564,7 +746,12 @@ struct ChannelHost<'a> {
 
 /// `--channel-plugin` runs the channel plugin phase and nothing else, giving its exit code;
 /// every other invocation goes to `rest`.
-fn channel_plugin_or(opts: Opts, host: ChannelHost, warn: &mut dyn FnMut(&str), rest: impl FnOnce(Opts) -> u8) -> u8 {
+fn channel_plugin_or(
+    opts: Opts,
+    host: ChannelHost,
+    warn: &mut dyn FnMut(&str),
+    rest: impl FnOnce(Opts) -> u8,
+) -> u8 {
     if !opts.channel_plugin {
         return rest(opts);
     }
@@ -574,7 +761,13 @@ fn channel_plugin_or(opts: Opts, host: ChannelHost, warn: &mut dyn FnMut(&str), 
     };
     (host.put_local_bin_on_path)(&home);
     let claude = (host.claude)();
-    let it = ChannelPlugin { ephemeral: opts.ephemeral, dry: opts.dry, releases: &host.releases, claude: claude.as_deref(), managed: host.managed };
+    let it = ChannelPlugin {
+        ephemeral: opts.ephemeral,
+        dry: opts.dry,
+        releases: &host.releases,
+        claude: claude.as_deref(),
+        managed: host.managed,
+    };
     match channel_plugin_phase(it, warn) {
         Ok(_) => 0,
         Err(why) => {
@@ -604,7 +797,10 @@ fn run_declared(opts: Opts) -> ExitCode {
 }
 
 fn install_or_system_user(opts: Opts) -> ExitCode {
-    let requested = opts.instance.clone().or_else(|| nonempty_env("SPIRA_INSTANCE"));
+    let requested = opts
+        .instance
+        .clone()
+        .or_else(|| nonempty_env("SPIRA_INSTANCE"));
     let ephemeral = opts.ephemeral && requested.is_none();
     if let Some(p) = nonempty_env("CONFIGURE_PROD") {
         std::env::set_var("SPIRA_PROD", p);
@@ -612,7 +808,10 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     let mut instance = if ephemeral {
         format!("eph-{}", std::process::id())
     } else {
-        match install::guards::settle_instance(requested.as_deref(), configured_instance().as_deref()) {
+        match install::guards::settle_instance(
+            requested.as_deref(),
+            configured_instance().as_deref(),
+        ) {
             Ok(i) => i,
             Err(c) => return refuse_instance(&c),
         }
@@ -684,7 +883,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
             }
         };
         match spira_config::init::ensure_from_cli(None, None, &Default::default(), &conf_d) {
-            Ok(spira_config::init::Outcome::Existing(p)) => skip(&format!("config exists at {}", p.display())),
+            Ok(spira_config::init::Outcome::Existing(p)) => {
+                skip(&format!("config exists at {}", p.display()))
+            }
             Ok(spira_config::init::Outcome::Written(p)) => {
                 info(&format!("wrote {}", p.display()));
                 changes += 1;
@@ -697,7 +898,10 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     }
 
     if !ephemeral {
-        match install::guards::settle_instance(requested.as_deref(), configured_instance().as_deref()) {
+        match install::guards::settle_instance(
+            requested.as_deref(),
+            configured_instance().as_deref(),
+        ) {
             Ok(i) => {
                 instance = i;
                 std::env::set_var("SPIRA_INSTANCE", &instance);
@@ -709,7 +913,13 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     // Resolve the locations the rest of install reads, now that the config exists. They
     // were read straight from this process's environment, which a fresh host never sets,
     // so the database phase initialised "" (sp-xbxcb). install.sh used to source conf.sh here.
-    for (key, required) in [("SPIRA_DB", true), ("SPIRA_RUN", true), ("SPIRA_DOLT_DATA", false), ("SPIRA_RELEASES", false), (spira_config::build_dir::BASE_ENV, false)] {
+    for (key, required) in [
+        ("SPIRA_DB", true),
+        ("SPIRA_RUN", true),
+        ("SPIRA_DOLT_DATA", false),
+        ("SPIRA_RELEASES", false),
+        (spira_config::build_dir::BASE_ENV, false),
+    ] {
         if nonempty_env(key).is_some() {
             continue;
         }
@@ -765,13 +975,14 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     // ---- phase 3: database --------------------------------------------------------------
     phase("phase 3: database");
     let db = nonempty_env("SPIRA_DB").unwrap_or_default();
-    let dolt_data = match install::guards::require_dolt_data(nonempty_env("SPIRA_DOLT_DATA").as_deref()) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("install: phase database failed — {e}");
-            return ExitCode::from(2);
-        }
-    };
+    let dolt_data =
+        match install::guards::require_dolt_data(nonempty_env("SPIRA_DOLT_DATA").as_deref()) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("install: phase database failed — {e}");
+                return ExitCode::from(2);
+            }
+        };
     {
         let own_remotes = git_remotes(&db.to_string());
         let ancestor_git = ancestor_git_dir(Path::new(&db).parent());
@@ -794,7 +1005,12 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     }
     let yaml_dest = format!("{dolt_data}/dolt-server.yaml");
     let yaml_tpl = format!("{}/dolt-server.yaml", bootstrap::templates_dir().display());
-    changes += place_dolt_yaml(&yaml_tpl, &yaml_dest, &[("@SPIRA_DOLT_DATA@", &dolt_data)], opts.dry);
+    changes += place_dolt_yaml(
+        &yaml_tpl,
+        &yaml_dest,
+        &[("@SPIRA_DOLT_DATA@", &dolt_data)],
+        opts.dry,
+    );
     let dolt_port: u16 = read_yaml_port(&yaml_dest).unwrap_or(3307);
     if Path::new(&db).join(".beads").is_dir() {
         if let Ok(meta) = std::fs::read_to_string(Path::new(&db).join(".beads/metadata.json")) {
@@ -807,14 +1023,18 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         skip(&format!("database exists at {db} ({bead_count} bead(s))"));
     } else {
         if opts.dry {
-            would(&format!("start dolt server and run: spira-lc admin-create-beads (the beads store at {db})"));
+            would(&format!(
+                "start dolt server and run: spira-lc admin-create-beads (the beads store at {db})"
+            ));
         } else {
             info(&format!("initialising database at {db}"));
             let _ = std::fs::create_dir_all(&db);
             let id_prefix = match spira_config::resolve::key_for_process("SPIRA_ID_PREFIX") {
                 Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
                 Ok(_) => {
-                    eprintln!("install: spira.id_prefix resolved empty — refusing to init the database");
+                    eprintln!(
+                        "install: spira.id_prefix resolved empty — refusing to init the database"
+                    );
                     return ExitCode::from(2);
                 }
                 Err(e) => {
@@ -834,10 +1054,18 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
                 return ExitCode::from(2);
             }
             if !tcp_up(dolt_port) {
-                info(&format!("starting dolt server on port {dolt_port} for database init"));
+                info(&format!(
+                    "starting dolt server on port {dolt_port} for database init"
+                ));
                 let yaml = format!("{dolt_data}/dolt-server.yaml");
                 // batch-job: child is spawned or exec-replaced, not awaited under a deadline
-                dolt_bg = Command::new("dolt").args(["sql-server", "--config", &yaml]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok();
+                dolt_bg = Command::new("dolt")
+                    .args(["sql-server", "--config", &yaml])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .ok();
                 if !wait_tcp(dolt_port, 30) {
                     if let Some(mut c) = dolt_bg.take() {
                         let _ = c.kill();
@@ -846,7 +1074,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
-            let ready_max: u64 = nonempty_env("SPIRA_INSTALL_DOLT_READY_WAIT").and_then(|v| v.parse().ok()).unwrap_or(120);
+            let ready_max: u64 = nonempty_env("SPIRA_INSTALL_DOLT_READY_WAIT")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(120);
             if !wait_dolt_query(dolt_port, ready_max) {
                 if let Some(mut c) = dolt_bg.take() {
                     let _ = c.kill();
@@ -854,7 +1084,10 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
                 eprintln!("install: phase database failed — dolt server on port {dolt_port} did not answer queries within {ready_max}s");
                 return ExitCode::from(2);
             }
-            let dbname = Path::new(&db).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let dbname = Path::new(&db)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
             let created = install::orchestrate::create_beads(
                 &HostDeps,
                 &mut || create_beads_store(&lc, &id_prefix, dolt_port, &dbname),
@@ -872,12 +1105,21 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         }
     }
 
-    let metrics_off = spira_config::bounded::bounded_for("dolt", FIRST_RUN_SECS).args(["config", "--global", "--get", "metrics.disabled"]).output().map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true").unwrap_or(false);
+    let metrics_off = spira_config::bounded::bounded_for("dolt", FIRST_RUN_SECS)
+        .args(["config", "--global", "--get", "metrics.disabled"])
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
+        .unwrap_or(false);
     if metrics_off {
         skip("dolt metrics.disabled already true");
     } else if opts.dry {
         would("run: dolt config --global --add metrics.disabled true");
-    } else if spira_config::bounded::bounded_for("dolt", FIRST_RUN_SECS).args(["config", "--global", "--add", "metrics.disabled", "true"]).status().map(|s| s.success()).unwrap_or(false) {
+    } else if spira_config::bounded::bounded_for("dolt", FIRST_RUN_SECS)
+        .args(["config", "--global", "--add", "metrics.disabled", "true"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
         info("set dolt metrics.disabled true (dolt config --global)");
         changes += 1;
     } else {
@@ -887,7 +1129,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     // The server spawned for the database init gives the port back to phase 4's unit.
     if let Some(mut c) = dolt_bg.take() {
         let _ = c.kill();
-        let close_wait: u64 = nonempty_env("SPIRA_INSTALL_DOLT_CLOSE_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30);
+        let close_wait: u64 = nonempty_env("SPIRA_INSTALL_DOLT_CLOSE_WAIT")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(30);
         wait_tcp_down(dolt_port, close_wait);
     }
 
@@ -931,7 +1175,12 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     };
     let systemctl = RealSystemctl::from_env();
 
-    if let Err(lines) = checks::preflight_unless_forced(nonempty_env("SPIRA_INSTALL_FORCE").is_some(), &instance, &host, &systemctl) {
+    if let Err(lines) = checks::preflight_unless_forced(
+        nonempty_env("SPIRA_INSTALL_FORCE").is_some(),
+        &instance,
+        &host,
+        &systemctl,
+    ) {
         for l in lines {
             eprintln!("install: {l}");
         }
@@ -943,7 +1192,15 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         let templates_dir = bootstrap::templates_dir();
         let suspended = bootstrap::suspended_set();
         let no = |s: &str| suspended.contains(s);
-        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &no, world_halted: bootstrap::world_halted() };
+        let ctx = Ctx {
+            unit_dir: &dir,
+            templates_dir: &templates_dir,
+            host: &host,
+            manifest: &manifest,
+            systemctl: &systemctl,
+            suspended: &no,
+            world_halted: bootstrap::world_halted(),
+        };
         match install_units::diff(&ctx) {
             Ok(lines) if lines.is_empty() => skip("all units match what would be rendered"),
             Ok(lines) => {
@@ -961,7 +1218,10 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
             let _ = std::fs::create_dir_all(&run);
             let _ = std::fs::create_dir_all(Path::new(&run).join("watchd"));
         }
-        for base in spira_config::build_dir::configured_bases().iter().map(|b| b.display().to_string()) {
+        for base in spira_config::build_dir::configured_bases()
+            .iter()
+            .map(|b| b.display().to_string())
+        {
             // Each owned build directories' base: leases make <repo>/<n> under it.
             match std::fs::create_dir_all(&base) {
                 Ok(()) => info(&format!("dwarf build base ready at {base}")),
@@ -971,11 +1231,18 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
                 }
             }
         }
-        for (from, to) in spira_config::build_dir::migrate_flat(&spira_config::build_dir::configured_bases()) {
-            info(&spira_config::build_dir::describe_move(&from, to.as_deref()));
+        for (from, to) in
+            spira_config::build_dir::migrate_flat(&spira_config::build_dir::configured_bases())
+        {
+            info(&spira_config::build_dir::describe_move(
+                &from,
+                to.as_deref(),
+            ));
         }
         match install::kit_bump::remove_retired(Path::new(&host.run)) {
-            Ok(removed) => removed.iter().for_each(|p| info(&format!("removed the retired {}", p.display()))),
+            Ok(removed) => removed
+                .iter()
+                .for_each(|p| info(&format!("removed the retired {}", p.display()))),
             Err(e) => {
                 eprintln!("install: {e}");
                 return ExitCode::from(2);
@@ -984,7 +1251,15 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         let templates_dir = bootstrap::templates_dir();
         let suspended = bootstrap::suspended_set();
         let no = |s: &str| suspended.contains(s);
-        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &no, world_halted: bootstrap::world_halted() };
+        let ctx = Ctx {
+            unit_dir: &dir,
+            templates_dir: &templates_dir,
+            host: &host,
+            manifest: &manifest,
+            systemctl: &systemctl,
+            suspended: &no,
+            world_halted: bootstrap::world_halted(),
+        };
         let report = install_units::run(&ctx);
         for e in &report.errors {
             eprintln!("install: {e}");
@@ -1002,7 +1277,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         changes += 1;
         let bp = read_yaml_port(&format!("{dolt_data}/dolt-server.yaml")).unwrap_or(3307);
         info(&format!("waiting for dolt-beads.service on port {bp}"));
-        let pwt: u64 = nonempty_env("SPIRA_INSTALL_DOLT_WAIT").and_then(|v| v.parse().ok()).unwrap_or(60);
+        let pwt: u64 = nonempty_env("SPIRA_INSTALL_DOLT_WAIT")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(60);
         if !wait_tcp(bp, pwt) {
             eprintln!("install: phase units failed — dolt-beads.service is active but not listening on {bp} after {pwt}s");
             return ExitCode::from(2);
@@ -1026,7 +1303,10 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     let (mut users_changed, mut store_changed) = (false, false);
     let stores = install::orchestrate::store_phases(
         &mut || content_reader_step(opts.dry).map(|changed| users_changed = changed),
-        &mut || control_store_step(opts.dry, &systemctl, Path::new(&host.run)).map(|changed| store_changed = changed),
+        &mut || {
+            control_store_step(opts.dry, &systemctl, Path::new(&host.run))
+                .map(|changed| store_changed = changed)
+        },
         &mut || {
             if opts.dry {
                 would("run: spira/seed.sh (skips statutes already in force)");
@@ -1058,19 +1338,27 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         let (rc, out) = tool_output(&queue, &["round", "sweep-locks", "--all"], &[]);
         print!("{out}");
         if rc != 0 {
-            info(&format!("certify-lock sweep exited {rc}; the locks stay until the next install"));
+            info(&format!(
+                "certify-lock sweep exited {rc}; the locks stay until the next install"
+            ));
         }
     }
 
     // Linger.
     let linger_user = nonempty_env("USER").unwrap_or_else(whoami);
-    let cur_linger = spira_config::bounded::bounded("loginctl").args(["show-user", &linger_user, "-p", "Linger"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let cur_linger = spira_config::bounded::bounded("loginctl")
+        .args(["show-user", &linger_user, "-p", "Linger"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
     if cur_linger == "Linger=yes" {
         skip(&format!("linger already enabled for {linger_user}"));
     } else if opts.dry {
         would(&format!("run: loginctl enable-linger {linger_user}"));
     } else {
-        let _ = spira_config::bounded::bounded("loginctl").args(["enable-linger", &linger_user]).status();
+        let _ = spira_config::bounded::bounded("loginctl")
+            .args(["enable-linger", &linger_user])
+            .status();
         if let Some(run) = nonempty_env("SPIRA_RUN") {
             let _ = std::fs::create_dir_all(&run);
             let _ = std::fs::write(Path::new(&run).join("install-linger-enabled"), "");
@@ -1081,18 +1369,33 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
 
     // ---- phase 4.7: desired state ---------------------------------------------------------
     phase("phase 4.7: desired state");
-    let release_root = nonempty_env("SPIRA_HOME").map(|h| PathBuf::from(h).parent().map(Path::to_path_buf).unwrap_or_default()).unwrap_or_default();
+    let release_root = nonempty_env("SPIRA_HOME")
+        .map(|h| {
+            PathBuf::from(h)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
     let default_doc = release_root.join("desired-state/examples/default.toml");
     if !opts.dry && !default_doc.is_file() {
-        skip(&format!("no default desired state at {} — this install carries none to compose", default_doc.display()));
+        skip(&format!(
+            "no default desired state at {} — this install carries none to compose",
+            default_doc.display()
+        ));
     } else if opts.dry {
-        would(&format!("run: spira compose {} + every *.toml in SPIRA_DESIRED_FRAGMENTS_DIR", default_doc.display()));
+        would(&format!(
+            "run: spira compose {} + every *.toml in SPIRA_DESIRED_FRAGMENTS_DIR",
+            default_doc.display()
+        ));
     } else {
         let mut docs = vec![default_doc.to_string_lossy().into_owned()];
         if let Ok(dir) = spira_config::process::cfg("SPIRA_DESIRED_FRAGMENTS_DIR") {
             docs.extend(operator_fragments(Path::new(&dir)));
         }
-        let args: Vec<&str> = std::iter::once("compose").chain(docs.iter().map(String::as_str)).collect();
+        let args: Vec<&str> = std::iter::once("compose")
+            .chain(docs.iter().map(String::as_str))
+            .collect();
         let (rc, out) = tool_output("spira", &args, &[]);
         print!("{out}");
         if rc != 0 {
@@ -1131,7 +1434,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
             }
         }
     } else {
-        skip(&format!("no git checkout at {repo} — no commit hooks to arm"));
+        skip(&format!(
+            "no git checkout at {repo} — no commit hooks to arm"
+        ));
     }
 
     if opts.ephemeral || opts.no_session_hook {
@@ -1147,7 +1452,10 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         changes += 1;
     }
 
-    let (releases, claude) = (nonempty_env("SPIRA_RELEASES").unwrap_or_default(), which_prog("claude"));
+    let (releases, claude) = (
+        nonempty_env("SPIRA_RELEASES").unwrap_or_default(),
+        which_prog("claude"),
+    );
     let channel = ChannelPlugin {
         ephemeral: opts.ephemeral,
         dry: opts.dry,
@@ -1167,7 +1475,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         if opts.ephemeral {
             skip("alert intake skipped (--ephemeral)");
         } else if opts.dry {
-            would(&format!("run: release intake install (SPIRA_ALERT_GLOB={glob})"));
+            would(&format!(
+                "run: release intake install (SPIRA_ALERT_GLOB={glob})"
+            ));
         } else {
             info(&format!("wiring alert intake for SPIRA_ALERT_GLOB={glob}"));
             let (_, out) = tool_output("release", &["intake", "install"], &[]);
@@ -1180,19 +1490,28 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     // ---- phase 6: cockpit -------------------------------------------------------------------
     phase("phase 6: cockpit");
     let home = nonempty_env("SPIRA_HOME").unwrap_or_default();
-    let release_dir = Path::new(&home).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let release_dir = Path::new(&home)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
     let cockpit_dir = release_dir.join("cockpit/remote");
     let link_root = match nonempty_env("SPIRA_RELEASES").map(|r| PathBuf::from(r).join("current")) {
         Some(cur) if cur.exists() => cur.join("cockpit/remote"),
         _ => cockpit_dir.clone(),
     };
-    let bin_dir = nonempty_env("HOME").map(|h| PathBuf::from(h).join(".local/bin")).unwrap_or_default();
+    let bin_dir = nonempty_env("HOME")
+        .map(|h| PathBuf::from(h).join(".local/bin"))
+        .unwrap_or_default();
     for prog in ["cockpit", "cockpit-remote"] {
         let found = cockpit_dir.join(prog);
         let src = link_root.join(prog);
         let link = bin_dir.join(prog);
         if !found.is_file() {
-            eprintln!("  WARN: {prog} not found at {} — {} NOT linked", found.display(), link.display());
+            eprintln!(
+                "  WARN: {prog} not found at {} — {} NOT linked",
+                found.display(),
+                link.display()
+            );
             continue;
         }
         if std::fs::read_link(&link).map(|t| t == src).unwrap_or(false) {
@@ -1210,8 +1529,23 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
             }
         }
     }
-    if which_prog("tmux").is_some() && spira_config::bounded::bounded("tmux").args(["list-panes", "-a"]).output().map(|o| o.status.success()).unwrap_or(false) {
-        let panel = spira_config::bounded::bounded("tmux").args(["list-panes", "-a", "-F", "#{@cockpit}"]).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| *l == "panel").count()).unwrap_or(0);
+    if which_prog("tmux").is_some()
+        && spira_config::bounded::bounded("tmux")
+            .args(["list-panes", "-a"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    {
+        let panel = spira_config::bounded::bounded("tmux")
+            .args(["list-panes", "-a", "-F", "#{@cockpit}"])
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| *l == "panel")
+                    .count()
+            })
+            .unwrap_or(0);
         if panel > 0 {
             skip("cockpit panes already present");
         } else if opts.dry {
@@ -1230,7 +1564,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     phase("phase 7: verify");
     if opts.dry {
         if changes > 0 {
-            info(&format!("dry-run complete — {changes} change(s) would be made"));
+            info(&format!(
+                "dry-run complete — {changes} change(s) would be made"
+            ));
         } else {
             info("dry-run complete — no changes needed");
         }
@@ -1248,7 +1584,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     // "spira-loom.service" is "not found", so loom was never restarted here.
     let loom_unit = spira_config::unit::unit_name("loom", "service", &instance);
     // batch-job: one restart of a service during install; bounded by timeout 30.
-    let _ = Command::new("timeout").args(["30", "systemctl", "--user", "restart", &loom_unit]).status();
+    let _ = Command::new("timeout")
+        .args(["30", "systemctl", "--user", "restart", &loom_unit])
+        .status();
 
     println!();
     let ready_rc = tool_status("ready.sh", &[]);
@@ -1257,13 +1595,20 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         eprintln!("\ninstall: installation complete but ready.sh exited {ready_rc} — installed but NOT ready");
-        eprintln!("install: see the output above for what is preventing the loop from receiving work");
+        eprintln!(
+            "install: see the output above for what is preventing the loop from receiving work"
+        );
         ExitCode::from(3)
     }
 }
 
 fn whoami() -> String {
-    spira_config::bounded::bounded("id").arg("-un").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    spira_config::bounded::bounded("id")
+        .arg("-un")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 fn which_prog(p: &str) -> Option<String> {
@@ -1271,7 +1616,11 @@ fn which_prog(p: &str) -> Option<String> {
 }
 
 fn is_root() -> bool {
-    spira_config::bounded::bounded("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
+    spira_config::bounded::bounded("id")
+        .arg("-u")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+        .unwrap_or(false)
 }
 
 fn is_git_checkout(mut path: &str) -> bool {
@@ -1282,7 +1631,9 @@ fn is_git_checkout(mut path: &str) -> bool {
         if Path::new(path).join(".git").exists() {
             return true;
         }
-        let Some(parent) = Path::new(path).parent() else { return false };
+        let Some(parent) = Path::new(path).parent() else {
+            return false;
+        };
         if parent.as_os_str().is_empty() || parent == Path::new("/") {
             return false;
         }
@@ -1298,7 +1649,16 @@ fn git_remotes(db: &str) -> Vec<String> {
         return Vec::new();
     }
     // batch-job: git history or network operation, as long as the repository is large
-    Command::new("git").args(["-C", db, "remote"]).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect()).unwrap_or_default()
+    Command::new("git")
+        .args(["-C", db, "remote"])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn ancestor_git_dir(mut dir: Option<&Path>) -> Option<String> {
@@ -1322,7 +1682,9 @@ fn place_dolt_yaml(tpl_path: &str, dest: &str, subs: &[(&str, &str)], dry: bool)
         would(&format!("write dolt-server.yaml to {dest}"));
         return 0;
     }
-    let Ok(mut text) = std::fs::read_to_string(tpl_path) else { return 0 };
+    let Ok(mut text) = std::fs::read_to_string(tpl_path) else {
+        return 0;
+    };
     for (k, v) in subs {
         text = text.replace(k, v);
     }
@@ -1345,16 +1707,46 @@ fn read_yaml_port(path: &str) -> Option<u16> {
 }
 
 fn tcp_up(port: u16) -> bool {
-    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), std::time::Duration::from_secs(1)).is_ok()
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        std::time::Duration::from_secs(1),
+    )
+    .is_ok()
 }
 
 fn clean_partial_init(db: &str, dbname: &str, port: u16) {
     let _ = std::fs::remove_dir_all(Path::new(db).join(".beads"));
     let _ = std::fs::remove_dir_all(Path::new(db).join(".dolt"));
-    if dbname.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') && !dbname.is_empty() {
+    if dbname
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !dbname.is_empty()
+    {
         // batch-job: dropping the partial database; bounded at 30 s.
-        match Command::new("timeout").args(["30", "dolt", "--host", "127.0.0.1", "--port", &port.to_string(), "--no-tls", "--user", "root", "--password", "", "sql", "-q", &format!("DROP DATABASE IF EXISTS `{dbname}`")]).stdin(Stdio::null()).output() {
-            Ok(o) if !o.status.success() => eprintln!("install: could not drop the partial database {dbname}: {}", String::from_utf8_lossy(&o.stderr).trim()),
+        match Command::new("timeout")
+            .args([
+                "30",
+                "dolt",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--no-tls",
+                "--user",
+                "root",
+                "--password",
+                "",
+                "sql",
+                "-q",
+                &format!("DROP DATABASE IF EXISTS `{dbname}`"),
+            ])
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(o) if !o.status.success() => eprintln!(
+                "install: could not drop the partial database {dbname}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
             Err(e) => eprintln!("install: could not drop the partial database {dbname}: {e}"),
             _ => {}
         }
@@ -1365,8 +1757,17 @@ struct HostDeps;
 
 impl install::orchestrate::Deps for HostDeps {
     fn tool(&self, name: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
-        let o = spira_config::bounded::bounded(name).args(args).envs(env.iter().copied()).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
-        let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let o = spira_config::bounded::bounded(name)
+            .args(args)
+            .envs(env.iter().copied())
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
         if o.status.success() {
             Ok(text)
         } else {
@@ -1377,7 +1778,10 @@ impl install::orchestrate::Deps for HostDeps {
         tcp_up(port)
     }
     fn now_secs(&self) -> u64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
     }
     fn sleep_secs(&self, n: u64) {
         std::thread::sleep(std::time::Duration::from_secs(n));
@@ -1395,7 +1799,25 @@ fn wait_tcp_down(port: u16, max_secs: u64) {
 fn wait_dolt_query(port: u16, max_secs: u64) -> bool {
     let start = std::time::Instant::now();
     loop {
-        let ok = spira_config::bounded::bounded("dolt").args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-tls", "--user", "root", "--password", "", "sql", "-q", "select 1"]).stdin(Stdio::null()).output().map(|o| o.status.success()).unwrap_or(false);
+        let ok = spira_config::bounded::bounded("dolt")
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--no-tls",
+                "--user",
+                "root",
+                "--password",
+                "",
+                "sql",
+                "-q",
+                "select 1",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
         if ok {
             return true;
         }
@@ -1410,10 +1832,22 @@ fn wait_dolt_query(port: u16, max_secs: u64) -> bool {
 fn store_bead_count() -> String {
     let ask = || -> Option<String> {
         let lc = spira_store::lifecycle_row::lc_bin().ok()?;
-        let mut child = spira_config::bounded::bounded(&lc).args(["admin-store", "sql", "--json"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-        child.stdin.take()?.write_all(b"SELECT COUNT(*) AS n FROM issues").ok()?;
+        let mut child = spira_config::bounded::bounded(&lc)
+            .args(["admin-store", "sql", "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        child
+            .stdin
+            .take()?
+            .write_all(b"SELECT COUNT(*) AS n FROM issues")
+            .ok()?;
         let o = child.wait_with_output().ok()?;
-        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     };
     install::orchestrate::bead_count(&ask().unwrap_or_default())
 }
@@ -1423,10 +1857,27 @@ const CREATE_BEADS_SECS: &str = "300";
 
 fn create_beads_store(lc: &str, prefix: &str, port: u16, dbname: &str) -> (i32, String) {
     let o = spira_config::bounded::bounded_for(lc, CREATE_BEADS_SECS)
-        .args(["admin-create-beads", "--prefix", prefix, "--host", "127.0.0.1", "--port", &port.to_string(), "--database", dbname])
+        .args([
+            "admin-create-beads",
+            "--prefix",
+            prefix,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--database",
+            dbname,
+        ])
         .output();
     match o {
-        Ok(o) => (o.status.code().unwrap_or(1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
+        Ok(o) => (
+            o.status.code().unwrap_or(1),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        ),
         Err(e) => (127, format!("cannot run {lc}: {e}\n")),
     }
 }
@@ -1437,7 +1888,10 @@ fn conflicts(instance: &str) -> Result<(), install::guards::Conflict> {
     use install::guards::*;
     let home = nonempty_env("SPIRA_HOME").unwrap_or_default();
     let unit_dir = bootstrap::unit_dir();
-    let our_dir = Path::new(&home).canonicalize().map(|p| p.to_string_lossy().to_string()).unwrap_or(home.clone());
+    let our_dir = Path::new(&home)
+        .canonicalize()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or(home.clone());
 
     // Conflict 1: a foreign harness copy, read from the installed scheduler unit (the loop's one
     // process since the scheduler consolidation; the sentinel timer it replaced is retired).
@@ -1446,10 +1900,29 @@ fn conflicts(instance: &str) -> Result<(), install::guards::Conflict> {
     // every reinstall of a cutover install as foreign: either match clears it.
     let runtime_file = unit_dir.join(format!("spira-runtime-{instance}.service"));
     let installed_exec_dir = std::fs::read_to_string(&runtime_file).ok().and_then(|t| {
-        t.lines().find_map(|l| l.strip_prefix("ExecStart=")).map(|v| v.split_whitespace().next().unwrap_or("").to_string()).and_then(|exe| Path::new(&exe).parent().map(|p| p.to_string_lossy().to_string())).and_then(|d| Path::new(&d).canonicalize().ok()).map(|p| p.to_string_lossy().to_string())
+        t.lines()
+            .find_map(|l| l.strip_prefix("ExecStart="))
+            .map(|v| v.split_whitespace().next().unwrap_or("").to_string())
+            .and_then(|exe| {
+                Path::new(&exe)
+                    .parent()
+                    .map(|p| p.to_string_lossy().to_string())
+            })
+            .and_then(|d| Path::new(&d).canonicalize().ok())
+            .map(|p| p.to_string_lossy().to_string())
     });
     let prod = nonempty_env("SPIRA_PROD").unwrap_or_else(|| home.clone());
-    let bin_dir = Path::new(&prod).parent().map(|p| p.join("bin")).map(|p| p.to_string_lossy().to_string()).map(|p| Path::new(&p).canonicalize().map(|c| c.to_string_lossy().to_string()).unwrap_or(p)).unwrap_or_default();
+    let bin_dir = Path::new(&prod)
+        .parent()
+        .map(|p| p.join("bin"))
+        .map(|p| p.to_string_lossy().to_string())
+        .map(|p| {
+            Path::new(&p)
+                .canonicalize()
+                .map(|c| c.to_string_lossy().to_string())
+                .unwrap_or(p)
+        })
+        .unwrap_or_default();
     if conflict_foreign(instance, installed_exec_dir.as_deref(), &our_dir).is_err() {
         conflict_foreign(instance, installed_exec_dir.as_deref(), &bin_dir)?;
     }
@@ -1458,7 +1931,14 @@ fn conflicts(instance: &str) -> Result<(), install::guards::Conflict> {
     live_dwarf_conflict(&home, &prod, &proc_cmdlines())?;
 
     // Conflict 3: the landing gate's tree lock.
-    let repo_base = nonempty_env("SPIRA_REPO").map(|r| Path::new(&r).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_default();
+    let repo_base = nonempty_env("SPIRA_REPO")
+        .map(|r| {
+            Path::new(&r)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
     let run = nonempty_env("SPIRA_RUN").unwrap_or_default();
     let lock = format!("{run}/worktree/.gate.{repo_base}.lock");
     let held = Path::new(&lock).is_file() && !flock_free(&lock);
@@ -1466,7 +1946,20 @@ fn conflicts(instance: &str) -> Result<(), install::guards::Conflict> {
 
     // Conflict 4: instance argument / run-dir collision.
     let conf_file = nonempty_env("SPIRA_CONF_FILE").unwrap_or_default();
-    let conf_instance = std::fs::read_to_string(&conf_file).ok().and_then(|t| t.lines().find_map(|l| l.trim_start().strip_prefix("SPIRA_INSTANCE").map(str::to_string))).and_then(|l| l.split('=').nth(1).map(|v| v.trim().trim_matches('"').trim_matches('\'').to_string()));
+    let conf_instance = std::fs::read_to_string(&conf_file)
+        .ok()
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                l.trim_start()
+                    .strip_prefix("SPIRA_INSTANCE")
+                    .map(str::to_string)
+            })
+        })
+        .and_then(|l| {
+            l.split('=')
+                .nth(1)
+                .map(|v| v.trim().trim_matches('"').trim_matches('\'').to_string())
+        });
     conflict_instance_arg(instance, conf_instance.as_deref(), &conf_file)?;
     let our_unit = format!("spira-runtime-{instance}.service");
     let mut others = Vec::new();
@@ -1475,9 +1968,15 @@ fn conflicts(instance: &str) -> Result<(), install::guards::Conflict> {
             let n = e.file_name().to_string_lossy().to_string();
             if n.starts_with("spira-runtime-") && n.ends_with(".service") && n != our_unit {
                 if let Ok(t) = std::fs::read_to_string(e.path()) {
-                    if let Some(rd_line) = t.lines().find_map(|l| l.strip_prefix("StandardOutput=append:").or_else(|| l.strip_prefix("StandardError=append:"))) {
+                    if let Some(rd_line) = t.lines().find_map(|l| {
+                        l.strip_prefix("StandardOutput=append:")
+                            .or_else(|| l.strip_prefix("StandardError=append:"))
+                    }) {
                         if let Some(dir) = Path::new(rd_line).parent() {
-                            let real = dir.canonicalize().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| dir.to_string_lossy().to_string());
+                            let real = dir
+                                .canonicalize()
+                                .map(|p| p.to_string_lossy().to_string())
+                                .unwrap_or_else(|_| dir.to_string_lossy().to_string());
                             others.push((n.clone(), real));
                         }
                     }
@@ -1485,24 +1984,49 @@ fn conflicts(instance: &str) -> Result<(), install::guards::Conflict> {
             }
         }
     }
-    let run_real = Path::new(&run).canonicalize().map(|p| p.to_string_lossy().to_string()).unwrap_or(run.clone());
-    conflict_instance_run(&run_real, &our_unit, others.iter().map(|(a, b)| (a.as_str(), b.as_str())))?;
+    let run_real = Path::new(&run)
+        .canonicalize()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or(run.clone());
+    conflict_instance_run(
+        &run_real,
+        &our_unit,
+        others.iter().map(|(a, b)| (a.as_str(), b.as_str())),
+    )?;
 
     // Conflict 5: a Dolt port collision.
     let dolt_data = nonempty_env("SPIRA_DOLT_DATA").unwrap_or_default();
     let port = read_yaml_port(&format!("{dolt_data}/dolt-server.yaml")).unwrap_or(3307);
     let listening = !dolt_data.is_empty() && tcp_up(port);
     let servers = dolt_servers();
-    conflict_dolt(&dolt_data, port, listening, servers.iter().map(|(a, b)| (a.as_str(), b.as_str())))?;
+    conflict_dolt(
+        &dolt_data,
+        port,
+        listening,
+        servers.iter().map(|(a, b)| (a.as_str(), b.as_str())),
+    )?;
 
     Ok(())
 }
 
 /// Conflict 2 over resolved names: `<releases>/current/spira` and the tag directory it names
 /// are one installation, whichever of the two either side was launched with.
-fn live_dwarf_conflict(home: &str, prod: &str, cmdlines: &[(String, String)]) -> Result<(), install::guards::Conflict> {
-    let canonical = |p: &str| Path::new(p).canonicalize().ok().map(|c| c.to_string_lossy().to_string());
-    let mut homes: Vec<String> = [home, prod].iter().flat_map(|p| [Some(p.to_string()), canonical(p)]).flatten().collect();
+fn live_dwarf_conflict(
+    home: &str,
+    prod: &str,
+    cmdlines: &[(String, String)],
+) -> Result<(), install::guards::Conflict> {
+    let canonical = |p: &str| {
+        Path::new(p)
+            .canonicalize()
+            .ok()
+            .map(|c| c.to_string_lossy().to_string())
+    };
+    let mut homes: Vec<String> = [home, prod]
+        .iter()
+        .flat_map(|p| [Some(p.to_string()), canonical(p)])
+        .flatten()
+        .collect();
     homes.sort();
     homes.dedup();
     let homes: Vec<&str> = homes.iter().map(String::as_str).collect();
@@ -1521,7 +2045,9 @@ fn live_dwarf_conflict(home: &str, prod: &str, cmdlines: &[(String, String)]) ->
 
 fn proc_cmdlines() -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(system_paths::PROC) else { return out };
+    let Ok(rd) = std::fs::read_dir(system_paths::PROC) else {
+        return out;
+    };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if !name.chars().all(|c| c.is_ascii_digit()) {
@@ -1535,7 +2061,13 @@ fn proc_cmdlines() -> Vec<(String, String)> {
 }
 
 fn flock_free(path: &str) -> bool {
-    spira_config::bounded::bounded("flock").arg("-n").arg(path).arg("true").status().map(|s| s.success()).unwrap_or(true)
+    spira_config::bounded::bounded("flock")
+        .arg("-n")
+        .arg(path)
+        .arg("true")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(true)
 }
 
 fn dolt_servers() -> Vec<(String, String)> {
@@ -1560,7 +2092,10 @@ fn dolt_servers() -> Vec<(String, String)> {
             }
         }
         if let Some(d) = data_dir {
-            let real = Path::new(&d).canonicalize().map(|p| p.to_string_lossy().to_string()).unwrap_or(d);
+            let real = Path::new(&d)
+                .canonicalize()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or(d);
             out.push((cmd.clone(), real));
         }
     }
@@ -1583,20 +2118,46 @@ fn system_user_phase(host: &install::values::HostValues) -> Result<(), String> {
         ));
     }
 
-    if spira_config::bounded::bounded("getent").arg("group").arg(&group).status().map(|s| !s.success()).unwrap_or(true) {
+    if spira_config::bounded::bounded("getent")
+        .arg("group")
+        .arg(&group)
+        .status()
+        .map(|s| !s.success())
+        .unwrap_or(true)
+    {
         info(&format!("create group {group}"));
         run_ok("groupadd", &["--system", &group])?;
     }
-    if spira_config::bounded::bounded("id").arg("-u").arg(&user).status().map(|s| !s.success()).unwrap_or(true) {
+    if spira_config::bounded::bounded("id")
+        .arg("-u")
+        .arg(&user)
+        .status()
+        .map(|s| !s.success())
+        .unwrap_or(true)
+    {
         info(&format!("create user {user} (system, no login, no home)"));
-        run_ok("useradd", &["--system", "--no-create-home", "--shell", system_paths::USR_SBIN_NOLOGIN, "--gid", &group, &user])?;
+        run_ok(
+            "useradd",
+            &[
+                "--system",
+                "--no-create-home",
+                "--shell",
+                system_paths::USR_SBIN_NOLOGIN,
+                "--gid",
+                &group,
+                &user,
+            ],
+        )?;
     }
 
     let cred_dir = format!("{}/spira-lc", system_paths::ETC);
     let cred_file = format!("{cred_dir}/credential");
     if !Path::new(&cred_file).is_file() {
         info(&format!("create {cred_dir}"));
-        run_ok("install", &["-d", "-m", "0750", "-o", &user, "-g", &group, &cred_dir])?;
+        run_ok(
+            "install",
+            &["-d", "-m", "0750", "-o", &user, "-g", &group, &cred_dir],
+        )?;
         write_random_credential(&cred_file, 0o600, Some((&user, &group)))?;
     } else {
         skip(&format!("{cred_file} already exists"));
@@ -1609,13 +2170,22 @@ fn system_user_phase(host: &install::values::HostValues) -> Result<(), String> {
     }
 
     let unit = "spira-lc.service";
-    let text = install::values::render_file(&Path::new(home).join("systemd").join(unit), host, None)?;
+    let text =
+        install::values::render_file(&Path::new(home).join("systemd").join(unit), host, None)?;
     let dest = format!("{}/{unit}", system_paths::ETC_SYSTEMD_SYSTEM);
     std::fs::write(format!("{dest}.tmp"), text).map_err(|e| e.to_string())?;
     run_ok("install", &["-m", "0644", &format!("{dest}.tmp"), &dest])?;
     let _ = std::fs::remove_file(format!("{dest}.tmp"));
     info(&format!("install {dest}"));
-    install_dovecot_dropin(Path::new(home), Path::new(system_paths::ETC_SYSTEMD_SYSTEM), &[system_paths::LIB_SYSTEMD_SYSTEM, system_paths::USR_LIB_SYSTEMD_SYSTEM, system_paths::ETC_SYSTEMD_SYSTEM])?;
+    install_dovecot_dropin(
+        Path::new(home),
+        Path::new(system_paths::ETC_SYSTEMD_SYSTEM),
+        &[
+            system_paths::LIB_SYSTEMD_SYSTEM,
+            system_paths::USR_LIB_SYSTEMD_SYSTEM,
+            system_paths::ETC_SYSTEMD_SYSTEM,
+        ],
+    )?;
     run_ok("systemctl", &["daemon-reload"])?;
     info("reload systemd");
     run_ok("systemctl", &["enable", "--now", "spira-lc.service"])?;
@@ -1625,11 +2195,19 @@ fn system_user_phase(host: &install::values::HostValues) -> Result<(), String> {
 
 /// Binding a tailnet address fails until tailscaled has assigned it, so a mail server that
 /// listens on one needs ordering after it and a retry. Written only where dovecot is installed.
-fn install_dovecot_dropin(home: &Path, unit_dir: &Path, unit_search: &[&str]) -> Result<bool, String> {
-    if !unit_search.iter().any(|d| Path::new(d).join("dovecot.service").is_file()) {
+fn install_dovecot_dropin(
+    home: &Path,
+    unit_dir: &Path,
+    unit_search: &[&str],
+) -> Result<bool, String> {
+    if !unit_search
+        .iter()
+        .any(|d| Path::new(d).join("dovecot.service").is_file())
+    {
         return Ok(false);
     }
-    let text = std::fs::read_to_string(home.join("systemd/dovecot-tailnet.conf")).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(home.join("systemd/dovecot-tailnet.conf"))
+        .map_err(|e| e.to_string())?;
     let dir = unit_dir.join("dovecot.service.d");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dest = dir.join("spira-tailnet.conf");
@@ -1643,7 +2221,17 @@ fn install_dovecot_dropin(home: &Path, unit_dir: &Path, unit_search: &[&str]) ->
 
 fn run_ok(prog: &str, args: &[&str]) -> Result<(), String> {
     // batch-job: this runs whatever its caller names, as long as that takes
-    Command::new(prog).args(args).status().map_err(|e| format!("cannot run {prog}: {e}")).and_then(|s| if s.success() { Ok(()) } else { Err(format!("{prog} {} failed ({s})", args.join(" "))) })
+    Command::new(prog)
+        .args(args)
+        .status()
+        .map_err(|e| format!("cannot run {prog}: {e}"))
+        .and_then(|s| {
+            if s.success() {
+                Ok(())
+            } else {
+                Err(format!("{prog} {} failed ({s})", args.join(" ")))
+            }
+        })
 }
 
 fn standalone_system_user(instance: &str, dry: bool) -> ExitCode {
@@ -1674,10 +2262,19 @@ fn standalone_system_user(instance: &str, dry: bool) -> ExitCode {
 
 /// The one root step proc-starts needs: its system unit, run as the owner of the harness home,
 /// holding CAP_BPF and CAP_PERFMON and nothing else. Creates no user.
-fn proc_starts_phase(host: &install::values::HostValues, user: &str, owner: bootstrap::Owner, dest_dir: &Path, run: RunCmd) -> Result<(), String> {
+fn proc_starts_phase(
+    host: &install::values::HostValues,
+    user: &str,
+    owner: bootstrap::Owner,
+    dest_dir: &Path,
+    run: RunCmd,
+) -> Result<(), String> {
     let uid = owner(Path::new(&host.home))?;
     refuse_root_owner(uid, &host.home)?;
-    let host = install::values::HostValues { unit_user: user.to_string(), ..host.clone() };
+    let host = install::values::HostValues {
+        unit_user: user.to_string(),
+        ..host.clone()
+    };
     let unit = "spira-proc-starts.service";
     let templates = bootstrap::templates_dir_from(Some(host.home.clone()), None, None);
     let text = install::values::render_file(&templates.join(unit), &host, None)?;
@@ -1695,7 +2292,11 @@ fn proc_starts_phase(host: &install::values::HostValues, user: &str, owner: boot
 
 /// True for the standalone proc-starts mode, which never meets the declared-environment
 /// check: under plain sudo it derives its own. Every other mode must pass it.
-fn proc_starts_or_declared(proc_starts: bool, system_user: bool, declared: impl FnOnce() -> Result<(), String>) -> Result<bool, String> {
+fn proc_starts_or_declared(
+    proc_starts: bool,
+    system_user: bool,
+    declared: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
     if proc_starts && !system_user {
         return Ok(true);
     }
@@ -1712,10 +2313,23 @@ fn standalone_proc_starts(instance: Option<&str>, dry: bool) -> (ExitCode, Endpo
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let pin = |home: &Path| spira_config::registry::pin_for_process(home).map(|_| ());
     let dest = Path::new(system_paths::ETC_SYSTEMD_SYSTEM);
-    proc_starts_report(standalone_proc_starts_with(instance, &argv0, &env, &bootstrap::stat_owner, &bootstrap::getent_passwd, &pin, is_root(), dest, &run_ok, dry))
+    proc_starts_report(standalone_proc_starts_with(
+        instance,
+        &argv0,
+        &env,
+        &bootstrap::stat_owner,
+        &bootstrap::getent_passwd,
+        &pin,
+        is_root(),
+        dest,
+        &run_ok,
+        dry,
+    ))
 }
 
-fn proc_starts_report((got, endpoint): (Result<(), String>, Option<String>)) -> (ExitCode, Endpoint) {
+fn proc_starts_report(
+    (got, endpoint): (Result<(), String>, Option<String>),
+) -> (ExitCode, Endpoint) {
     let code = match got {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -1774,29 +2388,57 @@ fn standalone_proc_starts_with(
         if !is_root {
             return Err(format!("--proc-starts requires root and runs only the proc-starts phase: sudo {} --proc-starts", argv0.display()));
         }
-        proc_starts_phase(&host, &user, owner, dest_dir, run).map_err(|e| format!("{PROC_STARTS_PHASE_FAILED}{e}"))
+        proc_starts_phase(&host, &user, owner, dest_dir, run)
+            .map_err(|e| format!("{PROC_STARTS_PHASE_FAILED}{e}"))
     };
     (apply(), Some(endpoint))
 }
 
 /// The host values and the metrics endpoint, both from the config `env` names.
-fn proc_starts_host(instance: Option<&str>, env: &std::collections::BTreeMap<String, String>) -> Result<(install::values::HostValues, String), String> {
+fn proc_starts_host(
+    instance: Option<&str>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<(install::values::HostValues, String), String> {
     let home = PathBuf::from(&env["SPIRA_HOME"]);
     let instance = match instance {
         Some(i) => i.to_string(),
         None => spira_config::resolve::resolve_instance(env, &home)?,
     };
-    let resolved = spira_config::resolve::resolve_for_process(&home, &spira_config::resolve::derive_home_repo(&home, env), env)?;
+    let resolved = spira_config::resolve::resolve_for_process(
+        &home,
+        &spira_config::resolve::derive_home_repo(&home, env),
+        env,
+    )?;
     // Not `resolve_key`: it refuses a declared-empty value, which several host keys may hold.
-    let cfg = |k: &str| resolved.values.get(k).cloned().ok_or_else(|| format!("{k} is not a registered config key — refusing"));
+    let cfg = |k: &str| {
+        resolved
+            .values
+            .get(k)
+            .cloned()
+            .ok_or_else(|| format!("{k} is not a registered config key — refusing"))
+    };
     let path_tail = install::orchestrate::checked_tail(cfg("SPIRA_PATH")?)?;
-    let host = bootstrap::host_from(&instance, env, &cfg, env[spira_config::process::TOML_ENV].clone(), path_tail)?;
+    let host = bootstrap::host_from(
+        &instance,
+        env,
+        &cfg,
+        env[spira_config::process::TOML_ENV].clone(),
+        path_tail,
+    )?;
     Ok((host, cfg("SPIRA_METRICS_ENDPOINT")?))
 }
 
 fn group_gid(group: &str) -> Option<u32> {
-    let out = spira_config::bounded::bounded("getent").args(["group", group]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().split(':').nth(2)?.parse().ok()
+    let out = spira_config::bounded::bounded("getent")
+        .args(["group", group])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .split(':')
+        .nth(2)?
+        .parse()
+        .ok()
 }
 
 /// The same-user spira_lc credential: `SPIRA_LC_PASSWORD_FILE`, else the default path under
@@ -1812,22 +2454,45 @@ fn same_user_credential_path() -> String {
 /// What sets the Funnel mapping, or why it cannot: the `tailscale funnel` arguments when `/github` on `funnel_port` is
 /// not yet forwarded to the listener on `hook_port`, `None` when it is. Funnel is enabled per port, so a port that
 /// already serves another handler is refused rather than published.
-fn funnel_command(status: &str, serve: &str, funnel_port: u16, hook_port: u16) -> Result<FunnelPlan, String> {
+fn funnel_command(
+    status: &str,
+    serve: &str,
+    funnel_port: u16,
+    hook_port: u16,
+) -> Result<FunnelPlan, String> {
     use spira_config::funnel::{judge_text, Gap, PATH};
     match judge_text(status, serve, funnel_port, hook_port) {
         Ok(()) => return Ok(FunnelPlan::Right),
         Err(Gap::Down(why)) => return Ok(FunnelPlan::Down(why)),
         Err(_) => {}
     }
-    let (status, serve) = (serde_json::from_str::<serde_json::Value>(status).map_err(|e| e.to_string())?, serde_json::from_str::<serde_json::Value>(serve).map_err(|e| e.to_string())?);
-    let host = spira_config::funnel::dns_name(&status).ok_or("tailscale reports no name for this host")?;
+    let (status, serve) = (
+        serde_json::from_str::<serde_json::Value>(status).map_err(|e| e.to_string())?,
+        serde_json::from_str::<serde_json::Value>(serve).map_err(|e| e.to_string())?,
+    );
+    let host =
+        spira_config::funnel::dns_name(&status).ok_or("tailscale reports no name for this host")?;
     if let Some(others) = serve["Web"][format!("{host}:{funnel_port}")]["Handlers"].as_object() {
-        let foreign: Vec<&str> = others.keys().map(String::as_str).filter(|k| *k != PATH).collect();
+        let foreign: Vec<&str> = others
+            .keys()
+            .map(String::as_str)
+            .filter(|k| *k != PATH)
+            .collect();
         if !foreign.is_empty() {
             return Err(format!("port {funnel_port} already serves {}; Funnel is per port and would publish it: set spira.forge_hook_funnel_port to a port that serves only {PATH}", foreign.join(", ")));
         }
     }
-    Ok(FunnelPlan::Set(["funnel", "--bg", "--yes"].iter().map(|a| a.to_string()).chain([format!("--https={funnel_port}"), format!("--set-path={PATH}"), spira_config::funnel::proxy_target(hook_port)]).collect()))
+    Ok(FunnelPlan::Set(
+        ["funnel", "--bg", "--yes"]
+            .iter()
+            .map(|a| a.to_string())
+            .chain([
+                format!("--https={funnel_port}"),
+                format!("--set-path={PATH}"),
+                spira_config::funnel::proxy_target(hook_port),
+            ])
+            .collect(),
+    ))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1841,18 +2506,30 @@ enum FunnelPlan {
 /// Phase 4.9: the Funnel mapping from `/github` to the `forge.changed` listener's loopback port, when the listener is configured.
 fn funnel_phase(dry: bool) -> Result<(), String> {
     let port = |k: &str| spira_config::process::cfg(k).map(|v| v.trim().parse::<u16>().ok());
-    let (Some(hook), Some(funnel)) = (port("SPIRA_FORGE_HOOK_PORT")?, port("SPIRA_FORGE_HOOK_FUNNEL_PORT")?) else {
+    let (Some(hook), Some(funnel)) = (
+        port("SPIRA_FORGE_HOOK_PORT")?,
+        port("SPIRA_FORGE_HOOK_FUNNEL_PORT")?,
+    ) else {
         skip("the forge.changed listener is not configured (spira.forge_hook_port is empty)");
         return Ok(());
     };
     let read = |args: &[&str]| match tool_output("tailscale", args, &[]) {
         (0, out) => Ok(out),
-        (rc, out) => Err(format!("tailscale {} exited {rc}: {}", args.join(" "), out.trim())),
+        (rc, out) => Err(format!(
+            "tailscale {} exited {rc}: {}",
+            args.join(" "),
+            out.trim()
+        )),
     };
-    let documents = read(&["status", "--json"]).and_then(|status| Ok((status, read(&["serve", "status", "--json"])?)));
-    let args = match documents.and_then(|(status, serve)| funnel_command(&status, &serve, funnel, hook)) {
+    let documents = read(&["status", "--json"])
+        .and_then(|status| Ok((status, read(&["serve", "status", "--json"])?)));
+    let args = match documents
+        .and_then(|(status, serve)| funnel_command(&status, &serve, funnel, hook))
+    {
         Ok(FunnelPlan::Right) => {
-            skip(&format!("Funnel forwards /github on port {funnel} to 127.0.0.1:{hook}"));
+            skip(&format!(
+                "Funnel forwards /github on port {funnel} to 127.0.0.1:{hook}"
+            ));
             return Ok(());
         }
         Ok(FunnelPlan::Down(why)) => {
@@ -1880,12 +2557,14 @@ fn funnel_phase(dry: bool) -> Result<(), String> {
 /// rounds from there and its round files are removed; refused while one names an open round.
 fn round_records_phase(dry: bool) -> Result<(), String> {
     let on_store = bootstrap::declared("SPIRA_LC_STORE_PATH").is_some()
-        && bootstrap::declared("SPIRA_LC_LIFECYCLE_ON_STORE").is_some_and(|v| v.trim().parse::<u8>().is_ok_and(|n| n != 0));
+        && bootstrap::declared("SPIRA_LC_LIFECYCLE_ON_STORE")
+            .is_some_and(|v| v.trim().parse::<u8>().is_ok_and(|n| n != 0));
     if !on_store {
         skip("the batch machine is not on the control store — the queue's round files are still the record of the open rounds");
         return Ok(());
     }
-    let queue_dir = bootstrap::declared("SPIRA_QUEUE_DIR").ok_or("SPIRA_QUEUE_DIR is declared empty — cannot find the round files")?;
+    let queue_dir = bootstrap::declared("SPIRA_QUEUE_DIR")
+        .ok_or("SPIRA_QUEUE_DIR is declared empty — cannot find the round files")?;
     let files = install::round_records::round_files(Path::new(&queue_dir));
     if files.is_empty() {
         skip("no round files to remove");
@@ -1894,8 +2573,20 @@ fn round_records_phase(dry: bool) -> Result<(), String> {
     let lc = spira_store::lifecycle_row::lc_bin()?;
     let gone = install::round_records::plan(&files, |batch| {
         // batch-job: one store read per round file; bounded at 30 s by timeout(1).
-        let o = Command::new("timeout").arg("30").arg(&lc).args(["show-batch", batch]).stdin(Stdio::null()).output().map_err(|e| format!("cannot run spira-lc: {e}"))?;
-        let v: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| format!("spira-lc show-batch {batch} exited {:?}: {}", o.status.code(), String::from_utf8_lossy(&o.stderr).trim()))?;
+        let o = Command::new("timeout")
+            .arg("30")
+            .arg(&lc)
+            .args(["show-batch", batch])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run spira-lc: {e}"))?;
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| {
+            format!(
+                "spira-lc show-batch {batch} exited {:?}: {}",
+                o.status.code(),
+                String::from_utf8_lossy(&o.stderr).trim()
+            )
+        })?;
         match (o.status.code(), v.get("state").and_then(|s| s.as_str())) {
             (Some(0), Some(state)) => Ok(Some(state.to_string())),
             (Some(1), None) => Ok(None),
@@ -1942,7 +2633,13 @@ fn control_store_step(dry: bool, systemctl: &RealSystemctl, run: &Path) -> Resul
         would("create the control store at SPIRA_LC_STORE_PATH if absent (spira-lc admin-create-store)");
     } else {
         control_store_phase()?;
-        install::orchestrate::start_store_service(systemctl, &HostDeps, "lc-serve.service", &run.join("spira-lc.log"), 20)?;
+        install::orchestrate::start_store_service(
+            systemctl,
+            &HostDeps,
+            "lc-serve.service",
+            &run.join("spira-lc.log"),
+            20,
+        )?;
         info("lc-serve.service active on the control store");
         return Ok(true);
     }
@@ -1959,27 +2656,48 @@ fn control_store_phase() -> Result<(), String> {
         return Ok(());
     }
     if let Some(dir) = Path::new(&path).parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let lc = spira_store::lifecycle_row::lc_bin()?;
     // batch-job: one-time creation of the control store; bounded at 60 s by timeout(1).
-    let o = Command::new("timeout").arg("60").arg(&lc).arg("admin-create-store").stdin(Stdio::null()).output().map_err(|e| format!("cannot run spira-lc: {e}"))?;
+    let o = Command::new("timeout")
+        .arg("60")
+        .arg(&lc)
+        .arg("admin-create-store")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run spira-lc: {e}"))?;
     if !o.status.success() {
-        return Err(format!("spira-lc admin-create-store exited {:?}: {}{}", o.status.code(), String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
+        return Err(format!(
+            "spira-lc admin-create-store exited {:?}: {}{}",
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ));
     }
     info(&format!("created the control store at {path}"));
     Ok(())
 }
 
 fn db_wait_secs() -> u64 {
-    nonempty_env("SPIRA_INSTALL_DB_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30)
+    nonempty_env("SPIRA_INSTALL_DB_WAIT")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30)
 }
 
 fn seed_phase() -> Result<(), String> {
     let lc = spira_store::lifecycle_row::lc_bin()?;
-    let unit = if spira_config::resolve::lc_system_mode() { "spira-lc.service" } else { "lc-serve.service" };
+    let unit = if spira_config::resolve::lc_system_mode() {
+        "spira-lc.service"
+    } else {
+        "lc-serve.service"
+    };
     let socket = spira_config::process::cfg("SPIRA_LC_SOCKET")?;
-    let service = install::orchestrate::StoreService { unit, socket: &socket };
+    let service = install::orchestrate::StoreService {
+        unit,
+        socket: &socket,
+    };
     install::orchestrate::seed_statutes(&HostDeps, &lc, &service, db_wait_secs(), &mut || {
         info("seeding statutes");
         let (rc, out) = tool_output("seed.sh", &[], &[]);
@@ -1992,12 +2710,31 @@ fn seed_phase() -> Result<(), String> {
 fn content_reader_phase() -> Result<String, String> {
     let lc = spira_store::lifecycle_row::lc_bin()?;
     let mut lines = Vec::new();
-    for verb in ["admin-close-root", "admin-provision-reader", "admin-provision-writer", "admin-ensure-indexes"] {
+    for verb in [
+        "admin-close-root",
+        "admin-provision-reader",
+        "admin-provision-writer",
+        "admin-ensure-indexes",
+    ] {
         // batch-job: one-time user and grants on the local Dolt server; bounded at 120 s by timeout(1).
-        let o = Command::new("timeout").arg("120").arg(&lc).arg(verb).stdin(Stdio::null()).output().map_err(|e| format!("cannot run spira-lc: {e}"))?;
-        let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let o = Command::new("timeout")
+            .arg("120")
+            .arg(&lc)
+            .arg(verb)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run spira-lc: {e}"))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
         if !o.status.success() {
-            return Err(format!("spira-lc {verb} exited {:?}: {}", o.status.code(), text.trim()));
+            return Err(format!(
+                "spira-lc {verb} exited {:?}: {}",
+                o.status.code(),
+                text.trim()
+            ));
         }
         lines.push(text.trim().to_string());
     }
@@ -2006,16 +2743,29 @@ fn content_reader_phase() -> Result<String, String> {
 
 fn create_same_user_credential(path: &str) -> Result<(), String> {
     if let Some(dir) = Path::new(path).parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     write_random_credential(path, 0o600, None)
 }
 
-fn write_random_credential(path: &str, mode: u32, owner: Option<(&str, &str)>) -> Result<(), String> {
+fn write_random_credential(
+    path: &str,
+    mode: u32,
+    owner: Option<(&str, &str)>,
+) -> Result<(), String> {
     let mut buf = [0u8; 32];
-    std::fs::File::open(system_paths::DEV_URANDOM).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf)).map_err(|e| e.to_string())?;
+    std::fs::File::open(system_paths::DEV_URANDOM)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf))
+        .map_err(|e| e.to_string())?;
     let encoded = base64_no_pad(&buf);
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(path).map_err(|e| e.to_string())?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(path)
+        .map_err(|e| e.to_string())?;
     f.write_all(encoded.as_bytes()).map_err(|e| e.to_string())?;
     if let Some((user, group)) = owner {
         run_ok("chown", &[&format!("{user}:{group}"), path])?;
@@ -2051,8 +2801,14 @@ mod dependency_fetch_tests {
     #[test_id(tm868ki)]
     #[test]
     fn sccache_target_maps_known_arches_to_mozillas_release_triples() {
-        assert_eq!(sccache_target("x86_64").unwrap(), "x86_64-unknown-linux-musl");
-        assert_eq!(sccache_target("aarch64").unwrap(), "aarch64-unknown-linux-musl");
+        assert_eq!(
+            sccache_target("x86_64").unwrap(),
+            "x86_64-unknown-linux-musl"
+        );
+        assert_eq!(
+            sccache_target("aarch64").unwrap(),
+            "aarch64-unknown-linux-musl"
+        );
         assert!(sccache_target("riscv64").is_err());
     }
 
@@ -2084,7 +2840,10 @@ mod dependency_fetch_tests {
         // mozilla/sccache's release.yml packs the binary at <dirname>/sccache where
         // <dirname> is the same string the published .tar.gz's own filename is built
         // from — not just "sccache" at the tarball root.
-        assert_eq!(sccache_tar_member("x86_64-unknown-linux-musl"), "sccache-v0.18.0-x86_64-unknown-linux-musl/sccache");
+        assert_eq!(
+            sccache_tar_member("x86_64-unknown-linux-musl"),
+            "sccache-v0.18.0-x86_64-unknown-linux-musl/sccache"
+        );
     }
 
     /// The exact text of sccache 0.18.0's own "Enabled features" block (captured live,
@@ -2108,7 +2867,9 @@ mod dependency_fetch_tests {
     #[test_id(tvsdbyy)]
     #[test]
     fn sccache_help_has_webdav_missing_line_fails() {
-        assert!(!sccache_help_has_webdav("sccache: error: no such option --help\n"));
+        assert!(!sccache_help_has_webdav(
+            "sccache: error: no such option --help\n"
+        ));
     }
     #[test_id(t208dyl)]
     #[test]
@@ -2119,11 +2880,20 @@ mod dependency_fetch_tests {
         std::fs::create_dir_all(release.join("spira")).unwrap();
         std::fs::write(release.join("spira/conf.sh"), "").unwrap();
         std::fs::create_dir_all(&home).unwrap();
-        let _env = testkit::env(&[("HOME", home.to_str()), (spira_config::RELEASE_ENV, release.to_str())]);
-        dependencies(true).expect("a release carrying no vendor/ directory installs its dependencies");
+        let _env = testkit::env(&[
+            ("HOME", home.to_str()),
+            (spira_config::RELEASE_ENV, release.to_str()),
+        ]);
+        dependencies(true)
+            .expect("a release carrying no vendor/ directory installs its dependencies");
         let retired = [concat!("ae", "rc"), concat!("spira-", "sendmail")];
         let named = |n: &str| retired.iter().any(|w| n.contains(w));
-        let find = || walk(&home).into_iter().filter(|p| p.file_name().is_some_and(|n| named(&n.to_string_lossy()))).collect::<Vec<_>>();
+        let find = || {
+            walk(&home)
+                .into_iter()
+                .filter(|p| p.file_name().is_some_and(|n| named(&n.to_string_lossy())))
+                .collect::<Vec<_>>()
+        };
         assert!(find().is_empty(), "{:?}", find());
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
         std::fs::write(home.join(".local/bin").join(retired[0]), "").unwrap();
@@ -2131,8 +2901,19 @@ mod dependency_fetch_tests {
     }
 
     fn walk(dir: &Path) -> Vec<PathBuf> {
-        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-        rd.flatten().flat_map(|e| { let p = e.path(); let mut v = vec![p.clone()]; if p.is_dir() { v.extend(walk(&p)); } v }).collect()
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        rd.flatten()
+            .flat_map(|e| {
+                let p = e.path();
+                let mut v = vec![p.clone()];
+                if p.is_dir() {
+                    v.extend(walk(&p));
+                }
+                v
+            })
+            .collect()
     }
 }
 
@@ -2151,13 +2932,27 @@ mod dovecot_dropin_tests {
         std::fs::create_dir_all(&lib).unwrap();
         let search = [lib.to_str().unwrap()];
         assert_eq!(install_dovecot_dropin(&home, &units, &search), Ok(false));
-        assert!(!units.join("dovecot.service.d").exists(), "no dovecot, no drop-in");
+        assert!(
+            !units.join("dovecot.service.d").exists(),
+            "no dovecot, no drop-in"
+        );
         std::fs::write(lib.join("dovecot.service"), "[Service]\n").unwrap();
         assert_eq!(install_dovecot_dropin(&home, &units, &search), Ok(true));
-        let out = std::fs::read_to_string(units.join("dovecot.service.d/spira-tailnet.conf")).unwrap();
-        assert!(out.contains("After=tailscaled.service network-online.target"), "{out}");
-        assert!(out.contains("Restart=on-failure") && out.contains("StartLimitIntervalSec=0"), "{out}");
-        assert_eq!(install_dovecot_dropin(&home, &units, &search), Ok(false), "a rerun changes nothing");
+        let out =
+            std::fs::read_to_string(units.join("dovecot.service.d/spira-tailnet.conf")).unwrap();
+        assert!(
+            out.contains("After=tailscaled.service network-online.target"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Restart=on-failure") && out.contains("StartLimitIntervalSec=0"),
+            "{out}"
+        );
+        assert_eq!(
+            install_dovecot_dropin(&home, &units, &search),
+            Ok(false),
+            "a rerun changes nothing"
+        );
     }
 }
 
@@ -2170,11 +2965,21 @@ mod dolt_yaml_tests {
     fn dolt_template_renders_with_the_data_dir() {
         let td = testkit::TempDir::new("dolt-yaml");
         let root = td.path().to_path_buf();
-        let tpl = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/dolt-server.yaml");
+        let tpl = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd/dolt-server.yaml");
         let dest = root.join("dolt-server.yaml");
         let dest = dest.to_str().unwrap();
         let data = root.to_str().unwrap();
-        assert_eq!(place_dolt_yaml(tpl.to_str().unwrap(), dest, &[("@SPIRA_DOLT_DATA@", data)], false), 1);
+        assert_eq!(
+            place_dolt_yaml(
+                tpl.to_str().unwrap(),
+                dest,
+                &[("@SPIRA_DOLT_DATA@", data)],
+                false
+            ),
+            1
+        );
         let out = std::fs::read_to_string(dest).unwrap();
         assert!(out.contains(&format!("data_dir: \"{data}\"")), "{out}");
         assert!(!out.contains("@SPIRA_"), "{out}");
@@ -2196,7 +3001,9 @@ mod dolt_metrics_tests {
         std::fs::write(&path, r#"{"user.name":"x"}"#).unwrap();
         set_dolt_metrics_disabled(&path).unwrap();
         assert!(dolt_metrics_disabled(&path));
-        assert!(std::fs::read_to_string(&path).unwrap().contains("user.name"));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("user.name"));
     }
 
     #[test_id(tbsh42d)]
@@ -2234,14 +3041,34 @@ mod nix_gc_tests {
         std::fs::create_dir_all(&profile).unwrap();
         let bin = profile.join("nix-collect-garbage");
         testkit::write_exe(&bin, "#!/bin/sh\n");
-        let units = Arc::new(ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0))));
-        units.script(install::NIX_GC_UNIT_TASK, 1_000, runtime::units::Exit::Code(0));
-        let gc = GcPlan { profile_bin: profile, log: td.path().join("run/nix-gc.log"), key: "rel1".into() };
-        Fixture { td, root, units, gc }
+        let units = Arc::new(ScriptedUnits::new(Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        )));
+        units.script(
+            install::NIX_GC_UNIT_TASK,
+            1_000,
+            runtime::units::Exit::Code(0),
+        );
+        let gc = GcPlan {
+            profile_bin: profile,
+            log: td.path().join("run/nix-gc.log"),
+            key: "rel1".into(),
+        };
+        Fixture {
+            td,
+            root,
+            units,
+            gc,
+        }
     }
 
     /// A `nix build` that repoints the env link at `store/<n>`, and a `nix-store` that records its call.
-    fn runner<'a>(f: &'a Fixture, next: &'a str, calls: &'a RefCell<Vec<String>>, root_fails: bool) -> impl Fn(&str, &[&str]) -> Result<(), String> + 'a {
+    fn runner<'a>(
+        f: &'a Fixture,
+        next: &'a str,
+        calls: &'a RefCell<Vec<String>>,
+        root_fails: bool,
+    ) -> impl Fn(&str, &[&str]) -> Result<(), String> + 'a {
         move |prog, args| {
             calls.borrow_mut().push(prog.to_string());
             if prog == "nix" {
@@ -2252,7 +3079,11 @@ mod nix_gc_tests {
                 std::os::unix::fs::symlink(&dest, out).unwrap();
                 return Ok(());
             }
-            if root_fails { Err("no root".into()) } else { Ok(()) }
+            if root_fails {
+                Err("no root".into())
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -2272,14 +3103,32 @@ mod nix_gc_tests {
         let f = fixture();
         let home = home_with_env(&f);
         let calls = RefCell::new(vec![]);
-        build_spira_env_with(false, &home, &f.root, &runner(&f, "new", &calls, false), Some(&*f.units as &dyn Units), Some(&f.gc)).unwrap();
+        build_spira_env_with(
+            false,
+            &home,
+            &f.root,
+            &runner(&f, "new", &calls, false),
+            Some(&*f.units as &dyn Units),
+            Some(&f.gc),
+        )
+        .unwrap();
         assert_eq!(*calls.borrow(), ["nix", "nix-store"]);
         let started = f.units.calls();
         assert_eq!(started.len(), 1, "{started:?}");
-        let name = runtime::units::UnitHandle::of(install::NIX_GC_UNIT_TASK, "rel1").unwrap().name;
+        let name = runtime::units::UnitHandle::of(install::NIX_GC_UNIT_TASK, "rel1")
+            .unwrap()
+            .name;
         assert!(started[0].contains(&name), "{started:?}");
         let props = f.units.props(&name);
-        assert_eq!((props.cpu_quota_pct, props.nice, props.io_class.as_deref(), props.runtime_max_ms), (Some(20), Some(10), Some("idle"), Some(1_800_000)));
+        assert_eq!(
+            (
+                props.cpu_quota_pct,
+                props.nice,
+                props.io_class.as_deref(),
+                props.runtime_max_ms
+            ),
+            (Some(20), Some(10), Some("idle"), Some(1_800_000))
+        );
         assert_eq!(props.output_append, Some(f.gc.log.clone()));
     }
 
@@ -2289,22 +3138,57 @@ mod nix_gc_tests {
         let f = fixture();
         let home = home_with_env(&f);
         let calls = RefCell::new(vec![]);
-        build_spira_env_with(false, &home, &f.root, &runner(&f, "old", &calls, false), Some(&*f.units as &dyn Units), Some(&f.gc)).unwrap();
+        build_spira_env_with(
+            false,
+            &home,
+            &f.root,
+            &runner(&f, "old", &calls, false),
+            Some(&*f.units as &dyn Units),
+            Some(&f.gc),
+        )
+        .unwrap();
         assert_eq!(*calls.borrow(), ["nix"]);
         assert_eq!(f.units.calls().len(), 1);
     }
 
     #[test_id(t64w7cu)]
     #[test]
-    fn the_plan_takes_the_profile_bin_the_run_dir_and_the_release_name_and_refuses_what_does_not_resolve() {
+    fn the_plan_takes_the_profile_bin_the_run_dir_and_the_release_name_and_refuses_what_does_not_resolve(
+    ) {
         let td = testkit::TempDir::new("nix-gc-plan");
         let root = td.path().join("spira-rel9");
         std::fs::create_dir_all(&root).unwrap();
         let (bin, run) = (td.path().join("p/bin"), td.path().join("r"));
-        let g = gc_plan(Ok(bin.display().to_string()), Ok(run.display().to_string()), &root).unwrap();
-        assert_eq!((g.profile_bin, g.log, g.key), (bin.clone(), run.join("nix-gc.log"), "spira-rel9".to_string()));
-        assert_eq!(gc_plan(Err("no profile".into()), Ok(run.display().to_string()), &root).err().as_deref(), Some("no profile"));
-        assert_eq!(gc_plan(Ok(bin.display().to_string()), Err("no run".into()), &root).err().as_deref(), Some("no run"));
+        let g = gc_plan(
+            Ok(bin.display().to_string()),
+            Ok(run.display().to_string()),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(
+            (g.profile_bin, g.log, g.key),
+            (
+                bin.clone(),
+                run.join("nix-gc.log"),
+                "spira-rel9".to_string()
+            )
+        );
+        assert_eq!(
+            gc_plan(
+                Err("no profile".into()),
+                Ok(run.display().to_string()),
+                &root
+            )
+            .err()
+            .as_deref(),
+            Some("no profile")
+        );
+        assert_eq!(
+            gc_plan(Ok(bin.display().to_string()), Err("no run".into()), &root)
+                .err()
+                .as_deref(),
+            Some("no run")
+        );
     }
 
     #[test_id(tsfe9w7)]
@@ -2313,7 +3197,15 @@ mod nix_gc_tests {
         let f = fixture();
         let home = home_with_env(&f);
         let calls = RefCell::new(vec![]);
-        build_spira_env_with(true, &home, &f.root, &runner(&f, "new", &calls, false), Some(&*f.units as &dyn Units), Some(&f.gc)).unwrap();
+        build_spira_env_with(
+            true,
+            &home,
+            &f.root,
+            &runner(&f, "new", &calls, false),
+            Some(&*f.units as &dyn Units),
+            Some(&f.gc),
+        )
+        .unwrap();
         assert!(calls.borrow().is_empty());
         assert!(f.units.calls().is_empty());
     }
@@ -2324,7 +3216,15 @@ mod nix_gc_tests {
         let f = fixture();
         let home = home_with_env(&f);
         let calls = RefCell::new(vec![]);
-        let err = build_spira_env_with(false, &home, &f.root, &runner(&f, "new", &calls, true), Some(&*f.units as &dyn Units), Some(&f.gc)).unwrap_err();
+        let err = build_spira_env_with(
+            false,
+            &home,
+            &f.root,
+            &runner(&f, "new", &calls, true),
+            Some(&*f.units as &dyn Units),
+            Some(&f.gc),
+        )
+        .unwrap_err();
         assert!(err.contains("cannot root the previous spira-env"), "{err}");
         assert!(f.units.calls().is_empty());
     }
@@ -2336,7 +3236,15 @@ mod nix_gc_tests {
         let home = home_with_env(&f);
         let calls = RefCell::new(vec![]);
         let unscripted = ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
-        build_spira_env_with(false, &home, &f.root, &runner(&f, "new", &calls, false), Some(&unscripted as &dyn Units), Some(&f.gc)).unwrap();
+        build_spira_env_with(
+            false,
+            &home,
+            &f.root,
+            &runner(&f, "new", &calls, false),
+            Some(&unscripted as &dyn Units),
+            Some(&f.gc),
+        )
+        .unwrap();
         assert!(unscripted.calls().is_empty());
     }
 
@@ -2346,9 +3254,21 @@ mod nix_gc_tests {
         let f = fixture();
         let home = home_with_env(&f);
         let calls = RefCell::new(vec![]);
-        let mut gc = GcPlan { profile_bin: f.gc.profile_bin.clone(), log: f.gc.log.clone(), key: f.gc.key.clone() };
+        let mut gc = GcPlan {
+            profile_bin: f.gc.profile_bin.clone(),
+            log: f.gc.log.clone(),
+            key: f.gc.key.clone(),
+        };
         gc.profile_bin = f.td.path().join("nowhere");
-        build_spira_env_with(false, &home, &f.root, &runner(&f, "new", &calls, false), Some(&*f.units as &dyn Units), Some(&gc)).unwrap();
+        build_spira_env_with(
+            false,
+            &home,
+            &f.root,
+            &runner(&f, "new", &calls, false),
+            Some(&*f.units as &dyn Units),
+            Some(&gc),
+        )
+        .unwrap();
         assert!(f.units.calls().is_empty(), "no binary, no unit");
     }
 
@@ -2368,10 +3288,12 @@ mod nix_gc_tests {
 mod proc_starts_phase_tests {
     use super::*;
 
-        #[test_id(trkxi50)]
-        #[test]
+    #[test_id(trkxi50)]
+    #[test]
     fn a_harness_home_owned_by_root_is_refused_and_one_owned_by_a_user_is_not() {
-        assert!(refuse_root_owner(0, "h").unwrap_err().contains("owned by root"));
+        assert!(refuse_root_owner(0, "h")
+            .unwrap_err()
+            .contains("owned by root"));
         assert_eq!(refuse_root_owner(1000, "h"), Ok(()));
     }
 
@@ -2379,9 +3301,16 @@ mod proc_starts_phase_tests {
     #[test]
     fn a_home_that_cannot_be_read_is_refused() {
         let td = testkit::TempDir::new("proc-starts-phase");
-        let host = install::values::HostValues { home: td.path().join("absent").display().to_string(), ..Default::default() };
+        let host = install::values::HostValues {
+            home: td.path().join("absent").display().to_string(),
+            ..Default::default()
+        };
         let none = |_: &str, _: &[&str]| Ok(());
-        assert!(proc_starts_phase(&host, "operator", &bootstrap::stat_owner, td.path(), &none).unwrap_err().contains("cannot stat"));
+        assert!(
+            proc_starts_phase(&host, "operator", &bootstrap::stat_owner, td.path(), &none)
+                .unwrap_err()
+                .contains("cannot stat")
+        );
     }
 
     #[test_id(ttsyx67)]
@@ -2390,8 +3319,14 @@ mod proc_starts_phase_tests {
         let unset = || Err("SPIRA_TOML is not set".to_string());
         assert_eq!(proc_starts_or_declared(true, false, unset), Ok(true));
         for (proc_starts, system_user) in [(false, false), (false, true), (true, true)] {
-            assert_eq!(proc_starts_or_declared(proc_starts, system_user, unset), unset().map(|()| false));
-            assert_eq!(proc_starts_or_declared(proc_starts, system_user, || Ok(())), Ok(false));
+            assert_eq!(
+                proc_starts_or_declared(proc_starts, system_user, unset),
+                unset().map(|()| false)
+            );
+            assert_eq!(
+                proc_starts_or_declared(proc_starts, system_user, || Ok(())),
+                Ok(false)
+            );
         }
     }
 
@@ -2415,20 +3350,45 @@ mod proc_starts_phase_tests {
         let td = testkit::TempDir::new("proc-starts-sudo");
         let release = spira_config::process::fixture_release(td.path(), true);
         std::fs::create_dir_all(release.join("systemd")).unwrap();
-        let template = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/spira-proc-starts.service");
+        let template = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd/spira-proc-starts.service");
         std::fs::copy(template, release.join("systemd/spira-proc-starts.service")).unwrap();
-        let (run_dir, prod) = (td.path().join("run").display().to_string(), release.join("spira").display().to_string());
+        let (run_dir, prod) = (
+            td.path().join("run").display().to_string(),
+            release.join("spira").display().to_string(),
+        );
         let workspaces = td.path().display().to_string();
         // An empty cache root is a declared value, not a missing one.
-        let mut declare = vec![("SPIRA_RUN", run_dir.as_str()), ("SPIRA_PROD", &prod), ("SPIRA_WORKSPACES", &workspaces), ("SPIRA_SCCACHE_DAV_ROOT", "")];
-        declare.extend(case.metrics_endpoint.as_deref().map(|e| ("SPIRA_METRICS_ENDPOINT", e)));
+        let mut declare = vec![
+            ("SPIRA_RUN", run_dir.as_str()),
+            ("SPIRA_PROD", &prod),
+            ("SPIRA_WORKSPACES", &workspaces),
+            ("SPIRA_SCCACHE_DAV_ROOT", ""),
+        ];
+        declare.extend(
+            case.metrics_endpoint
+                .as_deref()
+                .map(|e| ("SPIRA_METRICS_ENDPOINT", e)),
+        );
         let toml = spira_config::process::fixture_toml(td.path(), &declare);
         let home = td.path().join("operator-home");
         std::fs::create_dir_all(home.join(".config/systemd/user")).unwrap();
-        std::fs::write(home.join(".config/systemd/user/spira-runtime-prod.service"), format!("[Service]\nEnvironment=SPIRA_TOML={}\nExecStart={}/bin/spira-runtime serve\n", toml.display(), release.display())).unwrap();
+        std::fs::write(
+            home.join(".config/systemd/user/spira-runtime-prod.service"),
+            format!(
+                "[Service]\nEnvironment=SPIRA_TOML={}\nExecStart={}/bin/spira-runtime serve\n",
+                toml.display(),
+                release.display()
+            ),
+        )
+        .unwrap();
         let dest = td.path().join("etc");
         std::fs::create_dir_all(&dest).unwrap();
-        let env = std::collections::BTreeMap::from([("PATH".to_string(), format!("{}:{}", system_paths::USR_BIN, system_paths::BIN))]);
+        let env = std::collections::BTreeMap::from([(
+            "PATH".to_string(),
+            format!("{}:{}", system_paths::USR_BIN, system_paths::BIN),
+        )]);
         let passwd = move |_: u32| Ok(("operator".to_string(), home.clone()));
         let calls = std::cell::RefCell::new(Vec::new());
         let rendered = std::cell::RefCell::new(String::new());
@@ -2436,7 +3396,9 @@ mod proc_starts_phase_tests {
             if prog == "install" {
                 *rendered.borrow_mut() = std::fs::read_to_string(args[2]).unwrap();
             }
-            calls.borrow_mut().push(format!("{prog} {}", args.join(" ")));
+            calls
+                .borrow_mut()
+                .push(format!("{prog} {}", args.join(" ")));
             match case.failing_program {
                 Some(p) if p == prog => Err(format!("{prog} failed")),
                 _ => Ok(()),
@@ -2448,7 +3410,18 @@ mod proc_starts_phase_tests {
             Ok(())
         };
         let owner = |_: &Path| Ok(1000);
-        let got = standalone_proc_starts_with(None, &release.join("bin/spira-install"), &env, &owner, &passwd, &pin, !case.not_root, &dest, &run, case.dry);
+        let got = standalone_proc_starts_with(
+            None,
+            &release.join("bin/spira-install"),
+            &env,
+            &owner,
+            &passwd,
+            &pin,
+            !case.not_root,
+            &dest,
+            &run,
+            case.dry,
+        );
         assert_eq!(pinned.into_inner(), Some(release.join("spira")));
         (td, calls.into_inner(), rendered.into_inner(), got)
     }
@@ -2457,11 +3430,18 @@ mod proc_starts_phase_tests {
     fn plain_sudo_push(case: Case) -> String {
         let (addr, sink) = spira_otel::metrics::fixture::fixture_sink_settled();
         install::telemetry::meter_to("install", || {
-            let (_td, _, _, ran) = plain_sudo_metered(Case { metrics_endpoint: Some(addr), ..case });
+            let (_td, _, _, ran) = plain_sudo_metered(Case {
+                metrics_endpoint: Some(addr),
+                ..case
+            });
             proc_starts_report(ran)
         });
         let body = sink.settle().expect("no push reached the fixture sink");
-        for want in ["spira_component_invocations", "spira_component_duration_seconds", "install"] {
+        for want in [
+            "spira_component_invocations",
+            "spira_component_duration_seconds",
+            "install",
+        ] {
             assert!(body.contains(want), "{want} missing from the push");
         }
         body
@@ -2470,13 +3450,21 @@ mod proc_starts_phase_tests {
     #[test_id(ttyki5d)]
     #[test]
     fn under_plain_sudo_the_run_pushes_to_the_endpoint_of_the_derived_config() {
-        assert!(plain_sudo_push(Case { dry: true, ..Case::default() }).contains("ok"));
+        assert!(plain_sudo_push(Case {
+            dry: true,
+            ..Case::default()
+        })
+        .contains("ok"));
     }
 
     #[test_id(tttj7jo)]
     #[test]
     fn a_refusal_after_the_config_resolved_pushes_an_error() {
-        assert!(plain_sudo_push(Case { not_root: true, ..Case::default() }).contains("error"));
+        assert!(plain_sudo_push(Case {
+            not_root: true,
+            ..Case::default()
+        })
+        .contains("error"));
     }
 
     #[test_id(t1jlih1)]
@@ -2486,7 +3474,14 @@ mod proc_starts_phase_tests {
         assert_eq!(got, Ok(()));
         let at = |p: &str| td.path().join(p).display().to_string();
         let dest = at("etc/spira-proc-starts.service");
-        assert_eq!(calls, [format!("install -m 0644 {dest}.tmp {dest}"), "systemctl daemon-reload".to_string(), "systemctl enable --now spira-proc-starts.service".to_string()]);
+        assert_eq!(
+            calls,
+            [
+                format!("install -m 0644 {dest}.tmp {dest}"),
+                "systemctl daemon-reload".to_string(),
+                "systemctl enable --now spira-proc-starts.service".to_string()
+            ]
+        );
         let lines: Vec<&str> = unit.lines().map(str::trim).collect();
         for want in [
             format!("ExecStart={}/bin/proc-starts", at("release")),
@@ -2496,14 +3491,23 @@ mod proc_starts_phase_tests {
         ] {
             assert!(lines.contains(&want.as_str()), "{want} missing:\n{unit}");
         }
-        let path = lines.iter().find(|l| l.starts_with("Environment=PATH=")).unwrap();
-        assert!(path.contains(&at("operator-home/.local/lib/spira-env/bin")) && !path.contains("/root"), "{path}");
+        let path = lines
+            .iter()
+            .find(|l| l.starts_with("Environment=PATH="))
+            .unwrap();
+        assert!(
+            path.contains(&at("operator-home/.local/lib/spira-env/bin")) && !path.contains("/root"),
+            "{path}"
+        );
     }
 
     #[test_id(t4iqu4l)]
     #[test]
     fn a_dry_run_says_what_it_would_do_and_runs_nothing() {
-        let (_td, calls, _, got) = plain_sudo(Case { dry: true, ..Case::default() });
+        let (_td, calls, _, got) = plain_sudo(Case {
+            dry: true,
+            ..Case::default()
+        });
         assert_eq!(got, Ok(()));
         assert!(calls.is_empty(), "{calls:?}");
     }
@@ -2511,9 +3515,18 @@ mod proc_starts_phase_tests {
     #[test_id(thpxvo5)]
     #[test]
     fn without_root_it_refuses_with_the_sudo_command_and_runs_nothing() {
-        let (td, calls, _, got) = plain_sudo(Case { not_root: true, ..Case::default() });
+        let (td, calls, _, got) = plain_sudo(Case {
+            not_root: true,
+            ..Case::default()
+        });
         let e = got.unwrap_err();
-        assert!(e.contains(&format!("sudo {}/release/bin/spira-install --proc-starts", td.path().display())), "{e}");
+        assert!(
+            e.contains(&format!(
+                "sudo {}/release/bin/spira-install --proc-starts",
+                td.path().display()
+            )),
+            "{e}"
+        );
         assert_eq!(proc_starts_exit(&e), 1);
         assert!(calls.is_empty(), "{calls:?}");
     }
@@ -2521,7 +3534,10 @@ mod proc_starts_phase_tests {
     #[test_id(tfohatf)]
     #[test]
     fn a_command_that_fails_in_the_phase_exits_as_a_phase_failure() {
-        let (_td, calls, _, got) = plain_sudo(Case { failing_program: Some("systemctl"), ..Case::default() });
+        let (_td, calls, _, got) = plain_sudo(Case {
+            failing_program: Some("systemctl"),
+            ..Case::default()
+        });
         let e = got.unwrap_err();
         assert!(e.contains("systemctl failed"), "{e}");
         assert_eq!(proc_starts_exit(&e), 2);
@@ -2534,7 +3550,10 @@ mod live_dwarf_tests {
     use super::*;
 
     fn dwarf_of(home: &Path) -> Vec<(String, String)> {
-        vec![("77".into(), format!("rels/t1/bin/dwarf\0--home\0{}\0builder\0", home.display()))]
+        vec![(
+            "77".into(),
+            format!("rels/t1/bin/dwarf\0--home\0{}\0builder\0", home.display()),
+        )]
     }
 
     #[test_id(t241n3c)]
@@ -2547,11 +3566,25 @@ mod live_dwarf_tests {
         std::fs::create_dir_all(&other).unwrap();
         std::os::unix::fs::symlink(&tag, &current).unwrap();
         let spelt = |p: &Path| p.display().to_string();
-        let refuses = |home: &Path, prod: &Path, dwarf: &Path| live_dwarf_conflict(&spelt(home), &spelt(prod), &dwarf_of(dwarf)).is_err();
-        assert!(refuses(&current, &current, &tag), "SPIRA_HOME a symlink, the dwarf names its target");
-        assert!(refuses(&tag, &tag, &current), "the dwarf names a symlink to SPIRA_HOME");
-        assert!(refuses(&other, &current, &tag), "the dwarf's home is SPIRA_PROD");
-        assert!(!refuses(&current, &current, &other), "another installation's dwarf");
+        let refuses = |home: &Path, prod: &Path, dwarf: &Path| {
+            live_dwarf_conflict(&spelt(home), &spelt(prod), &dwarf_of(dwarf)).is_err()
+        };
+        assert!(
+            refuses(&current, &current, &tag),
+            "SPIRA_HOME a symlink, the dwarf names its target"
+        );
+        assert!(
+            refuses(&tag, &tag, &current),
+            "the dwarf names a symlink to SPIRA_HOME"
+        );
+        assert!(
+            refuses(&other, &current, &tag),
+            "the dwarf's home is SPIRA_PROD"
+        );
+        assert!(
+            !refuses(&current, &current, &other),
+            "another installation's dwarf"
+        );
     }
 }
 
@@ -2561,17 +3594,41 @@ mod channel_plugin_tests {
 
     /// The phase against a `claude` that records each call and exits `rc`: its result, what the
     /// client was asked, and what was warned.
-    fn ran(ephemeral: bool, rc: u8, managed: Option<&str>) -> (Result<bool, String>, String, String) {
+    fn ran(
+        ephemeral: bool,
+        rc: u8,
+        managed: Option<&str>,
+    ) -> (Result<bool, String>, String, String) {
         let td = testkit::TempDir::new("channel-phase");
-        let (stub, calls, file) = (td.path().join("claude"), td.path().join("calls"), td.path().join("managed.json"));
-        testkit::write_exe(&stub, &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n", calls.display()));
+        let (stub, calls, file) = (
+            td.path().join("claude"),
+            td.path().join("calls"),
+            td.path().join("managed.json"),
+        );
+        testkit::write_exe(
+            &stub,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n",
+                calls.display()
+            ),
+        );
         if let Some(text) = managed {
             std::fs::write(&file, text).unwrap();
         }
         let mut warned = String::new();
-        let it = ChannelPlugin { ephemeral, dry: false, releases: "releases", claude: stub.to_str(), managed: &file };
+        let it = ChannelPlugin {
+            ephemeral,
+            dry: false,
+            releases: "releases",
+            claude: stub.to_str(),
+            managed: &file,
+        };
         let result = channel_plugin_phase(it, &mut |line| warned.push_str(line));
-        (result, std::fs::read_to_string(calls).unwrap_or_default(), warned)
+        (
+            result,
+            std::fs::read_to_string(calls).unwrap_or_default(),
+            warned,
+        )
     }
 
     /// `flags` as a caller spells them, through the dispatch `run_declared` uses, against a
@@ -2580,7 +3637,13 @@ mod channel_plugin_tests {
     fn standalone(flags: &[&str], rc: u8) -> (u8, String, bool) {
         let td = testkit::TempDir::new("channel-mode");
         let (stub, calls) = (td.path().join("claude"), td.path().join("calls"));
-        testkit::write_exe(&stub, &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n", calls.display()));
+        testkit::write_exe(
+            &stub,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n",
+                calls.display()
+            ),
+        );
         let opts = parse_args_from(flags.iter().map(|f| f.to_string())).unwrap();
         let on_path = std::cell::RefCell::new(None);
         let host = ChannelHost {
@@ -2588,24 +3651,39 @@ mod channel_plugin_tests {
             releases: "releases".into(),
             managed: &td.path().join("managed.json"),
             put_local_bin_on_path: &|home| *on_path.borrow_mut() = Some(home.to_string()),
-            claude: &|| (on_path.borrow().as_deref() == Some("home")).then(|| stub.display().to_string()),
+            claude: &|| {
+                (on_path.borrow().as_deref() == Some("home")).then(|| stub.display().to_string())
+            },
         };
         let mut rest = false;
         let code = channel_plugin_or(opts, host, &mut |_| {}, |_| {
             rest = true;
             0
         });
-        (code, std::fs::read_to_string(calls).unwrap_or_default(), rest)
+        (
+            code,
+            std::fs::read_to_string(calls).unwrap_or_default(),
+            rest,
+        )
     }
 
     #[test_id(tz52gji)]
     #[test]
     fn the_standalone_mode_asks_the_client_the_three_commands_and_exits_2_when_it_refuses() {
-        let want: Vec<String> = claude_channel::commands(Path::new("releases")).iter().map(|argv| argv.join(" ")).collect();
+        let want: Vec<String> = claude_channel::commands(Path::new("releases"))
+            .iter()
+            .map(|argv| argv.join(" "))
+            .collect();
         let (code, calls, rest) = standalone(&["--channel-plugin"], 0);
-        assert_eq!((code, calls.lines().collect::<Vec<_>>(), rest), (0, want.iter().map(String::as_str).collect(), false));
+        assert_eq!(
+            (code, calls.lines().collect::<Vec<_>>(), rest),
+            (0, want.iter().map(String::as_str).collect(), false)
+        );
         assert_eq!(standalone(&["--channel-plugin"], 1).0, 2);
-        assert_eq!(standalone(&["--channel-plugin", "--dry"], 1), (0, String::new(), false));
+        assert_eq!(
+            standalone(&["--channel-plugin", "--dry"], 1),
+            (0, String::new(), false)
+        );
         assert_eq!(standalone(&[], 0), (0, String::new(), true));
     }
 
@@ -2614,10 +3692,20 @@ mod channel_plugin_tests {
     fn the_client_is_asked_all_three_and_an_unadmitting_file_is_answered_with_the_command() {
         let (result, calls, warned) = ran(false, 0, None);
         assert_eq!(result, Ok(true));
-        let want: Vec<String> = claude_channel::commands(Path::new("releases")).iter().map(|argv| argv.join(" ")).collect();
+        let want: Vec<String> = claude_channel::commands(Path::new("releases"))
+            .iter()
+            .map(|argv| argv.join(" "))
+            .collect();
         assert_eq!(calls.lines().collect::<Vec<_>>(), want);
-        assert!(warned.contains("sudo install") && warned.contains("\"channelsEnabled\": true"), "{warned}");
-        let (_, _, quiet) = ran(false, 0, Some(spira_config::claude_channel::MANAGED_SETTINGS_JSON));
+        assert!(
+            warned.contains("sudo install") && warned.contains("\"channelsEnabled\": true"),
+            "{warned}"
+        );
+        let (_, _, quiet) = ran(
+            false,
+            0,
+            Some(spira_config::claude_channel::MANAGED_SETTINGS_JSON),
+        );
         assert_eq!(quiet, "");
     }
 
@@ -2627,7 +3715,10 @@ mod channel_plugin_tests {
         let (result, calls, _) = ran(false, 1, None);
         assert!(result.unwrap_err().contains("plugin marketplace add"));
         assert_eq!(calls.lines().count(), 1, "{calls}");
-        assert_eq!(ran(true, 0, None), (Ok(false), String::new(), String::new()));
+        assert_eq!(
+            ran(true, 0, None),
+            (Ok(false), String::new(), String::new())
+        );
     }
 }
 
@@ -2639,18 +3730,44 @@ mod funnel_tests {
 
     #[test_id(tkb4w2q)]
     #[test]
-    fn the_mapping_is_set_where_absent_left_where_right_and_refused_on_a_port_that_serves_something_else() {
-        let FunnelPlan::Set(set) = funnel_command(STATUS, "{}", 8443, 9123).unwrap() else { panic!("a mapping to set") };
-        assert_eq!(set, ["funnel", "--bg", "--yes", "--https=8443", "--set-path=/github", "http://127.0.0.1:9123/github"]);
+    fn the_mapping_is_set_where_absent_left_where_right_and_refused_on_a_port_that_serves_something_else(
+    ) {
+        let FunnelPlan::Set(set) = funnel_command(STATUS, "{}", 8443, 9123).unwrap() else {
+            panic!("a mapping to set")
+        };
+        assert_eq!(
+            set,
+            [
+                "funnel",
+                "--bg",
+                "--yes",
+                "--https=8443",
+                "--set-path=/github",
+                "http://127.0.0.1:9123/github"
+            ]
+        );
         let right = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail.ts.net:8443":{"Handlers":{"/github":{"Proxy":"http://127.0.0.1:9123/github"}}}},"AllowFunnel":{"box.tail.ts.net:8443":true}}"#;
-        assert_eq!(funnel_command(STATUS, right, 8443, 9123), Ok(FunnelPlan::Right));
+        assert_eq!(
+            funnel_command(STATUS, right, 8443, 9123),
+            Ok(FunnelPlan::Right)
+        );
         let bare = right.replace("9123/github", "9123");
-        let FunnelPlan::Set(reset) = funnel_command(STATUS, &bare, 8443, 9123).unwrap() else { panic!("a bare target is set again") };
-        assert_eq!(reset.last().map(String::as_str), Some("http://127.0.0.1:9123/github"));
+        let FunnelPlan::Set(reset) = funnel_command(STATUS, &bare, 8443, 9123).unwrap() else {
+            panic!("a bare target is set again")
+        };
+        assert_eq!(
+            reset.last().map(String::as_str),
+            Some("http://127.0.0.1:9123/github")
+        );
         let shared = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"box.tail.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8788"}}}}}"#;
         let refused = funnel_command(STATUS, shared, 443, 9123).unwrap_err();
-        assert!(refused.contains("already serves /") && refused.contains("would publish it"), "{refused}");
+        assert!(
+            refused.contains("already serves /") && refused.contains("would publish it"),
+            "{refused}"
+        );
         let stopped = STATUS.replace("Running", "Stopped");
-        assert!(matches!(funnel_command(&stopped, "{}", 8443, 9123), Ok(FunnelPlan::Down(why)) if why.contains("Stopped")));
+        assert!(
+            matches!(funnel_command(&stopped, "{}", 8443, 9123), Ok(FunnelPlan::Down(why)) if why.contains("Stopped"))
+        );
     }
 }

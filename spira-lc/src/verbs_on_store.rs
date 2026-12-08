@@ -16,10 +16,20 @@ fn world() -> (testkit::TempDir, testkit::EnvGuard) {
 #[test]
 fn with_no_control_store_configured_every_ported_verb_is_cannot_tell_and_never_a_dolt_read() {
     let (_dir, _env) = world();
-    for verb in [&["fact", "add", "sp-a", "--kind", "claimed", "--actor", "a"][..], &["fact", "list"], &["journal", "state"], &["ops-view", "ops_live"], &["ops-bead", "sp-a"], &["mend-watch"]] {
+    for verb in [
+        &["fact", "add", "sp-a", "--kind", "claimed", "--actor", "a"][..],
+        &["fact", "list"],
+        &["journal", "state"],
+        &["ops-view", "ops_live"],
+        &["ops-bead", "sp-a"],
+        &["mend-watch"],
+    ] {
         let (rc, out) = run(verb);
         assert_eq!(rc, 2, "{verb:?}: {out}");
-        assert!(out.contains("cannot tell") && out.contains("SPIRA_LC_STORE_PATH"), "{verb:?}: {out}");
+        assert!(
+            out.contains("cannot tell") && out.contains("SPIRA_LC_STORE_PATH"),
+            "{verb:?}: {out}"
+        );
     }
 }
 
@@ -27,10 +37,24 @@ fn with_no_control_store_configured_every_ported_verb_is_cannot_tell_and_never_a
 #[test]
 fn the_deleted_verbs_answer_usage() {
     let (_dir, _env) = world();
-    for verb in [&["ops-snapshot"][..], &["pause-sweep"], &["ready-set"], &["pane-facets", "inflow"], &["churn-facts", "--since", "0"], &["facts-query", "SELECT 1 FROM events"]] {
+    for verb in [
+        &["ops-snapshot"][..],
+        &["pause-sweep"],
+        &["ready-set"],
+        &["pane-facets", "inflow"],
+        &["churn-facts", "--since", "0"],
+        &["facts-query", "SELECT 1 FROM events"],
+    ] {
         let (_, out) = run(verb);
         assert!(out.starts_with("usage: spira-lc"), "{verb:?}: {out}");
-        for name in ["ops-snapshot", "pause-sweep", "ready-set", "pane-facets", "churn-facts", "facts-query"] {
+        for name in [
+            "ops-snapshot",
+            "pause-sweep",
+            "ready-set",
+            "pane-facets",
+            "churn-facts",
+            "facts-query",
+        ] {
             assert!(!out.contains(name), "{verb:?}: usage names {name}");
         }
     }

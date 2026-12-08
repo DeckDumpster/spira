@@ -16,9 +16,17 @@ const KNOWN_DROPINS: [&str; 2] = ["50-spira-intake.conf", "cadence.conf"];
 /// Every installed name this box ships or could ship: what `owned.sh list` prints as `unit`.
 pub fn shipped_names(instance: &str) -> Result<BTreeSet<String>, String> {
     let m = crate::bootstrap::manifest_from_env(instance)?;
-    let mut names: BTreeSet<String> = m.template_names().into_iter().map(|n| crate::manifest::inst_name(n, instance)).collect();
+    let mut names: BTreeSet<String> = m
+        .template_names()
+        .into_iter()
+        .map(|n| crate::manifest::inst_name(n, instance))
+        .collect();
     names.extend(m.instance_names(instance));
-    names.extend(m.unbuilt.iter().map(|n| crate::manifest::inst_name(n, instance)));
+    names.extend(
+        m.unbuilt
+            .iter()
+            .map(|n| crate::manifest::inst_name(n, instance)),
+    );
     names.extend(crate::manifest::union_installed_names(instance));
     Ok(names)
 }
@@ -33,7 +41,12 @@ pub struct LocalUnits {
 impl LocalUnits {
     /// An exact path, else the first pattern. A pattern names a file in the unit directory itself, never a drop-in.
     fn bead(&self, rel: &str) -> Option<&str> {
-        let pattern = || self.patterns.iter().find(|(p, _)| !rel.contains('/') && glob_match(p, rel)).map(|(_, b)| b);
+        let pattern = || {
+            self.patterns
+                .iter()
+                .find(|(p, _)| !rel.contains('/') && glob_match(p, rel))
+                .map(|(_, b)| b)
+        };
         self.paths.get(rel).or_else(pattern).map(String::as_str)
     }
 }
@@ -58,7 +71,9 @@ pub fn local_units(manifest: &str) -> LocalUnits {
             (false, true) => {
                 out.paths.insert(t.path, bead);
             }
-            (true, false) if !t.pattern.contains(['?', '[']) => out.patterns.push((t.pattern, bead)),
+            (true, false) if !t.pattern.contains(['?', '[']) => {
+                out.patterns.push((t.pattern, bead))
+            }
             _ => {}
         }
     }
@@ -74,7 +89,11 @@ pub fn local_units(manifest: &str) -> LocalUnits {
             table.pattern = v;
         } else if let Some(v) = quoted_value(t, "bead") {
             table.bead = v;
-        } else if t.strip_prefix("permanent").is_some_and(|r| r.trim_start().strip_prefix('=').is_some_and(|r| r.trim_start().starts_with("true"))) {
+        } else if t.strip_prefix("permanent").is_some_and(|r| {
+            r.trim_start()
+                .strip_prefix('=')
+                .is_some_and(|r| r.trim_start().starts_with("true"))
+        }) {
             table.permanent = true;
         }
     }
@@ -83,13 +102,24 @@ pub fn local_units(manifest: &str) -> LocalUnits {
 }
 
 fn quoted_value(line: &str, key: &str) -> Option<String> {
-    let rest = line.strip_prefix(key)?.trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?;
+    let rest = line
+        .strip_prefix(key)?
+        .trim_start()
+        .strip_prefix('=')?
+        .trim_start()
+        .strip_prefix('"')?;
     Some(rest[..rest.find('"')?].to_string())
 }
 
 /// Symlinks are skipped: only regular files and real directories are installed units.
 fn entries_in(dir: &Path, kind: impl Fn(&std::fs::FileType) -> bool) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| kind(&t))).map(|e| e.path()).collect();
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| kind(&t)))
+        .map(|e| e.path())
+        .collect();
     v.sort();
     v
 }
@@ -101,25 +131,51 @@ fn files_in(dir: &Path, want: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 }
 
 /// `is_done` answers whether a retiring bead has landed; it is asked only for declared units.
-pub fn units_drift_with(unitdir: &Path, shipped: Result<BTreeSet<String>, String>, local_manifest: &str, local_path: &str, is_done: &dyn Fn(&str) -> bool) -> UnitDrift {
-    let Ok(shipped) = shipped else { return UnitDrift::Unreadable };
+pub fn units_drift_with(
+    unitdir: &Path,
+    shipped: Result<BTreeSet<String>, String>,
+    local_manifest: &str,
+    local_path: &str,
+    is_done: &dyn Fn(&str) -> bool,
+) -> UnitDrift {
+    let Ok(shipped) = shipped else {
+        return UnitDrift::Unreadable;
+    };
     if !unitdir.is_dir() || shipped.is_empty() {
         return UnitDrift::Unreadable;
     }
     let declared = local_units(local_manifest);
-    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     let mut found = Vec::new();
     let mut verdict = |f: &Path, why: &str| {
-        let rel = f.strip_prefix(unitdir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+        let rel = f
+            .strip_prefix(unitdir)
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_default();
         match declared.bead(&rel) {
             Some("-") => {}
-            Some("?") => found.push(format!("UNSHIPPED {} (declared but names no bead and is not permanent = true)", f.display())),
-            Some(b) if is_done(b) => found.push(format!("RETIRE-NOW {} (declared local override; retiring bead {b} has landed)", f.display())),
+            Some("?") => found.push(format!(
+                "UNSHIPPED {} (declared but names no bead and is not permanent = true)",
+                f.display()
+            )),
+            Some(b) if is_done(b) => found.push(format!(
+                "RETIRE-NOW {} (declared local override; retiring bead {b} has landed)",
+                f.display()
+            )),
             Some(_) => {}
             None => found.push(format!("UNSHIPPED {} ({why})", f.display())),
         }
     };
-    let unit_ext = |p: &Path| matches!(p.extension().and_then(|e| e.to_str()), Some("service" | "timer" | "socket"));
+    let unit_ext = |p: &Path| {
+        matches!(
+            p.extension().and_then(|e| e.to_str()),
+            Some("service" | "timer" | "socket")
+        )
+    };
     for f in files_in(unitdir, unit_ext) {
         if !shipped.contains(&name(&f)) {
             verdict(&f, "unit file this install does not ship");
@@ -137,7 +193,11 @@ pub fn units_drift_with(unitdir: &Path, shipped: Result<BTreeSet<String>, String
     if found.is_empty() {
         UnitDrift::Clean
     } else {
-        let hint = if local_path.is_empty() { "the local-units manifest" } else { local_path };
+        let hint = if local_path.is_empty() {
+            "the local-units manifest"
+        } else {
+            local_path
+        };
         found.push(format!("drift: to accept a file, declare it as a [[unit]] (path, reason, and bead or permanent = true) in {hint}"));
         UnitDrift::Drift(found.join("\n") + "\n")
     }
@@ -149,14 +209,30 @@ pub fn default_unit_dir() -> PathBuf {
 
 /// The production answer: this box's manifest, `SPIRA_LOCAL_UNITS`, and the lifecycle store.
 pub fn units_drift(unitdir: &Path) -> UnitDrift {
-    let instance = spira_config::process::cfg("SPIRA_INSTANCE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "prod".into());
+    let instance = spira_config::process::cfg("SPIRA_INSTANCE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "prod".into());
     let local_path = spira_config::process::cfg("SPIRA_LOCAL_UNITS").unwrap_or_default();
     let local = std::fs::read_to_string(&local_path).unwrap_or_default();
     let is_done = |bead: &str| {
-        let Ok(c) = spira_store::lc_call::LcClient::configured() else { return false };
-        spira_store::lc_state::list_ids_on(&c, &[bead.to_string()]).ok().is_some_and(|rows| rows.iter().any(|r| r.bead_id == bead && r.state == "LANDED"))
+        let Ok(c) = spira_store::lc_call::LcClient::configured() else {
+            return false;
+        };
+        spira_store::lc_state::list_ids_on(&c, &[bead.to_string()])
+            .ok()
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r.bead_id == bead && r.state == "LANDED")
+            })
     };
-    units_drift_with(unitdir, shipped_names(&instance), &local, &local_path, &is_done)
+    units_drift_with(
+        unitdir,
+        shipped_names(&instance),
+        &local,
+        &local_path,
+        &is_done,
+    )
 }
 
 #[cfg(test)]
@@ -176,10 +252,17 @@ mod tests {
         let d = testkit::TempDir::new("unit-drift-prod");
         let outside = testkit::TempDir::new("unit-drift-outside");
         let u = d.path();
-        for f in ["spira-runtime-prod.service", "lc-backup.timer", "concierge-memory-commit.service"] {
+        for f in [
+            "spira-runtime-prod.service",
+            "lc-backup.timer",
+            "concierge-memory-commit.service",
+        ] {
             std::fs::write(u.join(f), "").unwrap();
         }
-        for (w, f) in [("default.target.wants", "spira-runtime-prod.service"), ("timers.target.wants", "lc-backup.timer")] {
+        for (w, f) in [
+            ("default.target.wants", "spira-runtime-prod.service"),
+            ("timers.target.wants", "lc-backup.timer"),
+        ] {
             std::fs::create_dir(u.join(w)).unwrap();
             symlink(u.join(f), u.join(w).join(f)).unwrap();
         }
@@ -190,8 +273,15 @@ mod tests {
         std::fs::create_dir(u.join("dolt-beads.service.d")).unwrap();
         std::fs::write(u.join("dolt-beads.service.d/refuse-manual-stop.conf"), "").unwrap();
         std::fs::create_dir(u.join("lc-serve.service.d")).unwrap();
-        let shipped = set(&["spira-runtime-prod.service", "lc-backup.timer", "spira-optional-prod.service"]);
-        assert_eq!(units_drift_with(u, shipped, LOCAL, "", &|_| false), UnitDrift::Clean);
+        let shipped = set(&[
+            "spira-runtime-prod.service",
+            "lc-backup.timer",
+            "spira-optional-prod.service",
+        ]);
+        assert_eq!(
+            units_drift_with(u, shipped, LOCAL, "", &|_| false),
+            UnitDrift::Clean
+        );
     }
 
     #[test_id(t71qn1k)]
@@ -201,7 +291,10 @@ mod tests {
         let outside = testkit::TempDir::new("unit-drift-dropin-out");
         std::fs::write(outside.path().join("stray.conf"), "").unwrap();
         symlink(outside.path(), d.path().join("x.service.d")).unwrap();
-        assert_eq!(units_drift_with(d.path(), set(&["a.service"]), "", "", &|_| false), UnitDrift::Clean);
+        assert_eq!(
+            units_drift_with(d.path(), set(&["a.service"]), "", "", &|_| false),
+            UnitDrift::Clean
+        );
     }
 
     #[test_id(ta3b5ge)]
@@ -211,8 +304,15 @@ mod tests {
         std::fs::write(d.path().join("stray.service"), "").unwrap();
         std::fs::create_dir(d.path().join("y.service.d")).unwrap();
         std::fs::write(d.path().join("y.service.d/stray.conf"), "").unwrap();
-        let UnitDrift::Drift(t) = units_drift_with(d.path(), set(&["a.service"]), "", "", &|_| false) else { panic!("expected drift") };
-        assert!(t.contains("stray.service") && t.contains("y.service.d/stray.conf"), "{t}");
+        let UnitDrift::Drift(t) =
+            units_drift_with(d.path(), set(&["a.service"]), "", "", &|_| false)
+        else {
+            panic!("expected drift")
+        };
+        assert!(
+            t.contains("stray.service") && t.contains("y.service.d/stray.conf"),
+            "{t}"
+        );
     }
 
     #[test_id(tfawkmw)]
@@ -222,8 +322,15 @@ mod tests {
         let outside = testkit::TempDir::new("unit-drift-conf-link-out");
         std::fs::write(outside.path().join("stray.conf"), "").unwrap();
         std::fs::create_dir(d.path().join("x.service.d")).unwrap();
-        symlink(outside.path().join("stray.conf"), d.path().join("x.service.d/stray.conf")).unwrap();
-        assert_eq!(units_drift_with(d.path(), set(&["a.service"]), "", "", &|_| false), UnitDrift::Clean);
+        symlink(
+            outside.path().join("stray.conf"),
+            d.path().join("x.service.d/stray.conf"),
+        )
+        .unwrap();
+        assert_eq!(
+            units_drift_with(d.path(), set(&["a.service"]), "", "", &|_| false),
+            UnitDrift::Clean
+        );
     }
 
     #[test_id(tmol198)]
@@ -233,7 +340,13 @@ mod tests {
         for f in ["mtgc-land-a.service", "mtgc-land-a.timer", "stray.service"] {
             std::fs::write(d.path().join(f), "").unwrap();
         }
-        let run = |local: &str, done: bool| match units_drift_with(d.path(), set(&["a.service"]), local, "", &|b| done && b == "sp-gone") {
+        let run = |local: &str, done: bool| match units_drift_with(
+            d.path(),
+            set(&["a.service"]),
+            local,
+            "",
+            &|b| done && b == "sp-gone",
+        ) {
             UnitDrift::Drift(t) => t,
             other => panic!("expected drift, got {other:?}"),
         };
@@ -241,21 +354,32 @@ mod tests {
         assert!(t.contains("stray.service") && !t.contains("mtgc"), "{t}");
         let t = run("[[unit]]\npattern = \"mtgc-*\"\nbead = \"sp-gone\"\n", true);
         for f in ["mtgc-land-a.service", "mtgc-land-a.timer"] {
-            let want = format!("RETIRE-NOW {}/{f} (declared local override; retiring bead sp-gone has landed)", d.path().display());
+            let want = format!(
+                "RETIRE-NOW {}/{f} (declared local override; retiring bead sp-gone has landed)",
+                d.path().display()
+            );
             assert!(t.lines().any(|l| l == want), "{t}");
         }
     }
 
     #[test_id(tmrb36s)]
     #[test]
-    fn a_pattern_never_reaches_into_a_dropin_directory_and_a_table_with_a_path_too_declares_nothing() {
+    fn a_pattern_never_reaches_into_a_dropin_directory_and_a_table_with_a_path_too_declares_nothing(
+    ) {
         let d = testkit::TempDir::new("unit-drift-pattern-narrow");
         std::fs::create_dir(d.path().join("mtgc-x.service.d")).unwrap();
         std::fs::write(d.path().join("mtgc-x.service.d/stray.conf"), "").unwrap();
         std::fs::write(d.path().join("both.service"), "").unwrap();
         let local = "[[unit]]\npattern = \"mtgc-*\"\npermanent = true\n[[unit]]\npath = \"both.service\"\npattern = \"*\"\npermanent = true\n";
-        let UnitDrift::Drift(t) = units_drift_with(d.path(), set(&["a.service"]), local, "", &|_| false) else { panic!("expected drift") };
-        assert!(t.contains("mtgc-x.service.d/stray.conf") && t.contains("both.service"), "{t}");
+        let UnitDrift::Drift(t) =
+            units_drift_with(d.path(), set(&["a.service"]), local, "", &|_| false)
+        else {
+            panic!("expected drift")
+        };
+        assert!(
+            t.contains("mtgc-x.service.d/stray.conf") && t.contains("both.service"),
+            "{t}"
+        );
     }
 
     #[test_id(t9e6nee)]
@@ -266,8 +390,15 @@ mod tests {
             std::fs::write(d.path().join(f), "").unwrap();
         }
         let local = "[[unit]]\npattern = \"mtgc-*@.service\"\npermanent = true\n[[unit]]\npattern = \"*-a.*\"\npermanent = true\n[[unit]]\npath = \"mtgc-land-a.timer\"\nbead = \"sp-gone\"\n";
-        let UnitDrift::Drift(t) = units_drift_with(d.path(), set(&["a.service"]), local, "", &|_| true) else { panic!("expected drift") };
-        assert!(t.starts_with("RETIRE-NOW ") && t.contains("mtgc-land-a.timer") && !t.contains("alert"), "{t}");
+        let UnitDrift::Drift(t) =
+            units_drift_with(d.path(), set(&["a.service"]), local, "", &|_| true)
+        else {
+            panic!("expected drift")
+        };
+        assert!(
+            t.starts_with("RETIRE-NOW ") && t.contains("mtgc-land-a.timer") && !t.contains("alert"),
+            "{t}"
+        );
     }
 
     #[test_id(tqlcfjn)]
@@ -278,7 +409,10 @@ mod tests {
         for pattern in ["a?.service", "a[0-9].service"] {
             let local = format!("[[unit]]\npattern = \"{pattern}\"\npermanent = true\n");
             let got = units_drift_with(d.path(), set(&["b.service"]), &local, "", &|_| false);
-            assert!(matches!(&got, UnitDrift::Drift(t) if t.contains("a1.service")), "{pattern}: {got:?}");
+            assert!(
+                matches!(&got, UnitDrift::Drift(t) if t.contains("a1.service")),
+                "{pattern}: {got:?}"
+            );
         }
     }
 }

@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use lifecycle::ask::AskState;
 use lifecycle::bead::{BeadState, LifecycleRow};
 use serde_json::{json, Value};
-use spira_store::incident::Row as IncidentRow;
 use spira_otel::metrics::{MetricsSink, Point};
 use spira_pub::{Class, Publisher, Republish};
+use spira_store::incident::Row as IncidentRow;
 use state_store::{Backend, Selector};
 
 use super::keys;
@@ -45,11 +45,17 @@ pub(crate) struct Message {
 
 /// `row`'s topic with what it holds; a deleted row, keyed `key`, is cleared.
 fn incident_message(key: &str, row: Option<&IncidentRow>) -> Message {
-    let reference = row.map_or_else(|| key.replace("%2F", "/").replace("%25", "%"), |r| r.payload.reference.clone());
+    let reference = row.map_or_else(
+        || key.replace("%2F", "/").replace("%25", "%"),
+        |r| r.payload.reference.clone(),
+    );
     let payload = row.map_or(Value::Null, |r| {
         json!({ "reference": r.payload.reference, "title": r.payload.title, "repo": r.payload.repo, "state": r.state.as_str(), "reason": r.reason, "events": r.events, "first_at": r.first_at, "last_at": r.last_at, "bead": r.bead })
     });
-    Message { topic: topics::incident(&spira_pub::segment(&reference)), payload }
+    Message {
+        topic: topics::incident(&spira_pub::segment(&reference)),
+        payload,
+    }
 }
 
 /// The store's ask row holds no class or default: they are its bead's, so each is null.
@@ -67,14 +73,30 @@ fn ask_closed_message(a: &AskRecord) -> Message {
     }
 }
 
-fn state_of(id: &str, state: &str, from: Option<&str>, actor: Option<&str>, at: Option<i64>) -> Message {
-    Message { topic: topics::state(id), payload: json!({ "state": state, "from": from, "actor": actor, "at": at }) }
+fn state_of(
+    id: &str,
+    state: &str,
+    from: Option<&str>,
+    actor: Option<&str>,
+    at: Option<i64>,
+) -> Message {
+    Message {
+        topic: topics::state(id),
+        payload: json!({ "state": state, "from": from, "actor": actor, "at": at }),
+    }
 }
 
 /// `None` for an audit that moved no bead: a refusal, another machine's, or the same state.
 fn transition_message(a: &Audit) -> Option<Message> {
-    (a.applied && a.machine == "bead" && a.from_state != a.to_state)
-        .then(|| state_of(&a.lc_key, &a.to_state, Some(&a.from_state), Some(&a.actor), Some(a.at)))
+    (a.applied && a.machine == "bead" && a.from_state != a.to_state).then(|| {
+        state_of(
+            &a.lc_key,
+            &a.to_state,
+            Some(&a.from_state),
+            Some(&a.actor),
+            Some(a.at),
+        )
+    })
 }
 
 fn sessions_message(row: &LifecycleRow, at: Option<i64>) -> Message {
@@ -87,18 +109,31 @@ fn sessions_message(row: &LifecycleRow, at: Option<i64>) -> Message {
 /// What a connect republishes of `r`, or nothing once it is terminal. A row records neither who
 /// moved it, from where, nor when it was last claimed unless it still is, so those are null.
 fn row_messages(r: &LifecycleRecord) -> Option<[Message; 2]> {
-    let claimed_at = r.row.since.or(Some(r.updated_at)).filter(|_| r.row.state == BeadState::Working);
+    let claimed_at = r
+        .row
+        .since
+        .or(Some(r.updated_at))
+        .filter(|_| r.row.state == BeadState::Working);
     (!r.row.state.is_terminal()).then(|| [row_state(r), sessions_message(&r.row, claimed_at)])
 }
 
 fn row_state(r: &LifecycleRecord) -> Message {
-    state_of(&r.row.bead_id, r.row.state.as_str(), None, None, r.row.since.or(Some(r.updated_at)))
+    state_of(
+        &r.row.bead_id,
+        r.row.state.as_str(),
+        None,
+        None,
+        r.row.since.or(Some(r.updated_at)),
+    )
 }
 
 /// Hands the publishing thread `id`'s state again, ended or not, and answers its topic. Nothing
 /// is written to the store.
 pub(super) fn republish_state<B: Backend>(store: &Store<B>, id: &str) -> Result<String, String> {
-    let r = store.record(id).map_err(|e| e.to_string())?.ok_or_else(|| format!("{id} has no lifecycle record"))?;
+    let r = store
+        .record(id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("{id} has no lifecycle record"))?;
     let m = row_state(&r.value);
     let topic = m.topic.clone();
     store.bridge_again(r.mod_rev.main, m)?;
@@ -116,7 +151,11 @@ impl Outbox {
     #[cfg(test)]
     pub(crate) fn captured() -> (Outbox, impl Fn() -> Vec<(String, bool)>) {
         let (tx, rx) = sync_channel(BACKLOG);
-        (Outbox(tx), move || rx.try_iter().map(|(_, m, _)| (m.topic, m.payload.is_null())).collect())
+        (Outbox(tx), move || {
+            rx.try_iter()
+                .map(|(_, m, _)| (m.topic, m.payload.is_null()))
+                .collect()
+        })
     }
 
     fn send(&self, rev: u64, m: Message) {
@@ -129,13 +168,20 @@ impl Outbox {
 
     fn hand(&self, handed: Handed) {
         if let Err(e) = self.0.try_send(handed) {
-            let (std::sync::mpsc::TrySendError::Full((_, m, _)) | std::sync::mpsc::TrySendError::Disconnected((_, m, _))) = e;
-            eprintln!("spira-lc serve: publish failed ({}): the publishing thread has not kept up", m.topic);
+            let (std::sync::mpsc::TrySendError::Full((_, m, _))
+            | std::sync::mpsc::TrySendError::Disconnected((_, m, _))) = e;
+            eprintln!(
+                "spira-lc serve: publish failed ({}): the publishing thread has not kept up",
+                m.topic
+            );
         }
     }
 
     pub(super) fn transitions(&self, rev: u64, audits: &[Audit]) {
-        audits.iter().filter_map(transition_message).for_each(|m| self.send(rev, m));
+        audits
+            .iter()
+            .filter_map(transition_message)
+            .for_each(|m| self.send(rev, m));
     }
 
     pub(super) fn claim(&self, rev: u64, row: &LifecycleRow, at: Option<i64>) {
@@ -153,7 +199,13 @@ impl Outbox {
     /// A bare clear names no answer, so a subscriber is told of the close before it.
     pub(super) fn ask_closed(&self, rev: u64, ask: &AskRecord) {
         self.send(rev, ask_closed_message(ask));
-        self.send(rev, Message { topic: topics::ask(&ask.row.ask_id), payload: Value::Null });
+        self.send(
+            rev,
+            Message {
+                topic: topics::ask(&ask.row.ask_id),
+                payload: Value::Null,
+            },
+        );
     }
 }
 
@@ -180,7 +232,17 @@ impl Ledger {
     /// The incident and ask topics last told to clear: a clear the broker never received leaves the
     /// old value retained, so a connect says it again.
     fn cleared(&self) -> Vec<String> {
-        let mut gone: Vec<String> = self.topics.iter().filter(|(t, (_, p))| [topics::INCIDENTS, topics::ASKS].iter().any(|f| t.starts_with(f)) && p.is_null()).map(|(t, _)| t.clone()).collect();
+        let mut gone: Vec<String> = self
+            .topics
+            .iter()
+            .filter(|(t, (_, p))| {
+                [topics::INCIDENTS, topics::ASKS]
+                    .iter()
+                    .any(|f| t.starts_with(f))
+                    && p.is_null()
+            })
+            .map(|(t, _)| t.clone())
+            .collect();
         gone.sort();
         gone
     }
@@ -188,7 +250,11 @@ impl Ledger {
     /// [`republished`](Ledger::republished) for one asked-for row, unless a later commit of its
     /// topic has been handed over since it was read.
     fn redriven(&mut self, rev: u64, row: Message) -> Option<Message> {
-        if self.topics.get(&row.topic).is_some_and(|(last, _)| rev < *last) {
+        if self
+            .topics
+            .get(&row.topic)
+            .is_some_and(|(last, _)| rev < *last)
+        {
             return None;
         }
         Some(self.republished(rev, row))
@@ -202,7 +268,10 @@ impl Ledger {
             *payload = row.payload;
         }
         *last = rev.max(*last);
-        Message { topic: row.topic, payload: payload.clone() }
+        Message {
+            topic: row.topic,
+            payload: payload.clone(),
+        }
     }
 }
 
@@ -239,7 +308,10 @@ impl Shared {
     /// The ledger once no republish is running: a publish made during one waits out only a
     /// second of it before it fails.
     fn between_republishes(&self) -> MutexGuard<'_, Ledger> {
-        self.idle.wait_timeout_while(self.ledger(), REPUBLISH_BOUND, |l| l.republishing).unwrap_or_else(|e| e.into_inner()).0
+        self.idle
+            .wait_timeout_while(self.ledger(), REPUBLISH_BOUND, |l| l.republishing)
+            .unwrap_or_else(|e| e.into_inner())
+            .0
     }
 }
 
@@ -248,13 +320,19 @@ impl Shared {
 pub(crate) fn serve<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>) {
     let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
     let metrics = MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_millis(250));
-    let started = Publisher::new(PUBLISHER).map_err(|e| e.to_string()).and_then(|p| start(store, p, metrics));
+    let started = Publisher::new(PUBLISHER)
+        .map_err(|e| e.to_string())
+        .and_then(|p| start(store, p, metrics));
     if let Err(e) = started {
         eprintln!("spira-lc serve: transitions are not published: {e}");
     }
 }
 
-fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, publisher: Publisher, metrics: MetricsSink) -> Result<(), String> {
+fn start<B: Backend + Send + Sync + 'static>(
+    store: &Arc<Store<B>>,
+    publisher: Publisher,
+    metrics: MetricsSink,
+) -> Result<(), String> {
     let shared = Arc::new(Shared::default());
     let (weak, hooked, metrics) = (Arc::downgrade(store), shared.clone(), Arc::new(metrics));
     publisher.resident();
@@ -268,13 +346,21 @@ fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, publisher: P
             for (rev, m, again) in rx {
                 let news = {
                     let mut ledger = shared.between_republishes();
-                    if again { ledger.redriven(rev, m) } else { ledger.admits(rev, &m).then_some(m) }
+                    if again {
+                        ledger.redriven(rev, m)
+                    } else {
+                        ledger.admits(rev, &m).then_some(m)
+                    }
                 };
                 let Some(m) = news else { continue };
                 // A republish can fill the publisher's queue. What a flush finds lost, and what
                 // a publish fails on, the publisher has already logged; neither is retried.
                 let _ = publisher.flush(DRAIN);
-                let _ = if m.payload.is_null() { publisher.clear(&m.topic) } else { publisher.publish(Class::State, &m.topic, &m.payload) };
+                let _ = if m.payload.is_null() {
+                    publisher.clear(&m.topic)
+                } else {
+                    publisher.publish(Class::State, &m.topic, &m.payload)
+                };
             }
         })
         .map_err(|e| format!("cannot start the publishing thread: {e}"))?;
@@ -282,7 +368,12 @@ fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, publisher: P
     Ok(())
 }
 
-fn republish<B: Backend>(store: &Weak<Store<B>>, shared: &Shared, again: &mut Republish, metrics: &Arc<MetricsSink>) {
+fn republish<B: Backend>(
+    store: &Weak<Store<B>>,
+    shared: &Shared,
+    again: &mut Republish,
+    metrics: &Arc<MetricsSink>,
+) {
     let Some(store) = store.upgrade() else { return };
     let _holder = state_store::phases::holder_scoped("republish", "");
     let began = Instant::now();
@@ -309,7 +400,16 @@ fn republish<B: Backend>(store: &Weak<Store<B>>, shared: &Shared, again: &mut Re
 fn push_republished(metrics: Arc<MetricsSink>, beads: u64, took: Duration) {
     std::thread::spawn(move || {
         metrics.push(
-            &[Point::Count { name: REPUBLISHED, value: beads }, Point::Seconds { name: REPUBLISH_SECONDS, value: took.as_secs_f64() }],
+            &[
+                Point::Count {
+                    name: REPUBLISHED,
+                    value: beads,
+                },
+                Point::Seconds {
+                    name: REPUBLISH_SECONDS,
+                    value: took.as_secs_f64(),
+                },
+            ],
             &[],
         );
     });
@@ -318,10 +418,17 @@ fn push_republished(metrics: Arc<MetricsSink>, beads: u64, took: Duration) {
 /// Hands `emit` the message of every unfiled incident and open ask and both messages of every
 /// open bead, each with the revision its record was last written at, the beads read a page at a time from
 /// one revision; answers how many beads.
-fn open_messages<B: Backend>(store: &Store<B>, mut emit: impl FnMut(u64, Message)) -> state_store::Result<u64> {
-    let (incidents, _) = store.contract().list(&[keys::INCIDENTS], &Selector::Everything)?;
+fn open_messages<B: Backend>(
+    store: &Store<B>,
+    mut emit: impl FnMut(u64, Message),
+) -> state_store::Result<u64> {
+    let (incidents, _) = store
+        .contract()
+        .list(&[keys::INCIDENTS], &Selector::Everything)?;
     for item in incidents {
-        let Some(key) = keys::id_of(keys::INCIDENTS, &item.key) else { continue };
+        let Some(key) = keys::id_of(keys::INCIDENTS, &item.key) else {
+            continue;
+        };
         let row: IncidentRow = decode(&item.key, &item.value)?;
         emit(item.mod_rev.main, incident_message(key, Some(&row)));
     }
@@ -334,9 +441,18 @@ fn open_messages<B: Backend>(store: &Store<B>, mut emit: impl FnMut(u64, Message
     let mut after: Option<String> = None;
     let mut beads = 0;
     loop {
-        let page = store.records_page(rev, Some(&LIVE), None, after.as_deref(), Some(RECORD_CHUNK), |_| true)?;
+        let page = store.records_page(
+            rev,
+            Some(&LIVE),
+            None,
+            after.as_deref(),
+            Some(RECORD_CHUNK),
+            |_| true,
+        )?;
         for r in &page {
-            let Some(messages) = row_messages(&r.value) else { continue };
+            let Some(messages) = row_messages(&r.value) else {
+                continue;
+            };
             beads += 1;
             messages.into_iter().for_each(|m| emit(r.mod_rev.main, m));
         }
@@ -375,12 +491,21 @@ mod tests {
     fn only_a_bead_that_moved_has_a_state_message_and_it_carries_the_audit() {
         assert_eq!(
             transition_message(&audit("READY", "WORKING", true, "bead")),
-            Some(Message { topic: topics::state("sp-a"), payload: json!({"state": "WORKING", "from": "READY", "actor": "dwarf-1", "at": 100}) })
+            Some(Message {
+                topic: topics::state("sp-a"),
+                payload: json!({"state": "WORKING", "from": "READY", "actor": "dwarf-1", "at": 100})
+            })
         );
-        for (from, to, applied, machine) in
-            [("READY", "WORKING", false, "bead"), ("WORKING", "WORKING", true, "bead"), ("OPEN", "TESTING", true, "batch")]
-        {
-            assert_eq!(transition_message(&audit(from, to, applied, machine)), None, "{from} {to} {applied} {machine}");
+        for (from, to, applied, machine) in [
+            ("READY", "WORKING", false, "bead"),
+            ("WORKING", "WORKING", true, "bead"),
+            ("OPEN", "TESTING", true, "batch"),
+        ] {
+            assert_eq!(
+                transition_message(&audit(from, to, applied, machine)),
+                None,
+                "{from} {to} {applied} {machine}"
+            );
         }
     }
 
@@ -394,14 +519,27 @@ mod tests {
         record.row.since = Some(140);
         let [state, sessions] = row_messages(&record).unwrap();
         assert_eq!(state, state_of("sp-a", "WORKING", None, None, Some(140)));
-        assert_eq!(sessions, Message { topic: topics::sessions("sp-a"), payload: json!({"sessions": 3, "holder": "dwarf-1", "at": 140}) });
+        assert_eq!(
+            sessions,
+            Message {
+                topic: topics::sessions("sp-a"),
+                payload: json!({"sessions": 3, "holder": "dwarf-1", "at": 140})
+            }
+        );
         record.row.state = BeadState::Submitted;
         let [_, sessions] = row_messages(&record).unwrap();
-        assert_eq!(sessions.payload["at"], Value::Null, "a row that left WORKING no longer says when it was claimed");
+        assert_eq!(
+            sessions.payload["at"],
+            Value::Null,
+            "a row that left WORKING no longer says when it was claimed"
+        );
         for terminal in BeadState::TERMINAL {
             record.row.state = terminal;
             assert_eq!(row_messages(&record), None, "{terminal:?}");
-            assert!(!LIVE.contains(&terminal), "{terminal:?} is paged for republish");
+            assert!(
+                !LIVE.contains(&terminal),
+                "{terminal:?} is paged for republish"
+            );
         }
     }
 
@@ -413,12 +551,24 @@ mod tests {
     #[test]
     fn a_cleared_incident_topic_is_said_again_on_connect_until_it_is_raised_again() {
         let mut ledger = Ledger::default();
-        let row = IncidentRow { payload: spira_store::incident::Payload { reference: "incident:a".into(), ..Default::default() }, ..Default::default() };
+        let row = IncidentRow {
+            payload: spira_store::incident::Payload {
+                reference: "incident:a".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let gone = incident_message("incident:a", None);
         assert!(ledger.admits(3, &incident_message("incident:a", Some(&row))));
         assert!(ledger.cleared().is_empty());
         assert!(ledger.admits(4, &gone));
-        assert!(ledger.admits(4, &Message { topic: topics::state("sp-a"), payload: Value::Null }));
+        assert!(ledger.admits(
+            4,
+            &Message {
+                topic: topics::state("sp-a"),
+                payload: Value::Null
+            }
+        ));
         assert_eq!(ledger.cleared(), ["incident/incident:a"]);
         assert!(ledger.admits(5, &incident_message("incident:a", Some(&row))));
         assert!(ledger.cleared().is_empty());
@@ -428,7 +578,12 @@ mod tests {
     #[test]
     fn an_ask_message_carries_the_asks_subject_or_null() {
         let said = |subject: Option<&str>| {
-            let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: subject.map(str::to_string), opened_at: 100, closed_at: None };
+            let ask = AskRecord {
+                row: lifecycle::ask::AskRow::open("sp-a", None),
+                subject: subject.map(str::to_string),
+                opened_at: 100,
+                closed_at: None,
+            };
             ask_message(&ask).payload["subject"].clone()
         };
         assert_eq!(said(Some("s")), json!("s"));
@@ -439,8 +594,19 @@ mod tests {
     #[test]
     fn a_cleared_ask_topic_is_said_again_on_connect_and_an_older_open_one_does_not_replace_it() {
         let mut ledger = Ledger::default();
-        let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: None, opened_at: 100, closed_at: None };
-        assert!(ledger.admits(4, &Message { topic: topics::ask("sp-a"), payload: Value::Null }));
+        let ask = AskRecord {
+            row: lifecycle::ask::AskRow::open("sp-a", None),
+            subject: None,
+            opened_at: 100,
+            closed_at: None,
+        };
+        assert!(ledger.admits(
+            4,
+            &Message {
+                topic: topics::ask("sp-a"),
+                payload: Value::Null
+            }
+        ));
         assert!(!ledger.admits(3, &ask_message(&ask)));
         assert_eq!(ledger.cleared(), ["ask/sp-a"]);
     }
@@ -450,10 +616,20 @@ mod tests {
     fn a_closed_ask_and_the_clear_at_its_revision_are_both_news_and_the_topic_ends_cleared() {
         let mut ledger = Ledger::default();
         let (outbox, rx) = sync_channel(BACKLOG);
-        let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: None, opened_at: 100, closed_at: Some(140) };
+        let ask = AskRecord {
+            row: lifecycle::ask::AskRow::open("sp-a", None),
+            subject: None,
+            opened_at: 100,
+            closed_at: Some(140),
+        };
         Outbox(outbox).ask_closed(4, &ask);
         let said: Vec<_> = rx.try_iter().collect();
-        assert_eq!(said.iter().map(|(_, m, _)| m.payload.is_null()).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(
+            said.iter()
+                .map(|(_, m, _)| m.payload.is_null())
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
         assert!(said.iter().all(|(rev, m, _)| ledger.admits(*rev, m)));
         assert_eq!(ledger.cleared(), ["ask/sp-a"]);
     }
@@ -464,7 +640,10 @@ mod tests {
         let mut ledger = Ledger::default();
         assert!(ledger.admits(7, &moved("SUBMITTED", "WORKING")));
         assert!(!ledger.admits(6, &moved("WORKING", "READY")));
-        assert!(ledger.admits(7, &moved("CERTIFIED", "SUBMITTED")), "one txn moving a bead twice publishes both");
+        assert!(
+            ledger.admits(7, &moved("CERTIFIED", "SUBMITTED")),
+            "one txn moving a bead twice publishes both"
+        );
     }
 
     #[test_id(tcorsc4)]
@@ -473,8 +652,14 @@ mod tests {
         let mut ledger = Ledger::default();
         let row = state_of("sp-a", "SUBMITTED", None, None, Some(140));
         assert_eq!(ledger.republished(9, row.clone()), row);
-        assert!(!ledger.admits(8, &moved("WORKING", "READY")), "the record was written again after that commit");
-        assert!(ledger.admits(9, &moved("SUBMITTED", "WORKING")), "the record's own last commit says who moved it");
+        assert!(
+            !ledger.admits(8, &moved("WORKING", "READY")),
+            "the record was written again after that commit"
+        );
+        assert!(
+            ledger.admits(9, &moved("SUBMITTED", "WORKING")),
+            "the record's own last commit says who moved it"
+        );
     }
 
     #[test_id(tmysf26)]
@@ -482,9 +667,16 @@ mod tests {
     fn an_asked_for_row_older_than_a_commit_already_handed_over_says_nothing() {
         let mut ledger = Ledger::default();
         assert!(ledger.admits(7, &moved("SUBMITTED", "WORKING")));
-        assert_eq!(ledger.redriven(6, state_of("sp-a", "WORKING", None, None, Some(90))), None);
+        assert_eq!(
+            ledger.redriven(6, state_of("sp-a", "WORKING", None, None, Some(90))),
+            None
+        );
         let row = state_of("sp-a", "SUBMITTED", None, None, Some(100));
-        assert_eq!(ledger.redriven(7, row), Some(moved("SUBMITTED", "WORKING")), "the same facts are said as first said");
+        assert_eq!(
+            ledger.redriven(7, row),
+            Some(moved("SUBMITTED", "WORKING")),
+            "the same facts are said as first said"
+        );
     }
 
     #[test_id(tyjmbxh)]
@@ -492,14 +684,26 @@ mod tests {
     fn a_republish_repeats_what_was_said_of_the_same_facts_and_otherwise_says_the_row() {
         let mut ledger = Ledger::default();
         let said = moved("WORKING", "READY");
-        let claimed = Message { topic: topics::sessions("sp-a"), payload: json!({"sessions": 1, "holder": "dwarf-1", "at": 100}) };
+        let claimed = Message {
+            topic: topics::sessions("sp-a"),
+            payload: json!({"sessions": 1, "holder": "dwarf-1", "at": 100}),
+        };
         assert!(ledger.admits(3, &said) && ledger.admits(3, &claimed));
-        assert_eq!(ledger.republished(3, state_of("sp-a", "WORKING", None, None, Some(100))), said);
-        let let_go = Message { topic: topics::sessions("sp-a"), payload: json!({"sessions": 1, "holder": null, "at": null}) };
+        assert_eq!(
+            ledger.republished(3, state_of("sp-a", "WORKING", None, None, Some(100))),
+            said
+        );
+        let let_go = Message {
+            topic: topics::sessions("sp-a"),
+            payload: json!({"sessions": 1, "holder": null, "at": null}),
+        };
         assert_eq!(ledger.republished(5, let_go), claimed);
         let later = state_of("sp-a", "SUBMITTED", None, None, Some(140));
         assert_eq!(ledger.republished(5, later.clone()), later);
-        let again = Message { topic: topics::sessions("sp-a"), payload: json!({"sessions": 2, "holder": "dwarf-2", "at": 200}) };
+        let again = Message {
+            topic: topics::sessions("sp-a"),
+            payload: json!({"sessions": 2, "holder": "dwarf-2", "at": 200}),
+        };
         assert_eq!(ledger.republished(8, again.clone()), again);
     }
 
@@ -507,15 +711,27 @@ mod tests {
     #[test]
     fn every_open_bead_past_one_page_is_read_for_a_republish() {
         let clock = VirtualClock::new(0);
-        let contract = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let contract = Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
         let store = Store::new(contract, 1_000);
         let open = RECORD_CHUNK * 2 + 1;
         for n in 0..open {
             let id = format!("sp-{n:04}");
-            store.create(&id, None, None, 100, &Request::new(&id, "t", "t")).unwrap();
+            store
+                .create(&id, None, None, 100, &Request::new(&id, "t", "t"))
+                .unwrap();
         }
         let mut seen = std::collections::BTreeSet::new();
-        let beads = open_messages(&store, |_, m| assert!(seen.insert(m.topic.clone()), "{} twice", m.topic)).unwrap();
+        let beads = open_messages(&store, |_, m| {
+            assert!(seen.insert(m.topic.clone()), "{} twice", m.topic)
+        })
+        .unwrap();
         assert_eq!((beads, seen.len()), (open as u64, open * 2));
     }
 

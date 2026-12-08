@@ -23,14 +23,22 @@ pub fn git_dirs(repo: &Path) -> Option<(PathBuf, PathBuf)> {
     let gitdir = if dotgit.is_file() {
         let text = fs::read_to_string(&dotgit).ok()?;
         let target = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
-        if target.is_absolute() { target } else { repo.join(target) }
+        if target.is_absolute() {
+            target
+        } else {
+            repo.join(target)
+        }
     } else {
         dotgit
     };
     let common = match fs::read_to_string(gitdir.join("commondir")) {
         Ok(rel) => {
             let rel = PathBuf::from(rel.trim());
-            if rel.is_absolute() { rel } else { gitdir.join(rel) }
+            if rel.is_absolute() {
+                rel
+            } else {
+                gitdir.join(rel)
+            }
         }
         Err(_) => gitdir.clone(),
     };
@@ -55,10 +63,22 @@ fn lexical(path: &Path) -> PathBuf {
 /// read as a branch or a remote-tracking ref, as [`read_ref`] spells it. The parent may not exist yet,
 /// and a linked worktree's `commondir` is resolved lexically so every spelling of one directory is one path.
 pub fn ref_watch_paths(root: &Path, refname: &str) -> Vec<PathBuf> {
-    let Some((_, common)) = git_dirs(root) else { return vec![] };
+    let Some((_, common)) = git_dirs(root) else {
+        return vec![];
+    };
     let common = lexical(&common);
-    let spellings = if refname.starts_with("refs/") { vec![refname.to_string()] } else { vec![format!("refs/heads/{refname}"), format!("refs/remotes/{refname}")] };
-    let mut paths: Vec<PathBuf> = spellings.iter().filter_map(|r| common.join(r).parent().map(Path::to_path_buf)).collect();
+    let spellings = if refname.starts_with("refs/") {
+        vec![refname.to_string()]
+    } else {
+        vec![
+            format!("refs/heads/{refname}"),
+            format!("refs/remotes/{refname}"),
+        ]
+    };
+    let mut paths: Vec<PathBuf> = spellings
+        .iter()
+        .filter_map(|r| common.join(r).parent().map(Path::to_path_buf))
+        .collect();
     paths.push(common);
     paths.dedup();
     paths
@@ -67,12 +87,21 @@ pub fn ref_watch_paths(root: &Path, refname: &str) -> Vec<PathBuf> {
 /// Every directory a ref of `repo` can be written under: the git dir (`HEAD`), the common dir
 /// (`packed-refs`) and each directory under `refs/`. What [`refs_digest`] reads, as paths to watch.
 pub fn all_ref_watch_paths(repo: &Path) -> Vec<PathBuf> {
-    let Some((gitdir, common)) = git_dirs(repo) else { return vec![] };
+    let Some((gitdir, common)) = git_dirs(repo) else {
+        return vec![];
+    };
     let mut out = vec![gitdir, common.clone()];
     let mut todo = vec![common.join("refs")];
     while let Some(dir) = todo.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        todo.extend(entries.flatten().filter(|e| e.path().is_dir()).map(|e| e.path()));
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        todo.extend(
+            entries
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.path()),
+        );
         out.push(dir);
     }
     out.sort();
@@ -86,7 +115,9 @@ pub fn is_sha(s: &str) -> bool {
 
 /// What `name` names in the checkout at `repo`; `Unknown` when its layout is not one this reads.
 pub fn read_ref_in(repo: &Path, name: &str) -> Ref {
-    git_dirs(repo).filter(|(_, common)| common.join("refs").is_dir()).map_or(Ref::Unknown, |(_, common)| read_ref(&common, name))
+    git_dirs(repo)
+        .filter(|(_, common)| common.join("refs").is_dir())
+        .map_or(Ref::Unknown, |(_, common)| read_ref(&common, name))
 }
 
 /// The commit a ref names, from its loose file or `packed-refs` (the peeled line when a tag has one).
@@ -99,13 +130,22 @@ const SYMREF_DEPTH: usize = 5;
 
 fn read_ref_at(common: &Path, name: &str, depth: usize) -> Ref {
     let packed = fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
-    let spellings = [format!("refs/{name}"), format!("refs/heads/{name}"), format!("refs/remotes/{name}"), format!("refs/tags/{name}")];
+    let spellings = [
+        format!("refs/{name}"),
+        format!("refs/heads/{name}"),
+        format!("refs/remotes/{name}"),
+        format!("refs/tags/{name}"),
+    ];
     for candidate in spellings.iter().chain(std::iter::once(&name.to_string())) {
         if candidate.starts_with("refs/") {
             if let Ok(text) = fs::read_to_string(common.join(candidate)) {
                 let sha = text.trim();
                 if let Some(target) = sha.strip_prefix("ref:") {
-                    return if depth < SYMREF_DEPTH { read_ref_at(common, target.trim(), depth + 1) } else { Ref::Unknown };
+                    return if depth < SYMREF_DEPTH {
+                        read_ref_at(common, target.trim(), depth + 1)
+                    } else {
+                        Ref::Unknown
+                    };
                 }
                 return match (is_sha(sha), candidate.starts_with("refs/tags/")) {
                     (true, false) => Ref::Sha(sha.to_string()),
@@ -116,13 +156,23 @@ fn read_ref_at(common: &Path, name: &str, depth: usize) -> Ref {
         }
         let mut lines = packed.lines().peekable();
         while let Some(l) = lines.next() {
-            if let Some((sha, _)) = l.split_once(' ').filter(|(sha, r)| r == candidate && is_sha(sha)) {
-                let peeled = lines.peek().and_then(|n| n.strip_prefix('^')).filter(|p| is_sha(p));
+            if let Some((sha, _)) = l
+                .split_once(' ')
+                .filter(|(sha, r)| r == candidate && is_sha(sha))
+            {
+                let peeled = lines
+                    .peek()
+                    .and_then(|n| n.strip_prefix('^'))
+                    .filter(|p| is_sha(p));
                 return Ref::Sha(peeled.unwrap_or(sha).to_string());
             }
         }
     }
-    if name.starts_with("refs/") || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/')) {
+    if name.starts_with("refs/")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+    {
         return Ref::Unknown;
     }
     Ref::Absent
@@ -152,21 +202,38 @@ fn tips_under(repo: &Path, namespace: &str, prefix: &str) -> Option<Vec<(String,
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     if let Ok(packed) = fs::read_to_string(common.join("packed-refs")) {
         for l in packed.lines().filter(|l| !l.starts_with(['#', '^'])) {
-            if let Some((sha, name)) = l.split_once(' ').and_then(|(sha, r)| Some((sha, r.strip_prefix(namespace)?))).filter(|(_, n)| n.starts_with(under)) {
+            if let Some((sha, name)) = l
+                .split_once(' ')
+                .and_then(|(sha, r)| Some((sha, r.strip_prefix(namespace)?)))
+                .filter(|(_, n)| n.starts_with(under))
+            {
                 is_sha(sha).then(|| out.insert(name.to_string(), sha.to_string()))?;
             }
         }
     }
     let (dir, rest) = under.rsplit_once('/').map_or(("", under), |(d, r)| (d, r));
-    let dir_path = if dir.is_empty() { common.join(ns_dir) } else { common.join(ns_dir).join(dir) };
-    let stem = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    let dir_path = if dir.is_empty() {
+        common.join(ns_dir)
+    } else {
+        common.join(ns_dir).join(dir)
+    };
+    let stem = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
     walk(&dir_path, &stem, &format!("{stem}{rest}"), &mut out)?;
     Some(out.into_iter().collect())
 }
 
 /// The `refs/heads/spira/*` tips by bead id (the name without `spira/`); `None` as [`branch_tips`].
 pub fn spira_tips(repo: &Path) -> Option<BTreeMap<String, String>> {
-    Some(branch_tips(repo, "refs/heads/spira/")?.into_iter().filter_map(|(name, sha)| Some((name.strip_prefix("spira/")?.to_string(), sha))).collect())
+    Some(
+        branch_tips(repo, "refs/heads/spira/")?
+            .into_iter()
+            .filter_map(|(name, sha)| Some((name.strip_prefix("spira/")?.to_string(), sha)))
+            .collect(),
+    )
 }
 
 /// The commit `HEAD` names in the checkout at `repo`, symbolic or detached; `None` when the files do not say.
@@ -213,7 +280,11 @@ pub fn config_stamp(repo: &Path) -> Option<String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some("-".into()),
         Err(_) => None,
     };
-    Some(format!("{}|{}", of(common.join("config"))?, of(gitdir.join("config.worktree"))?))
+    Some(format!(
+        "{}|{}",
+        of(common.join("config"))?,
+        of(gitdir.join("config.worktree"))?
+    ))
 }
 
 /// The `[remote "…"]` names in the common dir's `config` and, under `extensions.worktreeConfig`,
@@ -257,9 +328,15 @@ fn remote_sections(config: &str) -> Option<Vec<String>> {
 /// `owner/name` of a GitHub remote URL (scp-style, `https://` or `ssh://`), `.git` dropped.
 pub fn github_slug(url: &str) -> Option<String> {
     let url = url.trim();
-    let rest = ["git@github.com:", "https://github.com/", "http://github.com/", "ssh://git@github.com/", "git://github.com/"]
-        .iter()
-        .find_map(|p| url.strip_prefix(p))?;
+    let rest = [
+        "git@github.com:",
+        "https://github.com/",
+        "http://github.com/",
+        "ssh://git@github.com/",
+        "git://github.com/",
+    ]
+    .iter()
+    .find_map(|p| url.strip_prefix(p))?;
     let rest = rest.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
     let mut parts = rest.split('/');
@@ -274,7 +351,10 @@ pub fn github_slug(url: &str) -> Option<String> {
 /// and from git where they cannot say.
 pub fn forge_slug_of_checkout(repo: &Path) -> Option<String> {
     fn preferred<'a>(mut names: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
-        names.clone().find(|r| *r == "origin").or_else(|| names.next())
+        names
+            .clone()
+            .find(|r| *r == "origin")
+            .or_else(|| names.next())
     }
     if let Some(names) = remotes(repo) {
         let remote = preferred(names.iter().map(String::as_str))?;
@@ -283,7 +363,13 @@ pub fn forge_slug_of_checkout(repo: &Path) -> Option<String> {
         }
     }
     let ask = |args: &[&str]| {
-        let out = crate::bounded::bounded_for("git", "5").arg("-C").arg(repo).args(args).stdin(std::process::Stdio::null()).output().ok()?;
+        let out = crate::bounded::bounded_for("git", "5")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
         Some(String::from_utf8_lossy(&out.stdout).to_string())
     };
     let names = ask(&["remote"])?;
@@ -297,7 +383,13 @@ pub fn remote_url(repo: &Path, remote: &str) -> Option<String> {
     let (_, common) = git_dirs(repo)?;
     let text = fs::read_to_string(common.join("config")).ok()?;
     let lower = text.to_ascii_lowercase();
-    if lower.contains("worktreeconfig") || lower.contains("insteadof") || lower.lines().map(str::trim).any(|l| l.starts_with("[include")) {
+    if lower.contains("worktreeconfig")
+        || lower.contains("insteadof")
+        || lower
+            .lines()
+            .map(str::trim)
+            .any(|l| l.starts_with("[include"))
+    {
         return None;
     }
     let header = format!("[remote \"{remote}\"]");
@@ -338,8 +430,18 @@ impl Stamp {
     /// The stamp, and whether the write it dates is old enough that a later one must move it.
     fn of(m: &fs::Metadata) -> (Stamp, bool) {
         use std::os::unix::fs::MetadataExt;
-        let settled = m.modified().is_ok_and(|t| t <= std::time::SystemTime::now() - std::time::Duration::from_secs(RACY_SECS));
-        (Stamp { ino: m.ino(), len: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()) }, settled)
+        let settled = m.modified().is_ok_and(|t| {
+            t <= std::time::SystemTime::now() - std::time::Duration::from_secs(RACY_SECS)
+        });
+        (
+            Stamp {
+                ino: m.ino(),
+                len: m.len(),
+                mtime: (m.mtime(), m.mtime_nsec()),
+                ctime: (m.ctime(), m.ctime_nsec()),
+            },
+            settled,
+        )
     }
 }
 
@@ -348,13 +450,22 @@ type Listing = std::sync::Arc<Vec<(std::ffi::OsString, fs::FileType)>>;
 /// `dir`'s entries in name order, opening it only when `m`, its metadata, moved since a settled
 /// listing: an unmoved directory costs the caller's one stat.
 fn listing(dir: &Path, m: &fs::Metadata) -> std::io::Result<Listing> {
-    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (Stamp, Listing)>>> = std::sync::OnceLock::new();
+    static HELD: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, (Stamp, Listing)>>,
+    > = std::sync::OnceLock::new();
     let held = HELD.get_or_init(Default::default);
     let (stamp, settled) = Stamp::of(m);
-    if let Some((_, l)) = held.lock().unwrap_or_else(|e| e.into_inner()).get(dir).filter(|(s, _)| *s == stamp) {
+    if let Some((_, l)) = held
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dir)
+        .filter(|(s, _)| *s == stamp)
+    {
         return Ok(l.clone());
     }
-    let mut entries: Vec<_> = fs::read_dir(dir)?.map(|e| e.and_then(|e| Ok((e.file_name(), e.file_type()?)))).collect::<Result<_, _>>()?;
+    let mut entries: Vec<_> = fs::read_dir(dir)?
+        .map(|e| e.and_then(|e| Ok((e.file_name(), e.file_type()?))))
+        .collect::<Result<_, _>>()?;
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let l: Listing = std::sync::Arc::new(entries);
     let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
@@ -397,7 +508,12 @@ pub fn refs_digest(repo: &Path) -> Option<u64> {
             Err(_) => return None,
         }
     }
-    fn loose(root: &Path, dir: &Path, settled: std::time::SystemTime, h: &mut std::collections::hash_map::DefaultHasher) -> Option<()> {
+    fn loose(
+        root: &Path,
+        dir: &Path,
+        settled: std::time::SystemTime,
+        h: &mut std::collections::hash_map::DefaultHasher,
+    ) -> Option<()> {
         // Stat before listing: a write landing in between moves the next digest.
         let m = fs::metadata(dir).ok()?;
         (dir.strip_prefix(root).ok()?, m.mtime(), m.mtime_nsec()).hash(h);
@@ -420,7 +536,8 @@ pub fn refs_digest(repo: &Path) -> Option<u64> {
 }
 
 /// The registration files read so far, by common dir then path, each under the stamp it was read at.
-type Registrations = std::collections::HashMap<PathBuf, std::collections::HashMap<PathBuf, (Stamp, Vec<u8>)>>;
+type Registrations =
+    std::collections::HashMap<PathBuf, std::collections::HashMap<PathBuf, (Stamp, Vec<u8>)>>;
 
 /// A digest of every worktree registration: each name under `worktrees/` in the common dir with its
 /// `gitdir`, `HEAD` and `locked` files, by content. A file is opened only when its stamp moved since
@@ -437,7 +554,12 @@ pub fn registrations_digest(repo: &Path) -> Option<u64> {
         Err(e) if e.kind() == NotFound => Default::default(),
         Err(_) => return None,
     };
-    let before = held.lock().unwrap_or_else(|e| e.into_inner()).get(&dir).cloned().unwrap_or_default();
+    let before = held
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&dir)
+        .cloned()
+        .unwrap_or_default();
     let mut now = std::collections::HashMap::new();
     for (name, _) in entries.iter() {
         name.hash(&mut h);
@@ -468,15 +590,21 @@ pub fn registrations_digest(repo: &Path) -> Option<u64> {
             }
         }
     }
-    held.lock().unwrap_or_else(|e| e.into_inner()).insert(dir, now);
+    held.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(dir, now);
     Some(h.finish())
 }
 
 /// The checkout whose refs and registrations a linked worktree at `path` shares; `path` itself
 /// when its common dir is not a `.git` directory.
 pub fn owning_checkout(path: &Path) -> PathBuf {
-    let owner = git_dirs(path).map(|(_, common)| lexical(&common)).filter(|c| c.file_name().is_some_and(|n| n == ".git"));
-    owner.and_then(|c| c.parent().map(Path::to_path_buf)).unwrap_or_else(|| path.to_path_buf())
+    let owner = git_dirs(path)
+        .map(|(_, common)| lexical(&common))
+        .filter(|c| c.file_name().is_some_and(|n| n == ".git"));
+    owner
+        .and_then(|c| c.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// A digest of what every ref says: `packed-refs`, `HEAD` and each ref file under `refs/`, by name
@@ -484,7 +612,10 @@ pub fn owning_checkout(path: &Path) -> PathBuf {
 /// sees and this does not. The files are read only when [`refs_digest`] has moved.
 pub fn ref_values_digest(repo: &Path) -> Option<u64> {
     let moved = refs_digest(repo)?.to_string();
-    held(repo, "ref values", &moved, || read_ref_values(repo).ok_or_else(String::new)).ok()
+    held(repo, "ref values", &moved, || {
+        read_ref_values(repo).ok_or_else(String::new)
+    })
+    .ok()
 }
 
 fn read_ref_values(repo: &Path) -> Option<u64> {
@@ -501,7 +632,10 @@ fn read_ref_values(repo: &Path) -> Option<u64> {
     fn loose(dir: &Path, h: &mut std::collections::hash_map::DefaultHasher) -> Option<()> {
         let mut entries: Vec<_> = fs::read_dir(dir).ok()?.collect::<Result<_, _>>().ok()?;
         entries.sort_by_key(|e| e.file_name());
-        for e in entries.iter().filter(|e| !e.file_name().to_string_lossy().ends_with(".lock")) {
+        for e in entries
+            .iter()
+            .filter(|e| !e.file_name().to_string_lossy().ends_with(".lock"))
+        {
             if e.path().is_dir() {
                 // An empty directory names no ref.
                 loose(&e.path(), h)?;
@@ -519,7 +653,11 @@ fn read_ref_values(repo: &Path) -> Option<u64> {
 /// What git's repository-wide reads (refs, ancestry, `worktree list`) depend on:
 /// [`ref_values_digest`] and [`registrations_digest`].
 pub fn repository_key(repo: &Path) -> Option<String> {
-    Some(format!("{:x}:{:x}", ref_values_digest(repo)?, registrations_digest(repo)?))
+    Some(format!(
+        "{:x}:{:x}",
+        ref_values_digest(repo)?,
+        registrations_digest(repo)?
+    ))
 }
 
 /// A digest of what `git status` reads: every ref, the index's and `info/exclude`'s size and mtime, and the
@@ -532,7 +670,16 @@ pub fn worktree_digest(repo: &Path) -> Option<u64> {
     refs_digest(repo)?.hash(&mut h);
     let stamp = |p: &Path, h: &mut std::collections::hash_map::DefaultHasher| -> Option<()> {
         match fs::symlink_metadata(p) {
-            Ok(m) => (m.len(), std::os::unix::fs::PermissionsExt::mode(&m.permissions()), m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos()).hash(h),
+            Ok(m) => (
+                m.len(),
+                std::os::unix::fs::PermissionsExt::mode(&m.permissions()),
+                m.modified()
+                    .ok()?
+                    .duration_since(UNIX_EPOCH)
+                    .ok()?
+                    .as_nanos(),
+            )
+                .hash(h),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0u8.hash(h),
             Err(_) => return None,
         }
@@ -540,7 +687,11 @@ pub fn worktree_digest(repo: &Path) -> Option<u64> {
     };
     stamp(&gitdir.join("index"), &mut h)?;
     stamp(&common.join("info/exclude"), &mut h)?;
-    fn walk(dir: &Path, h: &mut std::collections::hash_map::DefaultHasher, stamp: &dyn Fn(&Path, &mut std::collections::hash_map::DefaultHasher) -> Option<()>) -> Option<()> {
+    fn walk(
+        dir: &Path,
+        h: &mut std::collections::hash_map::DefaultHasher,
+        stamp: &dyn Fn(&Path, &mut std::collections::hash_map::DefaultHasher) -> Option<()>,
+    ) -> Option<()> {
         let mut entries: Vec<_> = fs::read_dir(dir).ok()?.collect::<Result<_, _>>().ok()?;
         entries.sort_by_key(|e| e.file_name());
         for e in entries.iter().filter(|e| e.file_name() != ".git") {
@@ -559,7 +710,13 @@ pub fn worktree_digest(repo: &Path) -> Option<u64> {
 /// The commit both refs name when the ref files say they name the same one: nothing separates
 /// them, so there is nothing to fetch against or measure.
 pub fn same_tip(repo: &Path, a: &str, b: &str) -> Option<String> {
-    let tip = |name: &str| if name == "HEAD" { head_sha(repo) } else { sha_of(repo, name) };
+    let tip = |name: &str| {
+        if name == "HEAD" {
+            head_sha(repo)
+        } else {
+            sha_of(repo, name)
+        }
+    };
     let (a, b) = (tip(a)?, tip(b)?);
     (a == b).then_some(a)
 }
@@ -567,21 +724,36 @@ pub fn same_tip(repo: &Path, a: &str, b: &str) -> Option<String> {
 type Held = (String, Box<dyn std::any::Any + Send>);
 
 fn holds() -> &'static std::sync::Mutex<std::collections::HashMap<(PathBuf, String), Held>> {
-    static HOLDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(PathBuf, String), Held>>> = std::sync::OnceLock::new();
+    static HOLDS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(PathBuf, String), Held>>,
+    > = std::sync::OnceLock::new();
     HOLDS.get_or_init(Default::default)
 }
 
 /// The answer to `question` about `repo`, held process-wide under `key`, the shas it depends on:
 /// `read` runs only when `key` differs from the one held, and a failed read is not held. One entry
 /// per (repo, question), so a moved key replaces the entry.
-pub fn held<T: Clone + Send + 'static>(repo: &Path, question: &str, key: &str, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub fn held<T: Clone + Send + 'static>(
+    repo: &Path,
+    question: &str,
+    key: &str,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let id = (repo.to_path_buf(), question.to_string());
-    let hit = holds().lock().unwrap_or_else(|e| e.into_inner()).get(&id).filter(|(k, _)| k == key).and_then(|(_, v)| v.downcast_ref::<T>().cloned());
+    let hit = holds()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .filter(|(k, _)| k == key)
+        .and_then(|(_, v)| v.downcast_ref::<T>().cloned());
     if let Some(v) = hit {
         return Ok(v);
     }
     let v = read()?;
-    holds().lock().unwrap_or_else(|e| e.into_inner()).insert(id, (key.to_string(), Box::new(v.clone())));
+    holds()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, (key.to_string(), Box::new(v.clone())));
     Ok(v)
 }
 
@@ -600,19 +772,31 @@ fn file_stamp(path: &Path, empty_is_absent: bool) -> Option<String> {
 fn registry_key(file: &Path) -> Option<String> {
     let mut wal = file.as_os_str().to_os_string();
     wal.push("-wal");
-    Some(format!("{}|{}", file_stamp(file, false)?, file_stamp(Path::new(&wal), true)?))
+    Some(format!(
+        "{}|{}",
+        file_stamp(file, false)?,
+        file_stamp(Path::new(&wal), true)?
+    ))
 }
 
 /// The answer to `question` about the test registry's rows, held while the (mtime, length) of its
 /// file and `-wal` are unchanged; an empty or missing `-wal` is one state. A file that cannot be
 /// located or stat'd is asked each time.
-pub fn held_registry<T: Clone + Send + 'static>(question: &str, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub fn held_registry<T: Clone + Send + 'static>(
+    question: &str,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let file = match crate::process::cfg("SPIRA_TEST_REGISTRY_PATH") {
         Ok(p) if !p.trim().is_empty() => Some(PathBuf::from(p)),
-        Ok(_) => crate::resolve::run_dir_for_process().ok().map(|d| d.join(REGISTRY_FILE)),
+        Ok(_) => crate::resolve::run_dir_for_process()
+            .ok()
+            .map(|d| d.join(REGISTRY_FILE)),
         Err(_) => None,
     };
-    match file.as_deref().and_then(|f| registry_key(f).map(|k| (f, k))) {
+    match file
+        .as_deref()
+        .and_then(|f| registry_key(f).map(|k| (f, k)))
+    {
         Some((f, key)) => held(f, question, &key, read),
         None => read(),
     }
@@ -627,7 +811,9 @@ fn walk(dir: &Path, stem: &str, want: &str, out: &mut BTreeMap<String, String>) 
     for e in entries {
         let e = e.ok()?;
         let name = format!("{stem}{}", e.file_name().to_str()?);
-        if name.ends_with(".lock") || !(name.starts_with(want) || want.starts_with(&format!("{name}/"))) {
+        if name.ends_with(".lock")
+            || !(name.starts_with(want) || want.starts_with(&format!("{name}/")))
+        {
             continue;
         }
         if e.path().is_dir() {
@@ -676,19 +862,26 @@ mod tests {
             fs::write(a.join("HEAD.lock"), sha('b')).unwrap();
             fs::rename(a.join("HEAD.lock"), a.join("HEAD")).unwrap();
         });
-        moves("gitdir rewritten in place", &|| fs::write(a.join("gitdir"), "y/a/.git\n").unwrap());
+        moves("gitdir rewritten in place", &|| {
+            fs::write(a.join("gitdir"), "y/a/.git\n").unwrap()
+        });
         moves("locked made", &|| fs::write(a.join("locked"), "").unwrap());
-        moves("locked removed", &|| fs::remove_file(a.join("locked")).unwrap());
+        moves("locked removed", &|| {
+            fs::remove_file(a.join("locked")).unwrap()
+        });
         moves("a registration added", &|| {
             fs::create_dir(common.join("worktrees/b")).unwrap();
             fs::write(common.join("worktrees/b/HEAD"), sha('c')).unwrap();
         });
-        moves("a registration removed", &|| fs::remove_dir_all(common.join("worktrees/b")).unwrap());
+        moves("a registration removed", &|| {
+            fs::remove_dir_all(common.join("worktrees/b")).unwrap()
+        });
     }
 
     #[test_id(tdi8uq7)]
     #[test]
-    fn the_repository_key_moves_with_a_ref_or_a_registration_and_not_with_a_directory_rewritten_unchanged() {
+    fn the_repository_key_moves_with_a_ref_or_a_registration_and_not_with_a_directory_rewritten_unchanged(
+    ) {
         let d = testkit::TempDir::new("refs-key");
         let heads = d.join(".git/refs/heads");
         fs::create_dir_all(&heads).unwrap();
@@ -698,8 +891,15 @@ mod tests {
         let mtimes = refs_digest(d.path()).unwrap();
         fs::write(heads.join("main.lock"), "").unwrap();
         fs::remove_file(heads.join("main.lock")).unwrap();
-        fs::File::open(&heads).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(7)).unwrap();
-        assert_ne!(refs_digest(d.path()).unwrap(), mtimes, "the cheap digest sees the rewrite");
+        fs::File::open(&heads)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(7))
+            .unwrap();
+        assert_ne!(
+            refs_digest(d.path()).unwrap(),
+            mtimes,
+            "the cheap digest sees the rewrite"
+        );
         assert_eq!(repository_key(d.path()).unwrap(), first);
         // git replaces a ref by rename, which is what moves the directory.
         fs::write(d.join("next"), format!("{}\n", sha('2'))).unwrap();
@@ -719,22 +919,53 @@ mod tests {
         let common = d.join("main/.git");
         fs::create_dir_all(common.join("refs/heads/spira")).unwrap();
         fs::create_dir_all(common.join("refs/heads/other")).unwrap();
-        fs::write(common.join("refs/heads/spira/sp-loose"), format!("{}\n", sha('1'))).unwrap();
-        fs::write(common.join("refs/heads/spira/sp-both"), format!("{}\n", sha('2'))).unwrap();
+        fs::write(
+            common.join("refs/heads/spira/sp-loose"),
+            format!("{}\n", sha('1')),
+        )
+        .unwrap();
+        fs::write(
+            common.join("refs/heads/spira/sp-both"),
+            format!("{}\n", sha('2')),
+        )
+        .unwrap();
         fs::write(common.join("refs/heads/spira/sp-stale.lock"), "").unwrap();
-        fs::write(common.join("refs/heads/other/sp-not-ours"), format!("{}\n", sha('3'))).unwrap();
+        fs::write(
+            common.join("refs/heads/other/sp-not-ours"),
+            format!("{}\n", sha('3')),
+        )
+        .unwrap();
         fs::write(common.join("packed-refs"), format!("# pack-refs\n{} refs/heads/spira/sp-packed\n^{}\n{} refs/heads/spira/sp-both\n{} refs/heads/main\n", sha('4'), sha('5'), sha('6'), sha('7'))).unwrap();
-        let want = vec![("spira/sp-both".to_string(), sha('2')), ("spira/sp-loose".to_string(), sha('1')), ("spira/sp-packed".to_string(), sha('4'))];
-        assert_eq!(branch_tips(&d.join("main"), "refs/heads/spira/"), Some(want.clone()));
+        let want = vec![
+            ("spira/sp-both".to_string(), sha('2')),
+            ("spira/sp-loose".to_string(), sha('1')),
+            ("spira/sp-packed".to_string(), sha('4')),
+        ];
+        assert_eq!(
+            branch_tips(&d.join("main"), "refs/heads/spira/"),
+            Some(want.clone())
+        );
 
         let wt_git = common.join("worktrees/w");
         fs::create_dir_all(&wt_git).unwrap();
         fs::write(wt_git.join("commondir"), "../..\n").unwrap();
         fs::create_dir_all(d.join("wt")).unwrap();
         fs::write(d.join("wt/.git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
-        assert_eq!(branch_tips(&d.join("wt"), "refs/heads/spira/"), Some(want), "a linked worktree reads the common refs");
-        assert_eq!(branch_tips(&d.join("absent"), "refs/heads/spira/"), None, "no checkout is not an empty one");
-        assert_eq!(branch_tips(&d.join("main"), "spira/"), None, "only a refs/heads/ prefix is read");
+        assert_eq!(
+            branch_tips(&d.join("wt"), "refs/heads/spira/"),
+            Some(want),
+            "a linked worktree reads the common refs"
+        );
+        assert_eq!(
+            branch_tips(&d.join("absent"), "refs/heads/spira/"),
+            None,
+            "no checkout is not an empty one"
+        );
+        assert_eq!(
+            branch_tips(&d.join("main"), "spira/"),
+            None,
+            "only a refs/heads/ prefix is read"
+        );
     }
 
     #[test_id(tb1clfm)]
@@ -743,11 +974,23 @@ mod tests {
         let d = testkit::TempDir::new("refs-tips-odd");
         let common = d.join(".git");
         fs::create_dir_all(common.join("refs/heads/spira")).unwrap();
-        fs::write(common.join("refs/heads/spira/sp-a"), format!("{}\n", sha('1'))).unwrap();
+        fs::write(
+            common.join("refs/heads/spira/sp-a"),
+            format!("{}\n", sha('1')),
+        )
+        .unwrap();
         assert!(branch_tips(d.path(), "refs/heads/spira/").is_some());
-        fs::write(common.join("refs/heads/spira/sp-sym"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            common.join("refs/heads/spira/sp-sym"),
+            "ref: refs/heads/main\n",
+        )
+        .unwrap();
         assert_eq!(branch_tips(d.path(), "refs/heads/spira/"), None);
-        assert_eq!(branch_tips(d.path(), "refs/heads/other/"), Some(vec![]), "a symbolic ref outside the prefix is not read");
+        assert_eq!(
+            branch_tips(d.path(), "refs/heads/other/"),
+            Some(vec![]),
+            "a symbolic ref outside the prefix is not read"
+        );
     }
 
     #[test_id(tnw9ydo)]
@@ -758,10 +1001,16 @@ mod tests {
         fs::create_dir_all(common.join("refs/heads/spira")).unwrap();
         let f = common.join("refs/heads/spira/sp-a");
         fs::write(&f, format!("{}\n", sha('1'))).unwrap();
-        assert_eq!(branch_tips(d.path(), "refs/heads/spira/").unwrap()[0].1, sha('1'));
+        assert_eq!(
+            branch_tips(d.path(), "refs/heads/spira/").unwrap()[0].1,
+            sha('1')
+        );
         assert_eq!(read_ref_in(d.path(), "spira/sp-a"), Ref::Sha(sha('1')));
         fs::write(&f, format!("{}\n", sha('2'))).unwrap();
-        assert_eq!(branch_tips(d.path(), "refs/heads/spira/").unwrap()[0].1, sha('2'));
+        assert_eq!(
+            branch_tips(d.path(), "refs/heads/spira/").unwrap()[0].1,
+            sha('2')
+        );
         assert_eq!(read_ref_in(d.path(), "spira/sp-a"), Ref::Sha(sha('2')));
     }
 
@@ -775,10 +1024,24 @@ mod tests {
         fs::write(common.join("refs/heads/a/b/x"), format!("{}\n", sha('1'))).unwrap();
         fs::write(common.join("refs/heads/a/c/y"), format!("{}\n", sha('2'))).unwrap();
         fs::write(common.join("refs/heads/a/bz"), format!("{}\n", sha('3'))).unwrap();
-        fs::write(common.join("packed-refs"), format!("{} refs/heads/a/b/p\n", sha('4'))).unwrap();
-        let names = |p: &str| branch_tips(d.path(), p).unwrap().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        fs::write(
+            common.join("packed-refs"),
+            format!("{} refs/heads/a/b/p\n", sha('4')),
+        )
+        .unwrap();
+        let names = |p: &str| {
+            branch_tips(d.path(), p)
+                .unwrap()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names("refs/heads/a/b/"), ["a/b/p", "a/b/x"]);
-        assert_eq!(names("refs/heads/a/b"), ["a/b/p", "a/b/x", "a/bz"], "a prefix is by name, not by directory");
+        assert_eq!(
+            names("refs/heads/a/b"),
+            ["a/b/p", "a/b/x", "a/bz"],
+            "a prefix is by name, not by directory"
+        );
         assert_eq!(names("refs/heads/"), ["a/b/p", "a/b/x", "a/bz", "a/c/y"]);
     }
 
@@ -792,15 +1055,35 @@ mod tests {
         let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
         fs::write(git.join("refs/heads/local/main"), format!("{a}\n")).unwrap();
         fs::write(git.join("refs/tags/loose"), format!("{b}\n")).unwrap();
-        fs::write(git.join("packed-refs"), format!("# pack-refs\n{b} refs/heads/packed\n{a} refs/tags/r-1\n^{c}\n")).unwrap();
+        fs::write(
+            git.join("packed-refs"),
+            format!("# pack-refs\n{b} refs/heads/packed\n{a} refs/tags/r-1\n^{c}\n"),
+        )
+        .unwrap();
         let sha = |n: &str| read_ref_in(d.path(), n);
         assert_eq!(sha("local/main"), Ref::Sha(a.clone()));
         assert_eq!(sha("refs/heads/local/main"), Ref::Sha(a));
         assert_eq!(sha("packed"), Ref::Sha(b.clone()));
-        assert_eq!(sha("r-1"), Ref::Sha(c), "a packed tag answers with the commit it peels to");
-        assert_eq!(sha("loose"), Ref::Object(b), "a loose tag may be the tag object, so it is peeled before it is trusted");
-        assert_eq!(sha("nonesuch"), Ref::Absent, "no spelling git would try names it");
-        assert_eq!(sha("HEAD~1"), Ref::Unknown, "a revision expression is git's to read");
+        assert_eq!(
+            sha("r-1"),
+            Ref::Sha(c),
+            "a packed tag answers with the commit it peels to"
+        );
+        assert_eq!(
+            sha("loose"),
+            Ref::Object(b),
+            "a loose tag may be the tag object, so it is peeled before it is trusted"
+        );
+        assert_eq!(
+            sha("nonesuch"),
+            Ref::Absent,
+            "no spelling git would try names it"
+        );
+        assert_eq!(
+            sha("HEAD~1"),
+            Ref::Unknown,
+            "a revision expression is git's to read"
+        );
         assert_eq!(read_ref_in(&d.join("elsewhere"), "x"), Ref::Unknown);
     }
 
@@ -814,12 +1097,20 @@ mod tests {
         fs::create_dir_all(git.join("refs/tags")).unwrap();
         let a = "a".repeat(40);
         fs::write(git.join("refs/heads/main"), format!("{a}\n")).unwrap();
-        fs::write(git.join("refs/remotes/origin/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            git.join("refs/remotes/origin/HEAD"),
+            "ref: refs/heads/main\n",
+        )
+        .unwrap();
         fs::write(git.join("refs/heads/loop"), "ref: refs/heads/loop\n").unwrap();
         fs::write(git.join("refs/tags/loose"), format!("{a}\n")).unwrap();
         assert_eq!(read_ref(&git, "origin/HEAD"), Ref::Sha(a.clone()));
         assert_eq!(read_ref(&git, "loose"), Ref::Object(a));
-        assert_eq!(read_ref(&git, "loop"), Ref::Unknown, "a symbolic cycle is git's to name");
+        assert_eq!(
+            read_ref(&git, "loop"),
+            Ref::Unknown,
+            "a symbolic cycle is git's to name"
+        );
     }
 
     #[test_id(tom6h2s)]
@@ -829,13 +1120,32 @@ mod tests {
         let git = d.join(".git");
         fs::create_dir_all(&git).unwrap();
         assert_eq!(remotes(d.path()), None, "no config file is git's to answer");
-        fs::write(git.join("config"), "[core]\n\tbare = false\n[branch \"main\"]\n\tremote = origin\n").unwrap();
+        fs::write(
+            git.join("config"),
+            "[core]\n\tbare = false\n[branch \"main\"]\n\tremote = origin\n",
+        )
+        .unwrap();
         assert_eq!(remotes(d.path()), Some(vec![]));
-        fs::write(git.join("config"), "[remote \"origin\"]\n\turl = x\n[core]\n[remote \"up stream\"]\n\turl = y\n").unwrap();
-        assert_eq!(remotes(d.path()), Some(vec!["origin".to_string(), "up stream".to_string()]));
-        fs::write(git.join("config"), "[remote \"origin\"]\n[include]\n\tpath = more\n").unwrap();
+        fs::write(
+            git.join("config"),
+            "[remote \"origin\"]\n\turl = x\n[core]\n[remote \"up stream\"]\n\turl = y\n",
+        )
+        .unwrap();
+        assert_eq!(
+            remotes(d.path()),
+            Some(vec!["origin".to_string(), "up stream".to_string()])
+        );
+        fs::write(
+            git.join("config"),
+            "[remote \"origin\"]\n[include]\n\tpath = more\n",
+        )
+        .unwrap();
         assert_eq!(remotes(d.path()), None);
-        fs::write(git.join("config"), "[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n").unwrap();
+        fs::write(
+            git.join("config"),
+            "[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n",
+        )
+        .unwrap();
         assert_eq!(remotes(d.path()), Some(vec!["origin".to_string()]));
     }
 
@@ -851,7 +1161,11 @@ mod tests {
         fs::write(git.join("config"), extended).unwrap();
         fs::write(git.join("config.worktree"), "[core]\n\thooksPath = x\n").unwrap();
         assert_eq!(remotes(&main), names(&["origin"]));
-        fs::write(git.join("config.worktree"), "[remote \"wt\"]\n[remote \"origin\"]\n[remote \"a\"]\n").unwrap();
+        fs::write(
+            git.join("config.worktree"),
+            "[remote \"wt\"]\n[remote \"origin\"]\n[remote \"a\"]\n",
+        )
+        .unwrap();
         assert_eq!(remotes(&main), names(&["a", "origin", "wt"]));
         fs::write(git.join("config.worktree"), "[include]\n\tpath = more\n").unwrap();
         assert_eq!(remotes(&main), None);
@@ -862,15 +1176,27 @@ mod tests {
         fs::create_dir_all(d.join("wt")).unwrap();
         fs::write(d.join("wt/.git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
         fs::write(wt_git.join("config.worktree"), "[remote \"linked\"]\n").unwrap();
-        assert_eq!(remotes(&d.join("wt")), names(&["linked", "origin"]), "a linked worktree reads its own config.worktree");
+        assert_eq!(
+            remotes(&d.join("wt")),
+            names(&["linked", "origin"]),
+            "a linked worktree reads its own config.worktree"
+        );
 
         fs::write(git.join("config"), "[remote \"origin\"]\n").unwrap();
-        assert_eq!(remotes(&main), names(&["origin"]), "without the extension config.worktree is not read");
+        assert_eq!(
+            remotes(&main),
+            names(&["origin"]),
+            "without the extension config.worktree is not read"
+        );
 
         fs::write(git.join("config"), extended).unwrap();
         fs::remove_file(git.join("config.worktree")).unwrap();
         fs::create_dir(git.join("config.worktree")).unwrap();
-        assert_eq!(remotes(&main), None, "a config.worktree that cannot be read is git's to answer");
+        assert_eq!(
+            remotes(&main),
+            None,
+            "a config.worktree that cannot be read is git's to answer"
+        );
     }
 
     #[test_id(t6qv35m)]
@@ -883,13 +1209,36 @@ mod tests {
             Ok::<u32, String>(v)
         };
         assert_eq!(held(d.path(), "q", "k1", || read(1)), Ok(1));
-        assert_eq!(held(d.path(), "q", "k1", || read(2)), Ok(1), "the same key is not read again");
+        assert_eq!(
+            held(d.path(), "q", "k1", || read(2)),
+            Ok(1),
+            "the same key is not read again"
+        );
         assert_eq!(reads.get(), 1);
-        assert_eq!(held(d.path(), "q", "k2", || read(3)), Ok(3), "a moved key reads again");
-        assert_eq!(held(d.path(), "q", "k1", || read(4)), Ok(4), "a moved key replaces the entry");
-        assert_eq!(held(d.path(), "q", "k9", || Err::<u32, _>("boom".to_string())), Err("boom".to_string()));
-        assert_eq!(held(d.path(), "q", "k9", || read(5)), Ok(5), "a failure is not held");
-        assert_eq!(held(d.path(), "other", "k9", || read(6)), Ok(6), "each question has its own entry");
+        assert_eq!(
+            held(d.path(), "q", "k2", || read(3)),
+            Ok(3),
+            "a moved key reads again"
+        );
+        assert_eq!(
+            held(d.path(), "q", "k1", || read(4)),
+            Ok(4),
+            "a moved key replaces the entry"
+        );
+        assert_eq!(
+            held(d.path(), "q", "k9", || Err::<u32, _>("boom".to_string())),
+            Err("boom".to_string())
+        );
+        assert_eq!(
+            held(d.path(), "q", "k9", || read(5)),
+            Ok(5),
+            "a failure is not held"
+        );
+        assert_eq!(
+            held(d.path(), "other", "k9", || read(6)),
+            Ok(6),
+            "each question has its own entry"
+        );
     }
 
     #[test_id(tge54wr)]
@@ -902,7 +1251,11 @@ mod tests {
         fs::write(git.join("refs/heads/work"), format!("{}\n", sha('1'))).unwrap();
         assert_eq!(head_sha(&d.join("main")), Some(sha('1')), "a branch");
         fs::remove_file(git.join("refs/heads/work")).unwrap();
-        fs::write(git.join("packed-refs"), format!("# pack-refs\n{} refs/heads/work\n", sha('2'))).unwrap();
+        fs::write(
+            git.join("packed-refs"),
+            format!("# pack-refs\n{} refs/heads/work\n", sha('2')),
+        )
+        .unwrap();
         assert_eq!(head_sha(&d.join("main")), Some(sha('2')), "a packed branch");
         fs::write(git.join("HEAD"), format!("{}\n", sha('3'))).unwrap();
         assert_eq!(head_sha(&d.join("main")), Some(sha('3')), "a detached head");
@@ -913,10 +1266,18 @@ mod tests {
         fs::write(wt_git.join("HEAD"), "ref: refs/heads/work\n").unwrap();
         fs::create_dir_all(d.join("wt")).unwrap();
         fs::write(d.join("wt/.git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
-        assert_eq!(head_sha(&d.join("wt")), Some(sha('2')), "a linked worktree reads its own HEAD against the common refs");
+        assert_eq!(
+            head_sha(&d.join("wt")),
+            Some(sha('2')),
+            "a linked worktree reads its own HEAD against the common refs"
+        );
         assert_eq!(head_sha(&d.join("absent")), None);
         fs::write(git.join("HEAD"), "ref: refs/heads/missing\n").unwrap();
-        assert_eq!(head_sha(&d.join("main")), None, "an unborn branch is not a sha");
+        assert_eq!(
+            head_sha(&d.join("main")),
+            None,
+            "an unborn branch is not a sha"
+        );
     }
 
     #[test_id(tofl2cb)]
@@ -925,13 +1286,29 @@ mod tests {
         let d = testkit::TempDir::new("refs-remote-url");
         let git = d.join(".git");
         fs::create_dir_all(&git).unwrap();
-        assert_eq!(remote_url(d.path(), "origin"), None, "no config is git's to answer");
-        fs::write(git.join("config"), "[remote \"up\"]\n\turl = u\n[remote \"origin\"]\n\turl = git@h:o/r.git\n\tfetch = x\n").unwrap();
+        assert_eq!(
+            remote_url(d.path(), "origin"),
+            None,
+            "no config is git's to answer"
+        );
+        fs::write(
+            git.join("config"),
+            "[remote \"up\"]\n\turl = u\n[remote \"origin\"]\n\turl = git@h:o/r.git\n\tfetch = x\n",
+        )
+        .unwrap();
         assert_eq!(remote_url(d.path(), "origin"), Some("git@h:o/r.git".into()));
         assert_eq!(remote_url(d.path(), "none"), None);
-        fs::write(git.join("config"), "[url \"x\"]\n\tinsteadOf = y\n[remote \"origin\"]\n\turl = y\n").unwrap();
+        fs::write(
+            git.join("config"),
+            "[url \"x\"]\n\tinsteadOf = y\n[remote \"origin\"]\n\turl = y\n",
+        )
+        .unwrap();
         assert_eq!(remote_url(d.path(), "origin"), None);
-        fs::write(git.join("config"), "[include]\n\tpath = m\n[remote \"origin\"]\n\turl = y\n").unwrap();
+        fs::write(
+            git.join("config"),
+            "[include]\n\tpath = m\n[remote \"origin\"]\n\turl = y\n",
+        )
+        .unwrap();
         assert_eq!(remote_url(d.path(), "origin"), None);
     }
 
@@ -954,7 +1331,11 @@ mod tests {
         fs::write(git.join("refs/heads/spira/sp-a"), format!("{}\n", sha('3'))).unwrap();
         assert_ne!(at(), loose, "a moved branch");
         let moved = at();
-        fs::write(git.join("packed-refs"), format!("{} refs/heads/x\n", sha('4'))).unwrap();
+        fs::write(
+            git.join("packed-refs"),
+            format!("{} refs/heads/x\n", sha('4')),
+        )
+        .unwrap();
         assert_ne!(at(), moved, "a packed ref");
         let packed = at();
         fs::write(git.join("HEAD"), "ref: refs/heads/other\n").unwrap();
@@ -963,7 +1344,10 @@ mod tests {
     }
 
     fn set_mtime(path: &Path, to: std::time::SystemTime) {
-        fs::File::open(path).unwrap().set_times(fs::FileTimes::new().set_modified(to)).unwrap();
+        fs::File::open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(to))
+            .unwrap();
     }
 
     fn mtime(path: &Path) -> std::time::SystemTime {
@@ -985,10 +1369,21 @@ mod tests {
         fs::create_dir_all(git.join("refs/heads")).unwrap();
         fs::create_dir_all(git.join("refs/remotes/origin")).unwrap();
         fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        fs::write(git.join("packed-refs"), format!("{} refs/heads/x\n", sha('9'))).unwrap();
+        fs::write(
+            git.join("packed-refs"),
+            format!("{} refs/heads/x\n", sha('9')),
+        )
+        .unwrap();
         fs::write(git.join("refs/heads/main"), format!("{}\n", sha('1'))).unwrap();
-        fs::write(git.join("refs/remotes/origin/main"), format!("{}\n", sha('2'))).unwrap();
-        age(&git, std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        fs::write(
+            git.join("refs/remotes/origin/main"),
+            format!("{}\n", sha('2')),
+        )
+        .unwrap();
+        age(
+            &git,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(10),
+        );
         (d, git)
     }
 
@@ -1011,9 +1406,19 @@ mod tests {
             set_mtime(file, file_was);
             set_mtime(dir, dir_was);
         };
-        overwrite_unseen(&git.join("refs/remotes/origin/main"), format!("{}\n", sha('3')));
-        assert_eq!(refs_digest(d.path()), Some(base), "a loose ref file was read");
-        overwrite_unseen(&git.join("packed-refs"), format!("{} refs/heads/x\n", sha('4')));
+        overwrite_unseen(
+            &git.join("refs/remotes/origin/main"),
+            format!("{}\n", sha('3')),
+        );
+        assert_eq!(
+            refs_digest(d.path()),
+            Some(base),
+            "a loose ref file was read"
+        );
+        overwrite_unseen(
+            &git.join("packed-refs"),
+            format!("{} refs/heads/x\n", sha('4')),
+        );
         assert_eq!(refs_digest(d.path()), Some(base), "packed-refs was read");
         overwrite_unseen(&git.join("HEAD"), "ref: refs/heads/mein\n".into());
         assert_eq!(refs_digest(d.path()), Some(base), "HEAD was read");
@@ -1034,9 +1439,16 @@ mod tests {
         let stamp = mtime(dir);
         update_ref(&file, '4');
         set_mtime(dir, stamp);
-        assert_ne!(at(), once, "a second update under the same directory timestamp");
+        assert_ne!(
+            at(),
+            once,
+            "a second update under the same directory timestamp"
+        );
 
-        age(&git, std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        age(
+            &git,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(10),
+        );
         let settled = at();
         fs::remove_file(git.join("refs/heads/main")).unwrap();
         assert_ne!(at(), settled, "a deleted ref");
@@ -1065,7 +1477,10 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         std::os::unix::fs::symlink(&file, git.join("refs/heads/linked")).unwrap();
         std::os::unix::fs::symlink(&dir, git.join("refs/linked-dir")).unwrap();
-        age(&git.join("refs/heads"), std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        age(
+            &git.join("refs/heads"),
+            std::time::SystemTime::now() - std::time::Duration::from_secs(10),
+        );
         let at = || refs_digest(d.path()).unwrap();
         let base = at();
         fs::write(&file, format!("{}\n", sha('2'))).unwrap();
@@ -1083,11 +1498,28 @@ mod tests {
         fs::create_dir_all(git.join("refs/heads/local")).unwrap();
         fs::create_dir_all(git.join("refs/remotes/origin")).unwrap();
         fs::write(git.join("refs/heads/local/main"), format!("{}\n", sha('1'))).unwrap();
-        fs::write(git.join("refs/remotes/origin/main"), format!("{}\n", sha('1'))).unwrap();
-        assert_eq!(same_tip(d.path(), "local/main", "refs/remotes/origin/main"), Some(sha('1')));
-        fs::write(git.join("refs/remotes/origin/main"), format!("{}\n", sha('2'))).unwrap();
-        assert_eq!(same_tip(d.path(), "local/main", "refs/remotes/origin/main"), None);
-        assert_eq!(same_tip(d.path(), "local/main", "refs/remotes/origin/gone"), None);
+        fs::write(
+            git.join("refs/remotes/origin/main"),
+            format!("{}\n", sha('1')),
+        )
+        .unwrap();
+        assert_eq!(
+            same_tip(d.path(), "local/main", "refs/remotes/origin/main"),
+            Some(sha('1'))
+        );
+        fs::write(
+            git.join("refs/remotes/origin/main"),
+            format!("{}\n", sha('2')),
+        )
+        .unwrap();
+        assert_eq!(
+            same_tip(d.path(), "local/main", "refs/remotes/origin/main"),
+            None
+        );
+        assert_eq!(
+            same_tip(d.path(), "local/main", "refs/remotes/origin/gone"),
+            None
+        );
     }
 
     #[test_id(tyuatar)]
@@ -1126,8 +1558,25 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     fn fingerprint(paths: &[PathBuf]) -> Vec<(PathBuf, String, u64)> {
@@ -1135,16 +1584,21 @@ mod tests {
         let mut seen = vec![];
         for dir in paths {
             for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-                seen.push((dir.clone(), e.file_name().to_string_lossy().into_owned(), e.metadata().map(|m| m.ino()).unwrap_or(0)));
+                seen.push((
+                    dir.clone(),
+                    e.file_name().to_string_lossy().into_owned(),
+                    e.metadata().map(|m| m.ino()).unwrap_or(0),
+                ));
             }
         }
         seen.sort();
         seen
     }
 
-        #[test_id(t1oj6p0)]
-        #[test]
-    fn a_ref_update_and_a_pack_refs_each_move_an_entry_in_the_ref_watch_paths_and_a_linked_worktree_names_the_common_dir() {
+    #[test_id(t1oj6p0)]
+    #[test]
+    fn a_ref_update_and_a_pack_refs_each_move_an_entry_in_the_ref_watch_paths_and_a_linked_worktree_names_the_common_dir(
+    ) {
         let d = testkit::TempDir::new("refs-watch");
         let repo = d.join("main");
         fs::create_dir_all(&repo).unwrap();
@@ -1152,19 +1606,46 @@ mod tests {
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
         git(&repo, &["update-ref", "refs/heads/local/main", "HEAD"]);
         let paths = ref_watch_paths(&repo, "refs/heads/local/main");
-        assert_eq!(paths, vec![repo.join(".git/refs/heads/local"), repo.join(".git")]);
+        assert_eq!(
+            paths,
+            vec![repo.join(".git/refs/heads/local"), repo.join(".git")]
+        );
         let before = fingerprint(&paths);
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
         git(&repo, &["update-ref", "refs/heads/local/main", "HEAD"]);
         let updated = fingerprint(&paths);
-        assert_ne!(updated, before, "a ref update must move an entry inside the watch paths");
+        assert_ne!(
+            updated, before,
+            "a ref update must move an entry inside the watch paths"
+        );
         git(&repo, &["pack-refs", "--all"]);
-        assert_ne!(fingerprint(&paths), updated, "pack-refs must move an entry inside the watch paths");
-        assert_eq!(fingerprint(&paths[..1]).len(), 0, "pack-refs pruned the loose ref: only the common dir still tells");
+        assert_ne!(
+            fingerprint(&paths),
+            updated,
+            "pack-refs must move an entry inside the watch paths"
+        );
+        assert_eq!(
+            fingerprint(&paths[..1]).len(),
+            0,
+            "pack-refs pruned the loose ref: only the common dir still tells"
+        );
         let linked = d.join("linked");
-        git(&repo, &["worktree", "add", "-q", linked.to_str().unwrap(), "-b", "other"]);
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                linked.to_str().unwrap(),
+                "-b",
+                "other",
+            ],
+        );
         assert!(ref_watch_paths(&linked, "refs/heads/local/main").contains(&repo.join(".git")));
         assert_eq!(ref_watch_paths(&linked, "refs/heads/local/main"), paths);
-        assert_eq!(ref_watch_paths(&linked, "local/main")[0], repo.join(".git/refs/heads/local"));
+        assert_eq!(
+            ref_watch_paths(&linked, "local/main")[0],
+            repo.join(".git/refs/heads/local")
+        );
     }
 }

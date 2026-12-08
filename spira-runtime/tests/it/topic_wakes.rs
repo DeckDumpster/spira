@@ -9,7 +9,10 @@ use runtime::changes::ScriptedChanges;
 use runtime::host::Submit;
 use runtime::ports::VirtualClock;
 use runtime::sources::Sources;
-use runtime::{Command, Ctx, Engine, Event, EventKind, EventKindTag, Executor, Handler, MemJournal, Projection, Registration, TopicChanged, TopicFeed, TOPIC_CHANGED, TOPIC_FEED};
+use runtime::{
+    Command, Ctx, Engine, Event, EventKind, EventKindTag, Executor, Handler, MemJournal,
+    Projection, Registration, TopicChanged, TopicFeed, TOPIC_CHANGED, TOPIC_FEED,
+};
 use spira_runtime::sink::{OtlpSink, TASK_RUNS_TOTAL};
 use spira_runtime::sources::topic::{Broker, Message, Pending, TopicSource};
 use spira_runtime::tasks::{self, Reads, Task};
@@ -36,7 +39,12 @@ impl Scripted {
             wire.retained.insert(topic.into(), payload.into());
         }
         if let Some(s) = &wire.session {
-            s.send(Message { topic: topic.into(), payload: payload.into(), retain: false }).unwrap();
+            s.send(Message {
+                topic: topic.into(),
+                payload: payload.into(),
+                retain: false,
+            })
+            .unwrap();
         }
     }
 
@@ -62,8 +70,17 @@ impl Broker for Link {
             let (tx, rx) = mpsc::unbounded_channel();
             // As a broker does: what it retains once for each filter that selects it, and only that.
             for filter in filters {
-                for (topic, payload) in wire.retained.iter().filter(|(t, _)| spira_pub::topics::filter_selects(filter, t)) {
-                    tx.send(Message { topic: topic.clone(), payload: payload.clone().into(), retain: true }).unwrap();
+                for (topic, payload) in wire
+                    .retained
+                    .iter()
+                    .filter(|(t, _)| spira_pub::topics::filter_selects(filter, t))
+                {
+                    tx.send(Message {
+                        topic: topic.clone(),
+                        payload: payload.clone().into(),
+                        retain: true,
+                    })
+                    .unwrap();
                 }
             }
             (wire.session, self.1) = (Some(tx), Some(rx));
@@ -73,7 +90,14 @@ impl Broker for Link {
     }
 
     fn next(&mut self) -> Pending<'_, Result<Message, String>> {
-        Box::pin(async move { self.1.as_mut().ok_or("not connected")?.recv().await.ok_or_else(|| "the broker went away".to_string()) })
+        Box::pin(async move {
+            self.1
+                .as_mut()
+                .ok_or("not connected")?
+                .recv()
+                .await
+                .ok_or_else(|| "the broker went away".to_string())
+        })
     }
 
     fn returned(&mut self, _retry: Duration) -> Pending<'_, ()> {
@@ -92,18 +116,36 @@ impl Handler for Probe {
     }
 
     fn handle(&self, ctx: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
-        let heard = ctx.delivered().iter().filter_map(|d| TopicChanged::from_delivery(d)).map(|c| (c.topic, c.payload)).collect();
+        let heard = ctx
+            .delivered()
+            .iter()
+            .filter_map(|d| TopicChanged::from_delivery(d))
+            .map(|c| (c.topic, c.payload))
+            .collect();
         self.2.lock().unwrap().push((self.0, heard));
         vec![]
     }
 }
 
 fn row(name: &'static str, topics: &'static [&'static str]) -> Task {
-    Task { name, topics, reads: Reads::None, files: |_| vec![], units: |_| vec![], forge: &[], period: None, cadence_ms: |_| 0, ..*tasks::all().next().unwrap() }
+    Task {
+        name,
+        topics,
+        reads: Reads::None,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        period: None,
+        cadence_ms: |_| 0,
+        ..*tasks::all().next().unwrap()
+    }
 }
 
 async fn next(rx: &mut mpsc::Receiver<Submit>) -> Submit {
-    tokio::time::timeout(FAILSAFE, rx.recv()).await.expect("the source says it in time").expect("the source is running")
+    tokio::time::timeout(FAILSAFE, rx.recv())
+        .await
+        .expect("the source says it in time")
+        .expect("the source is running")
 }
 
 struct Rig {
@@ -114,7 +156,9 @@ struct Rig {
 
 impl Rig {
     fn take(&mut self, said: Submit) {
-        self.engine.submit(&said.id, &said.stream, said.kind).unwrap();
+        self.engine
+            .submit(&said.id, &said.stream, said.kind)
+            .unwrap();
         self.settle();
     }
 
@@ -136,30 +180,64 @@ fn heard(topic: &str, payload: &str) -> Vec<(String, String)> {
 }
 
 fn feed(said: &Submit) -> bool {
-    assert_eq!(said.kind.tag.as_str(), TOPIC_FEED, "{said:?}", said = said.kind);
+    assert_eq!(
+        said.kind.tag.as_str(),
+        TOPIC_FEED,
+        "{said:?}",
+        said = said.kind
+    );
     TopicFeed::parse(&said.kind.body).unwrap().up
 }
 
 async fn scenario(sink: Arc<OtlpSink>) {
-    let rows: &'static [Task] = Box::leak(Box::new([row("probe.y", &["x/+/y"]), row("probe.z", &["x/a/z"]), row("probe.state", &["s/state", "s/+"])]));
+    let rows: &'static [Task] = Box::leak(Box::new([
+        row("probe.y", &["x/+/y"]),
+        row("probe.z", &["x/a/z"]),
+        row("probe.state", &["s/state", "s/+"]),
+    ]));
     let s = spira_runtime::settings::fixture();
     let runs = Runs::default();
-    let regs: Vec<Registration> = rows.iter().map(|t| spira_runtime::waking(t, &s, Registration::new(t.name, Probe(t.name, [t.name], runs.clone())))).collect();
+    let regs: Vec<Registration> = rows
+        .iter()
+        .map(|t| {
+            spira_runtime::waking(
+                t,
+                &s,
+                Registration::new(t.name, Probe(t.name, [t.name], runs.clone())),
+            )
+        })
+        .collect();
     let clock = VirtualClock::new(0);
     let changes = Arc::new(ScriptedChanges::default());
     changes.set(1);
-    let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(3_600_000, changes).with_sink(sink);
+    let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+        .unwrap()
+        .with_sweep(3_600_000, changes)
+        .with_sink(sink);
     // Each row's tick kind is its own name.
     for t in rows {
-        engine.start_at(&format!("task.{}", t.name), EventKind::new(t.name, ""), BOOT_AT_MS);
+        engine.start_at(
+            &format!("task.{}", t.name),
+            EventKind::new(t.name, ""),
+            BOOT_AT_MS,
+        );
     }
-    let mut rig = Rig { engine, clock, runs };
+    let mut rig = Rig {
+        engine,
+        clock,
+        runs,
+    };
 
     let broker = Scripted::default();
     broker.publish("s/state", "stood", true);
     let (tx, mut rx) = mpsc::channel(8);
     let mut sources = Sources::default();
-    sources.register(Box::new(TopicSource { filters: tasks::topics_of(rows.iter()), broker: Some(Box::new(Link(broker.clone(), None))) })).unwrap();
+    sources
+        .register(Box::new(TopicSource {
+            filters: tasks::topics_of(rows.iter()),
+            broker: Some(Box::new(Link(broker.clone(), None))),
+        }))
+        .unwrap();
     sources.start(tx);
 
     let up = next(&mut rx).await;
@@ -168,17 +246,33 @@ async fn scenario(sink: Arc<OtlpSink>) {
     assert_eq!(retained.kind.tag.as_str(), TOPIC_CHANGED);
     rig.engine.submit(&up.id, &up.stream, up.kind).unwrap();
     rig.take(retained);
-    assert_eq!(rig.ran(), [("probe.state", heard("s/state", "stood")), ("probe.y", vec![]), ("probe.z", vec![])], "what stood before the start runs its row once");
+    assert_eq!(
+        rig.ran(),
+        [
+            ("probe.state", heard("s/state", "stood")),
+            ("probe.y", vec![]),
+            ("probe.z", vec![])
+        ],
+        "what stood before the start runs its row once"
+    );
 
     broker.publish("x/a/y", "one", false);
     let said = next(&mut rx).await;
-    assert_eq!(TopicChanged::parse(&said.kind.body).unwrap().topic, "x/a/y", "the retained value two filters select was said once");
+    assert_eq!(
+        TopicChanged::parse(&said.kind.body).unwrap().topic,
+        "x/a/y",
+        "the retained value two filters select was said once"
+    );
     rig.take(said);
     assert_eq!(rig.ran(), [("probe.y", heard("x/a/y", "one"))]);
 
     broker.publish("x/a/z", "two", false);
     rig.take(next(&mut rx).await);
-    assert_eq!(rig.ran(), [("probe.z", heard("x/a/z", "two"))], "x/+/y does not select x/a/z");
+    assert_eq!(
+        rig.ran(),
+        [("probe.z", heard("x/a/z", "two"))],
+        "x/+/y does not select x/a/z"
+    );
 
     broker.drop_broker();
     assert!(!feed(&next(&mut rx).await));
@@ -188,7 +282,11 @@ async fn scenario(sink: Arc<OtlpSink>) {
     rig.take(back);
     assert_eq!(rig.ran(), []);
     rig.take(next(&mut rx).await);
-    assert_eq!(rig.ran(), [("probe.state", heard("s/state", "stood"))], "a resubscribe says what stands again");
+    assert_eq!(
+        rig.ran(),
+        [("probe.state", heard("s/state", "stood"))],
+        "a resubscribe says what stands again"
+    );
 }
 
 #[test_id(t00xice)]
@@ -196,15 +294,37 @@ async fn scenario(sink: Arc<OtlpSink>) {
 fn a_row_runs_for_each_message_its_topics_select_and_for_what_stands_at_each_subscribe() {
     let dir = testkit::TempDir::new("topic-wakes");
     let ((), samples) = spira_otel::metrics::fixture::capture(|metrics| {
-        let sink = Arc::new(OtlpSink::with_metrics(spira_otel::logs::LogSink::new(dir.path(), "svc"), 64, metrics.clone(), false));
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let sink = Arc::new(OtlpSink::with_metrics(
+            spira_otel::logs::LogSink::new(dir.path(), "svc"),
+            64,
+            metrics.clone(),
+            false,
+        ));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(scenario(sink.clone()));
         drop(rt);
         Arc::into_inner(sink).expect("the engine is gone").close();
     });
-    let mut pushed: Vec<(&str, &str)> = samples.iter().filter(|s| s.name == TASK_RUNS_TOTAL).map(|s| (s.label("task").unwrap(), s.label("cause").unwrap())).collect();
+    let mut pushed: Vec<(&str, &str)> = samples
+        .iter()
+        .filter(|s| s.name == TASK_RUNS_TOTAL)
+        .map(|s| (s.label("task").unwrap(), s.label("cause").unwrap()))
+        .collect();
     pushed.sort();
-    assert_eq!(pushed, [("probe.state", "topic"), ("probe.state", "topic"), ("probe.y", "boot"), ("probe.y", "topic"), ("probe.z", "boot"), ("probe.z", "topic")]);
+    assert_eq!(
+        pushed,
+        [
+            ("probe.state", "topic"),
+            ("probe.state", "topic"),
+            ("probe.y", "boot"),
+            ("probe.y", "topic"),
+            ("probe.z", "boot"),
+            ("probe.z", "topic")
+        ]
+    );
 }
 
 async fn payload_of(rx: &mut mpsc::Receiver<Submit>) -> String {
@@ -219,11 +339,24 @@ fn the_client_hears_a_real_broker_and_hears_it_again_after_the_broker_is_gone() 
     let mut broker = testkit::broker::Broker::up();
     let socket = broker.socket().to_path_buf();
     testkit::broker::retain(&socket, &[("s/state".into(), "before".into())]);
-    let cfg = |k: &str| -> Result<String, String> { Ok(if k == "SPIRA_BROKER_SOCKET" { socket.display().to_string() } else { String::new() }) };
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let cfg = |k: &str| -> Result<String, String> {
+        Ok(if k == "SPIRA_BROKER_SOCKET" {
+            socket.display().to_string()
+        } else {
+            String::new()
+        })
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let (tx, mut rx) = mpsc::channel(8);
     let mut sources = Sources::default();
-    sources.register(Box::new(TopicSource::configured(&cfg, vec!["s/+".into()]).unwrap())).unwrap();
+    sources
+        .register(Box::new(
+            TopicSource::configured(&cfg, vec!["s/+".into()]).unwrap(),
+        ))
+        .unwrap();
     rt.block_on(async {
         sources.start(tx);
         assert!(feed(&next(&mut rx).await));
@@ -233,7 +366,11 @@ fn the_client_hears_a_real_broker_and_hears_it_again_after_the_broker_is_gone() 
         broker.restart();
         assert!(feed(&next(&mut rx).await));
         let at = socket.clone();
-        tokio::task::spawn_blocking(move || testkit::broker::retain(&at, &[("s/state".into(), "after".into())])).await.unwrap();
+        tokio::task::spawn_blocking(move || {
+            testkit::broker::retain(&at, &[("s/state".into(), "after".into())])
+        })
+        .await
+        .unwrap();
         assert_eq!(payload_of(&mut rx).await, "after");
     });
 }
@@ -255,11 +392,18 @@ fn a_broker_that_never_acknowledges_the_subscription_is_said_unreachable() {
     });
     let mut broker = spira_runtime::sources::topic::Mqtt::new(&socket);
     broker.deadline = Duration::from_millis(200);
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let why = rt.block_on(async { tokio::time::timeout(FAILSAFE, broker.connect(&["s/+".to_string()])).await }).expect("the dial gives up").unwrap_err();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let why = rt
+        .block_on(async {
+            tokio::time::timeout(FAILSAFE, broker.connect(&["s/+".to_string()])).await
+        })
+        .expect("the dial gives up")
+        .unwrap_err();
     assert!(why.contains("did not acknowledge"), "{why}");
     drop(broker);
     drop(rt);
     mute.join().unwrap();
 }
-

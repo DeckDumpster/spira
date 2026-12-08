@@ -21,12 +21,22 @@ struct Out {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let ok = Command::new("git").arg("-C").arg(dir).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).status().unwrap().success();
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+        .args(args)
+        .status()
+        .unwrap()
+        .success();
     assert!(ok, "git {args:?}");
 }
 
 fn book(laws: usize) -> String {
-    let mut m: Vec<String> = vec![r#""schema_version": 1"#.into(), r#""sop-x": "A procedure.""#.into()];
+    let mut m: Vec<String> = vec![
+        r#""schema_version": 1"#.into(),
+        r#""sop-x": "A procedure.""#.into(),
+    ];
     m.extend((1..=laws).map(|i| format!(r#""law-seed-{i}": "Seed statute {i}.""#)));
     format!("{{{}}}", m.join(","))
 }
@@ -40,28 +50,50 @@ fn fixture(laws: usize, committed: usize) -> Fx {
     std::fs::create_dir_all(root.join("db/.beads")).unwrap();
     std::fs::create_dir_all(root.join("bin")).unwrap();
     git(&wiki, &["init", "-q"]);
-    let page: String = (1..=committed).map(|i| format!("### Statute {i}\n\nText.\n\n")).collect();
+    let page: String = (1..=committed)
+        .map(|i| format!("### Statute {i}\n\nText.\n\n"))
+        .collect();
     std::fs::write(wiki.join(PAGE), page).unwrap();
     git(&wiki, &["add", PAGE]);
     git(&wiki, &["commit", "-q", "-m", "baseline"]);
     std::fs::write(root.join("book.json"), book(laws)).unwrap();
-    testkit::write_exe(root.join("bin/spira-lc"), "#!/bin/bash\ncat \"$STUB_BOOK\"\n");
+    testkit::write_exe(
+        root.join("bin/spira-lc"),
+        "#!/bin/bash\ncat \"$STUB_BOOK\"\n",
+    );
     let script = SCRIPT.replace(". \"$SPIRA_HOME_DIR/conf.sh\"", ":");
     std::fs::write(root.join("law-synth.sh"), script).unwrap();
     Fx { _tmp: tmp, root }
 }
 
 fn run(fx: &Fx, env: &[(&str, &str)]) -> Out {
-    let path = format!("{}:{}", fx.root.join("bin").display(), std::env::var("PATH").unwrap());
+    let path = format!(
+        "{}:{}",
+        fx.root.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
     let mut c = Command::new("bash");
-    c.arg(fx.root.join("law-synth.sh")).env_clear().env("PATH", path).env("HOME", &fx.root);
-    c.env("SPIRA_DB", fx.root.join("db")).env("SPIRA_WIKI", fx.root.join("wiki"));
-    c.env("SPIRA_STATUTE_PAGE", PAGE).env("SPIRA_STATUTE_SOURCE", "llm-wiki").env("STUB_BOOK", fx.root.join("book.json"));
+    c.arg(fx.root.join("law-synth.sh"))
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", &fx.root);
+    c.env("SPIRA_DB", fx.root.join("db"))
+        .env("SPIRA_WIKI", fx.root.join("wiki"));
+    c.env("SPIRA_STATUTE_PAGE", PAGE)
+        .env("SPIRA_STATUTE_SOURCE", "llm-wiki")
+        .env("STUB_BOOK", fx.root.join("book.json"));
     for (k, v) in env {
         c.env(k, v);
     }
     let o = c.output().unwrap();
-    Out { code: o.status.code(), text: format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)) }
+    Out {
+        code: o.status.code(),
+        text: format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+    }
 }
 
 fn page(fx: &Fx, rel: &str) -> String {
@@ -87,7 +119,11 @@ fn a_book_with_no_statutes_is_refused_and_the_page_is_untouched() {
     let before = page(&fx, PAGE);
     let o = run(&fx, &[("LAW_SYNTH_OVERRIDE", "1")]);
     assert_ne!(o.code, Some(0), "{}", o.text);
-    assert!(o.text.contains("refusing") && !o.text.contains("wrote"), "{}", o.text);
+    assert!(
+        o.text.contains("refusing") && !o.text.contains("wrote"),
+        "{}",
+        o.text
+    );
     assert_eq!(page(&fx, PAGE), before);
 }
 
@@ -114,7 +150,11 @@ fn with_no_wiki_configured_it_writes_nothing_and_exits_zero() {
     let before = page(&fx, PAGE);
     let o = run(&fx, &[("SPIRA_WIKI", "")]);
     assert_eq!(o.code, Some(0), "{}", o.text);
-    assert!(o.text.contains("nothing to synthesise") && !o.text.contains("wrote"), "{}", o.text);
+    assert!(
+        o.text.contains("nothing to synthesise") && !o.text.contains("wrote"),
+        "{}",
+        o.text
+    );
     assert_eq!(page(&fx, PAGE), before);
 }
 

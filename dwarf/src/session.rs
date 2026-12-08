@@ -50,7 +50,10 @@ fn real_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
 impl Stop {
     #[cfg(test)]
     fn with_signaller(f: fn(libc::pid_t, libc::c_int) -> libc::c_int) -> Self {
-        Stop { signaller: Signaller(f), ..Default::default() }
+        Stop {
+            signaller: Signaller(f),
+            ..Default::default()
+        }
     }
 
     /// Marks a harness wait until the guard drops, on every return path.
@@ -63,15 +66,22 @@ impl Stop {
     }
     /// The state and reason the heartbeat saw when it stopped the session.
     pub fn sent_back_why(&self) -> Option<String> {
-        self.sent_back.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.sent_back
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     pub fn trip(&self, sig: i32) {
-        let _ = self.sig.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
+        let _ = self
+            .sig
+            .compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
         self.kill_session();
     }
     /// Records the signal without touching the session: the launcher decides when it dies.
     pub fn record(&self, sig: i32) {
-        let _ = self.sig.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
+        let _ = self
+            .sig
+            .compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
     }
     pub fn kill_session(&self) {
         let g = self.pgid.load(Ordering::SeqCst);
@@ -123,11 +133,22 @@ pub struct RealLauncher;
 impl Launcher for RealLauncher {
     fn run(&self, spec: &SessionSpec, stop: &Stop) -> i32 {
         use std::os::unix::process::CommandExt;
-        let Ok(stdin) = std::fs::File::open(&spec.stdin_file) else { return 1 };
-        let Ok(out) = OpenOptions::new().create(true).append(true).open(&spec.log) else { return 1 };
+        let Ok(stdin) = std::fs::File::open(&spec.stdin_file) else {
+            return 1;
+        };
+        let Ok(out) = OpenOptions::new().create(true).append(true).open(&spec.log) else {
+            return 1;
+        };
         let Ok(err) = out.try_clone() else { return 1 };
         let mut cmd = std::process::Command::new(&spec.prog);
-        cmd.args(&spec.args).env_clear().envs(spec.env.iter()).current_dir(&spec.cwd).stdin(stdin).stdout(out).stderr(err).process_group(0);
+        cmd.args(&spec.args)
+            .env_clear()
+            .envs(spec.env.iter())
+            .current_dir(&spec.cwd)
+            .stdin(stdin)
+            .stdout(out)
+            .stderr(err)
+            .process_group(0);
         let mut child = match cmd.counted().spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -152,14 +173,20 @@ impl Launcher for RealLauncher {
                 Ok(None) => {}
                 Err(_) => break 1,
             }
-            if !timed_out && spec.timeout.is_some_and(|t| start.elapsed() >= Duration::from_secs(t)) {
+            if !timed_out
+                && spec
+                    .timeout
+                    .is_some_and(|t| start.elapsed() >= Duration::from_secs(t))
+            {
                 timed_out = true;
                 stop.kill_session();
             }
             if !forwarded && stop.signalled().is_some() {
                 let at = *signalled_at.get_or_insert_with(Instant::now);
                 let halted = spec.halted.as_ref().is_some_and(|h| h.exists());
-                let waiting = halted && at.elapsed() < Duration::from_secs(crate::checkpoint::BOUNDARY_WAIT_SECS) && !crate::checkpoint::at_boundary(&crate::checkpoint::trace_tail(&spec.log));
+                let waiting = halted
+                    && at.elapsed() < Duration::from_secs(crate::checkpoint::BOUNDARY_WAIT_SECS)
+                    && !crate::checkpoint::at_boundary(&crate::checkpoint::trace_tail(&spec.log));
                 if !waiting {
                     forwarded = true;
                     stop.kill_session();
@@ -215,7 +242,11 @@ pub trait Beat: Send + Sync {
     fn age_secs(&self, p: &Proc, _now: i64) -> Option<i64> {
         // SAFETY: sysconf reads a constant.
         let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-        age_from(&std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?, p.start, hz)
+        age_from(
+            &std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?,
+            p.start,
+            hz,
+        )
     }
     /// Renew the claim's lease to `lease_until` (epoch seconds), once per beat while the
     /// session runs: the lifecycle row's `spira-lc renew` (sp-2jf0a). False ends the
@@ -262,15 +293,28 @@ const ARGV_MAX: usize = 200;
 fn read_proc(pid: u32) -> Option<Proc> {
     let file = |name: &str| std::fs::read(format!("{}/{pid}/{name}", system_paths::PROC)).ok();
     let start = RealProcs.start_of(pid)?;
-    let wchar = file("io").and_then(|io| String::from_utf8_lossy(&io).lines().find_map(|l| l.strip_prefix("wchar:")?.trim().parse().ok()));
+    let wchar = file("io").and_then(|io| {
+        String::from_utf8_lossy(&io)
+            .lines()
+            .find_map(|l| l.strip_prefix("wchar:")?.trim().parse().ok())
+    });
     let cmdline = file("cmdline").unwrap_or_default();
-    let mut argv: String = String::from_utf8_lossy(&cmdline).trim_end_matches('\0').chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let mut argv: String = String::from_utf8_lossy(&cmdline)
+        .trim_end_matches('\0')
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let mut cut = ARGV_MAX.min(argv.len());
     while !argv.is_char_boundary(cut) {
         cut -= 1;
     }
     argv.truncate(cut);
-    Some(Proc { pid, start, wchar, argv })
+    Some(Proc {
+        pid,
+        start,
+        wchar,
+        argv,
+    })
 }
 
 pub fn descendants(agent: i32) -> Vec<Proc> {
@@ -297,7 +341,9 @@ fn age_from(uptime: &str, start: u64, hz: u64) -> Option<i64> {
 fn tree_moved(before: &[Proc], now: &[Proc]) -> bool {
     let (mut was, mut is) = (0u64, 0u64);
     for p in now {
-        let Some(old) = before.iter().find(|o| (o.pid, o.start) == (p.pid, p.start)) else { return true };
+        let Some(old) = before.iter().find(|o| (o.pid, o.start) == (p.pid, p.start)) else {
+            return true;
+        };
         if let (Some(a), Some(b)) = (old.wchar, p.wchar) {
             was = was.saturating_add(a);
             is = is.saturating_add(b);
@@ -354,12 +400,21 @@ impl Heartbeat {
     fn watch_still(&self, b: &dyn Beat, stop: &Stop, now: i64, seen: &mut Seen) {
         let progress = b.trace_progress();
         let agent = stop.pgid.load(Ordering::SeqCst);
-        let procs = if agent > 0 { b.descendants(agent) } else { Vec::new() };
+        let procs = if agent > 0 {
+            b.descendants(agent)
+        } else {
+            Vec::new()
+        };
         let moved = progress != seen.progress || tree_moved(&seen.procs, &procs);
-        let sleeping = procs.iter().any(|p| declared_sleep(&p.argv).is_some_and(|n| b.age_secs(p, now).is_some_and(|age| age < n)));
+        let sleeping = procs.iter().any(|p| {
+            declared_sleep(&p.argv).is_some_and(|n| b.age_secs(p, now).is_some_and(|age| age < n))
+        });
         // The newest process is the one the command is waiting on: the test binary, not its shell.
-        let newest = procs.iter().max_by_key(|p| (!p.argv.is_empty(), p.start, p.pid));
-        let still = newest.filter(|_| !moved && !sleeping && stop.harness_wait.load(Ordering::SeqCst) == 0);
+        let newest = procs
+            .iter()
+            .max_by_key(|p| (!p.argv.is_empty(), p.start, p.pid));
+        let still =
+            newest.filter(|_| !moved && !sleeping && stop.harness_wait.load(Ordering::SeqCst) == 0);
         let since = still.map(|_| seen.since.unwrap_or(now));
         let file = self.still_file();
         match (still, since) {
@@ -374,11 +429,16 @@ impl Heartbeat {
                 let _ = std::fs::remove_file(&file);
             }
         }
-        *seen = Seen { procs, progress, since };
+        *seen = Seen {
+            procs,
+            progress,
+            since,
+        };
     }
 
     fn identity_pidfile(&self) -> PathBuf {
-        self.run.join(format!("dwarf-{}-{}.pid", self.rune, self.bead))
+        self.run
+            .join(format!("dwarf-{}-{}.pid", self.rune, self.bead))
     }
 
     fn is_another_session(&self, owner: Option<&str>) -> bool {
@@ -388,7 +448,10 @@ impl Heartbeat {
 
     fn renew_identity(&self, now: i64) {
         if self.identity_pidfile().is_file() {
-            strand::probe::write_lease(&self.identity_pidfile(), now + IDENTITY_TTL_FLOOR.max(3 * self.every.as_secs() as i64));
+            strand::probe::write_lease(
+                &self.identity_pidfile(),
+                now + IDENTITY_TTL_FLOOR.max(3 * self.every.as_secs() as i64),
+            );
         }
     }
 
@@ -408,7 +471,11 @@ impl Heartbeat {
         self.write_lease(deadline);
         self.renew_identity(session_start);
         let _still = StillFile(self.still_file());
-        let mut seen = Seen { procs: Vec::new(), progress: b.trace_progress(), since: None };
+        let mut seen = Seen {
+            procs: Vec::new(),
+            progress: b.trace_progress(),
+            since: None,
+        };
         loop {
             let t = Instant::now();
             while t.elapsed() < self.every {
@@ -434,15 +501,30 @@ impl Heartbeat {
                 let (owner, why) = crate::stop::parsed(&self.run, &self.bead);
                 crate::stop::clear(&self.run, &self.bead);
                 if self.is_another_session(owner.as_deref()) {
-                    b.log(&format!("{}: {} dropped a stop request made for an earlier session", self.rune, self.bead));
+                    b.log(&format!(
+                        "{}: {} dropped a stop request made for an earlier session",
+                        self.rune, self.bead
+                    ));
                 } else {
                     b.disposition("slain", &why);
-                    b.log(&format!("{}: {} stop requested — stopping the session", self.rune, self.bead));
+                    b.log(&format!(
+                        "{}: {} stop requested — stopping the session",
+                        self.rune, self.bead
+                    ));
                     stop.trip(libc::SIGTERM);
                     return None;
                 }
             }
-            match hb_tick(prev, cur, now, deadline, stop.harness_wait.load(Ordering::SeqCst) != 0, if fuse.is_empty() { "?" } else { &fuse }, self.wall_min, session_start) {
+            match hb_tick(
+                prev,
+                cur,
+                now,
+                deadline,
+                stop.harness_wait.load(Ordering::SeqCst) != 0,
+                if fuse.is_empty() { "?" } else { &fuse },
+                self.wall_min,
+                session_start,
+            ) {
                 HbTick::Renew => {
                     prev = cur;
                     deadline = now + self.lease_s;
@@ -451,16 +533,27 @@ impl Heartbeat {
                 HbTick::Lapse => {
                     let last = b.trace_last(200);
                     let quiet = now - cur;
-                    let last = if last.is_empty() { "?".to_string() } else { last };
+                    let last = if last.is_empty() {
+                        "?".to_string()
+                    } else {
+                        last
+                    };
                     b.disposition("lapsed", &format!("{quiet}\t{last}"));
-                    b.log(&format!("{}: {} lease lapsed (trace quiet {quiet}s, last: {last}) — killing", self.rune, self.bead));
+                    b.log(&format!(
+                        "{}: {} lease lapsed (trace quiet {quiet}s, last: {last}) — killing",
+                        self.rune, self.bead
+                    ));
                     stop.trip(libc::SIGTERM);
                     return Some(HbTick::Lapse);
                 }
                 HbTick::Thrash => {
                     let dsess = (now - session_start) / 60;
                     let last = b.trace_last(300);
-                    let last = if last.is_empty() { "no last action".to_string() } else { last };
+                    let last = if last.is_empty() {
+                        "no last action".to_string()
+                    } else {
+                        last
+                    };
                     b.disposition("thrash", &last);
                     b.log(&format!(
                         "{}: {} deliverable stalled {fuse}m session {dsess}m (wall {}m) — requeueing for thrash",
@@ -477,7 +570,10 @@ impl Heartbeat {
             }
             b.overlaps();
             if let Some(why) = b.sent_back() {
-                b.log(&format!("{}: {} was sent back ({why}) while this session ran — stopping it", self.rune, self.bead));
+                b.log(&format!(
+                    "{}: {} was sent back ({why}) while this session ran — stopping it",
+                    self.rune, self.bead
+                ));
                 stop.mark_sent_back(&why);
                 stop.trip(libc::SIGTERM);
                 return None;
@@ -557,7 +653,8 @@ mod tests {
         }
         fn sent_back(&self) -> Option<String> {
             let n = *self.beats.lock().unwrap() as usize;
-            (self.sent_back_at != 0 && n >= self.sent_back_at).then(|| "REWORK suites-failed".to_string())
+            (self.sent_back_at != 0 && n >= self.sent_back_at)
+                .then(|| "REWORK suites-failed".to_string())
         }
         fn now(&self) -> i64 {
             let mut n = self.now.lock().unwrap();
@@ -588,13 +685,19 @@ mod tests {
         }
         fn renew(&self, lease_until: i64) -> bool {
             *self.beats.lock().unwrap() += 1;
-            self.still_seen.lock().unwrap().push(std::fs::read_to_string(self.run.join("dwarf/sp-a.still")).ok());
+            self.still_seen
+                .lock()
+                .unwrap()
+                .push(std::fs::read_to_string(self.run.join("dwarf/sp-a.still")).ok());
             let mut r = self.renewals.lock().unwrap();
             r.push(lease_until);
             self.stop_after == 0 || r.len() < self.stop_after
         }
         fn disposition(&self, status: &str, note: &str) {
-            self.dispositions.lock().unwrap().push((status.into(), note.into()));
+            self.dispositions
+                .lock()
+                .unwrap()
+                .push((status.into(), note.into()));
         }
         fn log(&self, m: &str) {
             self.logs.lock().unwrap().push(m.into());
@@ -610,8 +713,22 @@ mod tests {
     #[test]
     fn silent_trace_lapses_and_trips() {
         let d = tmp("lapse");
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 120, every: Duration::from_millis(1), wall_min: 20 };
-        let b = FakeBeat { now: Mutex::new(0), mtimes: Mutex::new(vec![5]), fuse: "0".into(), logs: Mutex::new(vec![]), beats: Mutex::new(0), ..Default::default() };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 120,
+            every: Duration::from_millis(1),
+            wall_min: 20,
+        };
+        let b = FakeBeat {
+            now: Mutex::new(0),
+            mtimes: Mutex::new(vec![5]),
+            fuse: "0".into(),
+            logs: Mutex::new(vec![]),
+            beats: Mutex::new(0),
+            ..Default::default()
+        };
         let stop = Stop::default();
         let r = hb.run(&b, &stop, &AtomicBool::new(false));
         assert_eq!(r, Some(HbTick::Lapse));
@@ -620,7 +737,10 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0, "lapsed");
         assert!(recorded[0].1.contains("\t{\"type\":\"assistant\"}"));
-        assert!(!d.join("sp-a.lapsed").exists(), "no marker file: the row carries the outcome");
+        assert!(
+            !d.join("sp-a.lapsed").exists(),
+            "no marker file: the row carries the outcome"
+        );
         assert!(b.logs.lock().unwrap()[0].contains("sp-a lease lapsed (trace quiet"));
         assert!(d.join("dwarf/sp-a.lease").is_file());
     }
@@ -631,19 +751,53 @@ mod tests {
     #[test]
     fn a_harness_wait_longer_than_the_lease_never_lapses_and_the_clock_restarts_after() {
         let d = tmp("hwait");
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 120, every: Duration::from_millis(1), wall_min: 10_000 };
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "0".into(), stop_after: 6, ..Default::default() };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 120,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        };
+        let b = FakeBeat {
+            mtimes: Mutex::new(vec![5]),
+            fuse: "0".into(),
+            stop_after: 6,
+            ..Default::default()
+        };
         let stop = Stop::default();
         let wait = stop.harness_waiting(1);
-        assert_eq!(hb.run(&b, &stop, &AtomicBool::new(false)), None, "ended by the renewal count, not a lapse");
-        assert_eq!(b.renewals.lock().unwrap().len(), 6, "six beats = 360s of still trace against a 120s lease");
+        assert_eq!(
+            hb.run(&b, &stop, &AtomicBool::new(false)),
+            None,
+            "ended by the renewal count, not a lapse"
+        );
+        assert_eq!(
+            b.renewals.lock().unwrap().len(),
+            6,
+            "six beats = 360s of still trace against a 120s lease"
+        );
         assert!(b.dispositions.lock().unwrap().is_empty());
-        assert!(!b.logs.lock().unwrap().iter().any(|l| l.contains("lease lapsed")));
+        assert!(!b
+            .logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("lease lapsed")));
         assert_eq!(stop.signalled(), None);
         drop(wait);
         assert_eq!(stop.harness_wait.load(Ordering::SeqCst), 0);
-        let b2 = FakeBeat { now: Mutex::new(*b.now.lock().unwrap()), mtimes: Mutex::new(vec![5]), fuse: "0".into(), ..Default::default() };
-        assert_eq!(hb.run(&b2, &stop, &AtomicBool::new(false)), Some(HbTick::Lapse), "a still trace lapses as before once the wait is over");
+        let b2 = FakeBeat {
+            now: Mutex::new(*b.now.lock().unwrap()),
+            mtimes: Mutex::new(vec![5]),
+            fuse: "0".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            hb.run(&b2, &stop, &AtomicBool::new(false)),
+            Some(HbTick::Lapse),
+            "a still trace lapses as before once the wait is over"
+        );
         assert_eq!(b2.dispositions.lock().unwrap()[0].0, "lapsed");
     }
 
@@ -652,8 +806,22 @@ mod tests {
     #[test]
     fn growing_trace_with_a_stale_fuse_thrashes() {
         let d = tmp("thrash");
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 600, every: Duration::from_millis(1), wall_min: 2 };
-        let b = FakeBeat { now: Mutex::new(0), mtimes: Mutex::new(vec![1, 2, 2, 2, 2, 2]), fuse: "30".into(), logs: Mutex::new(vec![]), beats: Mutex::new(0), ..Default::default() };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 600,
+            every: Duration::from_millis(1),
+            wall_min: 2,
+        };
+        let b = FakeBeat {
+            now: Mutex::new(0),
+            mtimes: Mutex::new(vec![1, 2, 2, 2, 2, 2]),
+            fuse: "30".into(),
+            logs: Mutex::new(vec![]),
+            beats: Mutex::new(0),
+            ..Default::default()
+        };
         let stop = Stop::default();
         let r = hb.run(&b, &stop, &AtomicBool::new(false));
         assert_eq!(r, Some(HbTick::Thrash));
@@ -661,9 +829,15 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0, "thrash");
         assert!(recorded[0].1.starts_with("{\"type\""));
-        assert!(!d.join("sp-a.thrash").exists(), "no marker file: the row carries the outcome");
+        assert!(
+            !d.join("sp-a.thrash").exists(),
+            "no marker file: the row carries the outcome"
+        );
         assert!(b.logs.lock().unwrap()[0].contains("deliverable stalled 30m session"));
-        assert!(*b.beats.lock().unwrap() >= 1, "bd heartbeat ran on the renewing beats");
+        assert!(
+            *b.beats.lock().unwrap() >= 1,
+            "bd heartbeat ran on the renewing beats"
+        );
     }
 
     /// sp-2jf0a: a session many leases long renews on every beat, each renewal a fresh
@@ -673,17 +847,38 @@ mod tests {
     #[test]
     fn a_session_longer_than_its_lease_renews_on_every_beat_with_an_advancing_deadline() {
         let d = tmp("renew");
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 120, every: Duration::from_millis(1), wall_min: 10_000 };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 120,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        };
         // The trace grows every beat: a live session. now() steps 60s a call.
-        let b = FakeBeat { mtimes: Mutex::new((1..=40).collect()), fuse: "?".into(), stop_after: 20, ..Default::default() };
+        let b = FakeBeat {
+            mtimes: Mutex::new((1..=40).collect()),
+            fuse: "?".into(),
+            stop_after: 20,
+            ..Default::default()
+        };
         let stop = Stop::default();
         assert_eq!(hb.run(&b, &stop, &AtomicBool::new(false)), None);
         assert_eq!(stop.signalled(), None, "a live session is never tripped");
         let r = b.renewals.lock().unwrap().clone();
         assert_eq!(r.len(), 20);
-        assert!(r.windows(2).all(|w| w[1] > w[0]), "every renewal advances: {r:?}");
-        assert!(*r.last().unwrap() - r[0] > 120 * 5, "the session outlived several leases: {r:?}");
-        assert!(r.iter().all(|&u| u % 60 == 0 && u >= 120 + 60), "each deadline is that beat's now + lease: {r:?}");
+        assert!(
+            r.windows(2).all(|w| w[1] > w[0]),
+            "every renewal advances: {r:?}"
+        );
+        assert!(
+            *r.last().unwrap() - r[0] > 120 * 5,
+            "the session outlived several leases: {r:?}"
+        );
+        assert!(
+            r.iter().all(|&u| u % 60 == 0 && u >= 120 + 60),
+            "each deadline is that beat's now + lease: {r:?}"
+        );
     }
 
     #[derive(Clone, Default)]
@@ -701,7 +896,13 @@ mod tests {
         fn seen(&self) -> Vec<(String, String, i64)> {
             let all = self.0.lock().unwrap();
             all.iter()
-                .map(|(t, p)| (t.trim_start_matches("session/sp-a/").to_string(), p["state"].as_str().unwrap_or("").to_string(), p["at"].as_i64().or(p["started_at"].as_i64()).unwrap_or(-1)))
+                .map(|(t, p)| {
+                    (
+                        t.trim_start_matches("session/sp-a/").to_string(),
+                        p["state"].as_str().unwrap_or("").to_string(),
+                        p["at"].as_i64().or(p["started_at"].as_i64()).unwrap_or(-1),
+                    )
+                })
                 .collect()
         }
     }
@@ -716,9 +917,30 @@ mod tests {
     }
 
     /// Beats once a virtual minute until `beats` renewals have run.
-    fn beat_for(d: &testkit::TempDir, feed: &Arc<SessionFeed>, from: i64, beats: usize, refused_at: usize) {
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 600, every: Duration::from_millis(1), wall_min: 10_000 };
-        let b = FakeBeat { now: Mutex::new(from), mtimes: Mutex::new((1..=200).collect()), fuse: "?".into(), stop_after: beats, feed: Some(Arc::clone(feed)), refused_at, ..Default::default() };
+    fn beat_for(
+        d: &testkit::TempDir,
+        feed: &Arc<SessionFeed>,
+        from: i64,
+        beats: usize,
+        refused_at: usize,
+    ) {
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 600,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        };
+        let b = FakeBeat {
+            now: Mutex::new(from),
+            mtimes: Mutex::new((1..=200).collect()),
+            fuse: "?".into(),
+            stop_after: beats,
+            feed: Some(Arc::clone(feed)),
+            refused_at,
+            ..Default::default()
+        };
         assert_eq!(hb.run(&b, &Stop::default(), &AtomicBool::new(false)), None);
     }
 
@@ -728,12 +950,17 @@ mod tests {
 
     #[test_id(tj5ty6p)]
     #[test]
-    fn a_session_publishes_each_age_once_then_ended_then_clears_its_topics_and_says_nothing_after() {
+    fn a_session_publishes_each_age_once_then_ended_then_clears_its_topics_and_says_nothing_after()
+    {
         let d = tmp("ages");
         let out = Recording::default();
         let (feed, retained) = feed(&out);
         beat_for(&d, &feed, 0, 3, 0);
-        assert_eq!(out.seen(), [], "nothing is published before the session launches");
+        assert_eq!(
+            out.seen(),
+            [],
+            "nothing is published before the session launches"
+        );
         let t = 600;
         feed.started(t, Some(4));
         beat_for(&d, &feed, t, 70, 0);
@@ -753,20 +980,34 @@ mod tests {
                 row("age/60m", "clear", -1),
             ]
         );
-        assert_eq!(out.0.lock().unwrap()[2].1, serde_json::json!({"at": t + 1800, "sessions": 4}));
-        assert_eq!(retained.messages(), [], "a reconnect after the end republishes nothing");
+        assert_eq!(
+            out.0.lock().unwrap()[2].1,
+            serde_json::json!({"at": t + 1800, "sessions": 4})
+        );
+        assert_eq!(
+            retained.messages(),
+            [],
+            "a reconnect after the end republishes nothing"
+        );
     }
 
     #[test_id(t7x5qxw)]
     #[test]
-    fn a_session_still_running_five_minutes_after_its_renewal_is_first_refused_is_published_lingering_once() {
+    fn a_session_still_running_five_minutes_after_its_renewal_is_first_refused_is_published_lingering_once(
+    ) {
         let d = tmp("linger");
         let out = Recording::default();
         let (feed, retained) = feed(&out);
         feed.started(0, None);
         // Beats at 120, 180, ...; the third renewal, at 240, is the first refused.
         beat_for(&d, &feed, 0, 12, 3);
-        assert_eq!(out.seen(), [row("state", "started", 0), row("state", "lingering", 240 + 300)]);
+        assert_eq!(
+            out.seen(),
+            [
+                row("state", "started", 0),
+                row("state", "lingering", 240 + 300)
+            ]
+        );
         assert_eq!(retained.messages()[0].1["state"], "lingering");
     }
 
@@ -774,16 +1015,33 @@ mod tests {
     #[test]
     fn a_stop_request_trips_the_session_and_is_consumed() {
         let d = tmp("stopreq");
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 600, every: Duration::from_millis(1), wall_min: 10_000 };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 600,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        };
         std::fs::create_dir_all(d.join("dwarf")).unwrap();
         std::fs::write(crate::stop::request_file(&d, "sp-a"), "why\n").unwrap();
-        let b = FakeBeat { mtimes: Mutex::new((1..=10).collect()), fuse: "?".into(), ..Default::default() };
+        let b = FakeBeat {
+            mtimes: Mutex::new((1..=10).collect()),
+            fuse: "?".into(),
+            ..Default::default()
+        };
         let stop = Stop::default();
         assert_eq!(hb.run(&b, &stop, &AtomicBool::new(false)), None);
         assert_eq!(stop.signalled(), Some(libc::SIGTERM));
-        assert!(!crate::stop::requested(&d, "sp-a"), "the request is consumed");
+        assert!(
+            !crate::stop::requested(&d, "sp-a"),
+            "the request is consumed"
+        );
         assert!(b.logs.lock().unwrap()[0].contains("stop requested"));
-        assert_eq!(b.dispositions.lock().unwrap().clone(), vec![("slain".to_string(), "why".to_string())]);
+        assert_eq!(
+            b.dispositions.lock().unwrap().clone(),
+            vec![("slain".to_string(), "why".to_string())]
+        );
     }
 
     fn session_pidfile(d: &Path, pid: u32) -> PathBuf {
@@ -794,14 +1052,25 @@ mod tests {
     }
 
     fn beats(d: &Path, beats: usize) -> (Option<HbTick>, Stop, FakeBeat) {
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 600, every: Duration::from_millis(1), wall_min: 10_000 };
-        let b = FakeBeat { mtimes: Mutex::new((1..=40).collect()), fuse: "?".into(), stop_after: beats, ..Default::default() };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 600,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        };
+        let b = FakeBeat {
+            mtimes: Mutex::new((1..=40).collect()),
+            fuse: "?".into(),
+            stop_after: beats,
+            ..Default::default()
+        };
         let stop = Stop::default();
         let r = hb.run(&b, &stop, &AtomicBool::new(false));
         (r, stop, b)
     }
 
-    
     #[test_id(txx4uap)]
     #[test]
     fn a_request_made_for_an_ended_session_does_not_stop_the_next_one_and_is_dropped() {
@@ -812,12 +1081,17 @@ mod tests {
         let (r, stop, b) = beats(&d, 4);
         assert_eq!(r, None);
         assert_eq!(stop.signalled(), None);
-        assert!(b.dispositions.lock().unwrap().is_empty(), "no slain disposition");
-        assert!(!crate::stop::requested(&d, "sp-a"), "the stale request is not left behind");
+        assert!(
+            b.dispositions.lock().unwrap().is_empty(),
+            "no slain disposition"
+        );
+        assert!(
+            !crate::stop::requested(&d, "sp-a"),
+            "the stale request is not left behind"
+        );
         let _ = pf;
     }
 
-    
     #[test_id(tavbfq7)]
     #[test]
     fn a_request_made_while_the_session_is_live_stops_it_with_that_reason() {
@@ -826,22 +1100,39 @@ mod tests {
         crate::stop::request(&d, "sp-a", "this tip red", 0).unwrap();
         let (_, stop, b) = beats(&d, 4);
         assert_eq!(stop.signalled(), Some(libc::SIGTERM));
-        assert_eq!(b.dispositions.lock().unwrap().clone(), vec![("slain".to_string(), "this tip red".to_string())]);
+        assert_eq!(
+            b.dispositions.lock().unwrap().clone(),
+            vec![("slain".to_string(), "this tip red".to_string())]
+        );
     }
 
     #[test_id(tbkwnxq)]
     #[test]
     fn a_stop_request_during_a_harness_wait_still_ends_the_session() {
         let d = tmp("stopwait");
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 600, every: Duration::from_millis(1), wall_min: 10_000 };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 600,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        };
         std::fs::create_dir_all(d.join("dwarf")).unwrap();
         std::fs::write(crate::stop::request_file(&d, "sp-a"), "why\n").unwrap();
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), ..Default::default() };
+        let b = FakeBeat {
+            mtimes: Mutex::new(vec![5]),
+            fuse: "?".into(),
+            ..Default::default()
+        };
         let stop = Stop::default();
         let _wait = stop.harness_waiting(1);
         assert_eq!(hb.run(&b, &stop, &AtomicBool::new(false)), None);
         assert_eq!(stop.signalled(), Some(libc::SIGTERM));
-        assert_eq!(b.dispositions.lock().unwrap().clone(), vec![("slain".to_string(), "why".to_string())]);
+        assert_eq!(
+            b.dispositions.lock().unwrap().clone(),
+            vec![("slain".to_string(), "why".to_string())]
+        );
     }
 
     #[test_id(t1182r0)]
@@ -850,19 +1141,52 @@ mod tests {
         let d = tmp("idlease");
         let pf = d.join("dwarf-builder-sp-a.pid");
         std::fs::write(&pf, "1\n").unwrap();
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 6000, every: Duration::from_millis(1), wall_min: 10_000 };
-        let b = FakeBeat { mtimes: Mutex::new((1..=10).collect()), fuse: "?".into(), stop_after: 3, ..Default::default() };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 6000,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        };
+        let b = FakeBeat {
+            mtimes: Mutex::new((1..=10).collect()),
+            fuse: "?".into(),
+            stop_after: 3,
+            ..Default::default()
+        };
         assert_eq!(hb.run(&b, &Stop::default(), &AtomicBool::new(false)), None);
-        let deadline: i64 = std::fs::read_to_string(strand::probe::lease_file(&pf)).unwrap().trim().parse().unwrap();
-        assert!(deadline <= 60 * 4 + IDENTITY_TTL_FLOOR, "the identity lease is the short liveness window, not the session lease: {deadline}");
+        let deadline: i64 = std::fs::read_to_string(strand::probe::lease_file(&pf))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            deadline <= 60 * 4 + IDENTITY_TTL_FLOOR,
+            "the identity lease is the short liveness window, not the session lease: {deadline}"
+        );
     }
 
     #[test_id(tft4rja)]
     #[test]
     fn shutdown_ends_quietly() {
         let d = tmp("down");
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "b".into(), run: d.to_path_buf(), lease_s: 600, every: Duration::from_secs(60), wall_min: 20 };
-        let b = FakeBeat { now: Mutex::new(0), mtimes: Mutex::new(vec![1]), fuse: "?".into(), logs: Mutex::new(vec![]), beats: Mutex::new(0), ..Default::default() };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "b".into(),
+            run: d.to_path_buf(),
+            lease_s: 600,
+            every: Duration::from_secs(60),
+            wall_min: 20,
+        };
+        let b = FakeBeat {
+            now: Mutex::new(0),
+            mtimes: Mutex::new(vec![1]),
+            fuse: "?".into(),
+            logs: Mutex::new(vec![]),
+            beats: Mutex::new(0),
+            ..Default::default()
+        };
         let stop = Stop::default();
         assert_eq!(hb.run(&b, &stop, &AtomicBool::new(true)), None);
         assert_eq!(stop.signalled(), None);
@@ -872,23 +1196,53 @@ mod tests {
     #[test]
     fn a_send_back_stops_the_session_and_marks_it() {
         let d = tmp("sentback");
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 600, every: Duration::from_millis(1), wall_min: 10_000 };
-        let b = FakeBeat { mtimes: Mutex::new((1..=40).collect()), fuse: "?".into(), sent_back_at: 3, ..Default::default() };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 600,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        };
+        let b = FakeBeat {
+            mtimes: Mutex::new((1..=40).collect()),
+            fuse: "?".into(),
+            sent_back_at: 3,
+            ..Default::default()
+        };
         let stop = Stop::default();
         assert_eq!(hb.run(&b, &stop, &AtomicBool::new(false)), None);
         assert_eq!(stop.signalled(), Some(libc::SIGTERM));
-        assert_eq!(stop.sent_back_why().as_deref(), Some("REWORK suites-failed"));
+        assert_eq!(
+            stop.sent_back_why().as_deref(),
+            Some("REWORK suites-failed")
+        );
         assert_eq!(*b.beats.lock().unwrap(), 3);
         assert!(b.logs.lock().unwrap().iter().any(|l| l == "builder: sp-a was sent back (REWORK suites-failed) while this session ran — stopping it"));
-        assert!(b.dispositions.lock().unwrap().is_empty(), "the row is not touched");
+        assert!(
+            b.dispositions.lock().unwrap().is_empty(),
+            "the row is not touched"
+        );
     }
 
     #[test_id(t9ylooq)]
     #[test]
     fn a_bead_never_sent_back_keeps_renewing() {
         let d = tmp("notsentback");
-        let hb = Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 600, every: Duration::from_millis(1), wall_min: 10_000 };
-        let b = FakeBeat { mtimes: Mutex::new((1..=40).collect()), fuse: "?".into(), stop_after: 6, ..Default::default() };
+        let hb = Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 600,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        };
+        let b = FakeBeat {
+            mtimes: Mutex::new((1..=40).collect()),
+            fuse: "?".into(),
+            stop_after: 6,
+            ..Default::default()
+        };
         let stop = Stop::default();
         assert_eq!(hb.run(&b, &stop, &AtomicBool::new(false)), None);
         assert_eq!(b.renewals.lock().unwrap().len(), 6);
@@ -932,15 +1286,32 @@ mod tests {
     }
 
     fn still_hb(d: &testkit::TempDir) -> Heartbeat {
-        Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 6000, every: Duration::from_millis(1), wall_min: 10_000 }
+        Heartbeat {
+            bead: "sp-a".into(),
+            rune: "builder".into(),
+            run: d.to_path_buf(),
+            lease_s: 6000,
+            every: Duration::from_millis(1),
+            wall_min: 10_000,
+        }
     }
 
     fn proc(pid: u32, start: i64, wchar: u64, argv: &str) -> Proc {
-        Proc { pid, start: start as u64, wchar: Some(wchar), argv: argv.into() }
+        Proc {
+            pid,
+            start: start as u64,
+            wchar: Some(wchar),
+            argv: argv.into(),
+        }
     }
 
     fn silent_tree() -> Vec<Vec<Proc>> {
-        vec![vec![proc(7, 60, 10, "target/debug/deps/hung-0123456789abcdef")]]
+        vec![vec![proc(
+            7,
+            60,
+            10,
+            "target/debug/deps/hung-0123456789abcdef",
+        )]]
     }
 
     /// The first beat's epoch: the fake clock steps 60s a call and the session start takes one.
@@ -948,15 +1319,36 @@ mod tests {
 
     /// Runs `beats` beats of a quiet transcript over the tree `at(beat epoch)` answers, and
     /// returns each beat's epoch with the still file as that beat left it.
-    fn watch(name: &str, beats: usize, at: impl Fn(i64) -> Vec<Proc>) -> Vec<(i64, Option<serde_json::Value>)> {
+    fn watch(
+        name: &str,
+        beats: usize,
+        at: impl Fn(i64) -> Vec<Proc>,
+    ) -> Vec<(i64, Option<serde_json::Value>)> {
         let d = tmp(name);
         let stop = recording_stop(PLACEHOLDER_PGID);
         let epochs: Vec<i64> = (0..beats as i64).map(|n| FIRST_BEAT + 60 * n).collect();
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: beats, procs: Mutex::new(epochs.iter().map(|&t| at(t)).collect()), run: d.to_path_buf(), ..Default::default() };
-        Heartbeat { every: Duration::ZERO, ..still_hb(&d) }.run(&b, &stop, &AtomicBool::new(false));
+        let b = FakeBeat {
+            mtimes: Mutex::new(vec![5]),
+            fuse: "?".into(),
+            stop_after: beats,
+            procs: Mutex::new(epochs.iter().map(|&t| at(t)).collect()),
+            run: d.to_path_buf(),
+            ..Default::default()
+        };
+        Heartbeat {
+            every: Duration::ZERO,
+            ..still_hb(&d)
+        }
+        .run(&b, &stop, &AtomicBool::new(false));
         let seen = b.still_seen.lock().unwrap();
         assert_eq!(seen.len(), beats);
-        epochs.into_iter().zip(seen.iter().map(|s| s.as_deref().map(|s| serde_json::from_str(s).unwrap()))).collect()
+        epochs
+            .into_iter()
+            .zip(
+                seen.iter()
+                    .map(|s| s.as_deref().map(|s| serde_json::from_str(s).unwrap())),
+            )
+            .collect()
     }
 
     fn files(seen: &[(i64, Option<serde_json::Value>)]) -> Vec<&serde_json::Value> {
@@ -968,7 +1360,15 @@ mod tests {
     fn a_long_test_run_that_keeps_starting_binaries_and_writing_leaves_no_still_file() {
         let seen = watch("still-suites", 20, |t| {
             let nth = (t - FIRST_BEAT) / 180;
-            vec![proc(10, FIRST_BEAT - 1200, t as u64, "cargo test -p a -p b"), proc(100 + nth as u32, FIRST_BEAT + 180 * nth, 5, "target/debug/deps/a-0123456789abcdef")]
+            vec![
+                proc(10, FIRST_BEAT - 1200, t as u64, "cargo test -p a -p b"),
+                proc(
+                    100 + nth as u32,
+                    FIRST_BEAT + 180 * nth,
+                    5,
+                    "target/debug/deps/a-0123456789abcdef",
+                ),
+            ]
         });
         assert_eq!(files(&seen), Vec::<&serde_json::Value>::new());
     }
@@ -976,7 +1376,17 @@ mod tests {
     #[test_id(tjt538d)]
     #[test]
     fn a_load_wait_loop_leaves_no_still_file() {
-        let seen = watch("still-loadwait", 20, |t| vec![proc(10, FIRST_BEAT, 5, "bash -c while load>30; do sleep 10; done"), proc(t as u32, t, 0, "sleep 10")]);
+        let seen = watch("still-loadwait", 20, |t| {
+            vec![
+                proc(
+                    10,
+                    FIRST_BEAT,
+                    5,
+                    "bash -c while load>30; do sleep 10; done",
+                ),
+                proc(t as u32, t, 0, "sleep 10"),
+            ]
+        });
         assert_eq!(files(&seen), Vec::<&serde_json::Value>::new());
     }
 
@@ -985,21 +1395,46 @@ mod tests {
     #[test_id(twcq8vg)]
     #[test]
     fn a_submit_polling_the_forge_never_builds_up_a_still_period() {
-        let seen = watch("still-submit", 50, |t| vec![proc(10, FIRST_BEAT, ((t - FIRST_BEAT) / 120) as u64, "work submit")]);
-        assert!(files(&seen).iter().all(|f| f["since"] == f["at"]), "{:?}", files(&seen));
-        assert!(seen.windows(2).all(|w| w[0].1.is_none() || w[1].1.is_none()), "the next beat removes the file");
+        let seen = watch("still-submit", 50, |t| {
+            vec![proc(
+                10,
+                FIRST_BEAT,
+                ((t - FIRST_BEAT) / 120) as u64,
+                "work submit",
+            )]
+        });
+        assert!(
+            files(&seen).iter().all(|f| f["since"] == f["at"]),
+            "{:?}",
+            files(&seen)
+        );
+        assert!(
+            seen.windows(2)
+                .all(|w| w[0].1.is_none() || w[1].1.is_none()),
+            "the next beat removes the file"
+        );
     }
 
     #[test_id(t8xwmmw)]
     #[test]
     fn a_sleep_is_a_declared_wait_until_its_seconds_have_passed() {
-        let seen = watch("still-sleep", 51, |_| vec![proc(10, FIRST_BEAT, 5, "sleep 1500")]);
+        let seen = watch("still-sleep", 51, |_| {
+            vec![proc(10, FIRST_BEAT, 5, "sleep 1500")]
+        });
         for (t, file) in &seen {
-            assert_eq!(file.is_some(), t - FIRST_BEAT >= 1500, "at age {}", t - FIRST_BEAT);
+            assert_eq!(
+                file.is_some(),
+                t - FIRST_BEAT >= 1500,
+                "at age {}",
+                t - FIRST_BEAT
+            );
         }
         let (t, last) = seen.last().unwrap();
         assert_eq!(t - FIRST_BEAT, 3000);
-        assert_eq!(last.as_ref().unwrap(), &serde_json::json!({ "since": FIRST_BEAT + 1500, "at": t, "command": "sleep 1500", "command_secs": 3000 }));
+        assert_eq!(
+            last.as_ref().unwrap(),
+            &serde_json::json!({ "since": FIRST_BEAT + 1500, "at": t, "command": "sleep 1500", "command_secs": 3000 })
+        );
     }
 
     #[test_id(t9wr5dh)]
@@ -1007,10 +1442,19 @@ mod tests {
     fn a_silent_test_binary_is_still_and_the_file_names_it_and_both_ages() {
         let binary = "target/debug/deps/spira_runtime-0123456789abcdef --lib";
         // The shell pipeline started first; the binary is the newest and is what the file names.
-        let seen = watch("still-hung", 17, |_| vec![proc(10, FIRST_BEAT, 50, "cargo test -p spira-runtime --lib"), proc(11, FIRST_BEAT, 0, "grep test"), proc(12, FIRST_BEAT + 5, 9, binary)]);
+        let seen = watch("still-hung", 17, |_| {
+            vec![
+                proc(10, FIRST_BEAT, 50, "cargo test -p spira-runtime --lib"),
+                proc(11, FIRST_BEAT, 0, "grep test"),
+                proc(12, FIRST_BEAT + 5, 9, binary),
+            ]
+        });
         assert_eq!(seen[0].1, None, "its first sighting is a new process");
         let (t, last) = seen.last().unwrap();
-        assert_eq!(last.as_ref().unwrap(), &serde_json::json!({ "since": FIRST_BEAT + 60, "at": t, "command": binary, "command_secs": t - (FIRST_BEAT + 5) }));
+        assert_eq!(
+            last.as_ref().unwrap(),
+            &serde_json::json!({ "since": FIRST_BEAT + 60, "at": t, "command": binary, "command_secs": t - (FIRST_BEAT + 5) })
+        );
         assert!(t - (FIRST_BEAT + 60) >= 900);
     }
 
@@ -1019,7 +1463,14 @@ mod tests {
     fn the_heartbeats_end_removes_the_still_file() {
         let d = tmp("still-end");
         let stop = recording_stop(PLACEHOLDER_PGID);
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 4, procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
+        let b = FakeBeat {
+            mtimes: Mutex::new(vec![5]),
+            fuse: "?".into(),
+            stop_after: 4,
+            procs: Mutex::new(silent_tree()),
+            run: d.to_path_buf(),
+            ..Default::default()
+        };
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
         assert!(b.still_seen.lock().unwrap().last().unwrap().is_some());
         assert!(!d.join("dwarf/sp-a.still").exists());
@@ -1030,9 +1481,23 @@ mod tests {
     fn a_replaced_process_restarts_the_still_period_even_when_nothing_writes() {
         // Replaced every 5 beats, flat bytes, no sleep; the second replacement reuses the pid.
         let started = |t: i64| FIRST_BEAT + (t - FIRST_BEAT) / 300 * 300;
-        let seen = watch("still-replaced", 15, |t| vec![proc(10, FIRST_BEAT, 5, "cargo test"), proc(if started(t) == FIRST_BEAT { 11 } else { 12 }, started(t), 5, "target/debug/deps/a")]);
+        let seen = watch("still-replaced", 15, |t| {
+            vec![
+                proc(10, FIRST_BEAT, 5, "cargo test"),
+                proc(
+                    if started(t) == FIRST_BEAT { 11 } else { 12 },
+                    started(t),
+                    5,
+                    "target/debug/deps/a",
+                ),
+            ]
+        });
         for (t, file) in &seen {
-            assert_eq!(file.as_ref().map(|f| f["since"].as_i64().unwrap()), (*t != started(*t)).then(|| started(*t) + 60), "at {t}");
+            assert_eq!(
+                file.as_ref().map(|f| f["since"].as_i64().unwrap()),
+                (*t != started(*t)).then(|| started(*t) + 60),
+                "at {t}"
+            );
         }
     }
 
@@ -1040,7 +1505,11 @@ mod tests {
     #[test]
     fn an_age_is_uptime_less_the_start_and_unreadable_uptime_is_no_age() {
         assert_eq!(age_from("5000.75 9000.00\n", 200_000, 100), Some(3000));
-        assert_eq!(age_from("10.00 1.00", 200_000, 100), Some(0), "a start after the reading");
+        assert_eq!(
+            age_from("10.00 1.00", 200_000, 100),
+            Some(0),
+            "a start after the reading"
+        );
         assert_eq!(age_from("", 200_000, 100), None);
         assert_eq!(age_from("5000.75", 200_000, 0), None);
     }
@@ -1050,11 +1519,24 @@ mod tests {
     fn the_proc_reader_sees_this_process_write_and_keeps_its_start() {
         let pid = std::process::id();
         let before = read_proc(pid).unwrap();
-        std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).open(system_paths::DEV_NULL).unwrap(), &[0u8; 4096]).unwrap();
+        std::io::Write::write_all(
+            &mut std::fs::OpenOptions::new()
+                .write(true)
+                .open(system_paths::DEV_NULL)
+                .unwrap(),
+            &[0u8; 4096],
+        )
+        .unwrap();
         let after = read_proc(pid).unwrap();
-        assert!(after.wchar.unwrap() >= before.wchar.unwrap() + 4096, "{before:?} {after:?}");
+        assert!(
+            after.wchar.unwrap() >= before.wchar.unwrap() + 4096,
+            "{before:?} {after:?}"
+        );
         assert_eq!(after.start, before.start);
-        assert!(!after.argv.is_empty() && after.argv.len() <= ARGV_MAX && !after.argv.contains('\0'), "{after:?}");
+        assert!(
+            !after.argv.is_empty() && after.argv.len() <= ARGV_MAX && !after.argv.contains('\0'),
+            "{after:?}"
+        );
     }
 
     #[test_id(t8mhq2w)]
@@ -1062,7 +1544,13 @@ mod tests {
     fn a_child_with_no_descendants_leaves_no_still_file() {
         let d = tmp("still-none");
         let stop = recording_stop(PLACEHOLDER_PGID);
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 6, run: d.to_path_buf(), ..Default::default() };
+        let b = FakeBeat {
+            mtimes: Mutex::new(vec![5]),
+            fuse: "?".into(),
+            stop_after: 6,
+            run: d.to_path_buf(),
+            ..Default::default()
+        };
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
         assert!(b.still_seen.lock().unwrap().iter().all(Option::is_none));
     }
@@ -1073,7 +1561,14 @@ mod tests {
         let d = tmp("still-hwait");
         let stop = recording_stop(PLACEHOLDER_PGID);
         let _wait = stop.harness_waiting(1);
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 6, procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
+        let b = FakeBeat {
+            mtimes: Mutex::new(vec![5]),
+            fuse: "?".into(),
+            stop_after: 6,
+            procs: Mutex::new(silent_tree()),
+            run: d.to_path_buf(),
+            ..Default::default()
+        };
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
         assert!(b.still_seen.lock().unwrap().iter().all(Option::is_none));
     }
@@ -1083,15 +1578,41 @@ mod tests {
     fn a_transcript_write_removes_the_still_file() {
         let d = tmp("still-write");
         let stop = recording_stop(PLACEHOLDER_PGID);
-        let b = FakeBeat { mtimes: Mutex::new(vec![5, 5, 5, 5, 9]), progress: Mutex::new(vec![5, 5, 5, 5, 9]), fuse: "?".into(), stop_after: 6, procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
+        let b = FakeBeat {
+            mtimes: Mutex::new(vec![5, 5, 5, 5, 9]),
+            progress: Mutex::new(vec![5, 5, 5, 5, 9]),
+            fuse: "?".into(),
+            stop_after: 6,
+            procs: Mutex::new(silent_tree()),
+            run: d.to_path_buf(),
+            ..Default::default()
+        };
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
-        let seen: Vec<bool> = b.still_seen.lock().unwrap().iter().map(Option::is_some).collect();
-        assert_eq!(seen, [false, true, true, false, true, true], "cleared by the write at beat 4, a fresh still period from beat 5: {seen:?}");
+        let seen: Vec<bool> = b
+            .still_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(Option::is_some)
+            .collect();
+        assert_eq!(
+            seen,
+            [false, true, true, false, true, true],
+            "cleared by the write at beat 4, a fresh still period from beat 5: {seen:?}"
+        );
     }
 
     fn still_epochs(b: &FakeBeat) -> Vec<Option<i64>> {
         let seen = b.still_seen.lock().unwrap();
-        seen.iter().map(|s| s.as_deref().map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["since"].as_i64().unwrap())).collect()
+        seen.iter()
+            .map(|s| {
+                s.as_deref().map(|s| {
+                    serde_json::from_str::<serde_json::Value>(s).unwrap()["since"]
+                        .as_i64()
+                        .unwrap()
+                })
+            })
+            .collect()
     }
 
     #[test_id(ta7d2hb)]
@@ -1099,7 +1620,15 @@ mod tests {
     fn heartbeat_only_writes_leave_a_still_period_dated_from_its_first_beat() {
         let d = tmp("still-heartbeats");
         let stop = recording_stop(PLACEHOLDER_PGID);
-        let b = FakeBeat { mtimes: Mutex::new((0..40).map(|n| 5 + 30 * n).collect()), progress: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 4, procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
+        let b = FakeBeat {
+            mtimes: Mutex::new((0..40).map(|n| 5 + 30 * n).collect()),
+            progress: Mutex::new(vec![5]),
+            fuse: "?".into(),
+            stop_after: 4,
+            procs: Mutex::new(silent_tree()),
+            run: d.to_path_buf(),
+            ..Default::default()
+        };
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
         assert_eq!(still_epochs(&b), [None, Some(180), Some(180), Some(180)]);
     }
@@ -1109,10 +1638,25 @@ mod tests {
     fn a_lapse_removes_the_still_file() {
         let d = tmp("still-lapse");
         let stop = recording_stop(PLACEHOLDER_PGID);
-        let hb = Heartbeat { lease_s: 150, ..still_hb(&d) };
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "0".into(), procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
-        assert_eq!(hb.run(&b, &stop, &AtomicBool::new(false)), Some(HbTick::Lapse));
-        assert!(b.still_seen.lock().unwrap().iter().any(Option::is_some), "still before the lapse");
+        let hb = Heartbeat {
+            lease_s: 150,
+            ..still_hb(&d)
+        };
+        let b = FakeBeat {
+            mtimes: Mutex::new(vec![5]),
+            fuse: "0".into(),
+            procs: Mutex::new(silent_tree()),
+            run: d.to_path_buf(),
+            ..Default::default()
+        };
+        assert_eq!(
+            hb.run(&b, &stop, &AtomicBool::new(false)),
+            Some(HbTick::Lapse)
+        );
+        assert!(
+            b.still_seen.lock().unwrap().iter().any(Option::is_some),
+            "still before the lapse"
+        );
         assert!(!d.join("dwarf/sp-a.still").exists());
         assert_eq!(sent(), [(-PLACEHOLDER_PGID, libc::SIGTERM)]);
     }
@@ -1125,8 +1669,21 @@ mod tests {
 
     fn usage_beat(d: &testkit::TempDir, account: Option<&str>) -> FakeBeat {
         std::fs::write(d.join("trace.log"), EVENT).unwrap();
-        let tail = account.map(|a| crate::usage_tail::UsageTail { trace: d.join("trace.log"), run: d.to_path_buf(), dir: PathBuf::from(a), offset: 0, recorded: false });
-        FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 2, run: d.to_path_buf(), usage_tail: Mutex::new(tail), ..Default::default() }
+        let tail = account.map(|a| crate::usage_tail::UsageTail {
+            trace: d.join("trace.log"),
+            run: d.to_path_buf(),
+            dir: PathBuf::from(a),
+            offset: 0,
+            recorded: false,
+        });
+        FakeBeat {
+            mtimes: Mutex::new(vec![5]),
+            fuse: "?".into(),
+            stop_after: 2,
+            run: d.to_path_buf(),
+            usage_tail: Mutex::new(tail),
+            ..Default::default()
+        }
     }
 
     #[test_id(tv4ksd1)]
@@ -1134,7 +1691,11 @@ mod tests {
     fn each_beat_records_the_trace_reading_with_the_beats_own_clock() {
         let d = tmp("usage-beat");
         let b = usage_beat(&d, Some("acc/builder"));
-        still_hb(&d).run(&b, &recording_stop(PLACEHOLDER_PGID), &AtomicBool::new(false));
+        still_hb(&d).run(
+            &b,
+            &recording_stop(PLACEHOLDER_PGID),
+            &AtomicBool::new(false),
+        );
         let r = spira_config::claude_usage::read(&d, Path::new("acc/builder")).unwrap();
         assert_eq!(r.five_hour.unwrap().util, 0.25);
         assert_eq!(r.five_hour.unwrap().observed_at, 120);
@@ -1145,8 +1706,19 @@ mod tests {
     fn a_session_ended_before_its_first_beat_still_records_its_reading() {
         let d = tmp("usage-short");
         let b = usage_beat(&d, Some("acc/builder"));
-        still_hb(&d).run(&b, &recording_stop(PLACEHOLDER_PGID), &AtomicBool::new(true));
-        assert_eq!(spira_config::claude_usage::read(&d, Path::new("acc/builder")).unwrap().seven_day.unwrap().util, 0.5);
+        still_hb(&d).run(
+            &b,
+            &recording_stop(PLACEHOLDER_PGID),
+            &AtomicBool::new(true),
+        );
+        assert_eq!(
+            spira_config::claude_usage::read(&d, Path::new("acc/builder"))
+                .unwrap()
+                .seven_day
+                .unwrap()
+                .util,
+            0.5
+        );
     }
 
     #[test_id(tdvw28n)]
@@ -1154,7 +1726,11 @@ mod tests {
     fn a_session_on_the_default_sign_in_writes_no_account_reading() {
         let d = tmp("usage-default");
         let b = usage_beat(&d, None);
-        still_hb(&d).run(&b, &recording_stop(PLACEHOLDER_PGID), &AtomicBool::new(false));
+        still_hb(&d).run(
+            &b,
+            &recording_stop(PLACEHOLDER_PGID),
+            &AtomicBool::new(false),
+        );
         assert!(!d.join("account-reading.d").exists());
     }
 }

@@ -34,7 +34,10 @@ impl Record {
         if let Some(b) = &self.bead {
             map.insert("bead".to_string(), json!(b));
         } else {
-            map.insert("pass".to_string(), json!(self.pass.clone().unwrap_or_default()));
+            map.insert(
+                "pass".to_string(),
+                json!(self.pass.clone().unwrap_or_default()),
+            );
         }
         map.insert("check".to_string(), json!(self.check));
         map.insert("held".to_string(), json!(self.held));
@@ -122,7 +125,14 @@ pub fn log_lines(text: &str, f: &LogFilter) -> LogOutcome {
 mod tests {
     use super::*;
 
-    fn rec(sop: &str, bead: Option<&str>, pass: Option<&str>, epoch: u64, check: &str, held: &str) -> Record {
+    fn rec(
+        sop: &str,
+        bead: Option<&str>,
+        pass: Option<&str>,
+        epoch: u64,
+        check: &str,
+        held: &str,
+    ) -> Record {
         Record {
             ts: "2026-09-30T00:00:00Z".to_string(),
             epoch,
@@ -162,19 +172,37 @@ mod tests {
         ];
         let text = lines.join("\n");
 
-        let f = LogFilter { bead: Some("sp-1".into()), pass: None, sop: None, check: None, since: None };
+        let f = LogFilter {
+            bead: Some("sp-1".into()),
+            pass: None,
+            sop: None,
+            check: None,
+            since: None,
+        };
         match log_lines(&text, &f) {
             LogOutcome::Found(v) => assert_eq!(v.len(), 1),
             _ => panic!("expected Found"),
         }
 
-        let f2 = LogFilter { bead: None, pass: None, sop: None, check: None, since: Some(150) };
+        let f2 = LogFilter {
+            bead: None,
+            pass: None,
+            sop: None,
+            check: None,
+            since: Some(150),
+        };
         match log_lines(&text, &f2) {
             LogOutcome::Found(v) => assert_eq!(v.len(), 1),
             _ => panic!("expected Found"),
         }
 
-        let f3 = LogFilter { bead: Some("sp-999".into()), pass: None, sop: None, check: None, since: None };
+        let f3 = LogFilter {
+            bead: Some("sp-999".into()),
+            pass: None,
+            sop: None,
+            check: None,
+            since: None,
+        };
         assert!(matches!(log_lines(&text, &f3), LogOutcome::Empty));
     }
 
@@ -182,8 +210,13 @@ mod tests {
     #[test]
     fn a_ledger_of_unparseable_lines_is_corrupt_not_empty() {
         let text = "not json\nalso not json\n";
-        let f = LogFilter { bead: None, pass: None, sop: None, check: None, since: None };
+        let f = LogFilter {
+            bead: None,
+            pass: None,
+            sop: None,
+            check: None,
+            since: None,
+        };
         assert!(matches!(log_lines(text, &f), LogOutcome::Corrupt(2)));
     }
-
 }

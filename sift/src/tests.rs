@@ -31,19 +31,29 @@ impl Probe for Fake {
         })
     }
     fn patch_id(&self, tip: &str) -> Result<String, String> {
-        Ok(self.patch.get(tip).cloned().unwrap_or_else(|| format!("p-{tip}")))
+        Ok(self
+            .patch
+            .get(tip)
+            .cloned()
+            .unwrap_or_else(|| format!("p-{tip}")))
     }
     fn stacked_on(&self, id: &str, _: &str) -> Result<Vec<String>, String> {
         Ok(self.stacked.get(id).cloned().unwrap_or_default())
     }
     fn state(&self, id: &str) -> Result<String, String> {
-        self.states.get(id).cloned().ok_or_else(|| "unknown".to_string())
+        self.states
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "unknown".to_string())
     }
     fn target_gap(&self, id: &str) -> Result<Option<String>, String> {
         Ok(self.target_gaps.get(id).cloned())
     }
     fn identity_gap(&self, tip: &str) -> Result<Option<String>, String> {
-        self.identity.get(tip).cloned().map_or(Ok(None), |r| r.map(Some))
+        self.identity
+            .get(tip)
+            .cloned()
+            .map_or(Ok(None), |r| r.map(Some))
     }
 }
 
@@ -56,10 +66,15 @@ struct Mem {
 
 impl Store for Mem {
     fn get(&self, id: &str, tip: &str) -> Option<Verdict> {
-        self.verdicts.borrow().get(&(id.to_string(), tip.to_string())).cloned()
+        self.verdicts
+            .borrow()
+            .get(&(id.to_string(), tip.to_string()))
+            .cloned()
     }
     fn put(&self, v: &Verdict) -> Result<(), String> {
-        self.verdicts.borrow_mut().insert((v.id.clone(), v.tip.clone()), v.clone());
+        self.verdicts
+            .borrow_mut()
+            .insert((v.id.clone(), v.tip.clone()), v.clone());
         Ok(())
     }
     fn send_backs(&self, id: &str) -> u32 {
@@ -118,11 +133,17 @@ impl Acts for Rec {
 }
 
 fn c(id: &str) -> Candidate {
-    Candidate { id: id.into(), tip: format!("t-{id}") }
+    Candidate {
+        id: id.into(),
+        tip: format!("t-{id}"),
+    }
 }
 
 fn fake() -> Fake {
-    Fake { base: Some("b1".into()), ..Default::default() }
+    Fake {
+        base: Some("b1".into()),
+        ..Default::default()
+    }
 }
 
 fn reds(r: &Rec) -> Vec<&String> {
@@ -135,10 +156,21 @@ fn a_conflict_alone_passes_the_screen_calls_no_rebase_and_writes_no_gate_red() {
     let mut r = Rec::default();
     let m = Mem::default();
     let o = screen(&conflicted(), &m, &mut r, &[c("a"), c("b")], &[]);
-    assert_eq!((o.pass.as_slice(), o.sent_back.len()), (&["a".to_string(), "b".to_string()][..], 0));
-    assert!(reds(&r).is_empty() && !r.log.iter().any(|l| l.starts_with("note ")), "{:?}", r.log);
+    assert_eq!(
+        (o.pass.as_slice(), o.sent_back.len()),
+        (&["a".to_string(), "b".to_string()][..], 0)
+    );
+    assert!(
+        reds(&r).is_empty() && !r.log.iter().any(|l| l.starts_with("note ")),
+        "{:?}",
+        r.log
+    );
     assert_eq!(passes(&r), ["pass a t-a", "pass b t-b"]);
-    assert_eq!(m.get("a", "t-a").unwrap().conflict, Some(vec!["x.rs".to_string()]), "the verdict keeps the conflict for the cut");
+    assert_eq!(
+        m.get("a", "t-a").unwrap().conflict,
+        Some(vec!["x.rs".to_string()]),
+        "the verdict keeps the conflict for the cut"
+    );
 }
 
 fn conflicted() -> Fake {
@@ -154,7 +186,11 @@ fn the_evidence_note_is_written_before_the_gate_red() {
     f.target_gaps.insert("a".into(), "x.rs".into());
     let mut r = Rec::default();
     screen(&f, &Mem::default(), &mut r, &[c("a")], &[]);
-    let note = r.log.iter().position(|l| l.starts_with("note a: ") && l.contains("x.rs")).unwrap();
+    let note = r
+        .log
+        .iter()
+        .position(|l| l.starts_with("note a: ") && l.contains("x.rs"))
+        .unwrap();
     let red = r.log.iter().position(|l| l.starts_with("red a")).unwrap();
     assert!(note < red);
 }
@@ -167,7 +203,13 @@ fn the_send_back_fact_carries_the_note_and_follows_the_gate_red() {
     let mut r = Rec::default();
     screen(&f, &Mem::default(), &mut r, &[c("a")], &[]);
     let red = r.log.iter().position(|l| l.starts_with("red a")).unwrap();
-    let fact = r.log.iter().position(|l| l.starts_with("send-back a t-a: Sift (pre-round screen)") && l.contains("x.rs")).unwrap();
+    let fact = r
+        .log
+        .iter()
+        .position(|l| {
+            l.starts_with("send-back a t-a: Sift (pre-round screen)") && l.contains("x.rs")
+        })
+        .unwrap();
     assert!(red < fact, "{:?}", r.log);
 }
 
@@ -176,7 +218,10 @@ fn the_send_back_fact_carries_the_note_and_follows_the_gate_red() {
 fn no_note_means_no_send_back_and_the_candidate_stays_out_of_the_cut() {
     let mut f = fake();
     f.target_gaps.insert("a".into(), "x.rs".into());
-    let mut r = Rec { fail_note: true, ..Default::default() };
+    let mut r = Rec {
+        fail_note: true,
+        ..Default::default()
+    };
     let s = Mem::default();
     let o = screen(&f, &s, &mut r, &[c("a")], &[]);
     assert!(reds(&r).is_empty());
@@ -192,7 +237,10 @@ fn a_duplicate_is_superseded_by_the_smallest_id_and_an_open_round_member_keeps()
     f.patch.insert("t-b".into(), "same".into());
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
-    assert_eq!((o.pass, o.superseded), (vec!["a".to_string()], vec!["b".to_string()]));
+    assert_eq!(
+        (o.pass, o.superseded),
+        (vec!["a".to_string()], vec!["b".to_string()])
+    );
     assert!(r.log.contains(&"supersede b by a".to_string()));
 
     let mut f = fake();
@@ -214,8 +262,14 @@ fn stacked_on_a_bead_in_rework_is_sent_back_naming_it_but_a_live_prerequisite_is
     f.states.insert("sp-y".into(), "SUBMITTED".into());
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
-    assert_eq!((o.pass, o.sent_back), (vec!["b".to_string()], vec!["a".to_string()]));
-    assert!(r.log.iter().any(|l| l.starts_with("note a:") && l.contains("sp-x")));
+    assert_eq!(
+        (o.pass, o.sent_back),
+        (vec!["b".to_string()], vec!["a".to_string()])
+    );
+    assert!(r
+        .log
+        .iter()
+        .any(|l| l.starts_with("note a:") && l.contains("sp-x")));
 }
 
 #[test_id(t8129we)]
@@ -227,7 +281,10 @@ fn a_verdict_is_cached_by_tip_until_the_base_moves() {
     screen(&f, &s, &mut r, &[c("a")], &[]);
     screen(&f, &s, &mut r, &[c("a")], &[]);
     assert_eq!(f.merges.get(), 1);
-    let moved = Fake { base: Some("b2".into()), ..fake() };
+    let moved = Fake {
+        base: Some("b2".into()),
+        ..fake()
+    };
     screen(&moved, &s, &mut r, &[c("a")], &[]);
     assert_eq!(moved.merges.get(), 1);
 }
@@ -271,7 +328,13 @@ fn after_three_send_backs_the_bead_is_excluded_and_the_concierge_told_once() {
     assert_eq!((o.capped, o.pass), (vec!["a".to_string()], vec![]));
     assert!(reds(&r).is_empty());
     screen(&f, &s, &mut r, &[c("a")], &[]);
-    assert_eq!(r.log.iter().filter(|l| l.starts_with("tell SIFT REPEAT a")).count(), 1);
+    assert_eq!(
+        r.log
+            .iter()
+            .filter(|l| l.starts_with("tell SIFT REPEAT a"))
+            .count(),
+        1
+    );
 }
 
 #[test_id(tyuc7o1)]
@@ -284,7 +347,10 @@ fn a_conflict_past_the_cap_still_passes_and_a_real_finding_is_still_capped() {
     s.counts.borrow_mut().insert("b".into(), SEND_BACK_CAP);
     let mut r = Rec::default();
     let o = screen(&f, &s, &mut r, &[c("a"), c("b")], &[]);
-    assert_eq!((o.pass, o.capped, o.sent_back), (vec!["a".to_string()], vec!["b".to_string()], vec![]));
+    assert_eq!(
+        (o.pass, o.capped, o.sent_back),
+        (vec!["a".to_string()], vec!["b".to_string()], vec![])
+    );
     assert!(reds(&r).is_empty());
 }
 
@@ -317,7 +383,10 @@ fn a_candidate_the_screen_errors_on_passes_unscreened_and_the_error_is_reported(
     f.target_gaps.insert("b".into(), "y".into());
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
-    assert_eq!((o.pass, o.sent_back), (vec!["a".to_string()], vec!["b".to_string()]));
+    assert_eq!(
+        (o.pass, o.sent_back),
+        (vec!["a".to_string()], vec!["b".to_string()])
+    );
     assert!(o.errors[0].contains("a screening failed"));
 }
 
@@ -332,15 +401,27 @@ fn the_fixture_round_cuts_the_conflict_supersedes_the_duplicate_and_cuts_the_cle
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &pool, &[]);
     let cut = filter(pool.to_vec(), |m| m.id.as_str(), &o);
-    assert_eq!(cut.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["alpha", "clean", "conflict"]);
-    assert_eq!((o.sent_back, o.superseded), (vec![], vec!["dup".to_string()]));
+    assert_eq!(
+        cut.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["alpha", "clean", "conflict"]
+    );
+    assert_eq!(
+        (o.sent_back, o.superseded),
+        (vec![], vec!["dup".to_string()])
+    );
 }
 
 #[test_id(tdsaj3v)]
 #[test]
 fn stacked_ids_come_from_land_subjects_and_bare_ids_but_never_the_beads_own() {
-    assert_eq!(parse_stacked_id("spira: land sp-abc12 — thing", "sp-me"), Some("sp-abc12".into()));
-    assert_eq!(parse_stacked_id("sp-abc.1: thing", "sp-me"), Some("sp-abc.1".into()));
+    assert_eq!(
+        parse_stacked_id("spira: land sp-abc12 — thing", "sp-me"),
+        Some("sp-abc12".into())
+    );
+    assert_eq!(
+        parse_stacked_id("sp-abc.1: thing", "sp-me"),
+        Some("sp-abc.1".into())
+    );
     assert_eq!(parse_stacked_id("sp-me: thing", "sp-me"), None);
     assert_eq!(parse_stacked_id("fix the thing", "sp-me"), None);
     assert_eq!(parse_stacked_id("sp-abc", "sp-me"), None);
@@ -382,11 +463,42 @@ fn a_moved_tip_is_screened_again_and_judged_on_its_own() {
     let f = fake();
     let store = Mem::default();
     let mut r = Rec::default();
-    screen(&f, &store, &mut r, &[Candidate { id: "a".into(), tip: "t1".into() }], &[]);
+    screen(
+        &f,
+        &store,
+        &mut r,
+        &[Candidate {
+            id: "a".into(),
+            tip: "t1".into(),
+        }],
+        &[],
+    );
     let after_first = f.merges.get();
-    screen(&f, &store, &mut r, &[Candidate { id: "a".into(), tip: "t1".into() }], &[]);
-    assert_eq!(f.merges.get(), after_first, "the same tip on the same base is not screened twice");
-    screen(&f, &store, &mut r, &[Candidate { id: "a".into(), tip: "t2".into() }], &[]);
+    screen(
+        &f,
+        &store,
+        &mut r,
+        &[Candidate {
+            id: "a".into(),
+            tip: "t1".into(),
+        }],
+        &[],
+    );
+    assert_eq!(
+        f.merges.get(),
+        after_first,
+        "the same tip on the same base is not screened twice"
+    );
+    screen(
+        &f,
+        &store,
+        &mut r,
+        &[Candidate {
+            id: "a".into(),
+            tip: "t2".into(),
+        }],
+        &[],
+    );
     assert_eq!(f.merges.get(), after_first + 1);
     assert_eq!(passes(&r), ["pass a t1", "pass a t1", "pass a t2"]);
 }
@@ -429,7 +541,11 @@ mod machine_tests {
         SiftEvent::Screened { tip: "t1".into() }
     }
     fn back(n: u32) -> SiftEvent {
-        SiftEvent::SentBack { n, tip: "t1".into(), reason: "no-rebase".into() }
+        SiftEvent::SentBack {
+            n,
+            tip: "t1".into(),
+            reason: "no-rebase".into(),
+        }
     }
     fn capped() -> SiftEvent {
         SiftEvent::Capped { tip: "t1".into() }
@@ -454,7 +570,10 @@ mod machine_tests {
             assert!(s.record(back(n), 10 + n as u64).unwrap());
             assert_eq!(s.state(), Some(SiftState::SentBack(n)));
         }
-        assert!(s.record(screened(), 20).unwrap(), "a fixed resubmit screens again");
+        assert!(
+            s.record(screened(), 20).unwrap(),
+            "a fixed resubmit screens again"
+        );
         assert_eq!(s.state(), Some(SiftState::Screened));
         assert_eq!(s.send_backs(), SEND_BACK_CAP);
         assert!(s.record(capped(), 21).unwrap());
@@ -511,15 +630,36 @@ mod machine_tests {
         let store = FileStore::new(t.path().to_path_buf());
         assert_eq!(store.send_backs("sp-a"), 0);
         store.record_screened("sp-a", "t1").unwrap();
-        assert_eq!(store.record_send_back("sp-a", "t1", "no-rebase").unwrap(), 1);
-        assert_eq!(store.record_send_back("sp-a", "t2", "no-rebase").unwrap(), 2);
+        assert_eq!(
+            store.record_send_back("sp-a", "t1", "no-rebase").unwrap(),
+            1
+        );
+        assert_eq!(
+            store.record_send_back("sp-a", "t2", "no-rebase").unwrap(),
+            2
+        );
         assert_eq!(store.send_backs("sp-a"), 2);
-        assert_eq!(FileStore::new(t.path().to_path_buf()).load("sp-a").unwrap().state(), Some(SiftState::SentBack(2)));
-        assert!(!store.first_cap_report("sp-a", "t2"), "a bead short of the cap cannot be capped");
+        assert_eq!(
+            FileStore::new(t.path().to_path_buf())
+                .load("sp-a")
+                .unwrap()
+                .state(),
+            Some(SiftState::SentBack(2))
+        );
+        assert!(
+            !store.first_cap_report("sp-a", "t2"),
+            "a bead short of the cap cannot be capped"
+        );
         store.record_send_back("sp-a", "t3", "no-rebase").unwrap();
         assert!(store.first_cap_report("sp-a", "t3"));
-        assert!(!store.first_cap_report("sp-a", "t3"), "the same tip is reported once");
-        assert!(store.first_cap_report("sp-a", "t4"), "a new tip is reported again");
+        assert!(
+            !store.first_cap_report("sp-a", "t3"),
+            "the same tip is reported once"
+        );
+        assert!(
+            store.first_cap_report("sp-a", "t4"),
+            "a new tip is reported again"
+        );
         assert_eq!(store.all().len(), 1);
     }
 
@@ -540,38 +680,72 @@ mod machine_tests {
 #[test]
 fn a_target_bead_without_a_follow_on_is_sent_back_and_one_without_a_gap_passes() {
     let mut f = fake();
-    f.target_gaps.insert("a".into(), "target [x < 1] verdict is SHORT with no follow-on bead or escalation".into());
+    f.target_gaps.insert(
+        "a".into(),
+        "target [x < 1] verdict is SHORT with no follow-on bead or escalation".into(),
+    );
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
-    assert_eq!((o.pass.as_slice(), o.sent_back.as_slice()), (&["b".to_string()][..], &["a".to_string()][..]));
+    assert_eq!(
+        (o.pass.as_slice(), o.sent_back.as_slice()),
+        (&["b".to_string()][..], &["a".to_string()][..])
+    );
     assert_eq!(reds(&r), ["red a t-a policy-violation"]);
-    assert!(r.log.iter().any(|l| l.starts_with("note a: ") && l.contains("SHORT")));
+    assert!(r
+        .log
+        .iter()
+        .any(|l| l.starts_with("note a: ") && l.contains("SHORT")));
 }
 
 #[test_id(tpgz6z5)]
 #[test]
 fn a_member_carrying_another_repos_terms_or_an_unconfigured_brain_is_sent_back_naming_why() {
     let mut f = fake();
-    f.identity.insert("t-a".into(), Ok("web/x.ts:3: 'Zorblax' belongs to beta".into()));
-    f.identity.insert("t-b".into(), Err("SPIRA_WIKI is empty".into()));
+    f.identity.insert(
+        "t-a".into(),
+        Ok("web/x.ts:3: 'Zorblax' belongs to beta".into()),
+    );
+    f.identity
+        .insert("t-b".into(), Err("SPIRA_WIKI is empty".into()));
     let s = Mem::default();
     let mut r = Rec::default();
     let o = screen(&f, &s, &mut r, &[c("a"), c("b"), c("c")], &[]);
-    assert_eq!((o.sent_back, o.pass), (vec!["a".to_string(), "b".to_string()], vec!["c".to_string()]));
-    assert!(r.log.iter().any(|l| l.starts_with("note a:") && l.contains("'Zorblax' belongs to beta")));
-    assert!(r.log.iter().any(|l| l.starts_with("note b:") && l.contains("identity check refused") && l.contains("SPIRA_WIKI")));
+    assert_eq!(
+        (o.sent_back, o.pass),
+        (
+            vec!["a".to_string(), "b".to_string()],
+            vec!["c".to_string()]
+        )
+    );
+    assert!(r
+        .log
+        .iter()
+        .any(|l| l.starts_with("note a:") && l.contains("'Zorblax' belongs to beta")));
+    assert!(r.log.iter().any(|l| l.starts_with("note b:")
+        && l.contains("identity check refused")
+        && l.contains("SPIRA_WIKI")));
 }
 
 #[test_id(tyo2z93)]
 #[test]
 fn an_identity_check_whose_git_diff_timed_out_holds_the_bead_and_never_sends_it_back() {
     let mut f = fake();
-    f.identity.insert("t-a".into(), Err(format!("{}git diff exited 124: ", crate::INFRA_FAULT)));
-    f.identity.insert("t-b".into(), Ok("web/x.ts:3: 'Zorblax' belongs to beta".into()));
+    f.identity.insert(
+        "t-a".into(),
+        Err(format!("{}git diff exited 124: ", crate::INFRA_FAULT)),
+    );
+    f.identity.insert(
+        "t-b".into(),
+        Ok("web/x.ts:3: 'Zorblax' belongs to beta".into()),
+    );
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
     assert_eq!(o.held, ["a".to_string()]);
-    assert_eq!(o.sent_back, ["b".to_string()], "a real mismatch still goes back");
+    assert_eq!(
+        o.sent_back,
+        ["b".to_string()],
+        "a real mismatch still goes back"
+    );
     assert!(o.pass.is_empty());
     assert!(o.errors.iter().any(|e| e.contains("exited 124")));
     assert_eq!(reds(&r), ["red b t-b policy-violation"]);
@@ -582,6 +756,11 @@ fn an_identity_check_whose_git_diff_timed_out_holds_the_bead_and_never_sends_it_
 fn a_conflict_files_no_bead_and_writes_nothing_but_its_pass() {
     let mut r = Rec::default();
     screen(&conflicted(), &Mem::default(), &mut r, &[c("a")], &[]);
-    assert!(r.log.iter().all(|l| l.starts_with("pass ") || l.starts_with("tell ")), "{:?}", r.log);
+    assert!(
+        r.log
+            .iter()
+            .all(|l| l.starts_with("pass ") || l.starts_with("tell ")),
+        "{:?}",
+        r.log
+    );
 }
-

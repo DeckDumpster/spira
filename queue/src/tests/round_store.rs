@@ -316,29 +316,74 @@ fn with_the_store_eject_acts_on_the_open_round_and_keeps_its_fields_in_the_recor
 fn an_eject_records_who_made_it_beside_the_ejected_bead() {
     let t = round_world();
     let d = t.lc.store.get_or_init(MemDoor::default);
-    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb,sp-c:tc"]), 0, "{}", t.err());
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb,sp-c:tc"]),
+        0,
+        "{}",
+        t.err()
+    );
     let batch = batch_of(&t);
     for (id, by) in [("sp-b", "batcher"), ("sp-c", "concierge")] {
-        assert_eq!(t.run(&["round", "eject", &batch, id, "--reason", "red", "--by", by]), 0, "{}", t.err());
+        assert_eq!(
+            t.run(&["round", "eject", &batch, id, "--reason", "red", "--by", by]),
+            0,
+            "{}",
+            t.err()
+        );
     }
     let rec = batches::batch(d, "spira", &batch).unwrap().unwrap();
-    assert_eq!((rec.kv.get("ejected"), rec.kv.get("ejected_by")), (Some("sp-b sp-c "), Some("batcher concierge ")), "{:?}", rec.kv);
+    assert_eq!(
+        (rec.kv.get("ejected"), rec.kv.get("ejected_by")),
+        (Some("sp-b sp-c "), Some("batcher concierge ")),
+        "{:?}",
+        rec.kv
+    );
 }
 
 #[test_id(t00cs1p)]
 #[test]
-fn an_eject_leaves_an_earlier_eject_with_no_recorded_actor_unclaimed_and_stamps_every_stacked_one() {
+fn an_eject_leaves_an_earlier_eject_with_no_recorded_actor_unclaimed_and_stamps_every_stacked_one()
+{
     let t = round_world();
     let d = t.lc.store.get_or_init(MemDoor::default);
-    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb,sp-c:tc"]), 0, "{}", t.err());
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb,sp-c:tc"]),
+        0,
+        "{}",
+        t.err()
+    );
     let batch = batch_of(&t);
-    assert_eq!(t.run(&["round", "eject", &batch, "sp-b", "--reason", "red", "--by", "concierge"]), 0, "{}", t.err());
+    assert_eq!(
+        t.run(&[
+            "round",
+            "eject",
+            &batch,
+            "sp-b",
+            "--reason",
+            "red",
+            "--by",
+            "concierge"
+        ]),
+        0,
+        "{}",
+        t.err()
+    );
     let mut rec = batches::batch(d, "spira", &batch).unwrap().unwrap();
     rec.kv.remove("ejected_by");
     batches::save(d, "spira", &rec.kv).unwrap();
-    assert_eq!(t.run(&["round", "eject", &batch, "sp-c", "--reason", "red", "--by", "batcher"]), 0, "{}", t.err());
+    assert_eq!(
+        t.run(&["round", "eject", &batch, "sp-c", "--reason", "red", "--by", "batcher"]),
+        0,
+        "{}",
+        t.err()
+    );
     let rec = batches::batch(d, "spira", &batch).unwrap().unwrap();
-    assert_eq!((rec.kv.get("ejected"), rec.kv.get("ejected_by")), (Some("sp-b sp-c "), Some("- batcher ")), "{:?}", rec.kv);
+    assert_eq!(
+        (rec.kv.get("ejected"), rec.kv.get("ejected_by")),
+        (Some("sp-b sp-c "), Some("- batcher ")),
+        "{:?}",
+        rec.kv
+    );
 }
 
 #[test_id(tmqhh9k)]
@@ -421,7 +466,12 @@ fn with_the_store_a_second_abandon_of_a_closed_round_writes_no_second_audit_line
             t.err()
         );
     }
-    assert_eq!(t.landing_log().matches("ROUND-ABANDON").count(), 1, "{}", t.landing_log());
+    assert_eq!(
+        t.landing_log().matches("ROUND-ABANDON").count(),
+        1,
+        "{}",
+        t.landing_log()
+    );
 }
 
 #[test_id(t0v837e)]
@@ -451,7 +501,13 @@ fn with_the_store_the_lock_sweep_reads_the_open_rounds_and_marked_ones_never_eve
     let t = store_world();
     let d = t.lc.store.get_or_init(MemDoor::default);
     for n in 0..200 {
-        d.put_round("spira", &format!("r-auto-{n}"), "LANDED", &[("sp-old", "to")], 10 + n);
+        d.put_round(
+            "spira",
+            &format!("r-auto-{n}"),
+            "LANDED",
+            &[("sp-old", "to")],
+            10 + n,
+        );
     }
     let running = marker(&t, "spira-orphaned", "running");
     fs::create_dir_all(running.parent().unwrap()).unwrap();
@@ -459,7 +515,10 @@ fn with_the_store_the_lock_sweep_reads_the_open_rounds_and_marked_ones_never_eve
     d.items_read.set(0);
     assert_eq!(t.run(&["round", "open", "--members", "sp-b:tb"]), 1);
     let read = d.items_read.get();
-    assert!(read <= 12, "the sweep read {read} round records among 200 ended ones");
+    assert!(
+        read <= 12,
+        "the sweep read {read} round records among 200 ended ones"
+    );
     assert!(!running.exists(), "the marked ended round is still swept");
     assert!(marker(&t, "spira-orphaned", "result").exists());
 }
@@ -599,7 +658,9 @@ fn status_after_an_eject_keeps_the_round_in_progress_while_phase_reads_opened() 
 #[test_id(tg11z8c)]
 #[test]
 fn usage_says_which_status_fields_mean_a_round_is_in_progress_and_that_phase_is_informational() {
-    assert!(crate::cli::USAGE.contains("rounds=<n>, 0 when none, say whether a round is in progress"));
+    assert!(
+        crate::cli::USAGE.contains("rounds=<n>, 0 when none, say whether a round is in progress")
+    );
     assert!(crate::cli::USAGE.contains("again between an eject and the re-certify"));
 }
 
@@ -855,7 +916,10 @@ fn the_sweep_reclaims_an_open_round_whose_worktree_is_missing() {
 fn the_sweep_stops_the_legs_of_a_round_the_lifecycle_ended_before_it_frees_the_tree() {
     let t = store_world();
     let d = t.lc.store.get().unwrap();
-    let mut kv = batches::batch(d, "spira", "spira-orphaned").unwrap().unwrap().kv;
+    let mut kv = batches::batch(d, "spira", "spira-orphaned")
+        .unwrap()
+        .unwrap()
+        .kv;
     let wt = t.dir.path().join("orphan-tree");
     fs::create_dir_all(&wt).unwrap();
     kv.push("worktree", &wt.display().to_string());
@@ -863,7 +927,11 @@ fn the_sweep_stops_the_legs_of_a_round_the_lifecycle_ended_before_it_frees_the_t
     let running = marker(&t, "spira-orphaned", "running");
     fs::create_dir_all(running.parent().unwrap()).unwrap();
     fs::write(&running, "").unwrap();
-    t.scripts.round_legs.borrow_mut().push(("spira".into(), "spira-orphaned".into(), "leg.service".into()));
+    t.scripts.round_legs.borrow_mut().push((
+        "spira".into(),
+        "spira-orphaned".into(),
+        "leg.service".into(),
+    ));
     t.run(&["round", "open", "--members", "sp-b:tb"]);
     assert!(
         !t.scripts.round_legs_live("spira", "spira-orphaned"),
@@ -877,7 +945,10 @@ fn the_sweep_stops_the_legs_of_a_round_the_lifecycle_ended_before_it_frees_the_t
 fn the_sweep_keeps_the_tree_and_the_record_of_an_ended_round_whose_leg_will_not_stop() {
     let t = store_world();
     let d = t.lc.store.get().unwrap();
-    let mut kv = batches::batch(d, "spira", "spira-orphaned").unwrap().unwrap().kv;
+    let mut kv = batches::batch(d, "spira", "spira-orphaned")
+        .unwrap()
+        .unwrap()
+        .kv;
     let wt = t.dir.path().join("orphan-tree");
     fs::create_dir_all(&wt).unwrap();
     kv.push("worktree", &wt.display().to_string());
@@ -887,7 +958,12 @@ fn the_sweep_keeps_the_tree_and_the_record_of_an_ended_round_whose_leg_will_not_
     fs::write(&running, "").unwrap();
     t.scripts.round_legs_stubborn.set(true);
     t.run(&["round", "open", "--members", "sp-b:tb"]);
-    let removed = t.git.calls.borrow().iter().any(|c| c == &format!("worktree-remove {}", wt.display()));
+    let removed = t
+        .git
+        .calls
+        .borrow()
+        .iter()
+        .any(|c| c == &format!("worktree-remove {}", wt.display()));
     assert!(!removed, "a tree under a running leg was removed");
     assert!(t.err().contains("its tree is kept"), "{}", t.err());
 }
@@ -951,7 +1027,13 @@ fn status_of_a_certifying_round_shows_no_attribution_lines() {
 fn status_prefixes_a_later_attributing_round_and_shows_why_and_open_ceiling() {
     let t = store_world();
     let d = t.lc.store.get_or_init(MemDoor::default);
-    d.put_round("spira", "spira-second", "ATTRIBUTING", &[("sp-b", "tb")], 50);
+    d.put_round(
+        "spira",
+        "spira-second",
+        "ATTRIBUTING",
+        &[("sp-b", "tb")],
+        50,
+    );
     t.lc.batch_progress.borrow_mut().insert(
         "spira-second".into(),
         serde_json::json!({"attribution":{"target":"t.sh","probes":2,"suspects":["x"],

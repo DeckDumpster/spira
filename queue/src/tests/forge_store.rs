@@ -298,10 +298,23 @@ fn verdict_finds_the_open_batch_in_the_store_with_no_open_file() {
 fn a_store_batch_never_armed_is_landed_by_fast_forward_on_its_own_green() {
     let t = forge_world();
     seed(&t, "deck-1", "open", 900, Some("12"));
-    t.forge.status.borrow_mut().push(Some("green\nhead-sha: h1\n".into()));
+    t.forge
+        .status
+        .borrow_mut()
+        .push(Some("green\nhead-sha: h1\n".into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(t.lib.has("push origin h1:main"), "{:?}\n{}", t.lib.calls.borrow(), t.err());
-    assert!(t.out().contains("verdict spira: PR 12 landed by fast-forward (h1)"), "{}", t.out());
+    assert!(
+        t.lib.has("push origin h1:main"),
+        "{:?}\n{}",
+        t.lib.calls.borrow(),
+        t.err()
+    );
+    assert!(
+        t.out()
+            .contains("verdict spira: PR 12 landed by fast-forward (h1)"),
+        "{}",
+        t.out()
+    );
 }
 
 #[test_id(t87p1lr)]
@@ -642,7 +655,8 @@ fn a_batch_pr_on_an_unprotected_base_stays_open_unarmed_and_the_open_succeeds() 
     );
     assert!(t.out().contains("\npr=77\n"), "{}", t.out());
     assert!(
-        t.err().contains(&format!("queue open-batch: PR 77: {line}")),
+        t.err()
+            .contains(&format!("queue open-batch: PR 77: {line}")),
         "{}",
         t.err()
     );

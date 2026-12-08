@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use runtime::engine::{LastOutcome, SchedulerStatus, StatusBoard};
 use runtime::ports::Clock;
-use runtime::{EventKind, Look, RuntimeError, HALT_STREAM, LOOK_STREAM, SCHEDULER_HALTED, SCHEDULER_RESUMED};
+use runtime::{
+    EventKind, Look, RuntimeError, HALT_STREAM, LOOK_STREAM, SCHEDULER_HALTED, SCHEDULER_RESUMED,
+};
 
 /// Bumped when a field changes meaning or goes away.
 pub const SCHEMA: u64 = 1;
@@ -43,13 +45,22 @@ fn task_row(t: &runtime::engine::TaskStatus) -> serde_json::Value {
 
 pub fn document(s: &SchedulerStatus) -> serde_json::Value {
     let tasks: Vec<_> = s.tasks.iter().map(task_row).collect();
-    let classes: Vec<_> = s.classes.iter().map(|c| serde_json::json!({ "class": c.class, "depth": c.depth, "refusals": c.refusals })).collect();
+    let classes: Vec<_> = s
+        .classes
+        .iter()
+        .map(|c| serde_json::json!({ "class": c.class, "depth": c.depth, "refusals": c.refusals }))
+        .collect();
     serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks, "classes": classes })
 }
 
 /// [`document`] with only the rows of `names`, and no class rows.
 fn tasks_document(s: &SchedulerStatus, names: &[&str]) -> serde_json::Value {
-    let tasks: Vec<_> = s.tasks.iter().filter(|t| names.contains(&t.name.as_str())).map(task_row).collect();
+    let tasks: Vec<_> = s
+        .tasks
+        .iter()
+        .filter(|t| names.contains(&t.name.as_str()))
+        .map(task_row)
+        .collect();
     serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks })
 }
 
@@ -78,7 +89,14 @@ pub struct Control {
 
 impl Control {
     pub fn new(board: Arc<StatusBoard>, submit: SubmitFn, clock: Arc<dyn Clock>) -> Self {
-        Control { board, submit, clock, repin: None, forge_catchup: None, seq: AtomicU64::new(0) }
+        Control {
+            board,
+            submit,
+            clock,
+            repin: None,
+            forge_catchup: None,
+            seq: AtomicU64::new(0),
+        }
     }
 
     pub fn with_repin(mut self, repin: Arc<crate::repin::Repin>) -> Self {
@@ -86,7 +104,10 @@ impl Control {
         self
     }
 
-    pub fn with_forge_catchup(mut self, status: Arc<crate::sources::forge_catchup::CatchUpStatus>) -> Self {
+    pub fn with_forge_catchup(
+        mut self,
+        status: Arc<crate::sources::forge_catchup::CatchUpStatus>,
+    ) -> Self {
         self.forge_catchup = Some(status);
         self
     }
@@ -160,7 +181,13 @@ impl Control {
         let (mut task, mut all, mut actor, mut reason) = (None, false, None, None);
         let mut it = args.iter();
         while let Some(&arg) = it.next() {
-            let mut value = |flag: &str| it.next().map(|v| v.to_string()).ok_or_else(|| RuntimeError::refused(format!("{flag} takes a value: scheduler look {flag} <value>")));
+            let mut value = |flag: &str| {
+                it.next().map(|v| v.to_string()).ok_or_else(|| {
+                    RuntimeError::refused(format!(
+                        "{flag} takes a value: scheduler look {flag} <value>"
+                    ))
+                })
+            };
             match arg {
                 "--all" => all = true,
                 "--task" => task = Some(value(arg)?),
@@ -170,19 +197,48 @@ impl Control {
                 flag => return Err(RuntimeError::refused(format!("unknown flag {flag}; scheduler look takes --task <name> or --all, with --actor and --reason"))),
             }
         }
-        let given = |v: Option<String>, flag: &str| v.filter(|v| !v.trim().is_empty()).ok_or_else(|| RuntimeError::refused(format!("a look needs {flag} <text>: who looked and why is recorded with the run")));
+        let given = |v: Option<String>, flag: &str| {
+            v.filter(|v| !v.trim().is_empty()).ok_or_else(|| {
+                RuntimeError::refused(format!(
+                    "a look needs {flag} <text>: who looked and why is recorded with the run"
+                ))
+            })
+        };
         let (actor, reason) = (given(actor, "--actor")?, given(reason, "--reason")?);
         if task.is_some() == all {
-            return Err(RuntimeError::refused("a look names exactly one of --task <name> or --all"));
+            return Err(RuntimeError::refused(
+                "a look names exactly one of --task <name> or --all",
+            ));
         }
         if let Some(name) = &task {
-            let known = self.board.with(|s| s.tasks.iter().map(|t| t.name.clone()).collect::<Vec<_>>()).ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
+            let known = self
+                .board
+                .with(|s| s.tasks.iter().map(|t| t.name.clone()).collect::<Vec<_>>())
+                .ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
             if !known.contains(name) {
-                return Err(RuntimeError::refused(format!("no task {name}; the tasks are: {}", known.join(", "))));
+                return Err(RuntimeError::refused(format!(
+                    "no task {name}; the tasks are: {}",
+                    known.join(", ")
+                )));
             }
         }
-        let id = format!("{}/{}/{}", runtime::SCHEDULER_LOOK, self.clock.now_ms(), self.seq.fetch_add(1, Ordering::SeqCst));
-        (self.submit)(&id, LOOK_STREAM, Look { task: task.clone(), actor, reason }.kind()).map_err(RuntimeError::new)?;
+        let id = format!(
+            "{}/{}/{}",
+            runtime::SCHEDULER_LOOK,
+            self.clock.now_ms(),
+            self.seq.fetch_add(1, Ordering::SeqCst)
+        );
+        (self.submit)(
+            &id,
+            LOOK_STREAM,
+            Look {
+                task: task.clone(),
+                actor,
+                reason,
+            }
+            .kind(),
+        )
+        .map_err(RuntimeError::new)?;
         Ok(format!("{} {id}", runtime::SCHEDULER_LOOK))
     }
 
@@ -191,17 +247,32 @@ impl Control {
     }
 
     fn gate(&self, tag: &str, reason: &str) -> runtime::Result<String> {
-        let id = format!("{tag}/{}/{}", self.clock.now_ms(), self.seq.fetch_add(1, Ordering::SeqCst));
+        let id = format!(
+            "{tag}/{}/{}",
+            self.clock.now_ms(),
+            self.seq.fetch_add(1, Ordering::SeqCst)
+        );
         (self.submit)(&id, HALT_STREAM, EventKind::new(tag, reason)).map_err(RuntimeError::new)?;
         Ok(format!("{tag} {id}"))
     }
 }
 
 /// The sentinel_call carry as the status board last saw it; the one read `scheduler bound|uncalled` and the reconciler's fleet check share.
-pub fn sentinel_carry(board: &runtime::engine::StatusBoard) -> runtime::Result<crate::tasks::a::sentinel_call::Carry> {
-    let carried = board.with(|s| s.tasks.iter().find(|t| t.name == crate::tasks::a::sentinel_call::NAME).and_then(|t| t.state.as_ref()).map(|c| c.body.clone())).ok_or_else(|| RuntimeError::new(NO_PASS))?;
+pub fn sentinel_carry(
+    board: &runtime::engine::StatusBoard,
+) -> runtime::Result<crate::tasks::a::sentinel_call::Carry> {
+    let carried = board
+        .with(|s| {
+            s.tasks
+                .iter()
+                .find(|t| t.name == crate::tasks::a::sentinel_call::NAME)
+                .and_then(|t| t.state.as_ref())
+                .map(|c| c.body.clone())
+        })
+        .ok_or_else(|| RuntimeError::new(NO_PASS))?;
     match carried {
-        Some(body) => serde_json::from_str(&body).map_err(|e| RuntimeError::new(format!("the carried call state does not decode: {e}"))),
+        Some(body) => serde_json::from_str(&body)
+            .map_err(|e| RuntimeError::new(format!("the carried call state does not decode: {e}"))),
         None => Ok(Default::default()),
     }
 }

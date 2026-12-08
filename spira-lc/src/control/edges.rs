@@ -95,8 +95,21 @@ impl<B: Backend> Store<B> {
         }
         let page = self.contract().range_at(prefix, None, STALE_PAGE, head)?;
         let floor_minute = floor.div_euclid(60);
-        let stale: Vec<String> = page.iter().map_while(|i| minute_of(&i.key).filter(|m| *m < floor_minute).map(|_| i.key.clone())).collect();
-        let next = if stale.len() == STALE_PAGE { Some(now) } else { page.get(stale.len()).and_then(|i| minute_of(&i.key)).map(expires_at) };
+        let stale: Vec<String> = page
+            .iter()
+            .map_while(|i| {
+                minute_of(&i.key)
+                    .filter(|m| *m < floor_minute)
+                    .map(|_| i.key.clone())
+            })
+            .collect();
+        let next = if stale.len() == STALE_PAGE {
+            Some(now)
+        } else {
+            page.get(stale.len())
+                .and_then(|i| minute_of(&i.key))
+                .map(expires_at)
+        };
         Ok((stale, next))
     }
 
@@ -195,11 +208,27 @@ impl<B: Backend> Store<B> {
             head
         };
         let filling = cursor.rev < cursor.fill_to;
-        let (stale, due) = self.stale_minutes(keys::EDGES, minute_of, now, floor, held_due, head)?;
-        let due = due.into_iter().chain(minutes.keys().map(|m| expires_at(*m))).min();
+        let (stale, due) =
+            self.stale_minutes(keys::EDGES, minute_of, now, floor, held_due, head)?;
+        let due = due
+            .into_iter()
+            .chain(minutes.keys().map(|m| expires_at(*m)))
+            .min();
         let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
-        if let Some(guard) = guard.clone().filter(|_| done.edges == 0 && !capped && page.len() < max_revs && !filling && stale.is_empty() && !lags) {
-            self.idle.edges.keep(Mark { cursor, guard, stored, due });
+        if let Some(guard) = guard.clone().filter(|_| {
+            done.edges == 0
+                && !capped
+                && page.len() < max_revs
+                && !filling
+                && stale.is_empty()
+                && !lags
+        }) {
+            self.idle.edges.keep(Mark {
+                cursor,
+                guard,
+                stored,
+                due,
+            });
             return Ok((done, false));
         }
         let mut t = Txn::new().when(Compare::Value(keys::EDGES_CURSOR.into(), guard));

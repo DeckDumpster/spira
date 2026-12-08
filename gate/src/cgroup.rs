@@ -14,19 +14,21 @@ pub fn quota_percent(raw: &str) -> Result<u64, String> {
     }
 }
 
-pub fn scope_argv(quota: &str, cpu_weight: u64, exe: &Path, args: &[String]) -> Result<Vec<String>, String> {
+pub fn scope_argv(
+    quota: &str,
+    cpu_weight: u64,
+    exe: &Path,
+    args: &[String],
+) -> Result<Vec<String>, String> {
     let pct = quota_percent(quota)?;
-    let mut v: Vec<String> = [
-        "systemd-run",
-        "--user",
-        "--scope",
-        "--collect",
-        "--quiet",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    v.push(format!("--unit={}", runtime::units::gate_quota_scope_unit(std::process::id())));
+    let mut v: Vec<String> = ["systemd-run", "--user", "--scope", "--collect", "--quiet"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    v.push(format!(
+        "--unit={}",
+        runtime::units::gate_quota_scope_unit(std::process::id())
+    ));
     v.push(format!("--property=CPUQuota={pct}%"));
     v.push(format!("--property=CPUWeight={cpu_weight}"));
     v.push("--".into());
@@ -43,7 +45,10 @@ mod tests {
     #[test]
     fn the_quota_scope_carries_the_build_cpu_weight() {
         let argv = scope_argv("400", 37, Path::new("bin/gate"), &[]).unwrap();
-        assert!(argv.contains(&"--property=CPUWeight=37".to_string()), "{argv:?}");
+        assert!(
+            argv.contains(&"--property=CPUWeight=37".to_string()),
+            "{argv:?}"
+        );
     }
 
     #[test_id(tr5bnrc)]

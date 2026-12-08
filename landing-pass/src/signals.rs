@@ -56,7 +56,12 @@ pub fn install(run: PathBuf) {
         GATE_CHILDREN.term_all();
         let files = Files::new(&run);
         let (branches, moved) = global_counts();
-        files.write_status(&StatusFile { at: unix_now(), rc: 143, branches, moved });
+        files.write_status(&StatusFile {
+            at: unix_now(),
+            rc: 143,
+            branches,
+            moved,
+        });
         files.clear_run();
         std::process::exit(143);
     });

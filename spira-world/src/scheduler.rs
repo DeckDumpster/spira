@@ -45,8 +45,15 @@ pub fn timer_service(unit: &str) -> Option<String> {
 
 /// Whether `unit` is on the keep list, with or without the instance suffix `sfx` (`-prod`).
 pub fn is_kept(unit: &str, sfx: &str) -> bool {
-    let base = [".service", ".socket", ".timer"].iter().find_map(|s| unit.strip_suffix(s)).unwrap_or(unit);
-    let base = if sfx.is_empty() { base } else { base.strip_suffix(sfx).unwrap_or(base) };
+    let base = [".service", ".socket", ".timer"]
+        .iter()
+        .find_map(|s| unit.strip_suffix(s))
+        .unwrap_or(unit);
+    let base = if sfx.is_empty() {
+        base
+    } else {
+        base.strip_suffix(sfx).unwrap_or(base)
+    };
     KEEP.contains(&base)
 }
 
@@ -60,14 +67,23 @@ pub struct Socket<'a>(pub &'a Path);
 
 impl Control for Socket<'_> {
     fn call(&self, argv: &[&str]) -> Result<String, String> {
-        runtime::socket::lc_call(self.0, argv).map_err(|e| format!("the scheduler is not answering on {}: {e}", self.0.display()))
+        runtime::socket::lc_call(self.0, argv).map_err(|e| {
+            format!(
+                "the scheduler is not answering on {}: {e}",
+                self.0.display()
+            )
+        })
     }
 }
 
 /// `scheduler halt <reason>`: the reply names the journaled halt. An empty reason is sent as
 /// `unstated`, the same word the halt stamp carries.
 pub fn halt(c: &dyn Control, reason: &str) -> Result<String, String> {
-    let reason = if reason.trim().is_empty() { "unstated" } else { reason.trim() };
+    let reason = if reason.trim().is_empty() {
+        "unstated"
+    } else {
+        reason.trim()
+    };
     c.call(&["scheduler", "halt", reason])
 }
 
@@ -120,12 +136,26 @@ pub struct Status {
 
 /// Parse a `scheduler status` document; a document without `at` or `halted` is refused, named.
 pub fn parse_status(doc: &str) -> Result<Status, String> {
-    let v: serde_json::Value = serde_json::from_str(doc).map_err(|e| format!("scheduler status is not JSON: {e}"))?;
-    let at = v.get("at").and_then(serde_json::Value::as_u64).ok_or("scheduler status carries no `at`")?;
-    let halted = v.get("halted").and_then(serde_json::Value::as_bool).ok_or("scheduler status carries no `halted`")?;
-    let held = v.get("held").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let v: serde_json::Value =
+        serde_json::from_str(doc).map_err(|e| format!("scheduler status is not JSON: {e}"))?;
+    let at = v
+        .get("at")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or("scheduler status carries no `at`")?;
+    let halted = v
+        .get("halted")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or("scheduler status carries no `halted`")?;
+    let held = v
+        .get("held")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     let u = |t: &serde_json::Value, k: &str| t.get(k).and_then(serde_json::Value::as_u64);
-    let s = |t: &serde_json::Value, k: &str| t.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+    let s = |t: &serde_json::Value, k: &str| {
+        t.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
     let tasks = v
         .get("tasks")
         .and_then(serde_json::Value::as_array)
@@ -139,20 +169,59 @@ pub fn parse_status(doc: &str) -> Result<Status, String> {
                     lag_ms: u(t, "lag_ms"),
                     last_outcome: s(t, "last_outcome"),
                     stalled: s(t, "stalled"),
-                    in_flight: t.get("in_flight").and_then(serde_json::Value::as_bool).unwrap_or(false),
-                    waits: t.get("waits").and_then(serde_json::Value::as_array).map(|ws| {
-                        ws.iter().map(|w| WaitRow { on: s(w, "on").unwrap_or_default(), id: s(w, "id").unwrap_or_default(), pr: u(w, "pr"), repo: s(w, "repo"), since_ms: u(w, "since_ms"), ends_by: s(w, "ends_by").unwrap_or_default() }).collect()
-                    }),
+                    in_flight: t
+                        .get("in_flight")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    waits: t
+                        .get("waits")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|ws| {
+                            ws.iter()
+                                .map(|w| WaitRow {
+                                    on: s(w, "on").unwrap_or_default(),
+                                    id: s(w, "id").unwrap_or_default(),
+                                    pr: u(w, "pr"),
+                                    repo: s(w, "repo"),
+                                    since_ms: u(w, "since_ms"),
+                                    ends_by: s(w, "ends_by").unwrap_or_default(),
+                                })
+                                .collect()
+                        }),
                 })
                 .collect()
         })
         .unwrap_or_default();
     let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
-    let repin = v.pointer("/repin/pending").and_then(serde_json::Value::as_object).map(|p| p.iter().map(|(k, r)| (k.clone(), text(&r["held"]), text(&r["wanted"]))).collect()).unwrap_or_default();
-    let repin_waits = text(v.pointer("/repin/waits").unwrap_or(&serde_json::Value::Null));
-    let problem = |k: &str| v.pointer(&format!("/forge_catchup/problem/{k}")).and_then(serde_json::Value::as_str).map(str::to_string); // not a path: a JSON pointer
-    let forge_catchup = problem("kind").map(|kind| format!("{kind}: {}", problem("detail").unwrap_or_default()));
-    Ok(Status { at, halted, held, tasks, repin, repin_waits, forge_catchup })
+    let repin = v
+        .pointer("/repin/pending")
+        .and_then(serde_json::Value::as_object)
+        .map(|p| {
+            p.iter()
+                .map(|(k, r)| (k.clone(), text(&r["held"]), text(&r["wanted"])))
+                .collect()
+        })
+        .unwrap_or_default();
+    let repin_waits = text(
+        v.pointer("/repin/waits")
+            .unwrap_or(&serde_json::Value::Null),
+    );
+    let problem = |k: &str| {
+        v.pointer(&format!("/forge_catchup/problem/{k}"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    }; // not a path: a JSON pointer
+    let forge_catchup =
+        problem("kind").map(|kind| format!("{kind}: {}", problem("detail").unwrap_or_default()));
+    Ok(Status {
+        at,
+        halted,
+        held,
+        tasks,
+        repin,
+        repin_waits,
+        forge_catchup,
+    })
 }
 
 /// A span of milliseconds the way a status line reads it: `45s`, `12m`, `3h`, `2d`.
@@ -169,7 +238,10 @@ pub fn span(ms: u64) -> String {
 /// The headline: halted or running, how many effects the halt holds, and any config change the scheduler has not yet taken.
 pub fn headline(s: &Status) -> String {
     let base = if s.halted {
-        format!("spira: scheduler HALTED — {} effect(s) held, observation continues", s.held)
+        format!(
+            "spira: scheduler HALTED — {} effect(s) held, observation continues",
+            s.held
+        )
     } else {
         format!("spira: scheduler RUNNING — {} task(s)", s.tasks.len())
     };
@@ -180,15 +252,26 @@ pub fn headline(s: &Status) -> String {
     if s.repin.is_empty() {
         return base;
     }
-    let keys: Vec<String> = s.repin.iter().map(|(k, held, wanted)| format!("{k} {held} -> {wanted}")).collect();
-    let waits = if s.repin_waits.is_empty() { String::new() } else { format!(" (waiting for {})", s.repin_waits) };
+    let keys: Vec<String> = s
+        .repin
+        .iter()
+        .map(|(k, held, wanted)| format!("{k} {held} -> {wanted}"))
+        .collect();
+    let waits = if s.repin_waits.is_empty() {
+        String::new()
+    } else {
+        format!(" (waiting for {})", s.repin_waits)
+    };
     format!("{base}; re-pin pending: {}{waits}", keys.join(", "))
 }
 
 /// One status line per task, against the document's own `at`: last fired, next due, lag and
 /// last outcome; `never` for a task that has not fired.
 pub fn task_line(t: &TaskRow, at: u64) -> String {
-    let fired = t.last_fired_at.map(|f| format!("{} ago", span(at.saturating_sub(f)))).unwrap_or_else(|| "never".into());
+    let fired = t
+        .last_fired_at
+        .map(|f| format!("{} ago", span(at.saturating_sub(f))))
+        .unwrap_or_else(|| "never".into());
     let due = match t.next_due_at {
         Some(d) if d > at => format!("in {}", span(d - at)),
         Some(d) => format!("{} overdue", span(at - d)),
@@ -202,15 +285,29 @@ pub fn task_line(t: &TaskRow, at: u64) -> String {
         Some(ws) if ws.is_empty() => "  waits on nothing".to_string(),
         Some(ws) => ws.iter().map(|w| wait_text(w, at)).collect(),
     };
-    let stalled = t.stalled.as_deref().map(|why| format!("  NOT RUN since restart: {why}")).unwrap_or_default();
+    let stalled = t
+        .stalled
+        .as_deref()
+        .map(|why| format!("  NOT RUN since restart: {why}"))
+        .unwrap_or_default();
     format!("  {:<30} {:<8} fired {fired:<10} due {due:<14} lag {lag:<6} {outcome}{flight}{waits}{stalled}", t.name, t.mode)
 }
 
 fn wait_text(w: &WaitRow, at: u64) -> String {
-    let repo = w.repo.as_deref().map(|r| format!("{r} ")).unwrap_or_default();
+    let repo = w
+        .repo
+        .as_deref()
+        .map(|r| format!("{r} "))
+        .unwrap_or_default();
     let pr = w.pr.map(|n| format!(" PR {n}")).unwrap_or_default();
-    let since = w.since_ms.map(|s| format!(" since {}", span(at.saturating_sub(s)))).unwrap_or_default();
-    format!("  waits on {repo}{} {}{pr}{since} — ends: {}", w.on, w.id, w.ends_by)
+    let since = w
+        .since_ms
+        .map(|s| format!(" since {}", span(at.saturating_sub(s))))
+        .unwrap_or_default();
+    format!(
+        "  waits on {repo}{} {}{pr}{since} — ends: {}",
+        w.on, w.id, w.ends_by
+    )
 }
 
 /// What the world and the scheduler disagree about, if anything: a work halt stamp the
@@ -227,7 +324,12 @@ pub fn mismatch(stamp_present: bool, s: &Status) -> Option<String> {
 /// same rule every other reader of the cockpit applies; an error says why there is none.
 pub fn cockpit_age(c: &dyn Control, now: i64) -> Result<i64, String> {
     let reply = c.call(&["scheduler", "status"])?;
-    spira_config::scheduler_link::cockpit_writer_overdue(Some(&reply), now).ok_or_else(|| format!("the scheduler gave no state for {}", spira_config::scheduler_link::COCKPIT_WRITER_TASK))
+    spira_config::scheduler_link::cockpit_writer_overdue(Some(&reply), now).ok_or_else(|| {
+        format!(
+            "the scheduler gave no state for {}",
+            spira_config::scheduler_link::COCKPIT_WRITER_TASK
+        )
+    })
 }
 
 /// Exit codes of `world scheduler-status`, for a shell caller that must not parse prose.
@@ -238,13 +340,19 @@ pub const RC_HALTED: i32 = 2;
 /// `world scheduler-status`: the headline and one line per task, and the exit code that says
 /// running ([`RC_RUNNING`]), halted ([`RC_HALTED`]) or not answering ([`RC_UNANSWERED`]).
 pub fn report(c: &dyn Control) -> (i32, Vec<String>) {
-    match c.call(&["scheduler", "status"]).and_then(|d| parse_status(&d)) {
+    match c
+        .call(&["scheduler", "status"])
+        .and_then(|d| parse_status(&d))
+    {
         Ok(s) => {
             let mut lines = vec![headline(&s)];
             lines.extend(s.tasks.iter().map(|t| task_line(t, s.at)));
             (if s.halted { RC_HALTED } else { RC_RUNNING }, lines)
         }
-        Err(e) => (RC_UNANSWERED, vec![format!("spira: scheduler UNKNOWN — {e}")]),
+        Err(e) => (
+            RC_UNANSWERED,
+            vec![format!("spira: scheduler UNKNOWN — {e}")],
+        ),
     }
 }
 
@@ -295,7 +403,11 @@ pub struct LookArgs {
 pub fn look_args(args: &[String]) -> Result<LookArgs, String> {
     let (mut task, mut all, mut reason, mut it) = (None, false, None, args.iter());
     while let Some(a) = it.next() {
-        let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} takes a value: {flag} <value>"));
+        let mut value = |flag: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} takes a value: {flag} <value>"))
+        };
         match a.as_str() {
             "--all" => all = true,
             "--task" => task = Some(value("--task")?),
@@ -304,7 +416,9 @@ pub fn look_args(args: &[String]) -> Result<LookArgs, String> {
             flag => return Err(format!("unknown argument {flag}; scheduler-look takes --task NAME or --all, and --reason TEXT")),
         }
     }
-    let reason = reason.filter(|r| !r.trim().is_empty()).ok_or("a look needs --reason TEXT: who looked and why is recorded with the run")?;
+    let reason = reason
+        .filter(|r| !r.trim().is_empty())
+        .ok_or("a look needs --reason TEXT: who looked and why is recorded with the run")?;
     if task.is_some() == all {
         return Err("name exactly one of --task NAME or --all".into());
     }
@@ -317,16 +431,28 @@ pub fn look(c: &dyn Control, args: &LookArgs, actor: &str) -> (i32, Vec<String>)
         Some(t) => vec!["--task", t],
         None => vec!["--all"],
     };
-    let argv: Vec<&str> = ["scheduler", "look"].into_iter().chain(target).chain(["--actor", actor, "--reason", &args.reason]).collect();
+    let argv: Vec<&str> = ["scheduler", "look"]
+        .into_iter()
+        .chain(target)
+        .chain(["--actor", actor, "--reason", &args.reason])
+        .collect();
     match c.call(&argv) {
         Ok(reply) => (RC_RUNNING, vec![reply]),
-        Err(e) => (RC_UNANSWERED, vec![format!("spira: scheduler look not taken — {e}")]),
+        Err(e) => (
+            RC_UNANSWERED,
+            vec![format!("spira: scheduler look not taken — {e}")],
+        ),
     }
 }
 
 /// `world scheduler-firings --since <secs>`: one line per task that ran, largest total first, then a total line; with `json` the scheduler's document as it sent it. Exit codes as [`report`]'s: [`RC_RUNNING`] answered, [`RC_UNANSWERED`] not.
 pub fn firings(c: &dyn Control, since_secs: u64, json: bool) -> (i32, Vec<String>) {
-    let unanswered = |e: String| (RC_UNANSWERED, vec![format!("spira: scheduler UNKNOWN — {e}")]);
+    let unanswered = |e: String| {
+        (
+            RC_UNANSWERED,
+            vec![format!("spira: scheduler UNKNOWN — {e}")],
+        )
+    };
     let doc = match c.call(&["scheduler", "firings", &since_secs.to_string()]) {
         Ok(d) => d,
         Err(e) => return unanswered(e),
@@ -338,15 +464,34 @@ pub fn firings(c: &dyn Control, since_secs: u64, json: bool) -> (i32, Vec<String
     if json {
         return (RC_RUNNING, vec![doc]);
     }
-    let n = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let n =
+        |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
     let (asked, held) = (n(&v, "since_secs"), n(&v, "held_secs"));
-    let mut lines = vec![if held < asked { format!("spira: scheduler runs over the last {asked}s — the record holds only the last {held}s") } else { format!("spira: scheduler runs over the last {asked}s") }];
-    let mut tasks: Vec<&serde_json::Value> = v.get("tasks").and_then(serde_json::Value::as_array).map(|t| t.iter().collect()).unwrap_or_default();
-    tasks.sort_by(|a, b| n(b, "runs").cmp(&n(a, "runs")).then_with(|| a["name"].as_str().cmp(&b["name"].as_str())));
+    let mut lines = vec![if held < asked {
+        format!(
+            "spira: scheduler runs over the last {asked}s — the record holds only the last {held}s"
+        )
+    } else {
+        format!("spira: scheduler runs over the last {asked}s")
+    }];
+    let mut tasks: Vec<&serde_json::Value> = v
+        .get("tasks")
+        .and_then(serde_json::Value::as_array)
+        .map(|t| t.iter().collect())
+        .unwrap_or_default();
+    tasks.sort_by(|a, b| {
+        n(b, "runs")
+            .cmp(&n(a, "runs"))
+            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
+    });
     let mut total = 0;
     for t in &tasks {
         total += n(t, "runs");
-        let details = t.get("by_detail").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+        let details = t
+            .get("by_detail")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let causes: Vec<String> = t
             .get("by_kind")
             .and_then(serde_json::Value::as_object)
@@ -354,14 +499,32 @@ pub fn firings(c: &dyn Control, since_secs: u64, json: bool) -> (i32, Vec<String
                 kinds
                     .iter()
                     .map(|(kind, runs)| {
-                        let of_kind: Vec<String> = details.iter().filter(|d| d["kind"] == kind.as_str() && !d["detail"].as_str().unwrap_or("").is_empty()).map(|d| format!("{} x{}", d["detail"].as_str().unwrap_or(""), n(d, "runs"))).collect();
-                        let shown = if of_kind.is_empty() { String::new() } else { format!(" ({})", of_kind.join(", ")) };
+                        let of_kind: Vec<String> = details
+                            .iter()
+                            .filter(|d| {
+                                d["kind"] == kind.as_str()
+                                    && !d["detail"].as_str().unwrap_or("").is_empty()
+                            })
+                            .map(|d| {
+                                format!("{} x{}", d["detail"].as_str().unwrap_or(""), n(d, "runs"))
+                            })
+                            .collect();
+                        let shown = if of_kind.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", of_kind.join(", "))
+                        };
                         format!("{kind} {}{shown}", runs.as_u64().unwrap_or(0))
                     })
                     .collect()
             })
             .unwrap_or_default();
-        lines.push(format!("  {:<34} {:>5}  {}", t["name"].as_str().unwrap_or("?"), n(t, "runs"), causes.join("; ")));
+        lines.push(format!(
+            "  {:<34} {:>5}  {}",
+            t["name"].as_str().unwrap_or("?"),
+            n(t, "runs"),
+            causes.join("; ")
+        ));
     }
     lines.push(format!("  total {total} run(s) by {} task(s)", tasks.len()));
     (RC_RUNNING, lines)
@@ -384,11 +547,29 @@ mod tests {
     #[test_id(ttm2hnt)]
     #[test]
     fn a_kept_timer_whose_service_failed_shows_the_result() {
-        assert_eq!(keep_row("spira-watchdog-prod.timer", "active", "timeout"), format!("  {:<30} active (svc: timeout)", "spira-watchdog-prod.timer"));
-        assert_eq!(keep_row("spira-watchdog-prod.timer", "active", "success"), format!("  {:<30} active", "spira-watchdog-prod.timer"));
-        assert_eq!(keep_row("spira-watchdog-prod.timer", "active", ""), format!("  {:<30} active", "spira-watchdog-prod.timer"));
-        assert_eq!(keep_row("lc-serve.service", "", ""), format!("  {:<30} inactive", "lc-serve.service"));
-        assert_eq!(timer_service("spira-watchdog-prod.timer").as_deref(), Some("spira-watchdog-prod.service"));
+        assert_eq!(
+            keep_row("spira-watchdog-prod.timer", "active", "timeout"),
+            format!(
+                "  {:<30} active (svc: timeout)",
+                "spira-watchdog-prod.timer"
+            )
+        );
+        assert_eq!(
+            keep_row("spira-watchdog-prod.timer", "active", "success"),
+            format!("  {:<30} active", "spira-watchdog-prod.timer")
+        );
+        assert_eq!(
+            keep_row("spira-watchdog-prod.timer", "active", ""),
+            format!("  {:<30} active", "spira-watchdog-prod.timer")
+        );
+        assert_eq!(
+            keep_row("lc-serve.service", "", ""),
+            format!("  {:<30} inactive", "lc-serve.service")
+        );
+        assert_eq!(
+            timer_service("spira-watchdog-prod.timer").as_deref(),
+            Some("spira-watchdog-prod.service")
+        );
         assert_eq!(timer_service("lc-serve.service"), None);
     }
 
@@ -401,11 +582,20 @@ mod tests {
                 self.0.clone()
             }
         }
-        let fired = |at: &str| Says(Ok(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{at}}}]}}"#)));
+        let fired = |at: &str| {
+            Says(Ok(format!(
+                r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{at}}}]}}"#
+            )))
+        };
         assert_eq!(cockpit_age(&fired("93000"), 100), Ok(7));
         assert_eq!(cockpit_age(&fired("null"), 100), Ok(0));
-        assert!(cockpit_age(&Says(Ok(r#"{"tasks":[]}"#.into())), 100).unwrap_err().contains("cockpit-tier-5s"));
-        assert_eq!(cockpit_age(&Says(Err("down".into())), 100), Err("down".into()));
+        assert!(cockpit_age(&Says(Ok(r#"{"tasks":[]}"#.into())), 100)
+            .unwrap_err()
+            .contains("cockpit-tier-5s"));
+        assert_eq!(
+            cockpit_age(&Says(Err("down".into())), 100),
+            Err("down".into())
+        );
     }
 
     #[test_id(tpo6tu5)]
@@ -416,7 +606,13 @@ mod tests {
         assert_eq!(headline(&quiet), "spira: scheduler RUNNING — 0 task(s)");
         let waiting = parse_status(&doc(r#"{"pending":{"SPIRA_MAX_DWARVES":{"held":"0","wanted":"4"}},"waits":"the batcher to finish the round it is driving"}"#)).unwrap();
         assert_eq!(headline(&waiting), "spira: scheduler RUNNING — 0 task(s); re-pin pending: SPIRA_MAX_DWARVES 0 -> 4 (waiting for the batcher to finish the round it is driving)");
-        assert!(parse_status(r#"{"at":1,"halted":false}"#).unwrap().repin.is_empty(), "an older scheduler's document has no repin section");
+        assert!(
+            parse_status(r#"{"at":1,"halted":false}"#)
+                .unwrap()
+                .repin
+                .is_empty(),
+            "an older scheduler's document has no repin section"
+        );
     }
 
     const FIRINGS: &str = r#"{"schema":1,"since_secs":600,"held_secs":600,"tasks":[
@@ -426,7 +622,17 @@ mod tests {
     fn serve(reply: &'static str, dir: &testkit::TempDir) -> std::path::PathBuf {
         let path = dir.path().join("control.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        std::thread::spawn(move || runtime::socket::answer(&listener, &|argv| if argv == ["scheduler", "firings", "600"] { Ok(reply.to_string()) } else { Err(runtime::RuntimeError::refused(format!("unexpected {argv:?}"))) }));
+        std::thread::spawn(move || {
+            runtime::socket::answer(&listener, &|argv| {
+                if argv == ["scheduler", "firings", "600"] {
+                    Ok(reply.to_string())
+                } else {
+                    Err(runtime::RuntimeError::refused(format!(
+                        "unexpected {argv:?}"
+                    )))
+                }
+            })
+        });
         path
     }
 
@@ -441,25 +647,43 @@ mod tests {
             lines,
             vec![
                 "spira: scheduler runs over the last 600s".to_string(),
-                format!("  {:<34} {:>5}  boot 1 (busy.task x1); store 4 (bead/1 x3, bead/2 x1)", "busy.task", 5),
+                format!(
+                    "  {:<34} {:>5}  boot 1 (busy.task x1); store 4 (bead/1 x3, bead/2 x1)",
+                    "busy.task", 5
+                ),
                 format!("  {:<34} {:>5}  period 2 (quiet.task x2)", "quiet.task", 2),
                 "  total 7 run(s) by 2 task(s)".to_string(),
             ]
         );
-        assert_eq!(firings(&Socket(&path), 600, true), (RC_RUNNING, vec![FIRINGS.to_string()]));
+        assert_eq!(
+            firings(&Socket(&path), 600, true),
+            (RC_RUNNING, vec![FIRINGS.to_string()])
+        );
     }
 
     #[test_id(t8hq2vk)]
     #[test]
     fn firings_says_when_the_record_holds_less_than_asked_and_exits_1_with_no_socket_answering() {
         let dir = testkit::TempDir::new("world-firings-short");
-        let path = serve(r#"{"schema":1,"since_secs":600,"held_secs":42,"tasks":[]}"#, &dir);
+        let path = serve(
+            r#"{"schema":1,"since_secs":600,"held_secs":42,"tasks":[]}"#,
+            &dir,
+        );
         let (rc, lines) = firings(&Socket(&path), 600, false);
-        assert_eq!((rc, lines[0].as_str()), (RC_RUNNING, "spira: scheduler runs over the last 600s — the record holds only the last 42s"));
+        assert_eq!(
+            (rc, lines[0].as_str()),
+            (
+                RC_RUNNING,
+                "spira: scheduler runs over the last 600s — the record holds only the last 42s"
+            )
+        );
         let none = dir.path().join("nobody.sock");
         let (rc, lines) = firings(&Socket(&none), 600, false);
         assert_eq!(rc, RC_UNANSWERED);
-        assert!(lines[0].starts_with("spira: scheduler UNKNOWN"), "{lines:?}");
+        assert!(
+            lines[0].starts_with("spira: scheduler UNKNOWN"),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tq3y7ns)]
@@ -468,7 +692,13 @@ mod tests {
         let args = |a: &[&str]| firings_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(args(&[]), Some((600, false)));
         assert_eq!(args(&["--since", "90", "--json"]), Some((90, true)));
-        for bad in [&["90"][..], &["--since"], &["--since", "soon"], &["--since", "0"], &["--window", "5"]] {
+        for bad in [
+            &["90"][..],
+            &["--since"],
+            &["--since", "soon"],
+            &["--since", "0"],
+            &["--window", "5"],
+        ] {
             assert_eq!(args(bad), None, "{bad:?}");
         }
     }
@@ -477,10 +707,31 @@ mod tests {
     #[test]
     fn look_arguments_take_one_of_task_or_all_with_a_reason_and_refuse_a_bare_word() {
         let args = |a: &[&str]| look_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(args(&["--task", "heartbeat", "--reason", "restore"]), Ok(LookArgs { task: Some("heartbeat".into()), reason: "restore".into() }));
-        assert_eq!(args(&["--reason", "r", "--all"]), Ok(LookArgs { task: None, reason: "r".into() }));
-        assert!(args(&["heartbeat", "--reason", "r"]).unwrap_err().contains("--task heartbeat"));
-        for (bad, names) in [(&["--task", "a"][..], "--reason"), (&["--all", "--reason", " "], "--reason"), (&["--task", "a", "--all", "--reason", "r"], "exactly one"), (&["--reason", "r"], "exactly one"), (&["--task"], "--task"), (&["--now", "--reason", "r"], "--now")] {
+        assert_eq!(
+            args(&["--task", "heartbeat", "--reason", "restore"]),
+            Ok(LookArgs {
+                task: Some("heartbeat".into()),
+                reason: "restore".into()
+            })
+        );
+        assert_eq!(
+            args(&["--reason", "r", "--all"]),
+            Ok(LookArgs {
+                task: None,
+                reason: "r".into()
+            })
+        );
+        assert!(args(&["heartbeat", "--reason", "r"])
+            .unwrap_err()
+            .contains("--task heartbeat"));
+        for (bad, names) in [
+            (&["--task", "a"][..], "--reason"),
+            (&["--all", "--reason", " "], "--reason"),
+            (&["--task", "a", "--all", "--reason", "r"], "exactly one"),
+            (&["--reason", "r"], "exactly one"),
+            (&["--task"], "--task"),
+            (&["--now", "--reason", "r"], "--now"),
+        ] {
             assert!(args(bad).unwrap_err().contains(names), "{bad:?}");
         }
     }
@@ -489,11 +740,45 @@ mod tests {
     #[test]
     fn look_sends_the_target_actor_and_reason_and_exits_as_firings_does_when_nothing_answers() {
         let f = Fake::ok("scheduler.look x");
-        let a = LookArgs { task: Some("heartbeat".into()), reason: "restore of the store".into() };
-        assert_eq!(look(&f, &a, "ada"), (RC_RUNNING, vec!["scheduler.look x".to_string()]));
-        assert_eq!(*f.calls.borrow(), vec![["scheduler", "look", "--task", "heartbeat", "--actor", "ada", "--reason", "restore of the store"].map(String::from).to_vec()]);
-        let none = Fake { calls: RefCell::new(Vec::new()), reply: Err("the scheduler is not answering".into()) };
-        assert_eq!(look(&none, &LookArgs { task: None, reason: "r".into() }, "ada").0, RC_UNANSWERED);
+        let a = LookArgs {
+            task: Some("heartbeat".into()),
+            reason: "restore of the store".into(),
+        };
+        assert_eq!(
+            look(&f, &a, "ada"),
+            (RC_RUNNING, vec!["scheduler.look x".to_string()])
+        );
+        assert_eq!(
+            *f.calls.borrow(),
+            vec![[
+                "scheduler",
+                "look",
+                "--task",
+                "heartbeat",
+                "--actor",
+                "ada",
+                "--reason",
+                "restore of the store"
+            ]
+            .map(String::from)
+            .to_vec()]
+        );
+        let none = Fake {
+            calls: RefCell::new(Vec::new()),
+            reply: Err("the scheduler is not answering".into()),
+        };
+        assert_eq!(
+            look(
+                &none,
+                &LookArgs {
+                    task: None,
+                    reason: "r".into()
+                },
+                "ada"
+            )
+            .0,
+            RC_UNANSWERED
+        );
         assert_eq!(none.calls.borrow()[0][2], "--all");
     }
 
@@ -504,13 +789,18 @@ mod tests {
 
     impl Fake {
         fn ok(reply: &str) -> Fake {
-            Fake { calls: RefCell::new(Vec::new()), reply: Ok(reply.into()) }
+            Fake {
+                calls: RefCell::new(Vec::new()),
+                reply: Ok(reply.into()),
+            }
         }
     }
 
     impl Control for Fake {
         fn call(&self, argv: &[&str]) -> Result<String, String> {
-            self.calls.borrow_mut().push(argv.iter().map(|s| s.to_string()).collect());
+            self.calls
+                .borrow_mut()
+                .push(argv.iter().map(|s| s.to_string()).collect());
             self.reply.clone()
         }
     }
@@ -520,7 +810,14 @@ mod tests {
     fn halt_sends_the_reason_as_one_argument() {
         let f = Fake::ok("scheduler.halted x");
         assert_eq!(halt(&f, "planted reason"), Ok("scheduler.halted x".into()));
-        assert_eq!(*f.calls.borrow(), vec![vec!["scheduler".to_string(), "halt".into(), "planted reason".into()]]);
+        assert_eq!(
+            *f.calls.borrow(),
+            vec![vec![
+                "scheduler".to_string(),
+                "halt".into(),
+                "planted reason".into()
+            ]]
+        );
     }
 
     #[test_id(tghxn8j)]
@@ -536,26 +833,52 @@ mod tests {
     fn resume_sends_scheduler_resume() {
         let f = Fake::ok("ok");
         resume(&f).unwrap();
-        assert_eq!(*f.calls.borrow(), vec![vec!["scheduler".to_string(), "resume".into()]]);
+        assert_eq!(
+            *f.calls.borrow(),
+            vec![vec!["scheduler".to_string(), "resume".into()]]
+        );
     }
 
     #[test_id(tkpxefd)]
     #[test]
     fn a_refused_call_is_the_error() {
-        let f = Fake { calls: RefCell::new(Vec::new()), reply: Err("down".into()) };
+        let f = Fake {
+            calls: RefCell::new(Vec::new()),
+            reply: Err("down".into()),
+        };
         assert_eq!(halt(&f, "x"), Err("down".into()));
     }
 
     #[test_id(tmsgzb5)]
     #[test]
     fn the_keep_list_holds_the_scheduler_the_store_dolt_and_the_watchdog() {
-        for u in ["spira-runtime-prod.service", "spira-runtime.service", "lc-serve.service", "dolt-beads.service", "spira-watchdog-prod.timer", "spira-watchdog-prod.service"] {
+        for u in [
+            "spira-runtime-prod.service",
+            "spira-runtime.service",
+            "lc-serve.service",
+            "dolt-beads.service",
+            "spira-watchdog-prod.timer",
+            "spira-watchdog-prod.service",
+        ] {
             assert!(is_kept(u, "-prod"), "{u}");
         }
-        for u in ["spira-sentinel-prod.timer", "spira-loom-prod.service", "spira-runtime-watch-prod.service", "spira-mail-deliver-prod.service"] {
+        for u in [
+            "spira-sentinel-prod.timer",
+            "spira-loom-prod.service",
+            "spira-runtime-watch-prod.service",
+            "spira-mail-deliver-prod.service",
+        ] {
             assert!(!is_kept(u, "-prod"), "{u}");
         }
-        assert_eq!(keep_units("-prod"), vec!["spira-runtime-prod.service", "lc-serve.service", "dolt-beads.service", "spira-watchdog-prod.timer"]);
+        assert_eq!(
+            keep_units("-prod"),
+            vec![
+                "spira-runtime-prod.service",
+                "lc-serve.service",
+                "dolt-beads.service",
+                "spira-watchdog-prod.timer"
+            ]
+        );
     }
 
     const DOC: &str = r#"{"schema":1,"at":1000000,"halted":true,"held":3,"tasks":[
@@ -568,8 +891,16 @@ mod tests {
     fn the_headline_names_a_forge_catch_up_that_could_not_do_what_it_was_asked() {
         let doc = r#"{"at":1,"halted":false,"tasks":[],"forge_catchup":{"passes":2,"problem":{"kind":"position-missing","detail":"no delivery has been journaled yet","at":5}}}"#;
         let s = parse_status(doc).unwrap();
-        assert!(headline(&s).contains("forge catch-up: position-missing: no delivery has been journaled yet"), "{}", headline(&s));
-        let quiet = parse_status(r#"{"at":1,"halted":false,"tasks":[],"forge_catchup":{"passes":2,"problem":null}}"#).unwrap();
+        assert!(
+            headline(&s)
+                .contains("forge catch-up: position-missing: no delivery has been journaled yet"),
+            "{}",
+            headline(&s)
+        );
+        let quiet = parse_status(
+            r#"{"at":1,"halted":false,"tasks":[],"forge_catchup":{"passes":2,"problem":null}}"#,
+        )
+        .unwrap();
         assert!(!headline(&quiet).contains("catch-up"));
     }
 
@@ -597,9 +928,19 @@ mod tests {
     fn task_lines_read_last_fired_next_due_and_lag_against_the_documents_time() {
         let s = parse_status(DOC).unwrap();
         let a = task_line(&s.tasks[0], s.at);
-        assert!(a.contains("sentinel-call") && a.contains("fired 60s ago") && a.contains("due in 60s") && a.contains("lag 1s") && a.contains("succeeded"), "{a}");
+        assert!(
+            a.contains("sentinel-call")
+                && a.contains("fired 60s ago")
+                && a.contains("due in 60s")
+                && a.contains("lag 1s")
+                && a.contains("succeeded"),
+            "{a}"
+        );
         let b = task_line(&s.tasks[1], s.at);
-        assert!(b.contains("fired never") && b.contains("100s overdue") && b.contains("(in flight)"), "{b}");
+        assert!(
+            b.contains("fired never") && b.contains("100s overdue") && b.contains("(in flight)"),
+            "{b}"
+        );
     }
 
     #[test_id(tbmzlym)]
@@ -607,21 +948,33 @@ mod tests {
     fn a_task_a_restart_left_unwoken_is_named_with_the_reason_on_its_line() {
         let doc = r#"{"at":1000,"halted":false,"tasks":[{"name":"a","mode":"act","stalled":"saved revision absent"},{"name":"b","mode":"act","stalled":null}]}"#;
         let s = parse_status(doc).unwrap();
-        assert!(task_line(&s.tasks[0], s.at).ends_with("  NOT RUN since restart: saved revision absent"));
+        assert!(task_line(&s.tasks[0], s.at)
+            .ends_with("  NOT RUN since restart: saved revision absent"));
         assert!(!task_line(&s.tasks[1], s.at).contains("NOT RUN"));
     }
 
     #[test_id(trfr5b6)]
     #[test]
     fn a_wait_is_printed_with_its_object_age_and_end_and_a_task_without_a_reader_prints_none() {
-        let task = |waits: &str| format!(r#"{{"at":50000000,"halted":false,"tasks":[{{"name":"queue.step","mode":"x","waits":{waits}}}]}}"#);
+        let task = |waits: &str| {
+            format!(
+                r#"{{"at":50000000,"halted":false,"tasks":[{{"name":"queue.step","mode":"x","waits":{waits}}}]}}"#
+            )
+        };
         let line = |waits: &str| {
             let s = parse_status(&task(waits)).unwrap();
             task_line(&s.tasks[0], s.at)
         };
         let since = 50_000_000 - 13 * 3_600_000;
-        let w = line(&format!(r#"[{{"on":"batch","id":"b1:2","pr":360,"repo":"pokedumpster","since_ms":{since},"ends_by":"owner concierge"}}]"#));
-        assert!(w.ends_with("  waits on pokedumpster batch b1:2 PR 360 since 13h — ends: owner concierge"), "{w}");
+        let w = line(&format!(
+            r#"[{{"on":"batch","id":"b1:2","pr":360,"repo":"pokedumpster","since_ms":{since},"ends_by":"owner concierge"}}]"#
+        ));
+        assert!(
+            w.ends_with(
+                "  waits on pokedumpster batch b1:2 PR 360 since 13h — ends: owner concierge"
+            ),
+            "{w}"
+        );
         assert!(line("[]").ends_with("  waits on nothing"));
         assert!(!line("null").contains("waits"));
     }
@@ -652,13 +1005,22 @@ mod tests {
         let (rc, lines) = report(&Fake::ok(DOC));
         assert_eq!(rc, RC_HALTED);
         assert!(lines[0].contains("HALTED"), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("sentinel-call")), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("sentinel-call")),
+            "{lines:?}"
+        );
         let running = DOC.replace(r#""halted":true"#, r#""halted":false"#);
         assert_eq!(report(&Fake::ok(&running)).0, RC_RUNNING);
-        let down = Fake { calls: RefCell::new(Vec::new()), reply: Err("not answering".into()) };
+        let down = Fake {
+            calls: RefCell::new(Vec::new()),
+            reply: Err("not answering".into()),
+        };
         let (rc, lines) = report(&down);
         assert_eq!(rc, RC_UNANSWERED);
-        assert!(lines[0].contains("UNKNOWN") && lines[0].contains("not answering"), "{lines:?}");
+        assert!(
+            lines[0].contains("UNKNOWN") && lines[0].contains("not answering"),
+            "{lines:?}"
+        );
         assert_eq!(report(&Fake::ok("garbage")).0, RC_UNANSWERED);
     }
 
@@ -668,7 +1030,10 @@ mod tests {
         assert_eq!(raw(&Fake::ok(DOC)), (RC_HALTED, DOC.to_string()));
         let running = DOC.replace(r#""halted":true"#, r#""halted":false"#);
         assert_eq!(raw(&Fake::ok(&running)), (RC_RUNNING, running.clone()));
-        let down = Fake { calls: RefCell::new(Vec::new()), reply: Err("not answering".into()) };
+        let down = Fake {
+            calls: RefCell::new(Vec::new()),
+            reply: Err("not answering".into()),
+        };
         assert_eq!(raw(&down).0, RC_UNANSWERED);
         assert_eq!(raw(&Fake::ok("garbage")).0, RC_UNANSWERED);
     }
@@ -677,12 +1042,29 @@ mod tests {
     #[test]
     fn state_hands_back_the_carried_body_or_the_error_line() {
         let f = Fake::ok(r#"{"uncalled":{}}"#);
-        assert_eq!(state(&f, "sentinel-call"), (RC_RUNNING, r#"{"uncalled":{}}"#.to_string()));
-        assert_eq!(*f.calls.borrow(), vec![vec!["scheduler".to_string(), "state".into(), "sentinel-call".into()]]);
-        let down = Fake { calls: RefCell::new(Vec::new()), reply: Err("sentinel-call carries no state yet".into()) };
+        assert_eq!(
+            state(&f, "sentinel-call"),
+            (RC_RUNNING, r#"{"uncalled":{}}"#.to_string())
+        );
+        assert_eq!(
+            *f.calls.borrow(),
+            vec![vec![
+                "scheduler".to_string(),
+                "state".into(),
+                "sentinel-call".into()
+            ]]
+        );
+        let down = Fake {
+            calls: RefCell::new(Vec::new()),
+            reply: Err("sentinel-call carries no state yet".into()),
+        };
         let (rc, line) = state(&down, "sentinel-call");
         assert_eq!(rc, RC_UNANSWERED);
-        assert!(line.starts_with("spira: scheduler UNKNOWN — ") && line.contains("carries no state yet"), "{line}");
+        assert!(
+            line.starts_with("spira: scheduler UNKNOWN — ")
+                && line.contains("carries no state yet"),
+            "{line}"
+        );
     }
 
     #[test_id(tjuwng9)]
@@ -693,9 +1075,15 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let t = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            runtime::socket::answer_one(stream, &|argv: &[String]| Ok(format!("got {}", argv.join(" ")))).unwrap();
+            runtime::socket::answer_one(stream, &|argv: &[String]| {
+                Ok(format!("got {}", argv.join(" ")))
+            })
+            .unwrap();
         });
-        assert_eq!(halt(&Socket(&path), "why"), Ok("got scheduler halt why".into()));
+        assert_eq!(
+            halt(&Socket(&path), "why"),
+            Ok("got scheduler halt why".into())
+        );
         t.join().unwrap();
     }
 }

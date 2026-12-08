@@ -101,13 +101,24 @@ pub fn parse_args(argv: &[String]) -> Result<Parsed, ArgError> {
         match argv[i].as_str() {
             "--bead" => {
                 if let Some(prev) = &id {
-                    return Err(ArgError::Usage(format!("--bead given twice ({prev}, {})", argv.get(i + 1).cloned().unwrap_or_default())));
+                    return Err(ArgError::Usage(format!(
+                        "--bead given twice ({prev}, {})",
+                        argv.get(i + 1).cloned().unwrap_or_default()
+                    )));
                 }
-                id = Some(argv.get(i + 1).ok_or_else(|| usage("--bead needs a bead id"))?.clone());
+                id = Some(
+                    argv.get(i + 1)
+                        .ok_or_else(|| usage("--bead needs a bead id"))?
+                        .clone(),
+                );
                 i += 2;
             }
             "--close" => {
-                mode = Mode::Close(argv.get(i + 1).ok_or_else(|| usage("--close needs a reason"))?.clone());
+                mode = Mode::Close(
+                    argv.get(i + 1)
+                        .ok_or_else(|| usage("--close needs a reason"))?
+                        .clone(),
+                );
                 i += 2;
             }
             "--reopen" => {
@@ -123,17 +134,31 @@ pub fn parse_args(argv: &[String]) -> Result<Parsed, ArgError> {
                 i += 1;
             }
             "--why" => {
-                why = argv.get(i + 1).ok_or_else(|| usage("--why needs text"))?.clone();
+                why = argv
+                    .get(i + 1)
+                    .ok_or_else(|| usage("--why needs text"))?
+                    .clone();
                 i += 2;
             }
             "-h" | "--help" => return Ok(Parsed::Help),
-            other if other.starts_with('-') => return Err(ArgError::Usage(format!("unknown flag {other}"))),
+            other if other.starts_with('-') => {
+                return Err(ArgError::Usage(format!("unknown flag {other}")))
+            }
             other => return Err(ArgError::Positional(other.to_string())),
         }
     }
     let id = id.ok_or_else(|| usage("--bead is required"))?;
-    let args = Args { id, mode, keep, why };
-    Ok(if overload { Parsed::Overload(args) } else { Parsed::Run(args) })
+    let args = Args {
+        id,
+        mode,
+        keep,
+        why,
+    };
+    Ok(if overload {
+        Parsed::Overload(args)
+    } else {
+        Parsed::Run(args)
+    })
 }
 
 /// What the bead store says about one bead. Who holds it, and whether, is the lifecycle's.
@@ -255,7 +280,13 @@ pub fn slay_with(ctx: &Ctx, p: &Ports, holds: &dyn Holds, a: &Args, overload: bo
             r.out.insert(0, format!("hold: {hold} placed — one slot stays empty until host/pressure clears (dwarves.sh lift {hold})"));
             r
         }
-        Err(e) => Report { err: vec![format!("slay.sh: could not place the overload hold: {e} — nothing was slain")], code: 1, ..Report::default() },
+        Err(e) => Report {
+            err: vec![format!(
+                "slay.sh: could not place the overload hold: {e} — nothing was slain"
+            )],
+            code: 1,
+            ..Report::default()
+        },
     }
 }
 
@@ -265,9 +296,14 @@ pub fn slay(ctx: &Ctx, p: &Ports, a: &Args) -> Report {
 
     let found = p.beads.view(id).map(|v| v.id).unwrap_or_default();
     if found != id {
-        r.err.push(format!("slay.sh: no bead {id} in {} — refusing to act", ctx.store));
+        r.err.push(format!(
+            "slay.sh: no bead {id} in {} — refusing to act",
+            ctx.store
+        ));
         if !found.is_empty() {
-            r.err.push(format!("slay.sh: the store answered with {found} instead (prefix match)"));
+            r.err.push(format!(
+                "slay.sh: the store answered with {found} instead (prefix match)"
+            ));
         }
         r.code = 2;
         return r;
@@ -319,14 +355,25 @@ fn reap_containers(p: &Ports, id: &str, dwarf_survived: bool, out: &mut Vec<Stri
 }
 
 /// Release the claim, retire the work, write the note. Returns whether anything failed.
-fn finish(ctx: &Ctx, p: &Ports, a: &Args, s: &Stopped, holder: Option<&str>, out: &mut Vec<String>) -> bool {
+fn finish(
+    ctx: &Ctx,
+    p: &Ports,
+    a: &Args,
+    s: &Stopped,
+    holder: Option<&str>,
+    out: &mut Vec<String>,
+) -> bool {
     let id = a.id.as_str();
     let reopen = matches!(a.mode, Mode::Reopen);
     let mut fail = false;
     let mut say = |m: String| out.push(m);
 
-    if let Some(h) = holder.filter(|h| session::parse(h).is_some() && !session::session_gone(h, p.procs)) {
-        say(format!("dwarf: holder {h} still running — claim left in place"));
+    if let Some(h) =
+        holder.filter(|h| session::parse(h).is_some() && !session::session_gone(h, p.procs))
+    {
+        say(format!(
+            "dwarf: holder {h} still running — claim left in place"
+        ));
         return true;
     }
 
@@ -338,23 +385,40 @@ fn finish(ctx: &Ctx, p: &Ports, a: &Args, s: &Stopped, holder: Option<&str>, out
     let carries_own = working
         && reopen
         && a.keep
-        && repo.as_deref().is_some_and(|rp| p.git.landref(rp).is_some_and(|base| p.git.names_bead_between(rp, &base, &br, id)));
+        && repo.as_deref().is_some_and(|rp| {
+            p.git
+                .landref(rp)
+                .is_some_and(|base| p.git.names_bead_between(rp, &base, &br, id))
+        });
     if working {
         p.lc.holder_dead(id);
     }
     p.beads.clear_assignee(id);
     if carries_own {
         p.beads.label_add(id, ctx.submitted_label);
-        say(format!("bead: {br} already carries a commit of {id} — reopened as submitted, not for redo"));
+        say(format!(
+            "bead: {br} already carries a commit of {id} — reopened as submitted, not for redo"
+        ));
     }
 
-    let mut tip = repo.as_deref().filter(|rp| p.git.branch_exists(rp, &br)).and_then(|rp| p.git.short_tip(rp, &br)).unwrap_or_default();
+    let mut tip = repo
+        .as_deref()
+        .filter(|rp| p.git.branch_exists(rp, &br))
+        .and_then(|rp| p.git.short_tip(rp, &br))
+        .unwrap_or_default();
     let (mut nuked, mut saved) = (String::new(), String::new());
     let (mut wip, mut branch_kept) = (false, false);
 
     if a.keep {
-        let at = if tip.is_empty() { String::new() } else { format!(" at {tip}") };
-        say(format!("work: kept — branch {br}{at}, worktree {}", wt.display()));
+        let at = if tip.is_empty() {
+            String::new()
+        } else {
+            format!(" at {tip}")
+        };
+        say(format!(
+            "work: kept — branch {br}{at}, worktree {}",
+            wt.display()
+        ));
     } else if let Some(repo) = repo.as_deref() {
         if p.git.is_dir(&wt) {
             p.git.abort_inflight(&wt);
@@ -363,25 +427,44 @@ fn finish(ctx: &Ctx, p: &Ports, a: &Args, s: &Stopped, holder: Option<&str>, out
                     saved = patch.map(|x| x.display().to_string()).unwrap_or_default();
                     if !saved.is_empty() {
                         say(format!("work: uncommitted changes salvaged to {saved}"));
-                        if p.git.commit_all(&wt, &format!("{id}: wip — salvaged at slay ({})", a.why)) {
+                        if p.git
+                            .commit_all(&wt, &format!("{id}: wip — salvaged at slay ({})", a.why))
+                        {
                             wip = true;
-                            tip = p.git.short_tip(repo, &br).unwrap_or_else(|| if tip.is_empty() { "?".into() } else { tip.clone() });
-                            say(format!("work: wip committed to {br} at {tip} — branch stays in refs/heads"));
+                            tip = p.git.short_tip(repo, &br).unwrap_or_else(|| {
+                                if tip.is_empty() {
+                                    "?".into()
+                                } else {
+                                    tip.clone()
+                                }
+                            });
+                            say(format!(
+                                "work: wip committed to {br} at {tip} — branch stays in refs/heads"
+                            ));
                         } else {
                             say("work: could not make wip commit — patch is the only copy".into());
                         }
                     }
                 }
                 Err(SalvageFailed) => {
-                    say(format!("work: could not salvage {} — leaving it in place", wt.display()));
+                    say(format!(
+                        "work: could not salvage {} — leaving it in place",
+                        wt.display()
+                    ));
                     fail = true;
                 }
             }
             if !fail {
-                if p.git.destroy_worktree(id, &wt, repo, &format!("slain: {}", a.why)) {
+                if p.git
+                    .destroy_worktree(id, &wt, repo, &format!("slain: {}", a.why))
+                {
                     say(format!("work: worktree {} removed", wt.display()));
                 } else {
-                    say(format!("work: could not remove {} — see {}/reap.log", wt.display(), ctx.run.display()));
+                    say(format!(
+                        "work: could not remove {} — see {}/reap.log",
+                        wt.display(),
+                        ctx.run.display()
+                    ));
                     fail = true;
                 }
             }
@@ -390,13 +473,16 @@ fn finish(ctx: &Ctx, p: &Ports, a: &Args, s: &Stopped, holder: Option<&str>, out
         if !tip.is_empty() && !fail && !wip {
             match p.git.landref(repo) {
                 Some(base) => {
-                    if p.git.ahead(repo, &base, &br) > 0 && !p.git.content_landed(repo, &br, &base) {
+                    if p.git.ahead(repo, &base, &br) > 0 && !p.git.content_landed(repo, &br, &base)
+                    {
                         if reopen {
                             branch_kept = true;
                             say(format!("work: {br} carries work {base} does not — kept in refs/heads for the next builder"));
                         } else if p.git.park(repo, &format!("refs/slain/{id}"), &br) {
                             parked = format!("refs/slain/{id}");
-                            say(format!("work: {br} carries work {base} does not — parked at {parked}"));
+                            say(format!(
+                                "work: {br} carries work {base} does not — parked at {parked}"
+                            ));
                         } else {
                             say(format!("work: could not park {br} at refs/slain/{id} — REFUSING to delete it"));
                             fail = true;
@@ -405,20 +491,33 @@ fn finish(ctx: &Ctx, p: &Ports, a: &Args, s: &Stopped, holder: Option<&str>, out
                 }
                 None if reopen => {
                     branch_kept = true;
-                    say(format!("work: no base to compare {br} against — kept in refs/heads"));
+                    say(format!(
+                        "work: no base to compare {br} against — kept in refs/heads"
+                    ));
                 }
                 None => {}
             }
         }
         if !tip.is_empty() && !fail && !wip && !branch_kept {
-            match p.git.destroy_branch(id, &br, repo, &format!("slain: {}", a.why)) {
+            match p
+                .git
+                .destroy_branch(id, &br, repo, &format!("slain: {}", a.why))
+            {
                 Ok(()) => {
-                    let kept = if parked.is_empty() { String::new() } else { format!(", kept at {parked}") };
+                    let kept = if parked.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", kept at {parked}")
+                    };
                     nuked = format!("branch {br} deleted at {tip}{kept}");
                     say(format!("work: {nuked}"));
                 }
                 Err(e) => {
-                    let why = if e.is_empty() { String::new() } else { format!(" — {e}") };
+                    let why = if e.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {e}")
+                    };
                     say(format!("work: could not delete {br}{why}"));
                     fail = true;
                 }
@@ -431,7 +530,19 @@ fn finish(ctx: &Ctx, p: &Ports, a: &Args, s: &Stopped, holder: Option<&str>, out
     if !nuked.is_empty() {
         p.beads.label_remove(id, &format!("branch:{br}"));
     }
-    let mut work_msg = format!("{}{}", if nuked.is_empty() { "work kept" } else { &nuked }, if saved.is_empty() { String::new() } else { format!("; uncommitted changes salvaged to {saved}") });
+    let mut work_msg = format!(
+        "{}{}",
+        if nuked.is_empty() {
+            "work kept"
+        } else {
+            &nuked
+        },
+        if saved.is_empty() {
+            String::new()
+        } else {
+            format!("; uncommitted changes salvaged to {saved}")
+        }
+    );
     if branch_kept {
         work_msg = format!("branch {br} kept in refs/heads with its commits");
     }
@@ -439,8 +550,16 @@ fn finish(ctx: &Ctx, p: &Ports, a: &Args, s: &Stopped, holder: Option<&str>, out
         work_msg = format!("wip committed to {br}; branch kept in refs/heads; patch at {saved}");
     }
     let dwarf = if s.name.is_empty() { "?" } else { &s.name };
-    let pid = if s.pid.is_empty() { String::new() } else { format!(" (pid {})", s.pid) };
-    let unit = if s.unit.is_empty() { String::new() } else { format!(" via {}", s.unit) };
+    let pid = if s.pid.is_empty() {
+        String::new()
+    } else {
+        format!(" (pid {})", s.pid)
+    };
+    let unit = if s.unit.is_empty() {
+        String::new()
+    } else {
+        format!(" via {}", s.unit)
+    };
     let note = format!("Slain by the operator: {}. Dwarf {dwarf}{pid} stopped{unit}. {work_msg}. No attempt charged.", a.why);
     match &a.mode {
         Mode::Close(reason) => {
@@ -452,10 +571,16 @@ fn finish(ctx: &Ctx, p: &Ports, a: &Args, s: &Stopped, holder: Option<&str>, out
 
     if let Some(v) = p.beads.view(id) {
         let state = p.lc.state(id).unwrap_or_else(|| "?".into());
-        say(format!("bead: {} state={state} labels={}", v.id, v.labels.join(",")));
+        say(format!(
+            "bead: {} state={state} labels={}",
+            v.id,
+            v.labels.join(",")
+        ));
     }
 
-    let survives = repo.as_deref().is_some_and(|rp| p.git.branch_exists(rp, &br));
+    let survives = repo
+        .as_deref()
+        .is_some_and(|rp| p.git.branch_exists(rp, &br));
     if !(a.keep || wip || branch_kept || repo.is_none() || !survives) {
         say(format!("verify: {br} still exists"));
         fail = true;

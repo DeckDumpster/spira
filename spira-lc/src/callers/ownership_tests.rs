@@ -46,10 +46,28 @@ fn an_ask_closed_in_the_control_plane_is_not_open_and_reconcile_content_closes_i
     let w = World::new();
     w.file("sp-q", "decision", None, &["ask"]);
     w.ok(&["create-ask", "sp-q"]);
-    w.ok(&["close-ask", "sp-q", "--exit", "answered", "--quote", "ship it", "--actor", "operator", "--channel", "pane"]);
+    w.ok(&[
+        "close-ask",
+        "sp-q",
+        "--exit",
+        "answered",
+        "--quote",
+        "ship it",
+        "--actor",
+        "operator",
+        "--channel",
+        "pane",
+    ]);
     let open: Vec<Value> = serde_json::from_str(&w.ok(&["list-asks"])).unwrap();
-    assert!(open.iter().all(|a| a["ask_id"] != "sp-q"), "a closed ask is listed open: {open:?}");
-    assert_eq!(w.status("sp-q"), "open", "the decision bead is still open in bd");
+    assert!(
+        open.iter().all(|a| a["ask_id"] != "sp-q"),
+        "a closed ask is listed open: {open:?}"
+    );
+    assert_eq!(
+        w.status("sp-q"),
+        "open",
+        "the decision bead is still open in bd"
+    );
 
     let (mut m, mut b) = (&w, &w);
     let a = reconcile_content(&v(&["--apply"]), &mut m, &mut b);
@@ -57,5 +75,10 @@ fn an_ask_closed_in_the_control_plane_is_not_open_and_reconcile_content_closes_i
     assert_eq!(w.status("sp-q"), "closed", "{}", a.stdout);
     assert_eq!(*w.writes.borrow(), ["close sp-q"]);
     let a = reconcile_content(&v(&["--apply"]), &mut m, &mut b);
-    assert_eq!((a.code, w.writes.borrow().len()), (APPLIED, 1), "a second pass writes nothing: {}", a.stdout);
+    assert_eq!(
+        (a.code, w.writes.borrow().len()),
+        (APPLIED, 1),
+        "a second pass writes nothing: {}",
+        a.stdout
+    );
 }

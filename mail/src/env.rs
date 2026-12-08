@@ -58,10 +58,17 @@ impl Env {
     }
 
     /// [`Env::load`] over any source of registered keys.
-    pub fn from_config(home: PathBuf, source: &dyn Fn(&str) -> Result<String, String>) -> Result<Env, String> {
+    pub fn from_config(
+        home: PathBuf,
+        source: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<Env, String> {
         let fail = |e: String| format!("FATAL: {e}");
         let cfg = |k: &str| source(k).map_err(fail);
-        let cfg_u64 = |k: &str| source(k).and_then(|v| spira_config::process::parse_declared::<u64>(k, &v)).map_err(fail);
+        let cfg_u64 = |k: &str| {
+            source(k)
+                .and_then(|v| spira_config::process::parse_declared::<u64>(k, &v))
+                .map_err(fail)
+        };
         let path = |k: &str| cfg(k).map(PathBuf::from);
         Ok(Env {
             mail_root: path("SPIRA_MAIL")?,
@@ -118,17 +125,32 @@ mod tests {
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let repo = home.parent().unwrap().to_path_buf();
         let login = |with_toml: bool| -> BTreeMap<String, String> {
-            let mut e: BTreeMap<String, String> = [("HOME", system_paths::NONEXISTENT), ("PATH", system_paths::USR_BIN), ("SPIRA_RELEASE", repo.to_str().unwrap())].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let mut e: BTreeMap<String, String> = [
+                ("HOME", system_paths::NONEXISTENT),
+                ("PATH", system_paths::USR_BIN),
+                ("SPIRA_RELEASE", repo.to_str().unwrap()),
+            ]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
             if with_toml {
                 e.insert("SPIRA_TOML".into(), toml.display().to_string());
             }
             e
         };
-        let resolved = spira_config::resolve::resolve_for_process(&home, &repo, &login(true)).expect("a bare login environment with SPIRA_TOML resolves");
-        let loaded = Env::from_config(home.clone(), &|k| resolved.values.get(k).cloned().ok_or_else(|| format!("{k} unresolved")));
+        let resolved = spira_config::resolve::resolve_for_process(&home, &repo, &login(true))
+            .expect("a bare login environment with SPIRA_TOML resolves");
+        let loaded = Env::from_config(home.clone(), &|k| {
+            resolved
+                .values
+                .get(k)
+                .cloned()
+                .ok_or_else(|| format!("{k} unresolved"))
+        });
         let env = loaded.expect("the outgoing command's config loads from the toml alone");
         assert!(!env.mail_root.as_os_str().is_empty() && !env.run_dir.as_os_str().is_empty());
-        let refused = spira_config::resolve::resolve_for_process(&home, &repo, &login(false)).expect_err("positive control: the same environment without SPIRA_TOML refuses");
+        let refused = spira_config::resolve::resolve_for_process(&home, &repo, &login(false))
+            .expect_err("positive control: the same environment without SPIRA_TOML refuses");
         assert!(refused.contains("SPIRA_TOML"), "{refused}");
     }
 }

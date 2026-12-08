@@ -4,12 +4,18 @@ use std::path::Path;
 
 /// `usage_usec` from a `cpu.stat`.
 pub fn cpu_usage_usec(cpu_stat: &str) -> Option<u64> {
-    cpu_stat.lines().find_map(|l| l.strip_prefix("usage_usec ")).and_then(|v| v.trim().parse().ok())
+    cpu_stat
+        .lines()
+        .find_map(|l| l.strip_prefix("usage_usec "))
+        .and_then(|v| v.trim().parse().ok())
 }
 
 /// Each `io.stat` line as (`MAJ:MIN`, rbytes, wbytes).
 pub fn io_stat(text: &str) -> Vec<(String, u64, u64)> {
-    io_lines(text).into_iter().map(|d| (d.majmin, d.read_bytes, d.write_bytes)).collect()
+    io_lines(text)
+        .into_iter()
+        .map(|d| (d.majmin, d.read_bytes, d.write_bytes))
+        .collect()
 }
 
 /// A one-number cgroup file (`memory.current`, `pids.peak`).
@@ -30,7 +36,10 @@ fn io_lines(text: &str) -> Vec<DiskIo> {
     text.lines()
         .filter_map(|l| {
             let mut f = l.split_whitespace();
-            let mut d = DiskIo { majmin: f.next()?.to_string(), ..DiskIo::default() };
+            let mut d = DiskIo {
+                majmin: f.next()?.to_string(),
+                ..DiskIo::default()
+            };
             for kv in f {
                 match kv.split_once('=') {
                     Some(("rbytes", v)) => d.read_bytes = v.parse().unwrap_or(0),
@@ -71,17 +80,24 @@ pub struct Mark {
 
 impl Mark {
     pub fn own() -> Option<Mark> {
-        let text = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("cgroup")).ok()?;
+        let text =
+            std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("cgroup")).ok()?;
         let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
         let dir = Path::new(system_paths::SYS_FS_CGROUP).join(path.trim().trim_start_matches('/'));
-        dir.is_dir().then(|| Mark { counters: read(&dir) })
+        dir.is_dir().then(|| Mark {
+            counters: read(&dir),
+        })
     }
 
     pub fn cost_since(&self, earlier: &Mark) -> crate::ops::Cost {
         let written = |m: &Mark| m.counters.io.iter().map(|d| d.write_bytes).sum::<u64>();
         crate::ops::Cost {
             write_bytes: written(self).saturating_sub(written(earlier)),
-            cpu_seconds: self.counters.cpu_usec.saturating_sub(earlier.counters.cpu_usec) as f64 / 1e6,
+            cpu_seconds: self
+                .counters
+                .cpu_usec
+                .saturating_sub(earlier.counters.cpu_usec) as f64
+                / 1e6,
         }
     }
 }
@@ -96,7 +112,16 @@ mod tests {
         let at = |cpu_usec, w1, w2| Mark {
             counters: Counters {
                 cpu_usec,
-                io: vec![DiskIo { write_bytes: w1, ..DiskIo::default() }, DiskIo { write_bytes: w2, ..DiskIo::default() }],
+                io: vec![
+                    DiskIo {
+                        write_bytes: w1,
+                        ..DiskIo::default()
+                    },
+                    DiskIo {
+                        write_bytes: w2,
+                        ..DiskIo::default()
+                    },
+                ],
                 ..Counters::default()
             },
         };
@@ -119,13 +144,27 @@ mod tests {
             Counters {
                 cpu_usec: 2_500_000,
                 io: vec![
-                    DiskIo { majmin: "8:32".into(), read_bytes: 4096, write_bytes: 3000, write_ios: 9 },
-                    DiskIo { majmin: "8:16".into(), read_bytes: 0, write_bytes: 7, write_ios: 2 },
+                    DiskIo {
+                        majmin: "8:32".into(),
+                        read_bytes: 4096,
+                        write_bytes: 3000,
+                        write_ios: 9
+                    },
+                    DiskIo {
+                        majmin: "8:16".into(),
+                        read_bytes: 0,
+                        write_bytes: 7,
+                        write_ios: 2
+                    },
                 ],
                 pids_current: 4,
                 pids_peak: 11,
             }
         );
-        assert_eq!(read(&d.join("absent")), Counters::default(), "a cgroup that is gone reads as zero");
+        assert_eq!(
+            read(&d.join("absent")),
+            Counters::default(),
+            "a cgroup that is gone reads as zero"
+        );
     }
 }

@@ -25,11 +25,20 @@ pub trait Argv: Runnable {
 }
 
 fn words<'a>(program: &'a OsStr, args: impl Iterator<Item = &'a OsStr>) -> Vec<String> {
-    std::iter::once(program).chain(args).map(|w| w.to_string_lossy().into_owned()).collect()
+    std::iter::once(program)
+        .chain(args)
+        .map(|w| w.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn set<'a>(vars: impl Iterator<Item = (&'a OsStr, Option<&'a OsStr>)>) -> Vec<(String, String)> {
-    vars.filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))).collect()
+    vars.filter_map(|(k, v)| {
+        Some((
+            k.to_string_lossy().into_owned(),
+            v?.to_string_lossy().into_owned(),
+        ))
+    })
+    .collect()
 }
 
 impl Argv for Command {
@@ -74,7 +83,10 @@ impl Call {
     }
 
     pub fn var(&self, name: &str) -> Option<&str> {
-        self.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.env
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -100,9 +112,16 @@ pub struct Fake(Rc<State>);
 impl Fake {
     /// A call `script` answers with `None` panics: an unscripted call must never pass.
     pub fn install(script: impl Fn(&Call) -> Option<Answer> + 'static) -> Fake {
-        let state = Rc::new(State { script: Box::new(script), calls: RefCell::default(), children: RefCell::default() });
+        let state = Rc::new(State {
+            script: Box::new(script),
+            calls: RefCell::default(),
+            children: RefCell::default(),
+        });
         let before = FAKE.with(|f| f.replace(Some(state.clone())));
-        assert!(before.is_none(), "a Fake is already installed on this thread");
+        assert!(
+            before.is_none(),
+            "a Fake is already installed on this thread"
+        );
         Fake(state)
     }
 
@@ -111,7 +130,13 @@ impl Fake {
     }
 
     pub fn calls_to(&self, program: &str) -> Vec<Call> {
-        self.0.calls.borrow().iter().filter(|c| c.program == program).cloned().collect()
+        self.0
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.program == program)
+            .cloned()
+            .collect()
     }
 
     pub fn lines(&self) -> Vec<String> {
@@ -135,7 +160,13 @@ pub struct FakeGit(Fake);
 
 impl FakeGit {
     pub fn install(script: impl Fn(&Call) -> Option<Answer> + 'static) -> FakeGit {
-        FakeGit(Fake::install(move |c| if c.program == "git" { script(c) } else { None }))
+        FakeGit(Fake::install(move |c| {
+            if c.program == "git" {
+                script(c)
+            } else {
+                None
+            }
+        }))
     }
 }
 
@@ -162,7 +193,12 @@ impl FakeChild {
     fn new(code: Option<i32>, stdout: String, stderr: String) -> FakeChild {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        FakeChild(Arc::new(FakeState { id, code: Mutex::new(code), stdout: stdout.into_bytes(), stderr: stderr.into_bytes() }))
+        FakeChild(Arc::new(FakeState {
+            id,
+            code: Mutex::new(code),
+            stdout: stdout.into_bytes(),
+            stderr: stderr.into_bytes(),
+        }))
     }
 
     pub fn id(&self) -> u32 {
@@ -226,7 +262,11 @@ impl Child {
         match self.0 {
             Kind::Real(c) => c.wait_with_output(),
             Kind::Bounded(c) => c.wait_with_output(),
-            Kind::Fake(c) => Ok(Output { status: c.wait(), stdout: c.0.stdout.clone(), stderr: c.0.stderr.clone() }),
+            Kind::Fake(c) => Ok(Output {
+                status: c.wait(),
+                stdout: c.0.stdout.clone(),
+                stderr: c.0.stderr.clone(),
+            }),
         }
     }
 
@@ -266,7 +306,10 @@ impl Child {
 
 fn parse(argv: &[String]) -> Option<Call> {
     let (program, mut rest) = argv.split_first()?;
-    let program = Path::new(program).file_name()?.to_string_lossy().into_owned();
+    let program = Path::new(program)
+        .file_name()?
+        .to_string_lossy()
+        .into_owned();
     let mut dir = PathBuf::new();
     if program == "git" {
         while let [flag, value, tail @ ..] = rest {
@@ -278,7 +321,12 @@ fn parse(argv: &[String]) -> Option<Call> {
             rest = tail;
         }
     }
-    Some(Call { program, dir, args: rest.to_vec(), ..Call::default() })
+    Some(Call {
+        program,
+        dir,
+        args: rest.to_vec(),
+        ..Call::default()
+    })
 }
 
 /// The installed fake's answer to `cmd`, recorded with what it was fed; `None` when no fake is
@@ -289,7 +337,14 @@ fn faked(cmd: &impl Argv, stdin: &[u8]) -> Option<(Rc<State>, Answer)> {
     call.env = cmd.set_vars();
     call.stdin = stdin.to_vec();
     state.calls.borrow_mut().push(call.clone());
-    let answer = (state.script)(&call).unwrap_or_else(|| panic!("Fake: unscripted {} call in {}: {}", call.program, call.dir.display(), call.line()));
+    let answer = (state.script)(&call).unwrap_or_else(|| {
+        panic!(
+            "Fake: unscripted {} call in {}: {}",
+            call.program,
+            call.dir.display(),
+            call.line()
+        )
+    });
     Some((state, answer))
 }
 
@@ -299,7 +354,9 @@ pub const ON_STDOUT: &str = "stdout:";
 fn ended(answer: Answer) -> FakeChild {
     match answer {
         Ok(out) => FakeChild::new(Some(0), out, String::new()),
-        Err(out) if out.starts_with(ON_STDOUT) => FakeChild::new(Some(1), out[ON_STDOUT.len()..].to_string(), String::new()),
+        Err(out) if out.starts_with(ON_STDOUT) => {
+            FakeChild::new(Some(1), out[ON_STDOUT.len()..].to_string(), String::new())
+        }
         Err(err) => FakeChild::new(Some(1), String::new(), err),
     }
 }
@@ -359,10 +416,20 @@ mod tests {
     #[test]
     fn a_fake_is_handed_the_directory_and_the_words_past_the_global_flags() {
         let git = FakeGit::install(|c| (c.line() == "rev-parse HEAD").then(|| Ok("abc\n".into())));
-        let o = output(Command::new("git").args(["-C", "w", "-c", "user.name=t", "rev-parse", "HEAD"])).unwrap();
+        let o =
+            output(Command::new("git").args(["-C", "w", "-c", "user.name=t", "rev-parse", "HEAD"]))
+                .unwrap();
         assert!(o.status.success());
         assert_eq!(o.stdout, b"abc\n");
-        assert_eq!(git.calls(), [Call { program: "git".into(), dir: "w".into(), args: vec!["rev-parse".into(), "HEAD".into()], ..Call::default() }]);
+        assert_eq!(
+            git.calls(),
+            [Call {
+                program: "git".into(),
+                dir: "w".into(),
+                args: vec!["rev-parse".into(), "HEAD".into()],
+                ..Call::default()
+            }]
+        );
     }
 
     #[test_id(t1ibozr)]
@@ -382,7 +449,13 @@ mod tests {
         let (child, fed) = start_fed(&mut cmd, b"the body").unwrap();
         fed.unwrap();
         assert_eq!(child.wait_with_output().unwrap().stdout, b"pr=1\n");
-        let want = Call { program: "queue".into(), args: vec!["batch".into(), "open".into()], env: vec![("K".into(), "v".into())], stdin: b"the body".to_vec(), ..Call::default() };
+        let want = Call {
+            program: "queue".into(),
+            args: vec!["batch".into(), "open".into()],
+            env: vec![("K".into(), "v".into())],
+            stdin: b"the body".to_vec(),
+            ..Call::default()
+        };
         assert_eq!(port.calls(), [want]);
     }
 

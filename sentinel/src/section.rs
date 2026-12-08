@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 use reconciler_engine::lc::Lc;
 use serde_json::{json, Value};
-use spira_store::lc_state::past_builder;
 use spira_desired_state::section::{parse_rfc3339, parse_section, ConditionStatus, Section};
 use spira_desired_state::sections::dwarf_fleet as fleet;
 use spira_desired_state::store::format_rfc3339;
+use spira_store::lc_state::past_builder;
 
 use crate::model::LcRow;
 
@@ -49,7 +49,11 @@ pub fn runs(ledger: &str, now: u64, alive: &dyn Fn(u32) -> bool) -> Vec<Run> {
     let mut out = Vec::new();
     for line in ledger.lines() {
         let mut w = line.split_whitespace();
-        let (Some(ts), Some(what), Some(rune)) = (w.next().and_then(parse_rfc3339), w.next(), w.next()) else { continue };
+        let (Some(ts), Some(what), Some(rune)) =
+            (w.next().and_then(parse_rfc3339), w.next(), w.next())
+        else {
+            continue;
+        };
         match what {
             "born" => {
                 let pid = w.next().and_then(|p| p.parse().ok()).unwrap_or(0);
@@ -59,10 +63,19 @@ pub fn runs(ledger: &str, now: u64, alive: &dyn Fn(u32) -> bool) -> Vec<Run> {
                 let Some(bead) = w.next() else { continue };
                 let wall = w.find_map(|f| f.strip_prefix("wall_s=")?.parse::<u64>().ok());
                 let q = open.entry(rune).or_default();
-                let closed = q.iter().position(|(_, pid)| *pid == 0 || !alive(*pid)).or(if q.is_empty() { None } else { Some(0) });
+                let closed = q
+                    .iter()
+                    .position(|(_, pid)| *pid == 0 || !alive(*pid))
+                    .or(if q.is_empty() { None } else { Some(0) });
                 let born = closed.map(|i| q.remove(i).0);
                 if let Some(start) = wall.map(|s| ts.saturating_sub(s)).or(born) {
-                    out.push(Run { rune: rune.into(), start, end: ts, bead: bead.into(), open: false });
+                    out.push(Run {
+                        rune: rune.into(),
+                        start,
+                        end: ts,
+                        bead: bead.into(),
+                        open: false,
+                    });
                 }
             }
             _ => {}
@@ -71,7 +84,13 @@ pub fn runs(ledger: &str, now: u64, alive: &dyn Fn(u32) -> bool) -> Vec<Run> {
     for (rune, q) in open {
         for (start, pid) in q {
             if pid != 0 && alive(pid) {
-                out.push(Run { rune: rune.into(), start, end: now, bead: String::new(), open: true });
+                out.push(Run {
+                    rune: rune.into(),
+                    start,
+                    end: now,
+                    bead: String::new(),
+                    open: true,
+                });
             }
         }
     }
@@ -100,23 +119,45 @@ pub struct Fleet {
 
 fn landed_in(rows: &[LcRow], now: u64, secs: u64) -> usize {
     let from = now.saturating_sub(secs) as i64;
-    rows.iter().filter(|r| r.state == "LANDED" && r.updated_at.is_some_and(|t| t > from && t <= now as i64)).count()
+    rows.iter()
+        .filter(|r| {
+            r.state == "LANDED" && r.updated_at.is_some_and(|t| t > from && t <= now as i64)
+        })
+        .count()
 }
 
 pub fn measure(r: &Reading) -> Fleet {
     let hour_from = r.now.saturating_sub(HOUR);
-    let busy: u64 = r.runs.iter().map(|run| run.secs_within(hour_from, r.now)).sum();
+    let busy: u64 = r
+        .runs
+        .iter()
+        .map(|run| run.secs_within(hour_from, r.now))
+        .sum();
     let capacity = r.ceiling * HOUR;
-    let utilisation = if r.claimable_ready == 0 || capacity == 0 { 0.0 } else { (busy as f64 / capacity as f64).min(1.0) };
+    let utilisation = if r.claimable_ready == 0 || capacity == 0 {
+        0.0
+    } else {
+        (busy as f64 / capacity as f64).min(1.0)
+    };
 
     let day_from = r.now.saturating_sub(DAY);
-    let ended: Vec<&Run> = r.runs.iter().filter(|run| !run.open && run.end > day_from && run.end <= r.now).collect();
+    let ended: Vec<&Run> = r
+        .runs
+        .iter()
+        .filter(|run| !run.open && run.end > day_from && run.end <= r.now)
+        .collect();
     let landed = landed_in(r.rows, r.now, DAY);
-    let state_of: BTreeMap<&str, &str> = r.rows.iter().map(|row| (row.bead_id.as_str(), row.state.as_str())).collect();
+    let state_of: BTreeMap<&str, &str> = r
+        .rows
+        .iter()
+        .map(|row| (row.bead_id.as_str(), row.state.as_str()))
+        .collect();
     let (mut work, mut lost) = (0u64, 0u64);
     for run in &ended {
         // A run on a bead with no lifecycle row is not builder work on a bead (an ops sweep).
-        let Some(state) = state_of.get(run.bead.as_str()) else { continue };
+        let Some(state) = state_of.get(run.bead.as_str()) else {
+            continue;
+        };
         let secs = run.end - run.start;
         work += secs;
         if !past_builder(state) {
@@ -145,9 +186,18 @@ fn level(v: u64) -> Value {
 }
 
 fn condition(prev: Option<&Section>, type_: &str, on: bool, reason: &str, now: u64) -> Value {
-    let want = if on { ConditionStatus::True } else { ConditionStatus::False };
+    let want = if on {
+        ConditionStatus::True
+    } else {
+        ConditionStatus::False
+    };
     let since = prev
-        .and_then(|s| s.status.conditions.iter().find(|c| c.type_ == type_ && c.status == want))
+        .and_then(|s| {
+            s.status
+                .conditions
+                .iter()
+                .find(|c| c.type_ == type_ && c.status == want)
+        })
         .map_or_else(|| format_rfc3339(now), |c| c.last_transition_time.clone());
     json!({ "type": type_, "status": if on { "True" } else { "False" }, "reason": reason, "lastTransitionTime": since })
 }
@@ -158,7 +208,12 @@ pub fn target_of(prev: Option<&Section>) -> Option<f64> {
 }
 
 /// The status for this reading, and whether `prev` already says the same inside the keepalive.
-pub fn status_of(prev: Option<&Section>, f: &Fleet, host_shedding: bool, now: u64) -> (Value, bool) {
+pub fn status_of(
+    prev: Option<&Section>,
+    f: &Fleet,
+    host_shedding: bool,
+    now: u64,
+) -> (Value, bool) {
     let over = target_of(prev).is_some_and(|t| f.claimable_ready > 0 && f.utilisation_1h > t);
     let status = json!({
         "observedGeneration": prev.and_then(|s| s.metadata.generation).unwrap_or(0),
@@ -174,7 +229,12 @@ pub fn status_of(prev: Option<&Section>, f: &Fleet, host_shedding: bool, now: u6
         "claimable_ready": level(f.claimable_ready),
     });
     let unchanged = prev.is_some_and(|s| {
-        let kept = s.metadata.observed_at.as_deref().and_then(parse_rfc3339).is_some_and(|t| now.saturating_sub(t) < KEEPALIVE_SECS);
+        let kept = s
+            .metadata
+            .observed_at
+            .as_deref()
+            .and_then(parse_rfc3339)
+            .is_some_and(|t| now.saturating_sub(t) < KEEPALIVE_SECS);
         kept && serde_json::to_value(&s.status).ok().as_ref() == Some(&status)
     });
     (status, unchanged)
@@ -232,26 +292,65 @@ fn previous(snap: &Value) -> Option<Section> {
 }
 
 pub(crate) fn host_shedding(snap: &Value) -> bool {
-    let items = snap.get("sections").and_then(Value::as_array).cloned().unwrap_or_default();
-    items.iter().filter_map(|i| parse_section(i.get("section")?).ok()).any(|s| {
-        s.kind == HOST_KIND && s.status.conditions.iter().any(|c| c.type_ == HOST_SHEDDING_CONDITION && c.status == ConditionStatus::True)
-    })
+    let items = snap
+        .get("sections")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|i| parse_section(i.get("section")?).ok())
+        .any(|s| {
+            s.kind == HOST_KIND
+                && s.status.conditions.iter().any(|c| {
+                    c.type_ == HOST_SHEDDING_CONDITION && c.status == ConditionStatus::True
+                })
+        })
 }
 
 /// One call pass's turn on the section: publish what the fleet looks like now. `Err` when the
 /// store cannot be read or written, so the pass reports it.
-pub fn run(p: &Ports, now: u64, runs: &[Run], rows: &[LcRow], live: u64, claimable_ready: u64) -> Result<Report, String> {
+pub fn run(
+    p: &Ports,
+    now: u64,
+    runs: &[Run],
+    rows: &[LcRow],
+    live: u64,
+    claimable_ready: u64,
+) -> Result<Report, String> {
     let snap = lc_ok(p, "section snapshot", &argv(&["section", "snapshot"]))?;
     let ceiling = p.config.get(fleet::CEILING_KEY)?;
     let prev = previous(&snap);
-    let measured = measure(&Reading { now, runs, rows, live, ceiling, claimable_ready });
+    let measured = measure(&Reading {
+        now,
+        runs,
+        rows,
+        live,
+        ceiling,
+        claimable_ready,
+    });
     let (status, unchanged) = status_of(prev.as_ref(), &measured, host_shedding(&snap), now);
     if unchanged {
         return Ok(Report { published: false });
     }
-    let rev = prev.and_then(|s| s.metadata.resource_version).unwrap_or_else(|| "0".into());
+    let rev = prev
+        .and_then(|s| s.metadata.resource_version)
+        .unwrap_or_else(|| "0".into());
     let body = section_body(&status, now).to_string();
-    lc_ok(p, "publish DwarfFleet/fleet", &argv(&["section", "publish-status", "--actor", fleet::OWNER, "--expect-rev", &rev, "--json", &body]))?;
+    lc_ok(
+        p,
+        "publish DwarfFleet/fleet",
+        &argv(&[
+            "section",
+            "publish-status",
+            "--actor",
+            fleet::OWNER,
+            "--expect-rev",
+            &rev,
+            "--json",
+            &body,
+        ]),
+    )?;
     Ok(Report { published: true })
 }
 
@@ -280,8 +379,20 @@ mod tests {
         assert_eq!(
             runs,
             [
-                Run { rune: "builder".into(), start: NOW - 800, end: NOW - 100, bead: "sp-a".into(), open: false },
-                Run { rune: "builder".into(), start: NOW - 900, end: NOW, bead: String::new(), open: true },
+                Run {
+                    rune: "builder".into(),
+                    start: NOW - 800,
+                    end: NOW - 100,
+                    bead: "sp-a".into(),
+                    open: false
+                },
+                Run {
+                    rune: "builder".into(),
+                    start: NOW - 900,
+                    end: NOW,
+                    bead: String::new(),
+                    open: true
+                },
             ],
             "the done closes the born whose process is dead; the live one stays a run to now"
         );
@@ -308,11 +419,25 @@ mod tests {
     #[test]
     fn a_shedding_host_section_raises_host_shedding_and_a_calm_or_absent_one_does_not() {
         assert!(host_shedding(&json!({ "sections": [host_section(true)] })));
-        assert!(!host_shedding(&json!({ "sections": [host_section(false)] })));
+        assert!(!host_shedding(
+            &json!({ "sections": [host_section(false)] })
+        ));
         assert!(!host_shedding(&json!({ "sections": [] })));
-        let f = Fleet { utilisation_1h: 0.1, minutes_per_landed_24h: None, never_submitted_share_24h: None, live: 2, ceiling: 4, claimable_ready: 3 };
+        let f = Fleet {
+            utilisation_1h: 0.1,
+            minutes_per_landed_24h: None,
+            never_submitted_share_24h: None,
+            live: 2,
+            ceiling: 4,
+            claimable_ready: 3,
+        };
         let (status, _) = status_of(None, &f, true, NOW);
-        let shedding = status["conditions"].as_array().unwrap().iter().find(|c| c["type"] == fleet::HOST_SHEDDING).unwrap();
+        let shedding = status["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == fleet::HOST_SHEDDING)
+            .unwrap();
         assert_eq!(shedding["status"], "True");
     }
 
@@ -321,7 +446,12 @@ mod tests {
     fn the_mirror_reads_the_condition_the_watchtower_publishes() {
         use watchtower::host_section::{status_of, Host, Sample};
         let h = |shed_from| Host {
-            sample: Sample { scratch: Some(0.9), worktrees: Some(0.9), root: Some(0.9), io: Some(1.0) },
+            sample: Sample {
+                scratch: Some(0.9),
+                worktrees: Some(0.9),
+                root: Some(0.9),
+                io: Some(1.0),
+            },
             certify_par: 1,
             shed_from,
             stale_scratch: 0,
@@ -335,7 +465,10 @@ mod tests {
                 "status": status,
             }})
         };
-        assert!(host_shedding(&json!({ "sections": [published(Some(2))] })), "a shed in force raises what the fleet mirrors");
+        assert!(
+            host_shedding(&json!({ "sections": [published(Some(2))] })),
+            "a shed in force raises what the fleet mirrors"
+        );
         assert!(!host_shedding(&json!({ "sections": [published(None)] })));
     }
 
@@ -343,13 +476,29 @@ mod tests {
     #[test]
     fn the_dwarf_ledgers_own_writer_is_what_the_reader_reads() {
         let dir = testkit::TempDir::new("fleet-ledger");
-        let l = dwarf::ledger::Ledger { path: dir.join("dwarf-ledger.log"), dry: false };
+        let l = dwarf::ledger::Ledger {
+            path: dir.join("dwarf-ledger.log"),
+            dry: false,
+        };
         l.born(100, "builder", 4242);
-        l.done(700, "builder", "sp-a", 0, "open", &dwarf::ledger::SessionFields { wall_s: Some(600), ..Default::default() });
+        l.done(
+            700,
+            "builder",
+            "sp-a",
+            0,
+            "open",
+            &dwarf::ledger::SessionFields {
+                wall_s: Some(600),
+                ..Default::default()
+            },
+        );
         l.born(800, "builder", 4343);
         let text = std::fs::read_to_string(dir.join("dwarf-ledger.log")).unwrap();
         let runs = runs(&text, 1000, &|pid| pid == 4343);
-        let spans: Vec<_> = runs.iter().map(|r| (r.bead.as_str(), r.start, r.end, r.open)).collect();
+        let spans: Vec<_> = runs
+            .iter()
+            .map(|r| (r.bead.as_str(), r.start, r.end, r.open))
+            .collect();
         assert_eq!(spans, [("sp-a", 100, 700, false), ("", 800, 1000, true)]);
     }
 }

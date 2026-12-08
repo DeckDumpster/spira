@@ -28,14 +28,24 @@ impl LaneLabels {
     /// Validation order AND the unknown-lane refusal's "valid:" list order — `$p,$inc,$gr,
     /// $mae,$sp,$cz` in the bash.
     fn known(&self) -> [&str; 6] {
-        [self.plan.as_str(), self.incident.as_str(), self.groomer.as_str(), self.mimir.as_str(), self.spike.as_str(), self.czar.as_str()]
+        [
+            self.plan.as_str(),
+            self.incident.as_str(),
+            self.groomer.as_str(),
+            self.mimir.as_str(),
+            self.spike.as_str(),
+            self.czar.as_str(),
+        ]
     }
 
     /// `spira_repo_lanes`'s own no-lanes-column fallback: `"$p $inc $gr $mae $sp $cz"`.
     /// NOTE this is a DIFFERENT label order than `self` mode below (mimir before spike,
     /// not after) — verbatim from the bash, not a typo here.
     fn default_set(&self) -> String {
-        format!("{} {} {} {} {} {}", self.plan, self.incident, self.groomer, self.mimir, self.spike, self.czar)
+        format!(
+            "{} {} {} {} {} {}",
+            self.plan, self.incident, self.groomer, self.mimir, self.spike, self.czar
+        )
     }
 }
 
@@ -44,8 +54,18 @@ impl LaneLabels {
 fn expand(name: &str, raw: &str, l: &LaneLabels) -> Result<String, String> {
     match raw {
         "consume" => return Ok(l.plan.clone()),
-        "develop" => return Ok(format!("{} {} {} {}", l.plan, l.incident, l.groomer, l.spike)),
-        "self" => return Ok(format!("{} {} {} {} {} {}", l.plan, l.incident, l.groomer, l.spike, l.mimir, l.czar)),
+        "develop" => {
+            return Ok(format!(
+                "{} {} {} {}",
+                l.plan, l.incident, l.groomer, l.spike
+            ))
+        }
+        "self" => {
+            return Ok(format!(
+                "{} {} {} {} {} {}",
+                l.plan, l.incident, l.groomer, l.spike, l.mimir, l.czar
+            ))
+        }
         _ => {}
     }
     let known = l.known();
@@ -56,7 +76,10 @@ fn expand(name: &str, raw: &str, l: &LaneLabels) -> Result<String, String> {
             continue;
         }
         if !known.contains(&item) {
-            return Err(format!("spira: repo:{name} — unknown lane {item} (valid: {})", known.join(",")));
+            return Err(format!(
+                "spira: repo:{name} — unknown lane {item} (valid: {})",
+                known.join(",")
+            ));
         }
         result.push(item);
     }
@@ -80,7 +103,13 @@ pub fn repo_lanes(name: &str, raw: Option<&str>, l: &LaneLabels) -> Result<Strin
 /// named in the map, in map order — "any yes wins", matching the bash's own two-stage scan.
 /// A lookup that errors (an unknown mode/lane on some OTHER repo's row) counts as "no" for
 /// that repo and never aborts the scan, exactly as the bash's `|| continue` did.
-pub fn lane_admitted<F>(lane: &str, home_repo: &str, names: &[String], raw_lanes: F, l: &LaneLabels) -> bool
+pub fn lane_admitted<F>(
+    lane: &str,
+    home_repo: &str,
+    names: &[String],
+    raw_lanes: F,
+    l: &LaneLabels,
+) -> bool
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -107,7 +136,15 @@ mod tests {
     #[test]
     fn no_lanes_column_admits_every_lane() {
         let out = repo_lanes("alpha", None, &labels()).unwrap();
-        for l in ["plan", "incident", "groom", "mimir-sweep", "spike", "czar-trigger"] { // literal-ok: test fixture
+        for l in [
+            "plan",
+            "incident",
+            "groom",
+            "mimir-sweep",
+            "spike",
+            "czar-trigger",
+        ] {
+            // literal-ok: test fixture
             assert!(out.split(' ').any(|x| x == l), "{out} missing {l}");
         }
     }
@@ -122,19 +159,28 @@ mod tests {
     #[test_id(ty4ckv6)]
     #[test]
     fn consume_mode_yields_plan_only() {
-        assert_eq!(repo_lanes("alpha", Some("consume"), &labels()).unwrap(), "plan");
+        assert_eq!(
+            repo_lanes("alpha", Some("consume"), &labels()).unwrap(),
+            "plan"
+        );
     }
 
     #[test_id(ts6tm9u)]
     #[test]
     fn develop_mode_yields_four_lanes_in_order() {
-        assert_eq!(repo_lanes("beta", Some("develop"), &labels()).unwrap(), "plan incident groom spike");
+        assert_eq!(
+            repo_lanes("beta", Some("develop"), &labels()).unwrap(),
+            "plan incident groom spike"
+        );
     }
 
     #[test_id(ttol96b)]
     #[test]
     fn self_mode_yields_all_six_in_order() {
-        assert_eq!(repo_lanes("gamma", Some("self"), &labels()).unwrap(), "plan incident groom spike mimir-sweep czar-trigger"); // literal-ok: test fixture
+        assert_eq!(
+            repo_lanes("gamma", Some("self"), &labels()).unwrap(),
+            "plan incident groom spike mimir-sweep czar-trigger"
+        ); // literal-ok: test fixture
     }
 
     #[test_id(tnw70og)]
@@ -147,8 +193,20 @@ mod tests {
     #[test]
     fn lane_admitted_falls_back_to_the_repo_map_when_the_home_repo_does_not_admit() {
         let names = vec!["satellite".to_string()];
-        let raw = |n: &str| if n == "satellite" { Some("develop".to_string()) } else { Some("consume".to_string()) };
+        let raw = |n: &str| {
+            if n == "satellite" {
+                Some("develop".to_string())
+            } else {
+                Some("consume".to_string())
+            }
+        };
         assert!(lane_admitted("incident", "home", &names, raw, &labels()));
-        assert!(!lane_admitted("incident", "home", &names, |_| Some("consume".to_string()), &labels()));
+        assert!(!lane_admitted(
+            "incident",
+            "home",
+            &names,
+            |_| Some("consume".to_string()),
+            &labels()
+        ));
     }
 }

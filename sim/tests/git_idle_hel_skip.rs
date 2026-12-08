@@ -18,18 +18,29 @@ use spira_runtime::tasks::c::hel_sweep as sweep;
 fn walk(f: &Fixture) -> Vec<String> {
     let (mut from, mut seen) = (String::new(), Vec::new());
     loop {
-        let out = f.effects.run("k", &runtime::EffectSpec::keyed(sweep::OBSERVE, "k", from.clone(), 60_000)).expect("observe");
+        let out = f
+            .effects
+            .run(
+                "k",
+                &runtime::EffectSpec::keyed(sweep::OBSERVE, "k", from.clone(), 60_000),
+            )
+            .expect("observe");
         let s: sweep::Snapshot = serde_json::from_str(&out).unwrap();
         if !s.repo.is_empty() {
             seen.push(s.repo.clone());
         }
-        let Some(next) = s.repos.first() else { return seen };
+        let Some(next) = s.repos.first() else {
+            return seen;
+        };
         from = next.clone();
     }
 }
 
 fn rows(f: &Fixture, rows: &[(&str, &str)]) {
-    *f.checkout_rows.lock().unwrap() = rows.iter().map(|(i, s)| (i.to_string(), s.to_string())).collect();
+    *f.checkout_rows.lock().unwrap() = rows
+        .iter()
+        .map(|(i, s)| (i.to_string(), s.to_string()))
+        .collect();
 }
 
 #[test_id(ts0ddtv)]

@@ -203,7 +203,11 @@ impl Recorder {
             reads_ended_by_reset: g.reads_ended_by_reset,
             reads_reset_ended: g.reads_reset_ended,
             open: g.open.last().map(|(p, _)| p.name()),
-            open_for: g.open.iter().map(|(p, at)| (p.name(), at.elapsed().as_micros() as u64)).collect(),
+            open_for: g
+                .open
+                .iter()
+                .map(|(p, at)| (p.name(), at.elapsed().as_micros() as u64))
+                .collect(),
             content_queries: g.count[Phase::ContentQuery as usize],
             content_query_max_us: g.content_max.as_micros() as u64,
             content_query_max_shape: g.content_max_shape.clone(),
@@ -224,7 +228,12 @@ pub fn track(recorder: Arc<Recorder>) {
 
 /// The prefixes the request tracked on this thread has read so far; empty when none is tracked.
 pub fn tracked_read_prefixes() -> Vec<String> {
-    CURRENT.with(|c| c.borrow().as_ref().map(|r| r.read_prefixes()).unwrap_or_default())
+    CURRENT.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|r| r.read_prefixes())
+            .unwrap_or_default()
+    })
 }
 
 /// Removes the recorder when dropped, so a panicking request leaves none installed.
@@ -269,7 +278,9 @@ pub fn deadline() -> Option<Instant> {
 }
 
 pub fn deadline_passed() -> bool {
-    DEADLINE.with(|d| d.get()).is_some_and(|at| Instant::now() >= at) // clock-safe: the deadline is a monotonic instant the server sets
+    DEADLINE
+        .with(|d| d.get())
+        .is_some_and(|at| Instant::now() >= at) // clock-safe: the deadline is a monotonic instant the server sets
 }
 
 thread_local! {
@@ -288,12 +299,17 @@ impl Drop for HolderScope {
 
 /// Names this thread, to whoever reports a lock it holds, as `verb` called by `caller`.
 pub fn holder_scoped(verb: &str, caller: &str) -> HolderScope {
-    HolderScope(HOLDER.with(|h| h.borrow_mut().replace((verb.to_string(), caller.to_string()))))
+    HolderScope(HOLDER.with(|h| {
+        h.borrow_mut()
+            .replace((verb.to_string(), caller.to_string()))
+    }))
 }
 
 /// The thread's `(verb, caller)`; `unlabelled` when nothing named it.
 pub fn holder() -> (String, String) {
-    HOLDER.with(|h| h.borrow().clone()).unwrap_or_else(|| ("unlabelled".into(), String::new()))
+    HOLDER
+        .with(|h| h.borrow().clone())
+        .unwrap_or_else(|| ("unlabelled".into(), String::new()))
 }
 
 fn current() -> Option<Arc<Recorder>> {
@@ -301,7 +317,11 @@ fn current() -> Option<Arc<Recorder>> {
 }
 
 /// A phase that ends, recording its duration, when dropped.
-pub struct Open(Option<(Arc<Recorder>, Phase, Instant)>, bool, Option<Duration>);
+pub struct Open(
+    Option<(Arc<Recorder>, Phase, Instant)>,
+    bool,
+    Option<Duration>,
+);
 
 impl Drop for Open {
     fn drop(&mut self) {
@@ -445,7 +465,11 @@ pub struct WriterStamp {
 impl WriterStamp {
     fn hold(&self) -> WriterHold {
         let held = Duration::from_millis(self.clock.now_ms().saturating_sub(self.since_ms));
-        WriterHold { verb: self.verb.clone(), caller: self.caller.clone(), held }
+        WriterHold {
+            verb: self.verb.clone(),
+            caller: self.caller.clone(),
+            held,
+        }
     }
 }
 
@@ -461,7 +485,13 @@ fn writer_held() -> std::sync::MutexGuard<'static, Option<WriterStamp>> {
 pub fn writer_taken(clock: Arc<dyn Clock>) -> WriterStamp {
     let (verb, caller) = holder();
     let since_ms = clock.now_ms();
-    let stamp = WriterStamp { taking: WRITER_TAKINGS.fetch_add(1, Ordering::SeqCst), verb, caller, clock, since_ms };
+    let stamp = WriterStamp {
+        taking: WRITER_TAKINGS.fetch_add(1, Ordering::SeqCst),
+        verb,
+        caller,
+        clock,
+        since_ms,
+    };
     *writer_held() = Some(stamp.clone());
     stamp
 }
@@ -483,7 +513,11 @@ pub fn writer_holder() -> Option<WriterHold> {
 /// A key's first two `/`-terminated segments (one for the per-id families `requests/`, `events/`, `history/`): `lifecycle/sp-1` is `lifecycle/`, `telemetry/sections/x` is
 /// `telemetry/sections/`; a key with no `/` is its own prefix.
 pub fn key_prefix(key: &str) -> &str {
-    for family in [crate::REQUESTS_PREFIX, crate::EVENTS_PREFIX, crate::HISTORY_PREFIX] {
+    for family in [
+        crate::REQUESTS_PREFIX,
+        crate::EVENTS_PREFIX,
+        crate::HISTORY_PREFIX,
+    ] {
         if key.starts_with(family) {
             return family;
         }
@@ -495,7 +529,11 @@ pub fn key_prefix(key: &str) -> &str {
             None => break,
         }
     }
-    if end == 0 { key } else { &key[..end] }
+    if end == 0 {
+        key
+    } else {
+        &key[..end]
+    }
 }
 
 /// Notes that the request on this thread read `key` (or a range under it); nothing when no recorder is installed.
@@ -634,7 +672,10 @@ mod tests {
         child("git", || ());
         untrack();
         let s = rec.snapshot();
-        assert_eq!((s.children, s.programs), (2, vec!["bd".to_string(), "git".to_string()]));
+        assert_eq!(
+            (s.children, s.programs),
+            (2, vec!["bd".to_string(), "git".to_string()])
+        );
     }
 
     #[test_id(tuckkfy)]
@@ -687,8 +728,17 @@ mod tests {
         }
         untrack();
         let s = rec.snapshot();
-        assert_eq!((s.content_query_max_us, s.content_query_max_shape.as_str(), built.get()), (900, "b", 2));
-        record_content_statement(Duration::from_micros(1), || unreachable!("no recorder installed"));
+        assert_eq!(
+            (
+                s.content_query_max_us,
+                s.content_query_max_shape.as_str(),
+                built.get()
+            ),
+            (900, "b", 2)
+        );
+        record_content_statement(Duration::from_micros(1), || {
+            unreachable!("no recorder installed")
+        });
     }
 
     #[test_id(taoh0c1)]
@@ -733,4 +783,3 @@ mod prefix_tests {
         assert_eq!(rec.read_prefixes(), ["asks/", "lifecycle/"]);
     }
 }
-

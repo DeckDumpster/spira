@@ -17,7 +17,10 @@ fn add(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 
 impl Reading {
     pub fn plus(self, o: Reading) -> Reading {
-        Reading { written: add(self.written, o.written), dir_growth: add(self.dir_growth, o.dir_growth) }
+        Reading {
+            written: add(self.written, o.written),
+            dir_growth: add(self.dir_growth, o.dir_growth),
+        }
     }
 }
 
@@ -47,8 +50,16 @@ impl Compile {
     pub fn state(&self) -> Option<&'static str> {
         let phases = [self.tools, self.build];
         phases.iter().any(Option::is_some).then(|| {
-            let whole = phases.iter().flatten().all(|r| r.written.is_some() && r.dir_growth.is_some()) && (self.build.is_none() || self.test_binaries > 0);
-            if whole { "read" } else { "unreadable" }
+            let whole = phases
+                .iter()
+                .flatten()
+                .all(|r| r.written.is_some() && r.dir_growth.is_some())
+                && (self.build.is_none() || self.test_binaries > 0);
+            if whole {
+                "read"
+            } else {
+                "unreadable"
+            }
         })
     }
 
@@ -60,7 +71,10 @@ impl Compile {
 
 /// The test binaries `cargo test --no-run` printed as built.
 pub fn linked(output: &str) -> u64 {
-    output.lines().filter(|l| l.trim_start().starts_with("Executable ")).count() as u64
+    output
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Executable "))
+        .count() as u64
 }
 
 /// `after - before`; `None` when either is unread or the later reading is smaller.
@@ -78,7 +92,13 @@ pub fn metered<W: World, R>(w: &W, on: bool, tree: &Path, f: impl FnOnce() -> R)
     let (w0, d0) = (w.written_bytes(), w.dir_bytes(&dir));
     let r = f();
     let (w1, d1) = (w.written_bytes(), w.dir_bytes(&dir));
-    (r, Reading { written: delta(w0, w1), dir_growth: delta(d0, d1) })
+    (
+        r,
+        Reading {
+            written: delta(w0, w1),
+            dir_growth: delta(d0, d1),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -88,10 +108,28 @@ mod tests {
     #[test_id(twzrs71)]
     #[test]
     fn a_reading_that_could_not_be_taken_stays_unread_across_phases() {
-        let some = Reading { written: Some(5), dir_growth: Some(2) };
-        let none = Reading { written: None, dir_growth: Some(1) };
-        assert_eq!(some.plus(some), Reading { written: Some(10), dir_growth: Some(4) });
-        assert_eq!(some.plus(none), Reading { written: None, dir_growth: Some(3) });
+        let some = Reading {
+            written: Some(5),
+            dir_growth: Some(2),
+        };
+        let none = Reading {
+            written: None,
+            dir_growth: Some(1),
+        };
+        assert_eq!(
+            some.plus(some),
+            Reading {
+                written: Some(10),
+                dir_growth: Some(4)
+            }
+        );
+        assert_eq!(
+            some.plus(none),
+            Reading {
+                written: None,
+                dir_growth: Some(3)
+            }
+        );
     }
 
     #[test_id(t8zrxxi)]
@@ -99,7 +137,14 @@ mod tests {
     fn a_counter_that_went_backwards_is_unread_not_zero() {
         assert_eq!(delta(Some(5), Some(9)), Some(4));
         assert_eq!(delta(Some(5), Some(5)), Some(0));
-        assert_eq!((delta(Some(9), Some(5)), delta(None, Some(5)), delta(Some(5), None)), (None, None, None));
+        assert_eq!(
+            (
+                delta(Some(9), Some(5)),
+                delta(None, Some(5)),
+                delta(Some(5), None)
+            ),
+            (None, None, None)
+        );
     }
 
     #[test_id(tuo6n1j)]
@@ -109,7 +154,13 @@ mod tests {
         assert_eq!(linked(out), 2);
         let mut c = Compile::default();
         assert_eq!(c.state(), None);
-        c.add_build(Reading { written: Some(1), dir_growth: Some(1) }, "build ok");
+        c.add_build(
+            Reading {
+                written: Some(1),
+                dir_growth: Some(1),
+            },
+            "build ok",
+        );
         assert_eq!((c.state(), c.linked()), (Some("unreadable"), None));
     }
 }

@@ -18,7 +18,11 @@ pub struct Counting {
 
 impl Counting {
     pub fn new(inner: Arc<MemJournal>) -> Self {
-        Counting { inner, commits: AtomicU64::new(0), turns: Mutex::default() }
+        Counting {
+            inner,
+            commits: AtomicU64::new(0),
+            turns: Mutex::default(),
+        }
     }
 
     pub fn turns(&self) -> Vec<Turn> {
@@ -51,11 +55,23 @@ impl Journal for Counting {
 
 /// What a committed turn held, one line per row, effect and bare mark, each naming its task.
 pub fn said(turn: &Turn) -> Vec<String> {
-    let mut out: Vec<String> = turn.state.iter().map(|r| format!("{} row {} = {:.200}", r.task, r.skey, r.value)).collect();
+    let mut out: Vec<String> = turn
+        .state
+        .iter()
+        .map(|r| format!("{} row {} = {:.200}", r.task, r.skey, r.value))
+        .collect();
     out.extend(turn.cleared.iter().map(|(t, k)| format!("{t} cleared {k}")));
-    out.extend(turn.effects.iter().map(|e| format!("{} effect {} {:.120}", e.task, e.spec.name, e.spec.input)));
+    out.extend(
+        turn.effects
+            .iter()
+            .map(|e| format!("{} effect {} {:.120}", e.task, e.spec.name, e.spec.input)),
+    );
     if out.is_empty() {
-        out.extend(turn.task_names().into_iter().map(|t| format!("{t} schedules/resolved/fired only")));
+        out.extend(
+            turn.task_names()
+                .into_iter()
+                .map(|t| format!("{t} schedules/resolved/fired only")),
+        );
     }
     out
 }

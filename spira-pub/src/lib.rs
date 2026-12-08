@@ -12,13 +12,16 @@ extern crate spira_test_id;
 pub mod cli;
 pub mod link;
 mod publisher;
-mod retained;
 pub mod report;
+mod retained;
 mod socket_watch;
 mod telemetry;
 pub mod topics;
 
-pub use publisher::{check_topic, configured_seed, configured_socket, Log, Options, Publisher, Republish, CONNECT_DEADLINE, MAX_PAYLOAD};
+pub use publisher::{
+    check_topic, configured_seed, configured_socket, Log, Options, Publisher, Republish,
+    CONNECT_DEADLINE, MAX_PAYLOAD,
+};
 pub use retained::{Retained, Values};
 pub use socket_watch::SocketWatch;
 pub use topics::Class;
@@ -42,10 +45,17 @@ pub enum PubError {
     BadName(String),
     /// The topic is empty or holds a wildcard or NUL.
     BadTopic(String),
-    TooLarge { topic: String, bytes: usize },
-    QueueFull { topic: String },
+    TooLarge {
+        topic: String,
+        bytes: usize,
+    },
+    QueueFull {
+        topic: String,
+    },
     /// The connect attempt failed.
-    Unreachable { why: String },
+    Unreachable {
+        why: String,
+    },
     /// The broker did not answer within the deadline.
     Timeout,
     /// This many accepted messages never reached the broker.
@@ -71,7 +81,10 @@ impl PubError {
     pub fn is_refusal(&self) -> bool {
         matches!(
             self,
-            PubError::Config(_) | PubError::BadName(_) | PubError::BadTopic(_) | PubError::TooLarge { .. }
+            PubError::Config(_)
+                | PubError::BadName(_)
+                | PubError::BadTopic(_)
+                | PubError::TooLarge { .. }
         )
     }
 }
@@ -80,10 +93,21 @@ impl std::fmt::Display for PubError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PubError::Config(why) => write!(f, "{why}"),
-            PubError::BadName(name) => write!(f, "{name:?} is not a publisher name: one topic segment, no /, + or #"),
-            PubError::BadTopic(topic) => write!(f, "{topic:?} is not a topic to publish to: it must be non-empty, with no +, # or NUL"),
-            PubError::TooLarge { topic, bytes } => write!(f, "the payload for {topic:?} is {bytes} bytes, over {MAX_PAYLOAD}"),
-            PubError::QueueFull { topic } => write!(f, "the publish queue is full; {topic:?} was not queued"),
+            PubError::BadName(name) => write!(
+                f,
+                "{name:?} is not a publisher name: one topic segment, no /, + or #"
+            ),
+            PubError::BadTopic(topic) => write!(
+                f,
+                "{topic:?} is not a topic to publish to: it must be non-empty, with no +, # or NUL"
+            ),
+            PubError::TooLarge { topic, bytes } => write!(
+                f,
+                "the payload for {topic:?} is {bytes} bytes, over {MAX_PAYLOAD}"
+            ),
+            PubError::QueueFull { topic } => {
+                write!(f, "the publish queue is full; {topic:?} was not queued")
+            }
             PubError::Unreachable { why } => write!(f, "the broker is unreachable: {why}"),
             PubError::Timeout => write!(f, "the broker did not answer within the deadline"),
             PubError::Undelivered(n) => write!(f, "{n} message(s) never reached the broker"),

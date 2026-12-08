@@ -54,11 +54,23 @@ mod tests {
     #[test_id(t4277lv)]
     #[test]
     fn the_shipped_default_lands_a_ruled_product_brief_by_lint() {
-        let conf = std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("spira/conf.d/SPIRA_QUEUE_TEXT_ONLY")).unwrap();
-        let declared = conf.split(":=").nth(1).and_then(|r| r.split("}\"").next()).unwrap();
+        let conf = std::fs::read_to_string(
+            spira_config::resolve::checkout_root_for_process()
+                .unwrap()
+                .join("spira/conf.d/SPIRA_QUEUE_TEXT_ONLY"),
+        )
+        .unwrap();
+        let declared = conf
+            .split(":=")
+            .nth(1)
+            .and_then(|r| r.split("}\"").next())
+            .unwrap();
         let allow = parse_allow(declared);
         assert!(is_text_only(&v(&[".spira/product.md"]), &allow));
-        assert!(!is_text_only(&v(&[".spira/product.md", ".spira/checks.toml"]), &allow));
+        assert!(!is_text_only(
+            &v(&[".spira/product.md", ".spira/checks.toml"]),
+            &allow
+        ));
     }
 
     #[test_id(tdildyd)]

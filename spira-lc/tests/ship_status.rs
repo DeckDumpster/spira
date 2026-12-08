@@ -32,14 +32,35 @@ fn start_server_with(keys: &[(&str, &str)]) -> Server {
     let run_dir = dir.join("run");
     std::fs::create_dir_all(&run_dir).unwrap();
     let store = dir.join("control.db");
-    drop(SqliteBackend::open(&store, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap());
+    drop(
+        SqliteBackend::open(
+            &store,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap(),
+    );
     let socket = dir.join("lc.sock");
-    let (d, r, s, sock) = (dir.display().to_string(), run_dir.display().to_string(), store.display().to_string(), socket.display().to_string());
-    let mut declared = vec![("SPIRA_WORKSPACES", d.as_str()), ("SPIRA_RUN", &r), ("SPIRA_LC_STORE_PATH", &s), ("SPIRA_LC_SOCKET", &sock), ("SPIRA_VICTORIALOGS_URL", "http://127.0.0.1:9")];
+    let (d, r, s, sock) = (
+        dir.display().to_string(),
+        run_dir.display().to_string(),
+        store.display().to_string(),
+        socket.display().to_string(),
+    );
+    let mut declared = vec![
+        ("SPIRA_WORKSPACES", d.as_str()),
+        ("SPIRA_RUN", &r),
+        ("SPIRA_LC_STORE_PATH", &s),
+        ("SPIRA_LC_SOCKET", &sock),
+        ("SPIRA_VICTORIALOGS_URL", "http://127.0.0.1:9"),
+    ];
     declared.extend_from_slice(keys);
     let toml = spira_config::process::fixture_toml(&dir, &declared);
     std::fs::create_dir_all(dir.join("release/bin")).unwrap();
-    let home = spira_config::resolve::locate_home_for_process().expect("SPIRA_HOME names the harness tree");
+    let home = spira_config::resolve::locate_home_for_process()
+        .expect("SPIRA_HOME names the harness tree");
     let mut child = Command::new(testkit::bin_exe("spira-lc"))
         .arg("serve")
         .env_clear()
@@ -57,11 +78,18 @@ fn start_server_with(keys: &[(&str, &str)]) -> Server {
     let mut said = String::new();
     while !line.contains(" ready after ") {
         line.clear();
-        assert!(stderr.read_line(&mut line).unwrap() > 0, "the server stopped before it said ready: {said}");
+        assert!(
+            stderr.read_line(&mut line).unwrap() > 0,
+            "the server stopped before it said ready: {said}"
+        );
         said.push_str(&line);
     }
     std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
-    Server { child, socket, _dir: dir }
+    Server {
+        child,
+        socket,
+        _dir: dir,
+    }
 }
 
 fn argv(words: &[&str]) -> Vec<String> {
@@ -75,17 +103,32 @@ fn a_serving_process_with_a_destination_answers_ship_status_with_the_oldest_unsh
     let url = format!("file://{}", off.path().display());
     let server = start_server_with(&[("SPIRA_LC_BACKUP_URL", &url)]);
     let ask = |words: &[&str]| {
-        let reply = spira_store::lc_call::exchange_once(spira_store::lc_call::connect(&server.socket).unwrap(), &argv(words), None).expect("the server answers");
+        let reply = spira_store::lc_call::exchange_once(
+            spira_store::lc_call::connect(&server.socket).unwrap(),
+            &argv(words),
+            None,
+        )
+        .expect("the server answers");
         assert_eq!(reply.code, 0, "{words:?}: {}", reply.text());
         reply.out
     };
     let said = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
     ask(&["create-bead", "sp-shipa1", "--ready"]);
     let status = said(ask(&["ship-status"]));
-    let (rev, since) = (status["oldest_unshipped"]["rev"].as_u64(), status["oldest_unshipped"]["since_ms"].as_u64());
-    assert!(rev.is_some_and(|r| r <= status["head"].as_u64().unwrap()) && since.is_some_and(|t| t > 0), "nothing drains, so the commit waits: {status}");
+    let (rev, since) = (
+        status["oldest_unshipped"]["rev"].as_u64(),
+        status["oldest_unshipped"]["since_ms"].as_u64(),
+    );
+    assert!(
+        rev.is_some_and(|r| r <= status["head"].as_u64().unwrap()) && since.is_some_and(|t| t > 0),
+        "nothing drains, so the commit waits: {status}"
+    );
     ask(&["create-bead", "sp-shipb2", "--ready"]);
-    assert_eq!(said(ask(&["ship-status"]))["oldest_unshipped"], status["oldest_unshipped"], "the wait keeps its start while the head moves");
+    assert_eq!(
+        said(ask(&["ship-status"]))["oldest_unshipped"],
+        status["oldest_unshipped"],
+        "the wait keeps its start while the head moves"
+    );
 }
 
 /// The shipper's `shipped` mark is made a FIFO nobody writes to, so the tick that reads it stays
@@ -98,16 +141,37 @@ fn ship_status_answers_inside_its_deadline_while_a_tick_holds_the_shippers_lock(
     let off = testkit::TempDir::new("spira-lc-serve-ship-held");
     let ship = off.path().join("lc-ship");
     let url = format!("file://{}", off.path().join("off").display());
-    let server = start_server_with(&[("SPIRA_LC_BACKUP_URL", &url), ("SPIRA_LC_SHIP_DIR", ship.to_str().unwrap()), ("SPIRA_LC_SHIP_SECS", "1"), ("SPIRA_LC_REQUEST_DEADLINE_MS", "1000")]);
-    let ask = |words: &[&str]| spira_store::lc_call::exchange_once(spira_store::lc_call::connect(&server.socket).unwrap(), &argv(words), None).expect("the server answers");
+    let server = start_server_with(&[
+        ("SPIRA_LC_BACKUP_URL", &url),
+        ("SPIRA_LC_SHIP_DIR", ship.to_str().unwrap()),
+        ("SPIRA_LC_SHIP_SECS", "1"),
+        ("SPIRA_LC_REQUEST_DEADLINE_MS", "1000"),
+    ]);
+    let ask = |words: &[&str]| {
+        spira_store::lc_call::exchange_once(
+            spira_store::lc_call::connect(&server.socket).unwrap(),
+            &argv(words),
+            None,
+        )
+        .expect("the server answers")
+    };
     let mark = ship.join("shipped");
     let name = std::ffi::CString::new(mark.as_os_str().as_bytes()).unwrap();
     // SAFETY: a NUL-terminated path this test owns.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+    assert_eq!(
+        unsafe { libc::mkfifo(name.as_ptr(), 0o600) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
     let mut polls = 0;
     let _held = loop {
         // A non-blocking open for writing succeeds only once a reader is in its own open.
-        match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&mark) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&mark)
+        {
             Ok(writer) => break writer,
             Err(e) => assert_eq!(e.raw_os_error(), Some(libc::ENXIO), "{e}"),
         }
@@ -120,5 +184,8 @@ fn ship_status_answers_inside_its_deadline_while_a_tick_holds_the_shippers_lock(
     let reply = ask(&["ship-status"]);
     assert_eq!(reply.code, 0, "{}", reply.text());
     let status: serde_json::Value = serde_json::from_str(&reply.out).unwrap();
-    assert!(status["oldest_unshipped"]["rev"].as_u64().is_some(), "a commit no tick has seen still waits: {status}");
+    assert!(
+        status["oldest_unshipped"]["rev"].as_u64().is_some(),
+        "a commit no tick has seen still waits: {status}"
+    );
 }

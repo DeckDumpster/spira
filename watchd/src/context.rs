@@ -63,7 +63,10 @@ pub struct Context {
 pub fn load(home: &Path) -> Result<Context, String> {
     // conf.sh no longer runs, but a home without it is still the refusal the seam gave.
     if !home.join("conf.sh").is_file() {
-        return Err(format!("watchd: conf.sh could not be sourced from {} — refusing to judge any watcher (exit 1)", home.display()));
+        return Err(format!(
+            "watchd: conf.sh could not be sourced from {} — refusing to judge any watcher (exit 1)",
+            home.display()
+        ));
     }
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let mut kv = seam_vars(home, &env);
@@ -93,7 +96,9 @@ pub fn load(home: &Path) -> Result<Context, String> {
         id_prefix: take("SPIRA_ID_PREFIX"),
         placeholders,
         systemctl: std::env::var("SPIRA_SYSTEMCTL").unwrap_or_else(|_| "systemctl".to_string()),
-        systemctl_override: std::env::var("SPIRA_SYSTEMCTL").ok().filter(|s| !s.is_empty()),
+        systemctl_override: std::env::var("SPIRA_SYSTEMCTL")
+            .ok()
+            .filter(|s| !s.is_empty()),
         // SPIRA_INSTANCE is a registered key too (just not in CONFIG_VARS above, since it
         // is not part of the conf.sh seam's own VARS/CONFIG_VARS split) — the same one
         // door, never the explicit-`home`-parameter `resolve_instance` call this used to
@@ -119,26 +124,37 @@ fn own_manifest(configured: String, releases: &str, home: &Path) -> String {
 /// caller's own if set, else `home` resolved (`cd … && pwd -P`); `SPIRA_REPO` the caller's own,
 /// else the checkout holding home (`spira_config::resolve::derive_home_repo`); `SPIRA_CONF_FILE`
 /// only ever the caller's own (conf.sh never assigns it).
-pub fn seam_vars(home: &Path, env: &std::collections::BTreeMap<String, String>) -> HashMap<String, String> {
+pub fn seam_vars(
+    home: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+) -> HashMap<String, String> {
     let given = |k: &str| env.get(k).filter(|v| !v.is_empty()).cloned();
-    let spira_home = given("SPIRA_HOME").map(PathBuf::from).unwrap_or_else(|| home.canonicalize().unwrap_or_else(|_| home.to_path_buf()));
+    let spira_home = given("SPIRA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.canonicalize().unwrap_or_else(|_| home.to_path_buf()));
     let repo = spira_config::resolve::derive_home_repo(&spira_home, env);
     HashMap::from([
         ("SPIRA_HOME".to_string(), spira_home.display().to_string()),
         ("SPIRA_REPO".to_string(), repo.display().to_string()),
-        ("SPIRA_CONF_FILE".to_string(), env.get("SPIRA_CONF_FILE").cloned().unwrap_or_default()),
+        (
+            "SPIRA_CONF_FILE".to_string(),
+            env.get("SPIRA_CONF_FILE").cloned().unwrap_or_default(),
+        ),
     ])
 }
 
 /// `SPIRA_NOW` from this process's own environment (a test-only clock override `conf.sh`
 /// never touches), else the wall clock — read exactly once, at `load()` time.
 fn read_now() -> i64 {
-    std::env::var("SPIRA_NOW").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
-    })
+    std::env::var("SPIRA_NOW")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
+        })
 }
 
 impl Context {
@@ -158,7 +174,10 @@ impl Context {
     /// junk as "never escalate" (the exact failure the bash's own check exists to end).
     pub fn notify_age(&self) -> Result<i64, String> {
         self.notify_age.parse::<i64>().map_err(|_| {
-            format!("watchd: SPIRA_NOTIFY_AGE is '{}' — it must be a whole number of seconds", self.notify_age)
+            format!(
+                "watchd: SPIRA_NOTIFY_AGE is '{}' — it must be a whole number of seconds",
+                self.notify_age
+            )
         })
     }
 }
@@ -188,7 +207,10 @@ mod tests {
     fn seam_vars_derive_home_and_repo_from_the_conf_dir_when_the_caller_names_neither() {
         let (_tmp, root) = tree();
         let v = seam_vars(&root.join("repo/spira"), &BTreeMap::new());
-        assert_eq!(v["SPIRA_HOME"], root.join("repo/spira").display().to_string());
+        assert_eq!(
+            v["SPIRA_HOME"],
+            root.join("repo/spira").display().to_string()
+        );
         assert_eq!(v["SPIRA_REPO"], root.join("repo").display().to_string());
         assert_eq!(v["SPIRA_CONF_FILE"], "");
     }
@@ -197,9 +219,22 @@ mod tests {
     #[test]
     fn seam_vars_keep_what_the_caller_set() {
         let (_tmp, root) = tree();
-        let env: BTreeMap<String, String> =
-            [("SPIRA_HOME", "h"), ("SPIRA_REPO", "r"), ("SPIRA_CONF_FILE", "c/conf-file")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let env: BTreeMap<String, String> = [
+            ("SPIRA_HOME", "h"),
+            ("SPIRA_REPO", "r"),
+            ("SPIRA_CONF_FILE", "c/conf-file"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
         let v = seam_vars(&root.join("repo/spira"), &env);
-        assert_eq!((v["SPIRA_HOME"].as_str(), v["SPIRA_REPO"].as_str(), v["SPIRA_CONF_FILE"].as_str()), ("h", "r", "c/conf-file"));
+        assert_eq!(
+            (
+                v["SPIRA_HOME"].as_str(),
+                v["SPIRA_REPO"].as_str(),
+                v["SPIRA_CONF_FILE"].as_str()
+            ),
+            ("h", "r", "c/conf-file")
+        );
     }
 }

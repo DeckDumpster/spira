@@ -15,8 +15,16 @@ fn verify_by_another_releases_binary_runs_the_targets_own_with_the_same_argument
     let releases = dir.join("releases");
     let rel = releases.join(SHA);
     std::fs::create_dir_all(rel.join("bin")).unwrap();
-    testkit::write_exe(rel.join("bin/release"), "#!/bin/sh\necho \"target ran: $*\"\n");
-    let m = Manifest { commit: SHA.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
+    testkit::write_exe(
+        rel.join("bin/release"),
+        "#!/bin/sh\necho \"target ran: $*\"\n",
+    );
+    let m = Manifest {
+        commit: SHA.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
     std::fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     let spec = dir.join("layer.toml");
     std::fs::write(&spec, "[spira]\n").unwrap();
@@ -31,5 +39,12 @@ fn verify_by_another_releases_binary_runs_the_targets_own_with_the_same_argument
 
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("target ran: verify {SHA} --no-pre-activate --releases {}\n", releases.display()), "{err}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "target ran: verify {SHA} --no-pre-activate --releases {}\n",
+            releases.display()
+        ),
+        "{err}"
+    );
 }

@@ -12,14 +12,16 @@
 use landing_pass::cli::{self, Cmd, Reason};
 use landing_pass::halt::{self, HaltArgs, HaltCtx, RealHalt};
 use landing_pass::land_verify;
+use landing_pass::lifecycle::RealLc;
 use landing_pass::model::{RunRecord, StatusFile};
 use landing_pass::pass::Pass;
 use landing_pass::ports::{Beads, Lib};
 use landing_pass::pr::{PrPass, RealPrTools};
-use landing_pass::real::{load_context, RealBeads, RealClock, RealGit, RealLib, RealProcs, RealTools, SeamRunner};
+use landing_pass::real::{
+    load_context, RealBeads, RealClock, RealGit, RealLib, RealProcs, RealTools, SeamRunner,
+};
 use landing_pass::records::Files;
 use landing_pass::report::Reporter;
-use landing_pass::lifecycle::RealLc;
 use landing_pass::{signals, util};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -42,27 +44,44 @@ fn main() -> ExitCode {
             return ExitCode::from(rc as u8);
         }
     };
-    let code = landing_pass::telemetry::run(&landing_pass::telemetry::sink(), args.first().map(String::as_str), || match cmd {
-        Cmd::Help => {
-            println!("{}", cli::USAGE);
-            0
-        }
-        Cmd::Pr => pr(),
-        Cmd::Land => land(),
-        Cmd::Halt { reason, dry_run } => halt_cmd(reason, dry_run),
-        Cmd::Noverdict { id, branch, repo, reason, outcome } => noverdict_cmd(&id, &branch, &repo, &reason, &outcome),
-        Cmd::AskRebaseLoop(args) => ask_rebase_loop_cmd(&args),
-        Cmd::LandSubject { id } => land_subject_cmd(&id),
-        Cmd::PrMerged { repo, branch } => pr_merged_cmd(&repo, &branch),
-        Cmd::ConflictNote(args) => conflict_note_cmd(&args),
-        Cmd::OtherBeads { repo, branch, base, files } => other_beads_cmd(&repo, &branch, &base, &files),
-        Cmd::IsWorkType { ty } => is_work_type_cmd(&ty),
-    });
+    let code = landing_pass::telemetry::run(
+        &landing_pass::telemetry::sink(),
+        args.first().map(String::as_str),
+        || match cmd {
+            Cmd::Help => {
+                println!("{}", cli::USAGE);
+                0
+            }
+            Cmd::Pr => pr(),
+            Cmd::Land => land(),
+            Cmd::Halt { reason, dry_run } => halt_cmd(reason, dry_run),
+            Cmd::Noverdict {
+                id,
+                branch,
+                repo,
+                reason,
+                outcome,
+            } => noverdict_cmd(&id, &branch, &repo, &reason, &outcome),
+            Cmd::AskRebaseLoop(args) => ask_rebase_loop_cmd(&args),
+            Cmd::LandSubject { id } => land_subject_cmd(&id),
+            Cmd::PrMerged { repo, branch } => pr_merged_cmd(&repo, &branch),
+            Cmd::ConflictNote(args) => conflict_note_cmd(&args),
+            Cmd::OtherBeads {
+                repo,
+                branch,
+                base,
+                files,
+            } => other_beads_cmd(&repo, &branch, &base, &files),
+            Cmd::IsWorkType { ty } => is_work_type_cmd(&ty),
+        },
+    );
     ExitCode::from(code as u8)
 }
 
 fn home() -> Option<PathBuf> {
-    std::env::var_os("SPIRA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os("SPIRA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Non-blocking exclusive flock; None when another holder has it. The holder is recorded
@@ -71,7 +90,12 @@ fn try_lock(path: &Path, verb: &str) -> Result<Option<fs::File>, String> {
     if let Some(d) = path.parent() {
         let _ = fs::create_dir_all(d);
     }
-    let f = OpenOptions::new().create(true).write(true).truncate(false).open(path).map_err(|e| format!("open lock {}: {e}", path.display()))?;
+    let f = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("open lock {}: {e}", path.display()))?;
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(None);
     }
@@ -139,10 +163,21 @@ fn pr() -> i32 {
         lc_bin: s.lc_bin.clone(),
         client: None,
     };
-    let tools = RealPrTools { s: &s, out: &out, lc: None };
+    let tools = RealPrTools {
+        s: &s,
+        out: &out,
+        lc: None,
+    };
     let procs = RealProcs { run: s.run.clone() };
     let files = Files::new(&s.run);
-    let lib = RealLib { seam: SeamRunner { home: s.home.clone(), out: &out }, s: s.clone(), beads: beads.clone() };
+    let lib = RealLib {
+        seam: SeamRunner {
+            home: s.home.clone(),
+            out: &out,
+        },
+        s: s.clone(),
+        beads: beads.clone(),
+    };
     let land_tools = RealTools::new(s.home.clone(), s.queue_bin.clone(), None, None);
     let p = PrPass {
         s: &s,
@@ -176,7 +211,12 @@ fn land() -> i32 {
             // SPIRA_RUN via the one source of config (`run_dir`) — best-effort: if it too
             // cannot resolve, the status file is simply not written, same as before.
             if let Ok(run) = run_dir() {
-                Files::new(&run).write_status(&StatusFile { at: util::unix_now(), rc: 1, branches: 0, moved: 0 });
+                Files::new(&run).write_status(&StatusFile {
+                    at: util::unix_now(),
+                    rc: 1,
+                    branches: 0,
+                    moved: 0,
+                });
             }
             return 1;
         }
@@ -201,7 +241,11 @@ fn land() -> i32 {
     signals::install(s.run.clone());
     let start = util::unix_now();
     let pid = std::process::id();
-    files.write_run(&RunRecord { pid: pid.to_string(), started: start.to_string(), ..Default::default() });
+    files.write_run(&RunRecord {
+        pid: pid.to_string(),
+        started: start.to_string(),
+        ..Default::default()
+    });
     let _ = fs::write(files.containers(), "");
 
     let out = Reporter::stdout(Some(files.mailbox()));
@@ -213,10 +257,25 @@ fn land() -> i32 {
         lc_bin: s.lc_bin.clone(),
         client: None,
     };
-    let lib = RealLib { seam: SeamRunner { home: s.home.clone(), out: &out }, s: s.clone(), beads: beads.clone() };
-    let tools = RealTools::new(s.home.clone(), s.queue_bin.clone(), Some(files.containers()), Some(s.run.join("gate-admission")));
+    let lib = RealLib {
+        seam: SeamRunner {
+            home: s.home.clone(),
+            out: &out,
+        },
+        s: s.clone(),
+        beads: beads.clone(),
+    };
+    let tools = RealTools::new(
+        s.home.clone(),
+        s.queue_bin.clone(),
+        Some(files.containers()),
+        Some(s.run.join("gate-admission")),
+    );
     let procs = RealProcs { run: s.run.clone() };
-    let lc = RealLc { bin: s.lc_bin.clone(), client: None };
+    let lc = RealLc {
+        bin: s.lc_bin.clone(),
+        client: None,
+    };
     let p = Pass {
         s: &s,
         repos: &repos,
@@ -240,7 +299,12 @@ fn land() -> i32 {
     };
     p.run();
     landing_pass::telemetry::moved(&landing_pass::telemetry::sink(), out.moved());
-    files.write_status(&StatusFile { at: util::unix_now(), rc: 0, branches: out.branches(), moved: out.moved() });
+    files.write_status(&StatusFile {
+        at: util::unix_now(),
+        rc: 0,
+        branches: out.branches(),
+        moved: out.moved(),
+    });
     files.clear_run();
     0
 }
@@ -254,7 +318,9 @@ fn halt_cmd(reason: Reason, dry_run: bool) -> i32 {
             let ok = if f == "-" {
                 std::io::stdin().read_to_string(&mut s).is_ok()
             } else {
-                fs::File::open(&f).and_then(|mut h| h.read_to_string(&mut s)).is_ok()
+                fs::File::open(&f)
+                    .and_then(|mut h| h.read_to_string(&mut s))
+                    .is_ok()
             };
             if !ok {
                 eprintln!("landing halt: cannot read the reason from {f}");
@@ -310,7 +376,12 @@ fn halt_cmd(reason: Reason, dry_run: bool) -> i32 {
         spira_path.as_deref(),
         std::env::var("PATH").ok().as_deref(),
     );
-    let (rc, out, err) = halt::halt(&hc, &HaltArgs { reason, dry_run }, &RealHalt { path, queue }, &RealGit);
+    let (rc, out, err) = halt::halt(
+        &hc,
+        &HaltArgs { reason, dry_run },
+        &RealHalt { path, queue },
+        &RealGit,
+    );
     for l in out {
         println!("{l}");
     }
@@ -344,7 +415,14 @@ fn noverdict_cmd(id: &str, branch: &str, repo: &str, reason: &str, outcome: &str
         lc_bin: s.lc_bin.clone(),
         client: None,
     };
-    let lib = RealLib { seam: SeamRunner { home: s.home.clone(), out: &out }, s: s.clone(), beads };
+    let lib = RealLib {
+        seam: SeamRunner {
+            home: s.home.clone(),
+            out: &out,
+        },
+        s: s.clone(),
+        beads,
+    };
     let mut gate_out = String::new();
     let _ = std::io::stdin().read_to_string(&mut gate_out);
     lib.noverdict(id, branch, repo, reason, outcome, &gate_out);
@@ -375,7 +453,14 @@ fn ask_rebase_loop_cmd(args: &[String]) -> i32 {
         lc_bin: s.lc_bin.clone(),
         client: None,
     };
-    let lib = RealLib { seam: SeamRunner { home: s.home.clone(), out: &out }, s: s.clone(), beads };
+    let lib = RealLib {
+        seam: SeamRunner {
+            home: s.home.clone(),
+            out: &out,
+        },
+        s: s.clone(),
+        beads,
+    };
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     lib.ask_rebase_loop(&refs);
     0
@@ -399,7 +484,9 @@ fn run_dir() -> Result<PathBuf, String> {
 
 /// The declared harness home (`SPIRA_HOME`, else `$SPIRA_RELEASE/spira`) when it holds `lib.sh`.
 fn harness_home(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    spira_config::resolve::locate_home(env).ok().filter(|p| p.join("lib.sh").is_file())
+    spira_config::resolve::locate_home(env)
+        .ok()
+        .filter(|p| p.join("lib.sh").is_file())
 }
 
 // ── family R (sp-81t4d, "wave 4.17" — landed verification) ──────────────────────────────
@@ -415,19 +502,29 @@ fn resolve_home() -> Result<PathBuf, String> {
         return Ok(h);
     }
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    harness_home(&env).ok_or_else(|| "neither SPIRA_HOME nor SPIRA_RELEASE names a harness home holding lib.sh".to_string())
+    harness_home(&env).ok_or_else(|| {
+        "neither SPIRA_HOME nor SPIRA_RELEASE names a harness home holding lib.sh".to_string()
+    })
 }
 
 /// `SPIRA_HOME_REPO` is a registered key, read through `cfg`; `BD_TIMEOUT`/
 /// `SPIRA_BDJSON_FIXTURE` are not, so they are read off the environment.
 fn resolve_beads(home: &Path) -> Result<RealBeads, String> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let ad_hoc = |k: &str, d: &str| env.get(k).filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| d.to_string());
+    let ad_hoc = |k: &str, d: &str| {
+        env.get(k)
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .unwrap_or_else(|| d.to_string())
+    };
     Ok(RealBeads {
         home: home.to_path_buf(),
         timeout: ad_hoc("BD_TIMEOUT", "180").parse().unwrap_or(180),
         home_repo: spira_config::process::cfg("SPIRA_HOME_REPO")?,
-        fixture: env.get("SPIRA_BDJSON_FIXTURE").filter(|s| !s.is_empty()).map(PathBuf::from),
+        fixture: env
+            .get("SPIRA_BDJSON_FIXTURE")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
         // Content only (titles): nothing here decides on a bead's state.
         lc_bin: None,
         client: None,
@@ -462,8 +559,21 @@ fn pr_merged_cmd(repo: &str, branch: &str) -> i32 {
 /// lib.sh `conflict_reopen_note` alone.
 fn conflict_note_cmd(args: &[String]) -> i32 {
     let get = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
-    let rq_n = args.get(6).map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("1");
-    let note = land_verify::conflict_reopen_note(&RealGit, Path::new(get(0)), get(1), get(2), get(3), get(4), get(5), rq_n);
+    let rq_n = args
+        .get(6)
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("1");
+    let note = land_verify::conflict_reopen_note(
+        &RealGit,
+        Path::new(get(0)),
+        get(1),
+        get(2),
+        get(3),
+        get(4),
+        get(5),
+        rq_n,
+    );
     print!("{note}");
     0
 }
@@ -471,7 +581,10 @@ fn conflict_note_cmd(args: &[String]) -> i32 {
 /// `landing-pass other-beads <repo> <branch> <base> <files>`: lib.sh
 /// `other_beads_on_conflicts` alone.
 fn other_beads_cmd(repo: &str, branch: &str, base: &str, files: &str) -> i32 {
-    print!("{}", land_verify::other_beads_on_conflicts(&RealGit, Path::new(repo), branch, base, files));
+    print!(
+        "{}",
+        land_verify::other_beads_on_conflicts(&RealGit, Path::new(repo), branch, base, files)
+    );
     0
 }
 
@@ -505,7 +618,10 @@ mod tests {
         let dir = testkit::TempDir::new("lp-try-lock");
         let path = dir.join("landing.lock");
         let f = try_lock(&path, "landing").unwrap().unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap().trim(), format!("pid={} verb=landing", std::process::id()));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap().trim(),
+            format!("pid={} verb=landing", std::process::id())
+        );
         let flags = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFD) };
         assert!(flags & libc::FD_CLOEXEC != 0);
     }

@@ -19,8 +19,8 @@ use super::mending::MendingRecord;
 use super::{Read, Store};
 use crate::control::keys;
 use crate::control::records::{
-    decode, encode, entered_at, fold_entered, Audit, BatchIndex, BatchRecord, LifecycleRecord,
-    fold_batch_events, Member, BATCH_EVENTS, ENTERED,
+    decode, encode, entered_at, fold_batch_events, fold_entered, Audit, BatchIndex, BatchRecord,
+    LifecycleRecord, Member, BATCH_EVENTS, ENTERED,
 };
 
 /// A machine event's audit, in the dolt `event` row's terms.
@@ -188,10 +188,28 @@ impl Cascade {
 
     /// A landing's member whose bead row did not take `Delivered` (`refusal` is `None` with no
     /// row to take it): named in the landing's answer, and audited as refused when it commits.
-    fn leave_undelivered(&mut self, id: &str, from: &str, refusal: Option<&Refusal>, kind: &BeadEventKind, actor: &str, at: i64) {
+    fn leave_undelivered(
+        &mut self,
+        id: &str,
+        from: &str,
+        refusal: Option<&Refusal>,
+        kind: &BeadEventKind,
+        actor: &str,
+        at: i64,
+    ) {
         let why = refusal.map_or_else(|| "no lifecycle row".to_string(), |r| format!("{r:?}"));
         let named = format!("member {id}: bead row did not take Delivered: {why}");
-        let mut audit = machine_audit("bead", id, from, from, from, refusal, evidence_of(kind), actor, at);
+        let mut audit = machine_audit(
+            "bead",
+            id,
+            from,
+            from,
+            from,
+            refusal,
+            evidence_of(kind),
+            actor,
+            at,
+        );
         audit.applied = false;
         audit.refusal.get_or_insert_with(|| "NoLifecycleRow".into());
         if let Value::Object(evidence) = &mut audit.evidence {
@@ -314,7 +332,11 @@ impl Planned {
     /// The cascade with round `id`'s queue fields set in it (see [`Cascade::set_round`]); a
     /// cascade that plans no write of the round is a fault of the verb, never a silent drop of
     /// the fields.
-    pub fn with_round(self, id: &str, fields: Option<&BTreeMap<String, String>>) -> Result<Planned> {
+    pub fn with_round(
+        self,
+        id: &str,
+        fields: Option<&BTreeMap<String, String>>,
+    ) -> Result<Planned> {
         match (self, fields) {
             (Planned::Cascade(mut c), Some(f)) => {
                 if !c.set_round(id, f) {
@@ -375,7 +397,9 @@ fn landed_here(row: &bead::LifecycleRow, tip: &str, sha: &str) -> bool {
     };
     row.state == BeadState::Landed
         && (reason == tip
-            || ["merge-tree", "ancestry", "landed"].iter().any(|by| reason == format!("{by}:{sha}"))
+            || ["merge-tree", "ancestry", "landed"]
+                .iter()
+                .any(|by| reason == format!("{by}:{sha}"))
             || reason.starts_with(&format!("settle-landed:{tip} ")))
 }
 
@@ -439,7 +463,13 @@ impl<B: Backend> Store<B> {
             })
             .collect();
         loop {
-            for Run { name, cursor, buf, done } in runs.iter_mut().filter(|r| r.buf.is_empty() && !r.done) {
+            for Run {
+                name,
+                cursor,
+                buf,
+                done,
+            } in runs.iter_mut().filter(|r| r.buf.is_empty() && !r.done)
+            {
                 let page = match name {
                     Some(n) => self.contract().range_in_state(
                         keys::DELIVERIES,
@@ -448,9 +478,10 @@ impl<B: Backend> Store<B> {
                         chunk,
                         rev,
                     )?,
-                    None => self
-                        .contract()
-                        .range_at(keys::DELIVERIES, cursor.as_deref(), chunk, rev)?,
+                    None => {
+                        self.contract()
+                            .range_at(keys::DELIVERIES, cursor.as_deref(), chunk, rev)?
+                    }
                 };
                 *done = page.len() < chunk;
                 *cursor = page.last().map(|i| i.key.clone()).or(cursor.take());
@@ -482,14 +513,20 @@ impl<B: Backend> Store<B> {
 
     /// The round `id` and its key, as [`Store::batch`], for each id under `batch-ids/` after
     /// `after`, in id order, at most `limit`: a page by the id index, never the rounds' prefix.
-    pub fn batches_page(&self, after: Option<&str>, limit: usize) -> Result<Vec<(String, Read<BatchRecord>)>> {
+    pub fn batches_page(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, Read<BatchRecord>)>> {
         const CHUNK: usize = 500;
         let rev = self.contract().head()?;
         let mut cursor = after.map(keys::batch_index);
         let mut out = Vec::new();
         while out.len() < limit {
             let want = CHUNK.min(limit - out.len());
-            let page = self.contract().range_at(keys::BATCH_IDS, cursor.as_deref(), want, rev)?;
+            let page = self
+                .contract()
+                .range_at(keys::BATCH_IDS, cursor.as_deref(), want, rev)?;
             for i in &page {
                 let id = i.key.strip_prefix(keys::BATCH_IDS).unwrap_or(&i.key);
                 out.extend(self.batch(id)?);
@@ -514,8 +551,19 @@ impl<B: Backend> Store<B> {
                 .ok_or_else(|| Error::Backend(format!("{state:?}: no state name")))?;
             let mut cursor: Option<String> = None;
             loop {
-                let page = self.contract().range_in_state(keys::BATCHES, &name, cursor.as_deref(), CHUNK, rev)?;
-                out.extend(page.iter().filter(|i| batch_key(&i.key).is_some()).map(round_of).collect::<Result<Vec<_>>>()?);
+                let page = self.contract().range_in_state(
+                    keys::BATCHES,
+                    &name,
+                    cursor.as_deref(),
+                    CHUNK,
+                    rev,
+                )?;
+                out.extend(
+                    page.iter()
+                        .filter(|i| batch_key(&i.key).is_some())
+                        .map(round_of)
+                        .collect::<Result<Vec<_>>>()?,
+                );
                 if page.len() < CHUNK {
                     break;
                 }
@@ -527,7 +575,11 @@ impl<B: Backend> Store<B> {
 
     /// The rounds opened at or after `since`, newest first, at most `limit`: one backward range
     /// of the `opened_at` index.
-    pub fn batches_opened_since(&self, since: i64, limit: usize) -> Result<Vec<(String, Read<BatchRecord>)>> {
+    pub fn batches_opened_since(
+        &self,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<(String, Read<BatchRecord>)>> {
         let rev = self.contract().head()?;
         self.contract()
             .range_newest_opened(keys::BATCHES, since, limit, rev)?
@@ -542,7 +594,9 @@ impl<B: Backend> Store<B> {
         const TIES: usize = 256;
         let first = self.batches_opened_since(i64::MIN, n)?;
         match first.last() {
-            Some((_, last)) if first.len() == n => self.batches_opened_since(last.value.opened_at, n + TIES),
+            Some((_, last)) if first.len() == n => {
+                self.batches_opened_since(last.value.opened_at, n + TIES)
+            }
             _ => Ok(first),
         }
     }
@@ -1022,7 +1076,12 @@ impl<B: Backend> Store<B> {
             repo: row.repo.clone(),
         };
         for m in members {
-            c.put(self, &keys::batch_member(&m.bead_id, &row.batch_id), &ix, &[key])?;
+            c.put(
+                self,
+                &keys::batch_member(&m.bead_id, &row.batch_id),
+                &ix,
+                &[key],
+            )?;
         }
         Ok(())
     }
@@ -1065,8 +1124,12 @@ impl<B: Backend> Store<B> {
                 merge_sha: sha.clone(),
                 proof,
             };
-            if let Err(refusal) = self.bead_step(&mut c, &m.bead_id, landed.clone(), &ev.actor, at)? {
-                let from = c.get::<B, LifecycleRecord>(self, &keys::lifecycle(&m.bead_id))?.map_or("", |r| r.row.state.as_str());
+            if let Err(refusal) =
+                self.bead_step(&mut c, &m.bead_id, landed.clone(), &ev.actor, at)?
+            {
+                let from = c
+                    .get::<B, LifecycleRecord>(self, &keys::lifecycle(&m.bead_id))?
+                    .map_or("", |r| r.row.state.as_str());
                 c.leave_undelivered(&m.bead_id, from, refusal.as_ref(), &landed, &ev.actor, at);
             }
         }
@@ -1077,7 +1140,10 @@ impl<B: Backend> Store<B> {
     pub fn round_ids_of(&self, bead: &str) -> Result<Vec<String>> {
         let prefix = keys::batch_members_of(bead);
         let (entries, _) = self.contract().list(&[&prefix], &Selector::Everything)?;
-        Ok(entries.iter().filter_map(|e| e.key.strip_prefix(&prefix).map(str::to_string)).collect())
+        Ok(entries
+            .iter()
+            .filter_map(|e| e.key.strip_prefix(&prefix).map(str::to_string))
+            .collect())
     }
 
     /// The rounds not yet finished that name `bead` as a member, by id.
@@ -1094,7 +1160,10 @@ impl<B: Backend> Store<B> {
             let Some((r, _)) = self.read::<BatchRecord>(&keys::batch(&ix.repo, id), None)? else {
                 continue;
             };
-            if !matches!(r.value.row.state.as_str(), "LANDED" | "SETTLED" | "ABANDONED") {
+            if !matches!(
+                r.value.row.state.as_str(),
+                "LANDED" | "SETTLED" | "ABANDONED"
+            ) {
                 out.push(r.value.row);
             }
         }

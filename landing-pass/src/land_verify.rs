@@ -10,11 +10,11 @@
 //! does not serve it) and the branch reap through `hel::verbs`, in-process; `pr_merged` asks
 //! GitHub through `gh`, the one child left here.
 
-use spira_config::bounded::Counted as _;
 use crate::model::BeadRow;
 use crate::ports::Git;
 use crate::report::Reporter;
 use regex::Regex;
+use spira_config::bounded::Counted as _;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -37,7 +37,12 @@ pub fn land_subject(id: &str, title: &str) -> String {
 /// whitespace (including a newline) becomes one space, then the first 120 Unicode
 /// characters (not bytes) of that.
 pub fn collapse_title(raw: &str) -> String {
-    raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect()
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(120)
+        .collect()
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -61,11 +66,20 @@ pub fn is_work_type(t: &str, close_types: &str) -> bool {
 /// gh runs as `forge::real` runs it: `timeout $GH_TIMEOUT $SPIRA_GH <args>`; an empty
 /// `SPIRA_GH` is the system gh.
 pub fn pr_merged(repo: &Path, branch: &str) -> bool {
-    let gh = spira_config::process::cfg("SPIRA_GH").ok().filter(|g| !g.is_empty()).unwrap_or_else(|| "gh".into());
-    let secs = std::env::var("GH_TIMEOUT").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "120".into());
+    let gh = spira_config::process::cfg("SPIRA_GH")
+        .ok()
+        .filter(|g| !g.is_empty())
+        .unwrap_or_else(|| "gh".into());
+    let secs = std::env::var("GH_TIMEOUT")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "120".into());
     // FORK-EDGE: gh stays the child, under timeout
     let mut c = std::process::Command::new("timeout");
-    c.current_dir(repo).arg(secs).arg(gh).args(["pr", "view", branch, "--json", "state", "-q", ".state"]);
+    c.current_dir(repo)
+        .arg(secs)
+        .arg(gh)
+        .args(["pr", "view", branch, "--json", "state", "-q", ".state"]);
     c.stdin(Stdio::null()).stderr(Stdio::null());
     match c.counted().output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim() == "MERGED",
@@ -82,7 +96,9 @@ pub fn pr_merged(repo: &Path, branch: &str) -> bool {
 /// `own_id` itself.
 pub fn other_bead_ids(subjects: &str, own_id: &str) -> String {
     let prefix = own_id.split('-').next().unwrap_or(own_id);
-    let Ok(re) = Regex::new(&format!(r"{}-[a-z0-9]+", regex::escape(prefix))) else { return String::new() };
+    let Ok(re) = Regex::new(&format!(r"{}-[a-z0-9]+", regex::escape(prefix))) else {
+        return String::new();
+    };
     let mut ids = std::collections::BTreeSet::new();
     for m in re.find_iter(subjects) {
         let s = m.as_str();
@@ -97,14 +113,24 @@ pub fn other_bead_ids(subjects: &str, own_id: &str) -> String {
 /// whose commits touched `files` on `base` since `br` diverged, excluding `br`'s own id.
 /// `files` empty, or no merge base, or no matching commits → `""` (never an error the
 /// caller must handle — a conflict note is still owed either way).
-pub fn other_beads_on_conflicts(git: &dyn Git, repo: &Path, br: &str, base: &str, files: &str) -> String {
+pub fn other_beads_on_conflicts(
+    git: &dyn Git,
+    repo: &Path,
+    br: &str,
+    base: &str,
+    files: &str,
+) -> String {
     if files.trim().is_empty() {
         return String::new();
     }
     let own_id = br.strip_prefix("spira/").unwrap_or(br);
-    let Some(mb) = git.merge_base(repo, base, &format!("refs/heads/{br}")) else { return String::new() };
+    let Some(mb) = git.merge_base(repo, base, &format!("refs/heads/{br}")) else {
+        return String::new();
+    };
     let paths: Vec<&str> = files.split_whitespace().collect();
-    let Some(subjects) = git.log_subjects(repo, &format!("{}..{base}", mb.trim()), &paths) else { return String::new() };
+    let Some(subjects) = git.log_subjects(repo, &format!("{}..{base}", mb.trim()), &paths) else {
+        return String::new();
+    };
     if subjects.trim().is_empty() {
         return String::new();
     }
@@ -114,8 +140,21 @@ pub fn other_beads_on_conflicts(git: &dyn Git, repo: &Path, br: &str, base: &str
 /// The pure half of lib.sh `conflict_reopen_note`: the note text, given everything its git
 /// calls would have resolved (`base_display`, `rn` — the commit count, `other_beads`).
 #[allow(clippy::too_many_arguments)]
-pub fn format_conflict_note(br: &str, base_display: &str, name: &str, conflicts: &str, actor: &str, rq_n: &str, rn: &str, other_beads: &str) -> String {
-    let conflicts_disp = if conflicts.is_empty() { "unknown" } else { conflicts };
+pub fn format_conflict_note(
+    br: &str,
+    base_display: &str,
+    name: &str,
+    conflicts: &str,
+    actor: &str,
+    rq_n: &str,
+    rn: &str,
+    other_beads: &str,
+) -> String {
+    let conflicts_disp = if conflicts.is_empty() {
+        "unknown"
+    } else {
+        conflicts
+    };
     let mut note = format!(
         "Reopened by {actor}: {br} does not rebase onto {base_display} in {name}; conflicts in {conflicts_disp}. \
 This is rebase-conflict attempt {rq_n} on this bead. The branch carries {rn} commit(s) from the previous \
@@ -133,11 +172,32 @@ session — resume from the existing work."
 
 /// lib.sh `conflict_reopen_note <repo> <br> <base> <name> <conflicts> <actor> [rq_n=1]`.
 #[allow(clippy::too_many_arguments)]
-pub fn conflict_reopen_note(git: &dyn Git, repo: &Path, br: &str, base: &str, name: &str, conflicts: &str, actor: &str, rq_n: &str) -> String {
+pub fn conflict_reopen_note(
+    git: &dyn Git,
+    repo: &Path,
+    br: &str,
+    base: &str,
+    name: &str,
+    conflicts: &str,
+    actor: &str,
+    rq_n: &str,
+) -> String {
     let base_display = base.strip_prefix("refs/remotes/").unwrap_or(base);
-    let rn = git.count(repo, &format!("{base}..{br}")).map(|n| n.to_string()).unwrap_or_else(|| "?".into());
+    let rn = git
+        .count(repo, &format!("{base}..{br}"))
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "?".into());
     let other_beads = other_beads_on_conflicts(git, repo, br, base, conflicts);
-    format_conflict_note(br, base_display, name, conflicts, actor, rq_n, &rn, &other_beads)
+    format_conflict_note(
+        br,
+        base_display,
+        name,
+        conflicts,
+        actor,
+        rq_n,
+        &rn,
+        &other_beads,
+    )
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -149,7 +209,10 @@ pub fn conflict_reopen_note(git: &dyn Git, repo: &Path, br: &str, base: &str, na
 /// or LANDED (sp-mve9i; `spira-lc close-on-land`'s own rule). Never bd's status or the
 /// retired submitted label. A bead the machine holds no row for is left alone.
 pub fn should_close_on_land(row: &BeadRow) -> bool {
-    matches!(row.state.as_str(), "SUBMITTED" | "CERTIFIED" | "IN_DELIVERY" | "LANDED")
+    matches!(
+        row.state.as_str(),
+        "SUBMITTED" | "CERTIFIED" | "IN_DELIVERY" | "LANDED"
+    )
 }
 
 fn label_value<'a>(labels: &'a [String], prefix: &str) -> Option<&'a str> {
@@ -175,7 +238,14 @@ pub(crate) fn hel_reap(id: &str, branch: &str, repo: &str, why: &str) -> Result<
 /// one never handed on, or ended another way, is left alone. On a successful close, best-effort reaps the branch through `hel` (family X's own chokepoint; never touched
 /// directly here).
 #[allow(clippy::too_many_arguments)]
-pub fn close_on_land(git: &dyn Git, out: &Reporter, home: &Path, row: Option<&BeadRow>, id: &str, sha: &str) {
+pub fn close_on_land(
+    git: &dyn Git,
+    out: &Reporter,
+    home: &Path,
+    row: Option<&BeadRow>,
+    id: &str,
+    sha: &str,
+) {
     let Some(row) = row else { return };
     if !should_close_on_land(row) {
         return;
@@ -183,20 +253,33 @@ pub fn close_on_land(git: &dyn Git, out: &Reporter, home: &Path, row: Option<&Be
     let shown_sha = if sha.is_empty() { "unknown" } else { sha };
     let reason = format!("OUTCOME: landed\nClosed by the landing pass: work landed at {shown_sha} (law-closed-is-not-landed).\n");
     if !bdq_close(id, &reason) {
-        out.log(&format!("land-close {id}: bd close failed — left submitted (LANDED is on the lifecycle record)"));
+        out.log(&format!(
+            "land-close {id}: bd close failed — left submitted (LANDED is on the lifecycle record)"
+        ));
         return;
     }
-    out.log(&format!("land-close {id}: closed at {shown_sha} (submitted -> landed)"));
+    out.log(&format!(
+        "land-close {id}: closed at {shown_sha} (submitted -> landed)"
+    ));
 
-    let (Some(repo_label), Some(branch_label)) = (label_value(&row.labels, "repo:"), label_value(&row.labels, "branch:")) else { return };
+    let (Some(repo_label), Some(branch_label)) = (
+        label_value(&row.labels, "repo:"),
+        label_value(&row.labels, "branch:"),
+    ) else {
+        return;
+    };
     let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), home);
-    let Some(root) = reg.root(repo_label) else { return };
+    let Some(root) = reg.root(repo_label) else {
+        return;
+    };
     if !git.branch_exists(Path::new(&root), branch_label) {
         return;
     }
     match hel_reap(id, branch_label, &root, &format!("landed at {shown_sha}")) {
         Ok(()) => out.log(&format!("land-close {id}: reaped branch {branch_label}")),
-        Err(e) => out.log(&format!("land-close {id}: branch {branch_label} not reaped: {e} — left for the Hel")),
+        Err(e) => out.log(&format!(
+            "land-close {id}: branch {branch_label} not reaped: {e} — left for the Hel"
+        )),
     }
 }
 
@@ -204,13 +287,15 @@ pub fn close_on_land(git: &dyn Git, out: &Reporter, home: &Path, row: Option<&Be
 mod tests {
     use super::*;
 
-
     // ── land_subject / collapse_title ──────────────────────────────────────
 
     #[test_id(t8ixnva)]
     #[test]
     fn land_subject_appends_the_title() {
-        assert_eq!(land_subject("sp-titled", "a fix with a title"), "spira: land sp-titled — a fix with a title");
+        assert_eq!(
+            land_subject("sp-titled", "a fix with a title"),
+            "spira: land sp-titled — a fix with a title"
+        );
     }
 
     #[test_id(ty326zd)]
@@ -241,14 +326,21 @@ mod tests {
 
     // ── a real git repo, for the conflict-note family below ──
 
-
-
     // ── other_beads_on_conflicts / conflict_reopen_note ─────────────────────
 
     #[test_id(t106ibb)]
     #[test]
     fn format_conflict_note_names_other_beads_when_present() {
-        let note = format_conflict_note("spira/sp-a", "origin/main", "spira", "f.txt", "sentinel", "2", "3", "sp-b");
+        let note = format_conflict_note(
+            "spira/sp-a",
+            "origin/main",
+            "spira",
+            "f.txt",
+            "sentinel",
+            "2",
+            "3",
+            "sp-b",
+        );
         assert!(note.contains("rebase-conflict attempt 2"));
         assert!(note.contains("3 commit(s)"));
         assert!(note.contains("Those files were changed on origin/main by sp-b"));
@@ -257,7 +349,16 @@ mod tests {
     #[test_id(t2uqsvz)]
     #[test]
     fn format_conflict_note_names_no_escalation_when_no_other_beads() {
-        let note = format_conflict_note("spira/sp-a", "origin/main", "spira", "", "sentinel", "1", "0", "");
+        let note = format_conflict_note(
+            "spira/sp-a",
+            "origin/main",
+            "spira",
+            "",
+            "sentinel",
+            "1",
+            "0",
+            "",
+        );
         assert!(note.contains("conflicts in unknown"));
         assert!(note.contains("A merge conflict is not an escalation"));
     }
@@ -293,8 +394,19 @@ mod tests {
         for st in ["SUBMITTED", "CERTIFIED", "IN_DELIVERY", "LANDED"] {
             assert!(should_close_on_land(&row(st, &[])), "{st}");
         }
-        for st in ["READY", "WORKING", "REWORK", "DROPPED", "SUPERSEDED", "DONE", "-"] {
-            assert!(!should_close_on_land(&row(st, &["spira-submitted"])), "{st}");
+        for st in [
+            "READY",
+            "WORKING",
+            "REWORK",
+            "DROPPED",
+            "SUPERSEDED",
+            "DONE",
+            "-",
+        ] {
+            assert!(
+                !should_close_on_land(&row(st, &["spira-submitted"])),
+                "{st}"
+            );
         }
     }
 
@@ -303,7 +415,15 @@ mod tests {
     #[test]
     fn other_bead_ids_follow_the_branchs_configured_prefix_not_the_default() {
         let subjects = "tt-abc123: fix the thing\ntt-own: branch work\nsp-def456: someone elses\n";
-        assert_eq!(other_bead_ids(subjects, "tt-own"), "tt-abc123", "the configured prefix is found and the own id left out");
-        assert_eq!(other_bead_ids(subjects, "sp-own"), "sp-def456", "a branch under the default prefix matches only that prefix");
+        assert_eq!(
+            other_bead_ids(subjects, "tt-own"),
+            "tt-abc123",
+            "the configured prefix is found and the own id left out"
+        );
+        assert_eq!(
+            other_bead_ids(subjects, "sp-own"),
+            "sp-def456",
+            "a branch under the default prefix matches only that prefix"
+        );
     }
 }

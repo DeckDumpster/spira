@@ -26,29 +26,63 @@ impl World for Fake {
     fn repos(&self) -> Vec<Repo> {
         let mut names: Vec<String> = self.files.keys().map(|(r, _)| r.clone()).collect();
         names.dedup();
-        names.into_iter().map(|name| Repo { name, path: "r".into(), git_ref: "main".into() }).collect()
+        names
+            .into_iter()
+            .map(|name| Repo {
+                name,
+                path: "r".into(),
+                git_ref: "main".into(),
+            })
+            .collect()
     }
     fn read(&self, repo: &Repo, file: &str) -> Result<Option<String>, String> {
         Ok(self.files.get(&(repo.name.clone(), file.into())).cloned())
     }
     fn naming(&self, repo: &Repo, needle: &str) -> Vec<String> {
-        self.files.iter().filter(|((r, _), t)| *r == repo.name && t.contains(needle)).map(|((_, f), _)| f.clone()).chain([".github/ci.yml".to_string()]).collect()
+        self.files
+            .iter()
+            .filter(|((r, _), t)| *r == repo.name && t.contains(needle))
+            .map(|((_, f), _)| f.clone())
+            .chain([".github/ci.yml".to_string()])
+            .collect()
     }
     fn rust(&self) -> Result<RustSupport, String> {
-        self.rust.clone().map(|stable| RustSupport { stable }).ok_or_else(|| "static.rust-lang.org unreachable".into())
+        self.rust
+            .clone()
+            .map(|stable| RustSupport { stable })
+            .ok_or_else(|| "static.rust-lang.org unreachable".into())
     }
     fn node(&self) -> Result<EolSupport, String> {
         self.node.clone().ok_or_else(|| "nodejs unreachable".into())
     }
     fn python(&self) -> Result<EolSupport, String> {
-        self.py.clone().ok_or_else(|| "endoflife.date unreachable".into())
+        self.py
+            .clone()
+            .ok_or_else(|| "endoflife.date unreachable".into())
     }
     fn open_bump(&self, repo: &Repo, rt: Runtime) -> Result<Option<String>, String> {
-        let own = self.open.borrow().get(&format!("{} {}", repo.name, rt.name())).cloned();
-        Ok(own.or_else(|| self.foreign.iter().find(|(r, _, t)| *r == repo.name && names_bump(t, rt)).map(|(_, id, _)| id.clone())))
+        let own = self
+            .open
+            .borrow()
+            .get(&format!("{} {}", repo.name, rt.name()))
+            .cloned();
+        Ok(own.or_else(|| {
+            self.foreign
+                .iter()
+                .find(|(r, _, t)| *r == repo.name && names_bump(t, rt))
+                .map(|(_, id, _)| id.clone())
+        }))
     }
-    fn file_bump(&self, repo: &Repo, rt: Runtime, title: &str, body: &str) -> Result<String, String> {
-        self.open.borrow_mut().insert(format!("{} {}", repo.name, rt.name()), "sp-x".into());
+    fn file_bump(
+        &self,
+        repo: &Repo,
+        rt: Runtime,
+        title: &str,
+        body: &str,
+    ) -> Result<String, String> {
+        self.open
+            .borrow_mut()
+            .insert(format!("{} {}", repo.name, rt.name()), "sp-x".into());
         self.filed.borrow_mut().push((title.into(), body.into()));
         Ok("sp-x".into())
     }
@@ -58,7 +92,13 @@ impl World for Fake {
 }
 
 fn eol(pairs: &[(&str, &str)], target: &str) -> EolSupport {
-    EolSupport { eol: pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), target: target.into() }
+    EolSupport {
+        eol: pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect(),
+        target: target.into(),
+    }
 }
 
 fn tc(v: &str) -> String {
@@ -68,14 +108,23 @@ fn tc(v: &str) -> String {
 #[test_id(t07f53f)]
 #[test]
 fn a_rust_pin_two_releases_behind_files_one_bead_and_a_second_pass_files_nothing() {
-    let mut w = Fake { rust: Some("1.94.0".into()), ..Default::default() }.file("old", "rust-toolchain.toml", &tc("1.92.0"));
-    w.files.insert(("old".into(), "ci.yml".into()), "toolchain: 1.92.0".into());
+    let mut w = Fake {
+        rust: Some("1.94.0".into()),
+        ..Default::default()
+    }
+    .file("old", "rust-toolchain.toml", &tc("1.92.0"));
+    w.files
+        .insert(("old".into(), "ci.yml".into()), "toolchain: 1.92.0".into());
     let o = pass(&w, 10);
     assert_eq!(o.filed, vec!["old rust"]);
     let filed = w.filed.borrow();
     assert_eq!(filed.len(), 1);
     assert_eq!(filed[0].0, "bump rust 1.92.0 to 1.94.0");
-    assert!(filed[0].1.contains("- rust-toolchain.toml") && filed[0].1.contains("- ci.yml") && filed[0].1.contains("## Build"));
+    assert!(
+        filed[0].1.contains("- rust-toolchain.toml")
+            && filed[0].1.contains("- ci.yml")
+            && filed[0].1.contains("## Build")
+    );
     drop(filed);
     let o = pass(&w, 10);
     assert!(o.filed.is_empty());
@@ -86,10 +135,13 @@ fn a_rust_pin_two_releases_behind_files_one_bead_and_a_second_pass_files_nothing
 #[test_id(tvv7fhm)]
 #[test]
 fn a_rust_pin_on_stable_or_inside_the_grace_files_nothing() {
-    let w = Fake { rust: Some("1.94.0".into()), ..Default::default() }
-        .file("current", "rust-toolchain.toml", &tc("1.94.0"))
-        .file("grace", "rust-toolchain.toml", &tc("1.93.1"))
-        .file("floating", "rust-toolchain.toml", &tc("stable"));
+    let w = Fake {
+        rust: Some("1.94.0".into()),
+        ..Default::default()
+    }
+    .file("current", "rust-toolchain.toml", &tc("1.94.0"))
+    .file("grace", "rust-toolchain.toml", &tc("1.93.1"))
+    .file("floating", "rust-toolchain.toml", &tc("stable"));
     let o = pass(&w, 10);
     assert!(o.filed.is_empty() && o.cannot_check.is_empty(), "{o:?}");
     assert_eq!(o.current, vec!["current rust", "grace rust"]);
@@ -98,7 +150,9 @@ fn a_rust_pin_on_stable_or_inside_the_grace_files_nothing() {
 #[test_id(t8nfr0z)]
 #[test]
 fn an_unreachable_source_is_cannot_check_and_files_nothing() {
-    let w = Fake::default().file("old", "rust-toolchain.toml", &tc("1.50.0")).file("n", ".nvmrc", "14\n");
+    let w = Fake::default()
+        .file("old", "rust-toolchain.toml", &tc("1.50.0"))
+        .file("n", ".nvmrc", "14\n");
     let o = pass(&w, 10);
     assert!(o.filed.is_empty() && o.current.is_empty());
     assert_eq!(o.cannot_check.len(), 2, "{o:?}");
@@ -108,10 +162,13 @@ fn an_unreachable_source_is_cannot_check_and_files_nothing() {
 #[test]
 fn a_node_pin_past_end_of_life_files_one_bead() {
     let node = eol(&[("18", "2025-04-30"), ("22", "2027-04-30")], "22.11.0");
-    let w = Fake { node: Some(node), ..Default::default() }
-        .file("web", ".nvmrc", "v18.20.0\n")
-        .file("web", "package.json", "{\"engines\":{\"node\":\">=18\"}}")
-        .file("ok", ".nvmrc", "22\n");
+    let w = Fake {
+        node: Some(node),
+        ..Default::default()
+    }
+    .file("web", ".nvmrc", "v18.20.0\n")
+    .file("web", "package.json", "{\"engines\":{\"node\":\">=18\"}}")
+    .file("ok", ".nvmrc", "22\n");
     let o = pass(&w, 10);
     assert_eq!(o.filed, vec!["web node"]);
     assert_eq!(o.current, vec!["ok node"]);
@@ -124,14 +181,21 @@ fn a_node_pin_past_end_of_life_files_one_bead() {
 #[test]
 fn a_python_floor_past_end_of_life_files_one_bead() {
     let py = eol(&[("3.8", "2024-10-07"), ("3.13", "2029-10-31")], "3.13.1");
-    let w = Fake { py: Some(py), ..Default::default() }.file("deck", "pyproject.toml", "requires-python = \">=3.8\"\n");
+    let w = Fake {
+        py: Some(py),
+        ..Default::default()
+    }
+    .file("deck", "pyproject.toml", "requires-python = \">=3.8\"\n");
     assert_eq!(pass(&w, 10).filed, vec!["deck python"]);
 }
 
 #[test_id(tvu9nrm)]
 #[test]
 fn the_batch_is_bounded() {
-    let mut w = Fake { rust: Some("1.94.0".into()), ..Default::default() };
+    let mut w = Fake {
+        rust: Some("1.94.0".into()),
+        ..Default::default()
+    };
     for r in ["a", "b", "c"] {
         w = w.file(r, "rust-toolchain.toml", &tc("1.80.0"));
     }
@@ -141,7 +205,11 @@ fn the_batch_is_bounded() {
 #[test_id(tk1zgu7)]
 #[test]
 fn an_unlisted_node_line_is_cannot_check_not_supported() {
-    let w = Fake { node: Some(eol(&[("22", "2027-04-30")], "22.1.0")), ..Default::default() }.file("w", ".nvmrc", "99\n");
+    let w = Fake {
+        node: Some(eol(&[("22", "2027-04-30")], "22.1.0")),
+        ..Default::default()
+    }
+    .file("w", ".nvmrc", "99\n");
     let o = pass(&w, 10);
     assert!(o.filed.is_empty() && o.current.is_empty());
     assert_eq!(o.cannot_check.len(), 1);
@@ -150,7 +218,8 @@ fn an_unlisted_node_line_is_cannot_check_not_supported() {
 #[test_id(tm76v1s)]
 #[test]
 fn parsers_read_the_upstream_shapes() {
-    let toml = "[pkg.cargo]\nversion = \"1.0.0 (x)\"\n[pkg.rust]\nversion = \"1.94.0 (abc 2026-03-01)\"\n";
+    let toml =
+        "[pkg.cargo]\nversion = \"1.0.0 (x)\"\n[pkg.rust]\nversion = \"1.94.0 (abc 2026-03-01)\"\n";
     assert_eq!(parse_rust_stable(toml).unwrap(), "1.94.0");
     assert!(parse_rust_stable("[pkg.cargo]\nversion = \"1.0.0\"\n").is_err());
     let n = parse_node(
@@ -176,8 +245,17 @@ fn civil_date_is_the_calendar_date() {
 #[test_id(t9b509a)]
 #[test]
 fn a_bump_bead_filed_outside_the_ledger_is_amended_not_duplicated() {
-    let foreign = vec![("old".to_string(), "sp-hand".to_string(), "Bump Rust toolchain 1.82.0 -> 1.99.1".to_string())];
-    let w = Fake { rust: Some("1.94.0".into()), foreign, ..Default::default() }.file("old", "rust-toolchain.toml", &tc("1.92.0"));
+    let foreign = vec![(
+        "old".to_string(),
+        "sp-hand".to_string(),
+        "Bump Rust toolchain 1.82.0 -> 1.99.1".to_string(),
+    )];
+    let w = Fake {
+        rust: Some("1.94.0".into()),
+        foreign,
+        ..Default::default()
+    }
+    .file("old", "rust-toolchain.toml", &tc("1.92.0"));
     let o = pass(&w, 10);
     assert!(o.filed.is_empty() && w.filed.borrow().is_empty(), "{o:?}");
     assert_eq!(o.open, vec!["old rust"]);

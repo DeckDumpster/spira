@@ -7,7 +7,9 @@ use std::env;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    spira_otel::metrics::process::begin_with("czar-pass", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
+    spira_otel::metrics::process::begin_with("czar-pass", || {
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
+    });
     let code = run(&env::args().skip(1).collect::<Vec<_>>());
     spira_otel::metrics::process::finish(code);
     ExitCode::from(code as u8)
@@ -31,17 +33,46 @@ fn run(args: &[String]) -> i32 {
 }
 
 const RELAXING_VERBS: [&str; 17] = [
-    "disable", "disarm", "silence", "mute", "suppress", "relax", "loosen", "lower", "raise", "bypass", "skip",
-    "turn off", "switch off", "stop running", "remove", "delete", "drop",
+    "disable",
+    "disarm",
+    "silence",
+    "mute",
+    "suppress",
+    "relax",
+    "loosen",
+    "lower",
+    "raise",
+    "bypass",
+    "skip",
+    "turn off",
+    "switch off",
+    "stop running",
+    "remove",
+    "delete",
+    "drop",
 ];
-const CHECK_NOUNS: [&str; 9] = ["check", "detector", "alarm", "alert", "watcher", "gate", "threshold", "grace", "guard"];
+const CHECK_NOUNS: [&str; 9] = [
+    "check",
+    "detector",
+    "alarm",
+    "alert",
+    "watcher",
+    "gate",
+    "threshold",
+    "grace",
+    "guard",
+];
 
 /// A czar default that disarms or relaxes a check (law-never-disarm-a-check-to-proceed).
 fn default_relaxes_a_check(text: &str) -> bool {
     let t = text.to_lowercase();
     RELAXING_VERBS.iter().any(|v| {
         t.match_indices(v).any(|(i, _)| {
-            let rest: String = t[i + v.len()..].chars().take_while(|c| !".;".contains(*c)).take(40).collect();
+            let rest: String = t[i + v.len()..]
+                .chars()
+                .take_while(|c| !".;".contains(*c))
+                .take(40)
+                .collect();
             CHECK_NOUNS.iter().any(|n| rest.contains(n))
         })
     })
@@ -61,6 +92,8 @@ mod tests {
         ] {
             assert!(default_relaxes_a_check(bad), "{bad}");
         }
-        assert!(!default_relaxes_a_check("enable spira-reconciler-prod.timer"));
+        assert!(!default_relaxes_a_check(
+            "enable spira-reconciler-prod.timer"
+        ));
     }
 }

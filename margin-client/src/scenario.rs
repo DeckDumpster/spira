@@ -1,6 +1,8 @@
 //! The one session the recorder runs against a real reader and the tests replay from its recording.
 
-use crate::{Anchor, Changes, Collection, CollectionInfo, CommentRef, Doc, HttpMargin, Margin, Thread};
+use crate::{
+    Anchor, Changes, Collection, CollectionInfo, CommentRef, Doc, HttpMargin, Margin, Thread,
+};
 use serde_json::{json, Value};
 
 /// What each step of the session returned.
@@ -27,16 +29,26 @@ pub const SECOND: &str = "fn zero() {}\nfn one() {}\nfn two() {}\nfn three() {}\
 fn browser(base: &str, method: &str, route: &str, body: Option<&Value>) -> Result<String, String> {
     let req = ureq::request(method, &format!("{base}{route}"));
     let sent = match body {
-        Some(b) => req.set("Content-Type", "application/json").send_string(&b.to_string()),
+        Some(b) => req
+            .set("Content-Type", "application/json")
+            .send_string(&b.to_string()),
         None => req.call(),
     };
-    sent.map_err(|e| format!("{method} {route}: {e}"))?.into_string().map_err(|e| e.to_string())
+    sent.map_err(|e| format!("{method} {route}: {e}"))?
+        .into_string()
+        .map_err(|e| e.to_string())
 }
 
 /// One poll of the change feed, sent here because the client only builds the request and reads the reply.
 fn feed(m: &HttpMargin) -> Result<Changes, String> {
     let req = m.changes_request(0, 0)?;
-    let sent = ureq::AgentBuilder::new().timeout(req.timeout).build().get(&req.url).set("Authorization", &format!("Bearer {}", req.token)).set("Accept", crate::ChangesRequest::ACCEPT).call();
+    let sent = ureq::AgentBuilder::new()
+        .timeout(req.timeout)
+        .build()
+        .get(&req.url)
+        .set("Authorization", &format!("Bearer {}", req.token))
+        .set("Accept", crate::ChangesRequest::ACCEPT)
+        .call();
     match sent {
         Ok(r) => {
             let status = r.status();
@@ -48,30 +60,84 @@ fn feed(m: &HttpMargin) -> Result<Changes, String> {
 }
 
 pub fn run(m: &HttpMargin) -> Result<Seen, String> {
-    let docs = [Doc { path: "src/a.rs".into(), kind: "code".into(), text: FIRST.into() }, Doc { path: "src/b.rs".into(), kind: "code".into(), text: "fn b() {}\n".into() }];
+    let docs = [
+        Doc {
+            path: "src/a.rs".into(),
+            kind: "code".into(),
+            text: FIRST.into(),
+        },
+        Doc {
+            path: "src/b.rs".into(),
+            kind: "code".into(),
+            text: "fn b() {}\n".into(),
+        },
+    ];
     let collection = m.post_collection("Scenario", "cover words", &docs, None)?;
     let id = collection.id.as_str();
     let open = m.collection(id)?;
-    let a = open.documents.iter().find(|d| d.path == "src/a.rs").ok_or("no src/a.rs")?.id.clone();
-    let anchor = Anchor { path: "src/a.rs".into(), first: 2, last: 3 };
+    let a = open
+        .documents
+        .iter()
+        .find(|d| d.path == "src/a.rs")
+        .ok_or("no src/a.rs")?
+        .id
+        .clone();
+    let anchor = Anchor {
+        path: "src/a.rs".into(),
+        first: 2,
+        last: 3,
+    };
     let held = m.post_comment(id, &anchor, "held note", true, None)?;
     let reply = m.post_comment(id, &anchor, "held answer", true, Some(&held.thread))?;
 
-    let read: Value = serde_json::from_str(&browser(&m.base, "GET", &format!("/api/collections/{id}"), None)?).map_err(|e| e.to_string())?; // not a path: the reader's route
-    let first_version = read["documents"].as_array().and_then(|d| d.iter().find(|d| d["path"] == "src/a.rs")).map(|d| d["version_id"].clone()).ok_or("the collection has no version_id")?;
+    let read: Value = serde_json::from_str(&browser(
+        &m.base,
+        "GET",
+        &format!("/api/collections/{id}"),
+        None,
+    )?)
+    .map_err(|e| e.to_string())?; // not a path: the reader's route
+    let first_version = read["documents"]
+        .as_array()
+        .and_then(|d| d.iter().find(|d| d["path"] == "src/a.rs"))
+        .map(|d| d["version_id"].clone())
+        .ok_or("the collection has no version_id")?;
     let agent_thread = m.thread(id, &held.thread)?;
     let second_version = m.post_version(&a, SECOND)?;
     let his = json!({"version_id": first_version, "first_line": 1, "last_line": 1, "body": "his note on the first version"});
     browser(&m.base, "POST", &format!("/c/{id}/threads"), Some(&his))?; // not a path: the reader's route
     let all = m.threads(id)?;
-    let his_on_first_version = all.iter().find(|t| t.comments.iter().any(|c| !c.by_agent())).map(|t| t.id.clone()).ok_or("his thread is not listed")?;
+    let his_on_first_version = all
+        .iter()
+        .find(|t| t.comments.iter().any(|c| !c.by_agent()))
+        .map(|t| t.id.clone())
+        .ok_or("his thread is not listed")?;
     let first_text = m.document_text(&a, 1)?;
     let second_text = m.document_text(&a, 2)?;
 
-    browser(&m.base, "POST", &format!("/c/{id}/publish"), Some(&json!({})))?; // not a path: the reader's route
+    browser(
+        &m.base,
+        "POST",
+        &format!("/c/{id}/publish"),
+        Some(&json!({})),
+    )?; // not a path: the reader's route
     let published = m.collection(id)?;
     let changes = feed(m)?;
     m.close(id)?;
     let closed = m.collection(id)?;
-    Ok(Seen { collection, open, held, reply, his_on_first_version, agent_thread, second_version, all, first_text, second_text, published, changes, closed })
+    Ok(Seen {
+        collection,
+        open,
+        held,
+        reply,
+        his_on_first_version,
+        agent_thread,
+        second_version,
+        all,
+        first_text,
+        second_text,
+        published,
+        changes,
+        closed,
+    })
 }

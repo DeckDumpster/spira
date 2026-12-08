@@ -20,10 +20,25 @@ struct Opts {
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts { dir: None, vocab: None, state: None, log: None, doors: None, doors_log: None, max: 5, command: None, context: String::new(), words: Vec::new() };
+    let mut o = Opts {
+        dir: None,
+        vocab: None,
+        state: None,
+        log: None,
+        doors: None,
+        doors_log: None,
+        max: 5,
+        command: None,
+        context: String::new(),
+        words: Vec::new(),
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let mut val = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        let mut val = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
         match a.as_str() {
             "--dir" => o.dir = Some(val("--dir")?.into()),
             "--vocab" => o.vocab = Some(val("--vocab")?.into()),
@@ -31,7 +46,11 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--log" => o.log = Some(val("--log")?.into()),
             "--doors" => o.doors = Some(val("--doors")?.into()),
             "--doors-log" => o.doors_log = Some(val("--doors-log")?.into()),
-            "--max" => o.max = val("--max")?.parse().map_err(|_| "--max needs a number".to_string())?,
+            "--max" => {
+                o.max = val("--max")?
+                    .parse()
+                    .map_err(|_| "--max needs a number".to_string())?
+            }
             "--command" => o.command = Some(val("--command")?),
             "--context" => o.context = val("--context")?,
             "-h" | "--help" => return Err(String::new()),
@@ -46,18 +65,25 @@ fn cfg_path(explicit: &Option<PathBuf>, key: &str, tail: &str) -> Result<PathBuf
         return Ok(p.clone());
     }
     let v = spira_config::process::cfg(key)?;
-    Ok(if tail.is_empty() { PathBuf::from(v) } else { PathBuf::from(v).join(tail) })
+    Ok(if tail.is_empty() {
+        PathBuf::from(v)
+    } else {
+        PathBuf::from(v).join(tail)
+    })
 }
 
 fn vocab_of(o: &Opts) -> Vocab {
     o.vocab
         .clone()
         .map(Ok)
-        .unwrap_or_else(|| spira_config::resolve::locate_home_for_process().map(|h| h.join("statute-vocab")))
-        .and_then(|p| Vocab::load(&p)).unwrap_or_else(|e| {
-        eprintln!("statute-check: {e}; ranking without synonyms");
-        Vocab::default()
-    })
+        .unwrap_or_else(|| {
+            spira_config::resolve::locate_home_for_process().map(|h| h.join("statute-vocab"))
+        })
+        .and_then(|p| Vocab::load(&p))
+        .unwrap_or_else(|e| {
+            eprintln!("statute-check: {e}; ranking without synonyms");
+            Vocab::default()
+        })
 }
 
 fn doors_of(o: &Opts) -> Option<Registry> {
@@ -65,16 +91,24 @@ fn doors_of(o: &Opts) -> Option<Registry> {
         .doors
         .clone()
         .map(Ok)
-        .unwrap_or_else(|| spira_config::resolve::locate_home_for_process().map(|h| h.join("doors.toml")))
+        .unwrap_or_else(|| {
+            spira_config::resolve::locate_home_for_process().map(|h| h.join("doors.toml"))
+        })
         .and_then(|p| std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display())))
         .and_then(|t| doors::parse(&t));
-    loaded.map_err(|e| eprintln!("statute-check: {e}; resources are not being matched to their tools")).ok()
+    loaded
+        .map_err(|e| {
+            eprintln!("statute-check: {e}; resources are not being matched to their tools")
+        })
+        .ok()
 }
 
 fn run_hook(o: &Opts) -> i32 {
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
-    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw) else { return 0 };
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return 0;
+    };
     if payload["tool_name"] != "Bash" {
         return 0;
     }
@@ -84,7 +118,11 @@ fn run_hook(o: &Opts) -> i32 {
     if found.classes.is_empty() && found.used_doors.is_empty() {
         return 0;
     }
-    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "statute-check", "hook");
+    spira_otel::metrics::process::begin(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "statute-check",
+        "hook",
+    );
     let shelf = cfg_path(&o.dir, "SPIRA_STATUTE_DIR", "").and_then(|d| load_shelf(&d));
     let state = cfg_path(&o.state, "SPIRA_RUN", "statute-check");
     let log = cfg_path(&o.log, "SPIRA_RUN", "statute-check/overrides.log");
@@ -93,10 +131,16 @@ fn run_hook(o: &Opts) -> i32 {
         println!("{}", hook::response(&hook::Outcome::Block("statute-check: SPIRA_RUN is not resolvable, so the window cannot be kept; a decision is not made unread.".into())));
         return 0;
     };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let env_override = std::env::var(hook::OVERRIDE).ok();
     let persona = std::env::var("SPIRA_RUNE").ok().filter(|r| !r.is_empty());
-    let session = payload["session_id"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| "session".into());
+    let session = payload["session_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "session".into());
     let outcome = hook::decide(
         &Inputs {
             command,
@@ -136,7 +180,11 @@ fn main() {
     if hook_mode {
         spira_otel::metrics::process::finish_and_exit(run_hook(&o));
     }
-    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "statute-check", "rank");
+    spira_otel::metrics::process::begin(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "statute-check",
+        "rank",
+    );
     let query = match &o.command {
         Some(c) => format!("{c} {}", o.context),
         None => o.words.join(" "),

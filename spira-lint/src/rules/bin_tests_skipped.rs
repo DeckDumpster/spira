@@ -18,7 +18,9 @@ round's unit tier skip them while it is set (the flag belongs only on a bin with
 /// Test-gated modules are followed too: their tests are skipped like any other.
 fn first_test(tree: &Tree, root: &str) -> Result<Option<(String, String)>, LintError> {
     if tree.entry(root).is_none() {
-        return Err(LintError::Refused(format!("{root}: bin source is not in the walk")));
+        return Err(LintError::Refused(format!(
+            "{root}: bin source is not in the walk"
+        )));
     }
     let mut seen = BTreeSet::new();
     let mut todo = vec![(root.to_string(), true)];
@@ -26,7 +28,9 @@ fn first_test(tree: &Tree, root: &str) -> Result<Option<(String, String)>, LintE
         if !seen.insert(file.clone()) {
             continue;
         }
-        let Some(text) = tree.text_of(&file) else { continue };
+        let Some(text) = tree.text_of(&file) else {
+            continue;
+        };
         if let Some(site) = test_sites(text.as_bytes()).into_iter().next() {
             return Ok(Some((site.fn_name, file)));
         }
@@ -58,7 +62,11 @@ fn test_key_line(manifest: &str, nth: usize) -> Option<usize> {
                 bins += 1;
                 bins == nth + 1
             };
-        } else if inside && line.split_once('=').is_some_and(|(k, _)| k.trim() == "test") {
+        } else if inside
+            && line
+                .split_once('=')
+                .is_some_and(|(k, _)| k.trim() == "test")
+        {
             return Some(i + 1);
         }
     }
@@ -66,7 +74,8 @@ fn test_key_line(manifest: &str, nth: usize) -> Option<usize> {
 }
 
 fn parse(path: &str, text: &str) -> Result<toml::Table, LintError> {
-    text.parse().map_err(|e| LintError::Refused(format!("{path}: {e}")))
+    text.parse()
+        .map_err(|e| LintError::Refused(format!("{path}: {e}")))
 }
 
 impl Rule for BinTestsSkipped {
@@ -88,7 +97,9 @@ impl Rule for BinTestsSkipped {
             .map(|m| m.iter().filter_map(|m| m.as_str()).collect())
             .unwrap_or_default();
         if members.is_empty() {
-            return Err(LintError::Refused(format!("{ROOT} has no [workspace] members — nothing to judge")));
+            return Err(LintError::Refused(format!(
+                "{ROOT} has no [workspace] members — nothing to judge"
+            )));
         }
 
         let mut out = Vec::new();
@@ -96,12 +107,19 @@ impl Rule for BinTestsSkipped {
             let manifest_path = format!("{dir}/Cargo.toml");
             let text = tree.read_text(&manifest_path);
             let manifest = parse(&manifest_path, &text)?;
-            let bins = manifest.get("bin").and_then(|b| b.as_array()).into_iter().flatten();
+            let bins = manifest
+                .get("bin")
+                .and_then(|b| b.as_array())
+                .into_iter()
+                .flatten();
             for (nth, bin) in bins.enumerate() {
                 if bin.get("test").and_then(|t| t.as_bool()) != Some(false) {
                     continue;
                 }
-                let source = bin.get("path").and_then(|p| p.as_str()).unwrap_or("src/main.rs");
+                let source = bin
+                    .get("path")
+                    .and_then(|p| p.as_str())
+                    .unwrap_or("src/main.rs");
                 let name = bin.get("name").and_then(|n| n.as_str()).unwrap_or(dir);
                 if let Some((test_fn, file)) = first_test(tree, &format!("{dir}/{source}"))? {
                     out.push(Finding {
@@ -136,13 +154,23 @@ mod tests {
 
     fn run(tag: &str, manifest: &str, files: &[(&str, &str)]) -> Result<Vec<String>, LintError> {
         let t = TempDir::new(tag);
-        let base = [(ROOT, "[workspace]\nmembers = [\"demo\"]\n"), ("demo/Cargo.toml", manifest), ("demo/src/other.rs", "fn main() {}\n")];
+        let base = [
+            (ROOT, "[workspace]\nmembers = [\"demo\"]\n"),
+            ("demo/Cargo.toml", manifest),
+            ("demo/src/other.rs", "fn main() {}\n"),
+        ];
         let all: Vec<(&str, &str)> = base.into_iter().chain(files.iter().copied()).collect();
         for (path, text) in &all {
             t.write(path, text);
         }
-        let tree = Tree::from_paths(t.path(), all.iter().map(|(p, _)| *p), std::iter::empty::<&str>());
-        BinTestsSkipped.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        let tree = Tree::from_paths(
+            t.path(),
+            all.iter().map(|(p, _)| *p),
+            std::iter::empty::<&str>(),
+        );
+        BinTestsSkipped
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(t7dh70v)]
@@ -150,14 +178,23 @@ mod tests {
     fn a_skipped_bin_with_a_test_in_its_root_is_one_finding_at_the_test_key() {
         let got = run("binskip-root", SKIPPED, &[(MAIN, A_TEST)]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("bin-tests-skipped: demo/Cargo.toml:7:"), "{got:?}");
-        assert!(got[0].contains("bin demo ") && got[0].contains("unrun in demo/src/main.rs"), "{got:?}");
+        assert!(
+            got[0].starts_with("bin-tests-skipped: demo/Cargo.toml:7:"),
+            "{got:?}"
+        );
+        assert!(
+            got[0].contains("bin demo ") && got[0].contains("unrun in demo/src/main.rs"),
+            "{got:?}"
+        );
     }
 
     #[test_id(t0seadb)]
     #[test]
     fn a_test_in_a_module_the_skipped_bin_loads_is_found() {
-        let files = [(MAIN, "mod cli;\nfn main() {}\n"), ("demo/src/cli.rs", A_TEST)];
+        let files = [
+            (MAIN, "mod cli;\nfn main() {}\n"),
+            ("demo/src/cli.rs", A_TEST),
+        ];
         let got = run("binskip-mod", SKIPPED, &files).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("unrun in demo/src/cli.rs"), "{got:?}");
@@ -169,25 +206,41 @@ mod tests {
         let manifest = "[[bin]]\nname = \"w\"\npath = \"src/bin/w.rs\"\ntest = false\n";
         let files = [
             ("demo/src/bin/w.rs", "mod a;\nfn main() {}\n"),
-            ("demo/src/bin/a.rs", "#[cfg(test)]\n#[path = \"a_tests.rs\"]\nmod tests;\n"),
+            (
+                "demo/src/bin/a.rs",
+                "#[cfg(test)]\n#[path = \"a_tests.rs\"]\nmod tests;\n",
+            ),
             ("demo/src/bin/a_tests.rs", "#[test]\nfn unrun() {}\n"),
         ];
         let got = run("binskip-srcbin", manifest, &files).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("unrun in demo/src/bin/a_tests.rs"), "{got:?}");
+        assert!(
+            got[0].contains("unrun in demo/src/bin/a_tests.rs"),
+            "{got:?}"
+        );
     }
 
     #[test_id(ti646j4)]
     #[test]
     fn a_skipped_bin_with_no_test_is_clean() {
-        let got = run("binskip-none", SKIPPED, &[(MAIN, "// #[test]\nfn main() { let _ = \"#[test]\"; }\n")]).unwrap();
+        let got = run(
+            "binskip-none",
+            SKIPPED,
+            &[(MAIN, "// #[test]\nfn main() { let _ = \"#[test]\"; }\n")],
+        )
+        .unwrap();
         assert!(got.is_empty(), "{got:?}");
     }
 
     #[test_id(t1mdpfq)]
     #[test]
     fn a_bin_that_runs_its_tests_is_clean() {
-        let got = run("binskip-on", "[[bin]]\nname = \"demo\"\n", &[(MAIN, A_TEST)]).unwrap();
+        let got = run(
+            "binskip-on",
+            "[[bin]]\nname = \"demo\"\n",
+            &[(MAIN, A_TEST)],
+        )
+        .unwrap();
         assert!(got.is_empty(), "{got:?}");
     }
 
@@ -195,7 +248,10 @@ mod tests {
     #[test]
     fn a_skipped_bin_whose_source_is_not_in_the_walk_is_refused() {
         let got = run("binskip-gone", SKIPPED, &[]);
-        assert!(matches!(&got, Err(LintError::Refused(m)) if m.contains(MAIN)), "{got:?}");
+        assert!(
+            matches!(&got, Err(LintError::Refused(m)) if m.contains(MAIN)),
+            "{got:?}"
+        );
     }
 
     #[test_id(tlnujuk)]
@@ -204,6 +260,9 @@ mod tests {
         let t = TempDir::new("binskip-empty");
         t.write(ROOT, "[workspace]\nmembers = []\n");
         let tree = Tree::from_paths(t.path(), [ROOT], std::iter::empty::<&str>());
-        assert!(matches!(BinTestsSkipped.check(&tree), Err(LintError::Refused(_))));
+        assert!(matches!(
+            BinTestsSkipped.check(&tree),
+            Err(LintError::Refused(_))
+        ));
     }
 }

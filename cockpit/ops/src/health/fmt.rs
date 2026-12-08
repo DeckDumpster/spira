@@ -83,7 +83,11 @@ fn split_trailing_one_number(s: &str) -> Option<String> {
 /// plain non-negative integer (`?`, `-`, empty) passes through unchanged.
 pub fn mail_dur(s: &str) -> String {
     if s.is_empty() || s == "?" || s == "-" || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return if s.is_empty() { "?".to_string() } else { s.to_string() };
+        return if s.is_empty() {
+            "?".to_string()
+        } else {
+            s.to_string()
+        };
     }
     let v: i64 = s.parse().unwrap_or(0);
     if v < 120 {

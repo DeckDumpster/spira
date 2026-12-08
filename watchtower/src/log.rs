@@ -26,11 +26,22 @@ pub(crate) mod capture {
 
     /// The lines logged on this thread since the last `start` or `take`.
     pub(crate) fn take() -> Vec<String> {
-        LINES.with(|l| std::mem::take(l.borrow_mut().as_mut().expect("capture::start was not called on this thread")))
+        LINES.with(|l| {
+            std::mem::take(
+                l.borrow_mut()
+                    .as_mut()
+                    .expect("capture::start was not called on this thread"),
+            )
+        })
     }
 
     pub(super) fn took(msg: &str) -> bool {
-        LINES.with(|l| l.borrow_mut().as_mut().map(|v| v.push(msg.to_string())).is_some())
+        LINES.with(|l| {
+            l.borrow_mut()
+                .as_mut()
+                .map(|v| v.push(msg.to_string()))
+                .is_some()
+        })
     }
 }
 
@@ -49,7 +60,11 @@ pub fn fmt_iso(epoch_secs: i64) -> String {
     // chrono dependency for what is, everywhere it is used, UTC-only formatting.
     let z = epoch_secs.div_euclid(86400);
     let secs_of_day = epoch_secs.rem_euclid(86400);
-    let (h, m, s) = (secs_of_day / 3600, (secs_of_day % 3600) / 60, secs_of_day % 60);
+    let (h, m, s) = (
+        secs_of_day / 3600,
+        (secs_of_day % 3600) / 60,
+        secs_of_day % 60,
+    );
     let z2 = z + 719468;
     let era = if z2 >= 0 { z2 } else { z2 - 146096 } / 146097;
     let doe = (z2 - era * 146097) as u64;
@@ -60,10 +75,7 @@ pub fn fmt_iso(epoch_secs: i64) -> String {
     let d = (doy - (153 * mp + 2) / 5 + 1) as i64;
     let m_ = (if mp < 10 { mp + 3 } else { mp - 9 }) as i64;
     let year = if m_ <= 2 { y + 1 } else { y };
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        year, m_, d, h, m, s
-    )
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, m_, d, h, m, s)
 }
 
 /// Parses `YYYY-MM-DDTHH:MM:SS` (an optional trailing `Z` is stripped first) as UTC,

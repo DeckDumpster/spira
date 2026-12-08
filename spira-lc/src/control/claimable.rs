@@ -64,7 +64,10 @@ pub struct Judgement {
 }
 
 fn csv(s: &str) -> Vec<&str> {
-    s.split(',').map(str::trim).filter(|t| !t.is_empty()).collect()
+    s.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
 fn rowless_done(issue_type: &str, status: &str) -> bool {
@@ -78,13 +81,20 @@ fn rowless_done(issue_type: &str, status: &str) -> bool {
 
 /// What `cand` waits on: its parent, then its declared blockers, which never repeat the parent.
 fn blockers(cand: &LifecycleRecord) -> Vec<String> {
-    let Some(claim) = &cand.claim else { return Vec::new() };
+    let Some(claim) = &cand.claim else {
+        return Vec::new();
+    };
     let id = &cand.row.bead_id;
     claim
         .parent
         .iter()
         .filter(|p| !p.is_empty() && *p != id)
-        .chain(claim.blocks.iter().filter(|b| claim.parent.as_ref() != Some(*b)))
+        .chain(
+            claim
+                .blocks
+                .iter()
+                .filter(|b| claim.parent.as_ref() != Some(*b)),
+        )
         .cloned()
         .collect()
 }
@@ -96,7 +106,14 @@ pub fn judge(
     ctx: &Ctx,
 ) -> Judgement {
     let own = &cand.row;
-    let mut j = Judgement { verdict: Verdict::Claimable, blocker: None, missing: Vec::new(), depth: 0, stack: Stack::new(), gates: BTreeMap::new() };
+    let mut j = Judgement {
+        verdict: Verdict::Claimable,
+        blocker: None,
+        missing: Vec::new(),
+        depth: 0,
+        stack: Stack::new(),
+        gates: BTreeMap::new(),
+    };
     if own.holds.iter().any(|h| *h != HoldKind::Wait) {
         j.verdict = Verdict::Held;
         return j;
@@ -106,7 +123,10 @@ pub fn judge(
         return j;
     }
     let snoozed = own.holds.contains(&HoldKind::Wait)
-        && own.reason.as_deref().is_some_and(|r| spira_store::lc_state::still_snoozed(r, ctx.now));
+        && own
+            .reason
+            .as_deref()
+            .is_some_and(|r| spira_store::lc_state::still_snoozed(r, ctx.now));
     if snoozed {
         j.verdict = Verdict::Snoozed;
         return j;
@@ -122,13 +142,17 @@ pub fn judge(
         return j;
     };
     let has = |set: &str, l: &String| csv(set).contains(&l.as_str());
-    let labelled = csv(&ctx.scope_label).iter().all(|l| claim.labels.iter().any(|x| x == l))
+    let labelled = csv(&ctx.scope_label)
+        .iter()
+        .all(|l| claim.labels.iter().any(|x| x == l))
         && !claim.labels.iter().any(|l| has(&ctx.no_loop_label, l));
     if !labelled {
         j.verdict = Verdict::OutOfScope;
         return j;
     }
-    let never_stacks = [&ctx.incident_label, &ctx.pilgrim_label, &ctx.skuld_label].into_iter().any(|l| !l.is_empty() && claim.labels.contains(l));
+    let never_stacks = [&ctx.incident_label, &ctx.pilgrim_label, &ctx.skuld_label]
+        .into_iter()
+        .any(|l| !l.is_empty() && claim.labels.contains(l));
     let stack_max = if never_stacks { 0 } else { ctx.stack_max };
     let split = claim.labels.iter().any(|l| l == SPLIT_LABEL);
     let mut stacked_max: Option<u32> = None;
@@ -140,18 +164,29 @@ pub fn judge(
             continue;
         }
         let is_parent = claim.parent.as_deref() == Some(bid.as_str());
-        if is_parent && !edges::blocks(edges::Edge::Parent { parent: rec.map(|r| (r.row.state, r.row.tip.is_some())), split }) {
+        if is_parent
+            && !edges::blocks(edges::Edge::Parent {
+                parent: rec.map(|r| (r.row.state, r.row.tip.is_some())),
+                split,
+            })
+        {
             continue;
         }
         let ok = match rec {
-            None => rowless.get(&bid).is_some_and(|(ty, status)| rowless_done(ty, status)),
+            None => rowless
+                .get(&bid)
+                .is_some_and(|(ty, status)| rowless_done(ty, status)),
             Some(b) => {
                 let stackable = stack_max > 0
                     && !is_parent
                     && !lifecycle::bead::provisional(b.row.state, b.row.reason.as_deref())
                     && !lifecycle::bead::known_red(&b.row)
                     && b.repo.as_ref() == Some(own_repo);
-                let conflict = b.row.tip.as_ref().is_some_and(|t| ctx.conflicts.contains(&(bid.clone(), t.clone())));
+                let conflict = b
+                    .row
+                    .tip
+                    .as_ref()
+                    .is_some_and(|t| ctx.conflicts.contains(&(bid.clone(), t.clone())));
                 match b.row.state {
                     BeadState::Landed | BeadState::Done => true,
                     BeadState::Certified | BeadState::InDelivery if stackable && conflict => false,
@@ -181,7 +216,9 @@ pub fn judge(
         j.verdict = Verdict::TooDeep;
         return j;
     }
-    if own.state == BeadState::Rework && rework_claim_stack_unchanged(&own.stack, own.reason.as_deref(), &j.stack) {
+    if own.state == BeadState::Rework
+        && rework_claim_stack_unchanged(&own.stack, own.reason.as_deref(), &j.stack)
+    {
         j.verdict = Verdict::StackUnchanged;
         return j;
     }
@@ -247,12 +284,17 @@ impl Inputs for Live {
 
     fn statuses(&self, ids: &[String]) -> Result<BTreeMap<String, (String, String)>, String> {
         let beads = crate::bd::store(|sql, db| crate::content_sql::statuses(sql, db, ids))?;
-        Ok(beads.into_iter().map(|b| (b.id, (b.issue_type, b.status))).collect())
+        Ok(beads
+            .into_iter()
+            .map(|b| (b.id, (b.issue_type, b.status)))
+            .collect())
     }
 
     fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        crate::bd::store(|sql, _| crate::plan::items_held(sql, &ids).map_err(crate::content_sql::Failure::Store))
+        crate::bd::store(|sql, _| {
+            crate::plan::items_held(sql, &ids).map_err(crate::content_sql::Failure::Store)
+        })
     }
 
     fn run_dir(&self) -> Result<PathBuf, String> {
@@ -263,7 +305,12 @@ impl Inputs for Live {
         use spira_config::process::cfg;
         let home = spira_config::resolve::locate_home_for_process()?;
         let roster = cfg("SPIRA_RUNES")?;
-        runes::partitions(&home, Some(roster.as_str()), &config.queue_wait, &cfg("SPIRA_OPEN_CHILDREN_LABEL")?)
+        runes::partitions(
+            &home,
+            Some(roster.as_str()),
+            &config.queue_wait,
+            &cfg("SPIRA_OPEN_CHILDREN_LABEL")?,
+        )
     }
 
     fn partitions_stamp(&self) -> Result<PartitionsStamp, String> {
@@ -286,7 +333,11 @@ pub struct Pinned<I> {
 
 impl<I: Inputs> Pinned<I> {
     pub fn new(inner: I) -> Self {
-        Pinned { inner, config: std::sync::OnceLock::new(), parts: std::sync::Mutex::new(None) }
+        Pinned {
+            inner,
+            config: std::sync::OnceLock::new(),
+            parts: std::sync::Mutex::new(None),
+        }
     }
 }
 
@@ -333,14 +384,24 @@ impl<I: Inputs> Inputs for Pinned<I> {
     }
 }
 
-pub fn run<B: Backend>(store: &Store<B>, args: &[String], inputs: &dyn Inputs, call: &Call) -> (i32, String) {
+pub fn run<B: Backend>(
+    store: &Store<B>,
+    args: &[String],
+    inputs: &dyn Inputs,
+    call: &Call,
+) -> (i32, String) {
     match answer(store, args, inputs, call) {
         Ok(out) => (0, out),
         Err(e) => (CANNOT_TELL, format!("cannot tell: claimable: {e}")),
     }
 }
 
-fn answer<B: Backend>(store: &Store<B>, args: &[String], inputs: &dyn Inputs, call: &Call) -> Result<String, String> {
+fn answer<B: Backend>(
+    store: &Store<B>,
+    args: &[String],
+    inputs: &dyn Inputs,
+    call: &Call,
+) -> Result<String, String> {
     let repo = flag(args, "--repo");
     if args.len() != 1 + 2 * usize::from(repo.is_some()) {
         return Err("takes only --repo <repo>".into());
@@ -348,10 +409,21 @@ fn answer<B: Backend>(store: &Store<B>, args: &[String], inputs: &dyn Inputs, ca
     let rev = store.contract().head().map_err(|e| e.to_string())?;
     let states = [BeadState::Ready, BeadState::Rework];
     let cands = store
-        .records_page(rev, Some(&states), None, None, None, |r| repo.as_ref().is_none_or(|x| r.repo.as_ref() == Some(x)))
+        .records_page(rev, Some(&states), None, None, None, |r| {
+            repo.as_ref().is_none_or(|x| r.repo.as_ref() == Some(x))
+        })
         .map_err(|e| e.to_string())?;
-    let (rows, views) = view(store, rev, cands.into_iter().map(|r| r.value).collect(), inputs, call.now)?;
-    let cannot_tell = views.values().filter(|v| v.verdict == Verdict::CannotTell).count();
+    let (rows, views) = view(
+        store,
+        rev,
+        cands.into_iter().map(|r| r.value).collect(),
+        inputs,
+        call.now,
+    )?;
+    let cannot_tell = views
+        .values()
+        .filter(|v| v.verdict == Verdict::CannotTell)
+        .count();
     let ids: Vec<String> = views.keys().cloned().collect();
     // An unreadable content store leaves `content` null and says why: the lifecycle judgement stands without it, and a reader that ranks names the cause.
     let (items, content_error) = match inputs.items(&ids) {
@@ -402,44 +474,95 @@ pub fn view<B: Backend>(
         return Ok((BTreeMap::new(), BTreeMap::new()));
     }
     let config = inputs.config()?;
-    let mut rows: BTreeMap<String, LifecycleRecord> = cands.into_iter().map(|r| (r.row.bead_id.clone(), r)).collect();
+    let mut rows: BTreeMap<String, LifecycleRecord> = cands
+        .into_iter()
+        .map(|r| (r.row.bead_id.clone(), r))
+        .collect();
     let cand_ids: Vec<String> = rows.keys().cloned().collect();
-    let wanted: BTreeSet<String> = cand_ids.iter().filter_map(|id| rows.get(id)).flat_map(blockers).collect();
-    let carriers: BTreeSet<String> = cand_ids.iter().filter_map(|id| rows[id].carried_by.clone()).collect();
-    let unread: Vec<String> = wanted.union(&carriers).filter(|i| !rows.contains_key(*i)).cloned().collect();
+    let wanted: BTreeSet<String> = cand_ids
+        .iter()
+        .filter_map(|id| rows.get(id))
+        .flat_map(blockers)
+        .collect();
+    let carriers: BTreeSet<String> = cand_ids
+        .iter()
+        .filter_map(|id| rows[id].carried_by.clone())
+        .collect();
+    let unread: Vec<String> = wanted
+        .union(&carriers)
+        .filter(|i| !rows.contains_key(*i))
+        .cloned()
+        .collect();
     if !unread.is_empty() {
-        for r in store.records_page(rev, None, Some(&unread), None, None, |_| true).map_err(|e| e.to_string())? {
+        for r in store
+            .records_page(rev, None, Some(&unread), None, None, |_| true)
+            .map_err(|e| e.to_string())?
+        {
             rows.insert(r.value.row.bead_id.clone(), r.value);
         }
     }
-    let rowless_ids: Vec<String> = wanted.iter().filter(|i| !rows.contains_key(*i)).cloned().collect();
-    let rowless = if rowless_ids.is_empty() { BTreeMap::new() } else { inputs.statuses(&rowless_ids)? };
+    let rowless_ids: Vec<String> = wanted
+        .iter()
+        .filter(|i| !rows.contains_key(*i))
+        .cloned()
+        .collect();
+    let rowless = if rowless_ids.is_empty() {
+        BTreeMap::new()
+    } else {
+        inputs.statuses(&rowless_ids)?
+    };
     let run = inputs.run_dir()?;
     let ctx = context(&config, &run, &rows, &cand_ids, now);
-    let judged: Vec<(String, Judgement)> = cand_ids.iter().map(|id| (id.clone(), judge(&rows[id], &rows, &rowless, &ctx))).collect();
-    let parts = if judged.iter().any(|(_, j)| j.verdict == Verdict::Claimable) { inputs.partitions(&config)? } else { Vec::new() };
+    let judged: Vec<(String, Judgement)> = cand_ids
+        .iter()
+        .map(|id| (id.clone(), judge(&rows[id], &rows, &rowless, &ctx)))
+        .collect();
+    let parts = if judged.iter().any(|(_, j)| j.verdict == Verdict::Claimable) {
+        inputs.partitions(&config)?
+    } else {
+        Vec::new()
+    };
     let views = judged
         .into_iter()
         .map(|(id, j)| {
             let runes = match (j.verdict, &rows[&id].claim) {
-                (Verdict::Claimable, Some(c)) => runes::taking(&c.labels, &parts, &config.queue_wait),
+                (Verdict::Claimable, Some(c)) => {
+                    runes::taking(&c.labels, &parts, &config.queue_wait)
+                }
                 _ => Vec::new(),
             };
-            let v = Viewed { verdict: j.verdict, blocker: j.blocker, runes, missing: j.missing, depth: j.depth, stack: j.stack, gates: j.gates };
+            let v = Viewed {
+                verdict: j.verdict,
+                blocker: j.blocker,
+                runes,
+                missing: j.missing,
+                depth: j.depth,
+                stack: j.stack,
+                gates: j.gates,
+            };
             (id, v)
         })
         .collect();
     Ok((rows, views))
 }
 
-fn context(config: &Config, run: &Path, rows: &BTreeMap<String, LifecycleRecord>, cands: &[String], now: i64) -> Ctx {
+fn context(
+    config: &Config,
+    run: &Path,
+    rows: &BTreeMap<String, LifecycleRecord>,
+    cands: &[String],
+    now: i64,
+) -> Ctx {
     let conflicts = rows
         .values()
         .filter(|r| matches!(r.row.state, BeadState::Certified | BeadState::InDelivery))
         .filter_map(|r| Some((r.row.bead_id.clone(), r.row.tip.clone()?)))
         .filter(|(id, tip)| spira_config::stack_conflict::holds(run, id, tip))
         .collect();
-    let repos: BTreeSet<&String> = cands.iter().filter_map(|id| rows[id].repo.as_ref()).collect();
+    let repos: BTreeSet<&String> = cands
+        .iter()
+        .filter_map(|id| rows[id].repo.as_ref())
+        .collect();
     let stopped_repos = repos
         .into_iter()
         .filter(|r| spira_config::scoped_stop::stop_for(run, r, "claims").is_some())

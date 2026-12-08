@@ -39,7 +39,11 @@ impl Host for Fake {
 }
 
 fn fake(now: i64) -> Fake {
-    Fake { now, tailscale_up: true, ufw_status: Ok("Status: active\n".into()) }
+    Fake {
+        now,
+        tailscale_up: true,
+        ufw_status: Ok("Status: active\n".into()),
+    }
 }
 
 struct Box {
@@ -52,12 +56,26 @@ fn plan(configured: bool) -> Box {
     let dir = d.join("submission");
     std::fs::create_dir_all(&dir).unwrap();
     let users = d.join("users");
-    std::fs::write(&users, format!("operator:{HASH}:1000:1000::/home/op\nother:{{PLAIN}}x:1:1\n")).unwrap();
+    std::fs::write(
+        &users,
+        format!("operator:{HASH}:1000:1000::/home/op\nother:{{PLAIN}}x:1:1\n"),
+    )
+    .unwrap();
     let ufw_conf = d.join("ufw.conf");
     std::fs::write(&ufw_conf, "ENABLED=yes\n").unwrap();
-    let p = |n: &str| if configured { dir.join(n).display().to_string() } else { String::new() };
+    let p = |n: &str| {
+        if configured {
+            dir.join(n).display().to_string()
+        } else {
+            String::new()
+        }
+    };
     let plan = Plan {
-        addr: if configured { "100.64.0.9".into() } else { String::new() },
+        addr: if configured {
+            "100.64.0.9".into()
+        } else {
+            String::new()
+        },
         cert: p("cert.pem"),
         password_file: p("password"),
         user: "operator".into(),
@@ -78,8 +96,14 @@ fn the_certificate_expiry_is_read_from_the_der() {
     let _env = testkit::env_read();
     let b = plan(true);
     seed_cert(&b, FIXTURE_CERT);
-    assert_eq!(cert_days(Path::new(&b.plan.cert), NOT_AFTER - 10 * DAY), Some(10));
-    assert_eq!(cert_days(Path::new(&b.plan.cert), NOT_AFTER + DAY), Some(-1));
+    assert_eq!(
+        cert_days(Path::new(&b.plan.cert), NOT_AFTER - 10 * DAY),
+        Some(10)
+    );
+    assert_eq!(
+        cert_days(Path::new(&b.plan.cert), NOT_AFTER + DAY),
+        Some(-1)
+    );
     assert_eq!(cert_days(Path::new(system_paths::NONEXISTENT), 0), None);
     assert_eq!(clock::iso(NOT_AFTER), "2126-09-20T02:58:40Z");
 }
@@ -96,9 +120,16 @@ fn the_password_file_follows_the_users_file_and_drift_is_seen() {
     let mend = || write_password(&b.plan.users_file, &b.plan.user, &pw).unwrap();
     mend();
     assert_eq!(password_state(&b.plan, &pw), Password::Ok);
-    assert_eq!(std::fs::metadata(&pw).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(&pw).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 
-    std::fs::write(&b.plan.users_file, "operator:{SHA512-CRYPT}$6$zzzzzzzz$rotated:1000:1000::/h\n").unwrap();
+    std::fs::write(
+        &b.plan.users_file,
+        "operator:{SHA512-CRYPT}$6$zzzzzzzz$rotated:1000:1000::/h\n",
+    )
+    .unwrap();
     assert_eq!(password_state(&b.plan, &pw), Password::Drifted);
     mend();
     assert_eq!(password_state(&b.plan, &pw), Password::Ok);
@@ -109,7 +140,10 @@ fn the_password_file_follows_the_users_file_and_drift_is_seen() {
     assert_eq!(password_state(&b.plan, &pw), Password::Ok);
 
     std::fs::write(&b.plan.users_file, "other:x:1:1\n").unwrap();
-    assert!(matches!(password_state(&b.plan, &pw), Password::NoSource(_)));
+    assert!(matches!(
+        password_state(&b.plan, &pw),
+        Password::NoSource(_)
+    ));
 }
 
 #[test_id(thnw7z6)]
@@ -118,7 +152,10 @@ fn the_derived_line_is_a_credential_the_server_accepts() {
     let _env = testkit::env_read();
     let line = derive_line(&format!("operator:{HASH}:1000:1000::/h\n"), "operator").unwrap();
     let c = spira_submission::credential::Credential::parse(&line, "operator").unwrap();
-    assert_eq!(c, spira_submission::credential::Credential::parse(HASH, "operator").unwrap());
+    assert_eq!(
+        c,
+        spira_submission::credential::Credential::parse(HASH, "operator").unwrap()
+    );
     assert_eq!(derive_line("operator::1:1\n", "operator"), None);
 }
 
@@ -131,7 +168,11 @@ fn ufw_rules_are_matched_by_port_and_interface() {
     assert!(!ufw_allows(st, 2587, "eth0"));
     assert!(!ufw_allows(st, 2588, "tailscale0"));
     assert!(ufw_allows(st, 22, "tailscale0"));
-    assert!(!ufw_allows("2587/tcp on tailscale0  DENY  Anywhere\n", 2587, "tailscale0"));
+    assert!(!ufw_allows(
+        "2587/tcp on tailscale0  DENY  Anywhere\n",
+        2587,
+        "tailscale0"
+    ));
 }
 
 #[test_id(t5oibl9)]
@@ -143,7 +184,10 @@ fn the_firewall_state_distinguishes_absent_closed_open_and_unreadable() {
     assert_eq!(firewall_state(&f, &b.plan, "tailscale0"), Firewall::Closed);
     let mut unreadable = fake(0);
     unreadable.ufw_status = Err("denied".into());
-    assert!(matches!(firewall_state(&unreadable, &b.plan, "tailscale0"), Firewall::Unknown(_)));
+    assert!(matches!(
+        firewall_state(&unreadable, &b.plan, "tailscale0"),
+        Firewall::Unknown(_)
+    ));
     std::fs::write(&b.plan.ufw_conf, "ENABLED=no\n").unwrap();
     assert_eq!(firewall_state(&f, &b.plan, "tailscale0"), Firewall::Absent);
     let mut open = fake(0);

@@ -32,9 +32,13 @@ pub fn run(args: &[&str]) -> String {
 /// without this check an unreachable bus reads as every unit being absent.
 pub fn bus_unreachable() -> Option<String> {
     // FORK-EDGE: systemctl, see systemctl_bin.
-    let o = spira_config::bounded::bounded(systemctl_bin()).args(["--user", "is-system-running"]).output().ok()?;
+    let o = spira_config::bounded::bounded(systemctl_bin())
+        .args(["--user", "is-system-running"])
+        .output()
+        .ok()?;
     let err = String::from_utf8_lossy(&o.stderr);
-    err.contains("Failed to connect").then(|| format!("cannot reach the systemd user bus: {}", err.trim()))
+    err.contains("Failed to connect")
+        .then(|| format!("cannot reach the systemd user bus: {}", err.trim()))
 }
 
 /// Run `$SPIRA_SYSTEMCTL --user <args>`, returning only whether it exited zero — for an
@@ -59,7 +63,12 @@ pub fn run_lines(args: &[&str]) -> Vec<String> {
     spira_config::bounded::bounded(systemctl_bin())
         .args(&a)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -74,7 +83,11 @@ pub fn dwarf_globs() -> Vec<String> {
 /// column-split: first field is the unit, the third is ACTIVE; liveness is
 /// `runtime::units::is_live_dwarf`, the rule the fleet ceiling counts by.
 pub fn parse_dwarf_units(lines: &[String]) -> Vec<String> {
-    lines.iter().filter_map(|l| runtime::units::live_dwarf_in_list_line(l)).map(str::to_string).collect()
+    lines
+        .iter()
+        .filter_map(|l| runtime::units::live_dwarf_in_list_line(l))
+        .map(str::to_string)
+        .collect()
 }
 
 /// dwarves.sh's "live now": the live dwarves among `list-units` lines over [`dwarf_globs`].
@@ -104,7 +117,9 @@ pub fn subject_of(timer: &str, instance_suffix_bare: &str) -> String {
     if instance_suffix_bare.is_empty() {
         base.to_string()
     } else {
-        base.strip_suffix(&format!("-{instance_suffix_bare}")).unwrap_or(base).to_string()
+        base.strip_suffix(&format!("-{instance_suffix_bare}"))
+            .unwrap_or(base)
+            .to_string()
     }
 }
 
@@ -152,11 +167,18 @@ pub fn plane_from_unit_text(text: &str) -> Option<Plane> {
 }
 
 /// The active service units a stop acts on: in a halted plane, neither Loom nor a kept unit.
-pub fn stoppable_work_units(listing: &[String], sfx: &str, planes: &std::collections::BTreeSet<Plane>, plane_of: impl Fn(&str) -> Plane) -> Vec<String> {
+pub fn stoppable_work_units(
+    listing: &[String],
+    sfx: &str,
+    planes: &std::collections::BTreeSet<Plane>,
+    plane_of: impl Fn(&str) -> Plane,
+) -> Vec<String> {
     listing
         .iter()
         .filter_map(|l| first_field(l).map(str::to_string))
-        .filter(|u| !crate::proc::is_excluded_work_service(u, sfx) && !crate::scheduler::is_kept(u, sfx))
+        .filter(|u| {
+            !crate::proc::is_excluded_work_service(u, sfx) && !crate::scheduler::is_kept(u, sfx)
+        })
         .filter(|u| planes.contains(&plane_of(u)))
         .collect()
 }
@@ -188,9 +210,19 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        assert_eq!(parse_dwarf_units(&l), vec!["spira-dwarf-sp-1.service", "spira-dwarf-sp-3.service"]);
-        let own = vec!["spira-run-sentinel_2dcall-builder_2d1_2d0.service loaded active running spira task".to_string()];
-        assert_eq!(parse_dwarf_units(&own).len(), 1, "a dwarf the scheduler started is a dwarf");
+        assert_eq!(
+            parse_dwarf_units(&l),
+            vec!["spira-dwarf-sp-1.service", "spira-dwarf-sp-3.service"]
+        );
+        let own = vec![
+            "spira-run-sentinel_2dcall-builder_2d1_2d0.service loaded active running spira task"
+                .to_string(),
+        ];
+        assert_eq!(
+            parse_dwarf_units(&own).len(),
+            1,
+            "a dwarf the scheduler started is a dwarf"
+        );
     }
 
     #[test_id(t64bv48)]
@@ -204,7 +236,8 @@ mod tests {
     #[test_id(tctpam9)]
     #[test]
     fn plane_is_read_from_the_x_spira_section_only() {
-        let unit = "[Unit]\nPlane=maintenance\n[X-Spira]\nPlane=observability\n[Timer]\nPlane=work\n";
+        let unit =
+            "[Unit]\nPlane=maintenance\n[X-Spira]\nPlane=observability\n[Timer]\nPlane=work\n";
         assert_eq!(plane_from_unit_text(unit), Some(Plane::Observability));
     }
 
@@ -223,9 +256,18 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         let work: std::collections::BTreeSet<Plane> = [Plane::Work].into();
-        let plane = |u: &str| if u.contains("ops") { Plane::Maintenance } else { Plane::Work };
+        let plane = |u: &str| {
+            if u.contains("ops") {
+                Plane::Maintenance
+            } else {
+                Plane::Work
+            }
+        };
         let units = stoppable_work_units(&listing, "-prod", &work, plane);
-        assert_eq!(units, vec!["spira-sentinel-prod.service", "spira-landing.service"]);
+        assert_eq!(
+            units,
+            vec!["spira-sentinel-prod.service", "spira-landing.service"]
+        );
 
         let mut tried = Vec::new();
         let failed = stop_all(&units, |u| {

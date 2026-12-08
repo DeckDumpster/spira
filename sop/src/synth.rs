@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
-const FIELDS: &[&str] = &["MATCH", "SYMPTOM", "CHECK", "METRIC", "FIX", "ESCALATE", "REF", "RUN", "DEADLINE"];
+const FIELDS: &[&str] = &[
+    "MATCH", "SYMPTOM", "CHECK", "METRIC", "FIX", "ESCALATE", "REF", "RUN", "DEADLINE",
+];
 
 /// Splits one SOP's text into its named fields. Mirrors the bash's lookahead regex
 /// (`^\s*NAME:\s*(.*?)(?=^\s*(?:MATCH|SYMPTOM|...):|\Z)`) without lookahead, which the
@@ -39,7 +41,9 @@ fn wrap_or_code(label: &str, val: &str) -> Vec<String> {
         return Vec::new();
     }
     let looks_like_command = val.contains('\n')
-        || ["$", "sudo", "systemctl", "bd ", "git "].iter().any(|p| val.trim_start().starts_with(p));
+        || ["$", "sudo", "systemctl", "bd ", "git "]
+            .iter()
+            .any(|p| val.trim_start().starts_with(p));
     if looks_like_command {
         let mut v = vec![format!("**{label}**"), String::new(), "```".to_string()];
         v.extend(val.lines().map(String::from));
@@ -84,7 +88,10 @@ first one that fires."
             .into(),
     );
     b.push(String::new());
-    b.push(format!("**{} SOP(s)** on the shelf as of {today}.", sops.len()));
+    b.push(format!(
+        "**{} SOP(s)** on the shelf as of {today}.",
+        sops.len()
+    ));
     b.push(String::new());
     b.push("## The closing rule".into());
     b.push(String::new());
@@ -180,7 +187,10 @@ mod tests {
     #[test]
     fn a_missing_match_line_says_so() {
         let mut m = BTreeMap::new();
-        m.insert("sop-x".to_string(), "SYMPTOM: s\nCHECK: c\nFIX: f".to_string());
+        m.insert(
+            "sop-x".to_string(),
+            "SYMPTOM: s\nCHECK: c\nFIX: f".to_string(),
+        );
         let out = render(&m, "2026-09-30");
         assert!(out.contains("no `MATCH:` line"));
     }
@@ -189,7 +199,10 @@ mod tests {
     #[test]
     fn a_multiline_fix_renders_as_a_code_block() {
         let mut m = BTreeMap::new();
-        m.insert("sop-x".to_string(), "SYMPTOM: s\nCHECK: c\nFIX: systemctl restart foo\nsystemctl status foo".to_string());
+        m.insert(
+            "sop-x".to_string(),
+            "SYMPTOM: s\nCHECK: c\nFIX: systemctl restart foo\nsystemctl status foo".to_string(),
+        );
         let out = render(&m, "2026-09-30");
         assert!(out.contains("```\nsystemctl restart foo\nsystemctl status foo\n```"));
     }

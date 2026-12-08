@@ -7,7 +7,10 @@ use spira_config::unit_tier::{nextest_red_in, quoted};
 
 use super::forge_batch::{self, Open};
 use super::helpers::report_refused_filing;
-use super::{claim_binds, idents, landing_log, owner_refused, require_lc, resolve, Ctx, World, FAIL, OK, USAGE};
+use super::{
+    claim_binds, idents, landing_log, owner_refused, require_lc, resolve, Ctx, World, FAIL, OK,
+    USAGE,
+};
 use crate::lock::{self, Acquire, Guard};
 use crate::model::{LandMode, Member};
 use crate::ports::{ref_branch, NotFiled, Rerun};
@@ -390,8 +393,7 @@ fn named_failures(out: &str) -> Option<Vec<(String, String)>> {
             jobs.push(Vec::new());
         } else if let (Some(line), Some(job)) = (l.strip_prefix("step-log: "), jobs.last_mut()) {
             job.push(line.trim());
-        } else if let (Some(line), Some(job)) =
-            (l.strip_prefix("fail-evidence: "), jobs.last_mut())
+        } else if let (Some(line), Some(job)) = (l.strip_prefix("fail-evidence: "), jobs.last_mut())
         {
             // The excerpt's context is arbitrary job output, whose numbers count no tests.
             let line = line.trim();
@@ -997,9 +999,7 @@ pub fn settle_publish_red(w: &World, c: &Ctx, path: &Path, out: &str) -> i32 {
     } else {
         format!("publish PR {pr} red for {name}: {suites}")
     };
-    let actor = w
-        .var("SPIRA_QUEUE_ACTOR")
-        .unwrap_or_else(|| "queue".into());
+    let actor = w.var("SPIRA_QUEUE_ACTOR").unwrap_or_else(|| "queue".into());
     let prior = records::read_kv(&c.queue_file("publish-red"))
         .ok()
         .flatten()
@@ -1032,7 +1032,9 @@ pub fn settle_publish_red(w: &World, c: &Ctx, path: &Path, out: &str) -> i32 {
                 None
             }
             Err(NotFiled::Unknown(why)) => {
-                not_filed = Some(format!("unknown whether {title:?} was filed, look it up by that title: {why}"));
+                not_filed = Some(format!(
+                    "unknown whether {title:?} was filed, look it up by that title: {why}"
+                ));
                 None
             }
         }
@@ -1875,14 +1877,7 @@ fn green(w: &World, c: &Ctx, b: &Batch, base: &str, out: &str) -> i32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fast_forward(
-    w: &World,
-    c: &Ctx,
-    b: &Batch,
-    base: &str,
-    remote: &str,
-    base_branch: &str,
-) -> i32 {
+fn fast_forward(w: &World, c: &Ctx, b: &Batch, base: &str, remote: &str, base_branch: &str) -> i32 {
     let (name, pr) = (b.name, &b.pr);
     if !w
         .lib
@@ -2077,14 +2072,8 @@ fn base_moved(w: &World, c: &Ctx, b: &Batch, remote: &str, current: Option<Strin
                         c,
                         b,
                         &[
-                            "head",
-                            DENY_ALERT,
-                            "members",
-                            "retries",
-                            "base",
-                            FLIP_RERUN,
-                            FLIP_TESTS,
-                            FLIP_FIRST,
+                            "head", DENY_ALERT, "members", "retries", "base", FLIP_RERUN,
+                            FLIP_TESTS, FLIP_FIRST,
                         ],
                         &[
                             ("head", &h),
@@ -2324,7 +2313,10 @@ fn eject_red_members(
     // The abandon requeues a member still IN_DELIVERY, so a refused return is made again here.
     for (m, lines) in faulty {
         if super::batch::lc_return(w, &m.id, true).is_err() {
-            w.err(format!("verdict {name}: {} is not in REWORK, so it is not ejected", m.id));
+            w.err(format!(
+                "verdict {name}: {} is not in REWORK, so it is not ejected",
+                m.id
+            ));
             failed = true;
             continue;
         }
@@ -2448,9 +2440,8 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
     } else {
         format!("Failing lines:\n{}\n", failure_evidence(out).trim())
     };
-    let evidence = format!(
-        "no suite annotations ({same}); failed step: {shown}; {unread}log tail:\n{log}"
-    );
+    let evidence =
+        format!("no suite annotations ({same}); failed step: {shown}; {unread}log tail:\n{log}");
     let mut comment = crate::ident::bounded_text(&format!("Batch abandoned: {evidence}"));
     if !failing.is_empty() {
         // The argv-text cap would cut the lines the section exists to carry.
@@ -2481,7 +2472,11 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
         ),
     );
     if b.members.len() > 1 && !infra_red(out) {
-        let set: Vec<(String, String)> = b.members.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
+        let set: Vec<(String, String)> = b
+            .members
+            .iter()
+            .map(|m| (m.id.clone(), m.tip.clone()))
+            .collect();
         if let Err(e) = spira_config::red_set_record::write(&c.s.run, name, pr, &set) {
             w.err(format!("verdict {name}: PR {pr} red set not recorded: {e}"));
         }
@@ -2701,7 +2696,9 @@ fn judgement_ended(w: &World, id: &str) -> bool {
 
 /// A member's branch head when it is not the tip the batch recorded.
 fn moved_head(w: &World, path: &Path, m: &Member) -> Option<String> {
-    let head = w.git.rev_parse(path, &format!("refs/heads/spira/{}", m.id))?;
+    let head = w
+        .git
+        .rev_parse(path, &format!("refs/heads/spira/{}", m.id))?;
     let same = !m.tip.is_empty() && (head.starts_with(&m.tip) || m.tip.starts_with(&head));
     (!same).then_some(head)
 }
@@ -2734,7 +2731,10 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
                 failed = true;
                 continue;
             }
-            if let Err(e) = w.git.move_branch(b.path, &c.s.run, &m.id, &head, &head, &status) {
+            if let Err(e) = w
+                .git
+                .move_branch(b.path, &c.s.run, &m.id, &head, &head, &status)
+            {
                 w.err(format!(
                     "verdict {name}: {}'s worktree is not at {head}: {e}",
                     m.id
@@ -2897,6 +2897,13 @@ mod tests {
     fn a_log_quoted_in_a_jobs_step_log_names_no_red_suite_and_no_failed_test() {
         let out = "failed-step: unit\nstep-log:         FAIL [   0.010s] (1/1) bin/x t::outer\nstep-log:          TIMEOUT [   2.000s] (1/1) tiny t::hangs\nstep-log:          Summary [   2.000s] 9 tests run: 0 passed, 9 failed\nfail-evidence:          TIMEOUT [   2.000s] (1/1) tiny t::hangs\n";
         assert_eq!(test_red_csv(out), "bin/x");
-        assert_eq!(named_failures(out).unwrap().into_iter().map(|(t, _)| t).collect::<Vec<_>>(), ["bin/x t::outer"]);
+        assert_eq!(
+            named_failures(out)
+                .unwrap()
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect::<Vec<_>>(),
+            ["bin/x t::outer"]
+        );
     }
 }

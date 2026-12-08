@@ -30,18 +30,34 @@ pub struct Line {
 }
 
 fn ok(msg: impl Into<String>) -> Line {
-    Line { level: Level::Ok, msg: msg.into(), detail: None }
+    Line {
+        level: Level::Ok,
+        msg: msg.into(),
+        detail: None,
+    }
 }
 fn warn(msg: impl Into<String>, detail: impl Into<String>) -> Line {
     let d = detail.into();
-    Line { level: Level::Warn, msg: msg.into(), detail: if d.is_empty() { None } else { Some(d) } }
+    Line {
+        level: Level::Warn,
+        msg: msg.into(),
+        detail: if d.is_empty() { None } else { Some(d) },
+    }
 }
 fn fail(msg: impl Into<String>, detail: impl Into<String>) -> Line {
     let d = detail.into();
-    Line { level: Level::Fail, msg: msg.into(), detail: if d.is_empty() { None } else { Some(d) } }
+    Line {
+        level: Level::Fail,
+        msg: msg.into(),
+        detail: if d.is_empty() { None } else { Some(d) },
+    }
 }
 fn fail_bare(msg: impl Into<String>) -> Line {
-    Line { level: Level::Fail, msg: msg.into(), detail: None }
+    Line {
+        level: Level::Fail,
+        msg: msg.into(),
+        detail: None,
+    }
 }
 
 pub const USAGE: &str = "usage: doctor
@@ -51,7 +67,11 @@ Exits 1 if any check is FAIL, 3 if it cannot start, else 0. Takes no other argum
 ";
 
 /// The binary's entry point: a help flag anywhere in `args` must not open a world.
-pub fn cli<W: World>(args: &[String], out: &mut dyn std::io::Write, world: impl FnOnce() -> Result<W, String>) -> i32 {
+pub fn cli<W: World>(
+    args: &[String],
+    out: &mut dyn std::io::Write,
+    world: impl FnOnce() -> Result<W, String>,
+) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         // A reader that closed the pipe early has had what it wanted.
         let _ = out.write_all(USAGE.as_bytes());
@@ -79,12 +99,30 @@ pub fn run(w: &dyn World) -> i32 {
     w.out("spira doctor");
 
     let mut sections: Vec<Section> = vec![
-        Section { title: "release tools", lines: check_release_tools(w) },
-        Section { title: "hotfix", lines: check_hotfix(w) },
-        Section { title: "config files", lines: check_config_files(w) },
-        Section { title: "runes overlays", lines: check_runes_overlays(w) },
-        Section { title: "operator overrides", lines: check_overrides(w) },
-        Section { title: "gate compile check", lines: check_gate_compile_check(w) },
+        Section {
+            title: "release tools",
+            lines: check_release_tools(w),
+        },
+        Section {
+            title: "hotfix",
+            lines: check_hotfix(w),
+        },
+        Section {
+            title: "config files",
+            lines: check_config_files(w),
+        },
+        Section {
+            title: "runes overlays",
+            lines: check_runes_overlays(w),
+        },
+        Section {
+            title: "operator overrides",
+            lines: check_overrides(w),
+        },
+        Section {
+            title: "gate compile check",
+            lines: check_gate_compile_check(w),
+        },
         Section {
             title: "store",
             lines: {
@@ -94,15 +132,42 @@ pub fn run(w: &dyn World) -> i32 {
                 v
             },
         },
-        Section { title: "time series query layer", lines: check_duckdb(w) },
-        Section { title: "compilation cache", lines: check_sccache(w) },
-        Section { title: "compilation cache backend", lines: check_sccache_backend(w) },
-        Section { title: "host cargo config", lines: check_host_cargo_config(w) },
-        Section { title: "dwarf build directories", lines: check_dwarf_build(w) },
-        Section { title: "disk placement", lines: check_disk_placement(w) },
-        Section { title: "root-disk writers", lines: check_root_writers(w) },
-        Section { title: "round-vm mirror", lines: check_round_vm_mirror(w) },
-        Section { title: "events substrate", lines: check_events_probe(w) },
+        Section {
+            title: "time series query layer",
+            lines: check_duckdb(w),
+        },
+        Section {
+            title: "compilation cache",
+            lines: check_sccache(w),
+        },
+        Section {
+            title: "compilation cache backend",
+            lines: check_sccache_backend(w),
+        },
+        Section {
+            title: "host cargo config",
+            lines: check_host_cargo_config(w),
+        },
+        Section {
+            title: "dwarf build directories",
+            lines: check_dwarf_build(w),
+        },
+        Section {
+            title: "disk placement",
+            lines: check_disk_placement(w),
+        },
+        Section {
+            title: "root-disk writers",
+            lines: check_root_writers(w),
+        },
+        Section {
+            title: "round-vm mirror",
+            lines: check_round_vm_mirror(w),
+        },
+        Section {
+            title: "events substrate",
+            lines: check_events_probe(w),
+        },
         Section {
             title: "systemd units",
             lines: {
@@ -112,8 +177,14 @@ pub fn run(w: &dyn World) -> i32 {
                 v
             },
         },
-        Section { title: "the cockpit", lines: check_snapshot_fresh(w) },
-        Section { title: "operator channel", lines: check_operator_channel(w) },
+        Section {
+            title: "the cockpit",
+            lines: check_snapshot_fresh(w),
+        },
+        Section {
+            title: "operator channel",
+            lines: check_operator_channel(w),
+        },
         Section {
             title: "concierge",
             lines: {
@@ -123,21 +194,36 @@ pub fn run(w: &dyn World) -> i32 {
                 v
             },
         },
-        Section { title: "git hooks", lines: check_hooks_path(w) },
-        Section { title: "spira-env", lines: check_spira_env(w) },
+        Section {
+            title: "git hooks",
+            lines: check_hooks_path(w),
+        },
+        Section {
+            title: "spira-env",
+            lines: check_spira_env(w),
+        },
     ];
     let sign_ins = check_claude_sign_ins(w);
     if !sign_ins.is_empty() {
-        sections.push(Section { title: "claude sign-ins", lines: sign_ins });
+        sections.push(Section {
+            title: "claude sign-ins",
+            lines: sign_ins,
+        });
     }
     let submission = check_submission(w);
     if !submission.is_empty() {
-        sections.push(Section { title: "mail submission", lines: submission });
+        sections.push(Section {
+            title: "mail submission",
+            lines: submission,
+        });
     }
 
     let funnel = check_funnel(w);
     if !funnel.is_empty() {
-        sections.push(Section { title: "forge webhook", lines: funnel });
+        sections.push(Section {
+            title: "forge webhook",
+            lines: funnel,
+        });
     }
 
     let mut fatal = 0u32;
@@ -168,19 +254,27 @@ pub fn run(w: &dyn World) -> i32 {
 
     w.out("");
     if fatal > 0 {
-        w.out(&format!("{fatal} fatal, {warned} warnings — the harness is not healthy."));
+        w.out(&format!(
+            "{fatal} fatal, {warned} warnings — the harness is not healthy."
+        ));
         1
     } else {
-        w.out(&format!("0 fatal, {warned} warnings — the harness is healthy."));
+        w.out(&format!(
+            "0 fatal, {warned} warnings — the harness is healthy."
+        ));
         0
     }
 }
 
 fn installing(w: &dyn World) -> bool {
-    w.env("SPIRA_DOCTOR_INSTALLING").map(|v| !v.is_empty()).unwrap_or(false)
+    w.env("SPIRA_DOCTOR_INSTALLING")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
 }
 fn conf_display(w: &dyn World) -> String {
-    w.env("SPIRA_CONF_FILE").filter(|v| !v.is_empty()).unwrap_or_else(|| "spira.conf".to_string())
+    w.env("SPIRA_CONF_FILE")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "spira.conf".to_string())
 }
 
 // ============================================================================ release tools
@@ -202,10 +296,16 @@ pub fn check_release_tools(w: &dyn World) -> Vec<Line> {
     if !missing.is_empty() {
         vec![fail(
             format!("not on PATH:{missing}"),
-            format!("PATH is {} — the launcher sets it to the release's bin/ and spira/", w.env("PATH").unwrap_or_default()),
+            format!(
+                "PATH is {} — the launcher sets it to the release's bin/ and spira/",
+                w.env("PATH").unwrap_or_default()
+            ),
         )]
     } else {
-        vec![ok(format!("all {} release tools resolve on PATH", tools.len()))]
+        vec![ok(format!(
+            "all {} release tools resolve on PATH",
+            tools.len()
+        ))]
     }
 }
 
@@ -213,12 +313,26 @@ pub fn check_release_tools(w: &dyn World) -> Vec<Line> {
 
 pub fn check_hotfix(w: &dyn World) -> Vec<Line> {
     let out = w.release_status();
-    let line: String = out.lines().filter(|l| l.starts_with("RUNNING UNLANDED ")).collect::<Vec<_>>().join("\n");
-    let alert: String = out.lines().filter(|l| l.starts_with("ALERT ")).collect::<Vec<_>>().join("\n");
+    let line: String = out
+        .lines()
+        .filter(|l| l.starts_with("RUNNING UNLANDED "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let alert: String = out
+        .lines()
+        .filter(|l| l.starts_with("ALERT "))
+        .collect::<Vec<_>>()
+        .join("\n");
     if !alert.is_empty() {
-        vec![fail(line, format!("{alert} — land the fix (it supersedes automatically) or `release rollback`"))]
+        vec![fail(
+            line,
+            format!("{alert} — land the fix (it supersedes automatically) or `release rollback`"),
+        )]
     } else if !line.is_empty() {
-        vec![warn(line, "land the fix or `release rollback` before it stands past threshold")]
+        vec![warn(
+            line,
+            "land the fix or `release rollback` before it stands past threshold",
+        )]
     } else {
         vec![ok("no hotfix standing")]
     }
@@ -264,12 +378,20 @@ pub fn check_config_files(_w: &dyn World) -> Vec<Line> {
             return out;
         }
         spira_config::locate::LocateOutcome::NotFound { tried } => {
-            let missing = tried.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
-            out.push(fail_bare(format!("SPIRA_TOML names a layer that does not exist: {missing}")));
+            let missing = tried
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push(fail_bare(format!(
+                "SPIRA_TOML names a layer that does not exist: {missing}"
+            )));
             return out;
         }
     };
-    out.push(ok(format!("SPIRA_TOML is set, every layer exists — {spec}")));
+    out.push(ok(format!(
+        "SPIRA_TOML is set, every layer exists — {spec}"
+    )));
 
     if let Err(e) = spira_config::load(Path::new(&spec)) {
         out.push(fail(format!("{TOML_NAME} fails validation"), e));
@@ -280,7 +402,9 @@ pub fn check_config_files(_w: &dyn World) -> Vec<Line> {
     let home = match spira_config::resolve::locate_home_for_process() {
         Ok(h) => h,
         Err(e) => {
-            out.push(fail_bare(format!("cannot locate spira/conf.d to check the registry: {e}")));
+            out.push(fail_bare(format!(
+                "cannot locate spira/conf.d to check the registry: {e}"
+            )));
             return out;
         }
     };
@@ -289,7 +413,9 @@ pub fn check_config_files(_w: &dyn World) -> Vec<Line> {
     match std::fs::read_dir(&conf_d) {
         Ok(rd) => {
             for entry in rd.flatten() {
-                let Ok(name) = entry.file_name().into_string() else { continue };
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
                 if !name.starts_with("SPIRA_") && !name.starts_with("COCKPIT_") {
                     continue;
                 }
@@ -304,10 +430,17 @@ pub fn check_config_files(_w: &dyn World) -> Vec<Line> {
         }
     }
     if missing_keys.is_empty() {
-        out.push(ok(format!("every registered key in {} resolves", conf_d.display())));
+        out.push(ok(format!(
+            "every registered key in {} resolves",
+            conf_d.display()
+        )));
     } else {
         missing_keys.sort();
-        out.push(fail_bare(format!("{} registered key(s) do not resolve: {}", missing_keys.len(), missing_keys.join(", "))));
+        out.push(fail_bare(format!(
+            "{} registered key(s) do not resolve: {}",
+            missing_keys.len(),
+            missing_keys.join(", ")
+        )));
     }
     out
 }
@@ -320,7 +453,10 @@ pub fn check_runes_overlays(w: &dyn World) -> Vec<Line> {
     if found.is_empty() {
         vec![ok(format!("none active (checked {dir})"))]
     } else {
-        found.into_iter().map(|f| ok(format!("active: {f}"))).collect()
+        found
+            .into_iter()
+            .map(|f| ok(format!("active: {f}")))
+            .collect()
     }
 }
 
@@ -328,8 +464,15 @@ pub fn check_runes_overlays(w: &dyn World) -> Vec<Line> {
 
 pub fn check_overrides(w: &dyn World) -> Vec<Line> {
     match w.overrides_doctor() {
-        Ok(_) => vec![ok(format!("no problems (checked {})", w.env("SPIRA_OVERRIDES").unwrap_or_default()))],
-        Err(out) => out.lines().filter(|l| !l.is_empty()).map(|l| fail_bare(format!("override: {l}"))).collect(),
+        Ok(_) => vec![ok(format!(
+            "no problems (checked {})",
+            w.env("SPIRA_OVERRIDES").unwrap_or_default()
+        ))],
+        Err(out) => out
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| fail_bare(format!("override: {l}")))
+            .collect(),
     }
 }
 
@@ -341,10 +484,14 @@ pub fn check_gate_compile_check(w: &dyn World) -> Vec<Line> {
     let mut out = Vec::new();
     let mut checked = 0u32;
     for name in w.repo_names() {
-        let Some(path) = w.repo_field(&name, "path").filter(|p| !p.is_empty()) else { continue };
+        let Some(path) = w.repo_field(&name, "path").filter(|p| !p.is_empty()) else {
+            continue;
+        };
         let path = Path::new(&path);
         let Some(base) = w.repo_field(&name, "base").filter(|b| !b.is_empty()) else {
-            out.push(fail_bare(format!("{name}: no landing ref is configured, so its compile check cannot be judged")));
+            out.push(fail_bare(format!(
+                "{name}: no landing ref is configured, so its compile check cannot be judged"
+            )));
             continue;
         };
         if !w.ref_has_cargo_toml_within(path, &base) {
@@ -377,7 +524,8 @@ pub fn check_gate_compile_check(w: &dyn World) -> Vec<Line> {
     if checked == 0 {
         out.push(ok(format!(
             "no repository in the map carries Rust crates (checked {})",
-            w.env("SPIRA_REPO_MAP").unwrap_or_else(|| "<unset>".to_string())
+            w.env("SPIRA_REPO_MAP")
+                .unwrap_or_else(|| "<unset>".to_string())
         )));
     }
     out
@@ -399,7 +547,8 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
             Ok(_) => out.push(ok("the store answers")),
             Err(read_out) => {
                 let dolt_data = w.env("SPIRA_DOLT_DATA").filter(|v| !v.is_empty());
-                if install && dolt_data.is_some() && !w.systemd_user_is_active("dolt-beads.service") {
+                if install && dolt_data.is_some() && !w.systemd_user_is_active("dolt-beads.service")
+                {
                     out.push(warn(
                         format!("cannot read the store at {db} — dolt-beads.service not active; spira-install will start it in phase 4"),
                         read_out.lines().take(2).collect::<Vec<_>>().join("\n"),
@@ -421,14 +570,23 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
                         format!("Move {db}/.beads aside (its beads are not migrated) and re-run install to create a server store."),
                     ));
                 } else {
-                    out.push(ok(format!("store mode: {}", m.dolt_mode.unwrap_or_else(|| "unknown".to_string()))));
+                    out.push(ok(format!(
+                        "store mode: {}",
+                        m.dolt_mode.unwrap_or_else(|| "unknown".to_string())
+                    )));
                 }
             }
         }
     } else if install {
-        out.push(warn(format!("{db} has no .beads yet — spira-install will create it in phase 3"), format!("Set SPIRA_DB in {conf} if this path is wrong.")));
+        out.push(warn(
+            format!("{db} has no .beads yet — spira-install will create it in phase 3"),
+            format!("Set SPIRA_DB in {conf} if this path is wrong."),
+        ));
     } else {
-        out.push(fail(format!("{db} has no .beads — the harness refuses to guess a database"), format!("Set SPIRA_DB in {conf} and run spira-install to create it.")));
+        out.push(fail(
+            format!("{db} has no .beads — the harness refuses to guess a database"),
+            format!("Set SPIRA_DB in {conf} and run spira-install to create it."),
+        ));
     }
 
     if let Some(dolt_data) = w.env("SPIRA_DOLT_DATA").filter(|v| !v.is_empty()) {
@@ -477,7 +635,11 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
         let meta_srv = Path::new(&db).join(".beads").join("metadata.json");
         if w.file_exists(&meta_srv) {
             if let Some(m) = w.read_store_meta(&meta_srv) {
-                let host = if m.dolt_server_host.is_empty() { "127.0.0.1".to_string() } else { m.dolt_server_host.clone() };
+                let host = if m.dolt_server_host.is_empty() {
+                    "127.0.0.1".to_string()
+                } else {
+                    m.dolt_server_host.clone()
+                };
                 match m.dolt_server_port {
                     Some(port) => {
                         if w.tcp_connect(&host, port) {
@@ -489,13 +651,19 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
                             ));
                         }
                     }
-                    None => out.push(ok("SPIRA_DOLT_DATA is empty — dolt server is managed independently")),
+                    None => out.push(ok(
+                        "SPIRA_DOLT_DATA is empty — dolt server is managed independently",
+                    )),
                 }
             } else {
-                out.push(ok("SPIRA_DOLT_DATA is empty — dolt server is managed independently"));
+                out.push(ok(
+                    "SPIRA_DOLT_DATA is empty — dolt server is managed independently",
+                ));
             }
         } else {
-            out.push(ok("SPIRA_DOLT_DATA is empty — dolt server is managed independently"));
+            out.push(ok(
+                "SPIRA_DOLT_DATA is empty — dolt server is managed independently",
+            ));
         }
     }
 
@@ -505,9 +673,17 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
 pub fn check_root_closed(w: &dyn World) -> Vec<Line> {
     let db = w.env("SPIRA_DB").unwrap_or_default();
     let meta = Path::new(&db).join(".beads").join("metadata.json");
-    let Some(m) = w.read_store_meta(&meta) else { return Vec::new() };
-    let Some(port) = m.dolt_server_port else { return Vec::new() };
-    let host = if m.dolt_server_host.is_empty() { "127.0.0.1".to_string() } else { m.dolt_server_host };
+    let Some(m) = w.read_store_meta(&meta) else {
+        return Vec::new();
+    };
+    let Some(port) = m.dolt_server_port else {
+        return Vec::new();
+    };
+    let host = if m.dolt_server_host.is_empty() {
+        "127.0.0.1".to_string()
+    } else {
+        m.dolt_server_host
+    };
     match w.dolt_root_passwordless(&host, port) {
         Some(true) => vec![fail(
             format!("dolt root on {host}:{port} is passwordless"),
@@ -548,7 +724,10 @@ pub fn check_dolt_telemetry(w: &dyn World) -> Vec<Line> {
 // ============================================================================ duckdb
 
 pub fn check_duckdb(w: &dyn World) -> Vec<Line> {
-    let bin = w.env("SPIRA_DUCKDB_BIN").filter(|v| !v.is_empty()).unwrap_or_else(|| "duckdb".to_string());
+    let bin = w
+        .env("SPIRA_DUCKDB_BIN")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "duckdb".to_string());
     // `which` (real.rs) already applies bash's own `[[ "$bin" == */* ]]` split: a name
     // containing `/` is checked as an executable FILE directly, never searched on PATH.
     let found = w.which(&bin);
@@ -567,7 +746,15 @@ pub fn check_duckdb(w: &dyn World) -> Vec<Line> {
 /// The cargo config files that apply to a builder's cargo: the cargo home's, then each
 /// ancestor's `.cargo` of the run's worktree directory. Read-only.
 fn host_cargo_config_files(w: &dyn World) -> Vec<PathBuf> {
-    let home = w.env("CARGO_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| w.env("HOME").filter(|v| !v.is_empty()).map(|h| Path::new(&h).join(".cargo")));
+    let home = w
+        .env("CARGO_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            w.env("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| Path::new(&h).join(".cargo"))
+        });
     let mut dirs: Vec<PathBuf> = home.into_iter().collect();
     if let Some(run) = w.env("SPIRA_RUN").filter(|v| !v.is_empty()) {
         for a in Path::new(&run).join("worktree").ancestors() {
@@ -590,7 +777,9 @@ fn host_cargo_config_files(w: &dyn World) -> Vec<PathBuf> {
 pub fn check_host_cargo_config(w: &dyn World) -> Vec<Line> {
     let mut lines = Vec::new();
     for f in host_cargo_config_files(w) {
-        let Some(text) = w.read_file(&f) else { continue };
+        let Some(text) = w.read_file(&f) else {
+            continue;
+        };
         let keys = spira_config::build::host_drift(&text);
         if !keys.is_empty() {
             lines.push(warn(
@@ -600,7 +789,9 @@ pub fn check_host_cargo_config(w: &dyn World) -> Vec<Line> {
         }
     }
     if lines.is_empty() {
-        lines.push(ok("no host cargo config sets what a builder session declares"));
+        lines.push(ok(
+            "no host cargo config sets what a builder session declares",
+        ));
     }
     lines
 }
@@ -613,7 +804,8 @@ pub fn check_host_cargo_config(w: &dyn World) -> Vec<Line> {
 /// ordinary cache check, and silently never speaks WebDAV. The install command that is
 /// actually correct, pinned once here rather than re-derived: `cargo install sccache
 /// --locked --no-default-features --features webdav`.
-const SCCACHE_INSTALL: &str = "cargo install sccache --locked --no-default-features --features webdav";
+const SCCACHE_INSTALL: &str =
+    "cargo install sccache --locked --no-default-features --features webdav";
 
 pub fn check_sccache(w: &dyn World) -> Vec<Line> {
     // Same gate as check_operator_channel: sccache is deps.toml's "operator" tier, not
@@ -623,7 +815,11 @@ pub fn check_sccache(w: &dyn World) -> Vec<Line> {
     // operated box gets FAIL — the same box check_sccache was written for.
     let operated = w.env("SPIRA_OPERATED").map(|v| v != "0").unwrap_or(true);
     let make = |msg: String, detail: String| -> Line {
-        if operated { fail(msg, detail) } else { warn(msg, detail) }
+        if operated {
+            fail(msg, detail)
+        } else {
+            warn(msg, detail)
+        }
     };
     let Some(bin) = w.which("sccache") else {
         return vec![make(
@@ -632,14 +828,20 @@ pub fn check_sccache(w: &dyn World) -> Vec<Line> {
         )];
     };
     let Some(help) = w.sccache_help() else {
-        return vec![make(format!("sccache ({}) did not answer --help", bin.display()), String::new())];
+        return vec![make(
+            format!("sccache ({}) did not answer --help", bin.display()),
+            String::new(),
+        )];
     };
     let has_webdav = help
         .lines()
         .find(|l| l.trim_start().starts_with("WebDAV:"))
         .is_some_and(|l| l.trim_end().ends_with("true"));
     if has_webdav {
-        vec![ok(format!("sccache ({}) — webdav backend present", bin.display()))]
+        vec![ok(format!(
+            "sccache ({}) — webdav backend present",
+            bin.display()
+        ))]
     } else {
         vec![make(
             format!("sccache ({}) was built without the webdav backend", bin.display()),
@@ -661,21 +863,38 @@ pub fn check_sccache(w: &dyn World) -> Vec<Line> {
 /// it only reports (`A failed probe renders ?, never 0` is this check's whole job).
 pub fn check_sccache_backend(w: &dyn World) -> Vec<Line> {
     let Some(addr) = w.sccache_dav_addr() else {
-        return vec![ok("no shared store configured (SPIRA_SCCACHE_DAV_ADDR unset) — nothing to check")];
+        return vec![ok(
+            "no shared store configured (SPIRA_SCCACHE_DAV_ADDR unset) — nothing to check",
+        )];
     };
     let operated = w.env("SPIRA_OPERATED").map(|v| v != "0").unwrap_or(true);
     let make = |msg: String, detail: String| -> Line {
-        if operated { fail(msg, detail) } else { warn(msg, detail) }
+        if operated {
+            fail(msg, detail)
+        } else {
+            warn(msg, detail)
+        }
     };
     let Some(stats) = w.sccache_show_stats() else {
-        return vec![make("sccache --show-stats did not answer".into(), "cannot verify the live server's backend".into())];
+        return vec![make(
+            "sccache --show-stats did not answer".into(),
+            "cannot verify the live server's backend".into(),
+        )];
     };
-    let Some(loc) = stats.lines().find(|l| l.trim_start().starts_with("Cache location")) else {
-        return vec![make("sccache --show-stats did not report a Cache location".into(), stats)];
+    let Some(loc) = stats
+        .lines()
+        .find(|l| l.trim_start().starts_with("Cache location"))
+    else {
+        return vec![make(
+            "sccache --show-stats did not report a Cache location".into(),
+            stats,
+        )];
     };
     let loc = loc.trim();
     if loc.to_ascii_lowercase().contains("webdav") {
-        vec![ok(format!("sccache server is on the shared store ({addr}): {loc}"))]
+        vec![ok(format!(
+            "sccache server is on the shared store ({addr}): {loc}"
+        ))]
     } else {
         vec![make(
             format!("sccache server is NOT on the shared store — {loc}"),
@@ -759,14 +978,23 @@ pub fn check_root_writers(w: &dyn World) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut held: Vec<PathBuf> = Vec::new();
     match w.root_writers() {
-        RootScan::Blind(why) => lines.push(warn(format!("cannot tell who writes to the root filesystem: {why}"), "an unreadable /proc is not evidence of no writers.")),
+        RootScan::Blind(why) => lines.push(warn(
+            format!("cannot tell who writes to the root filesystem: {why}"),
+            "an unreadable /proc is not evidence of no writers.",
+        )),
         RootScan::Seen(writers) => {
             held = writers.iter().map(|x| x.path.clone()).collect();
             type Group = (Vec<u32>, bool, Vec<PathBuf>);
             let mut groups: BTreeMap<(String, String, PathBuf), Group> = BTreeMap::new();
             for x in &writers {
-                let dir = x.path.parent().map(Path::to_path_buf).unwrap_or_else(|| x.path.clone());
-                let g = groups.entry((x.unit.clone(), x.comm.clone(), dir)).or_default();
+                let dir = x
+                    .path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| x.path.clone());
+                let g = groups
+                    .entry((x.unit.clone(), x.comm.clone(), dir))
+                    .or_default();
                 if !g.0.contains(&x.pid) {
                     g.0.push(x.pid);
                 }
@@ -774,9 +1002,22 @@ pub fn check_root_writers(w: &dyn World) -> Vec<Line> {
                 g.2.push(x.path.clone());
             }
             for ((unit, comm, dir), (pids, build, paths)) in groups {
-                let shown = if paths.len() == 1 { paths[0].clone() } else { dir };
-                let pid_list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-                let msg = format!("{comm} ({} pid{}: {pid_list}) in {unit} writes to the root filesystem: {}", pids.len(), if pids.len() == 1 { "" } else { "s" }, shown.display());
+                let shown = if paths.len() == 1 {
+                    paths[0].clone()
+                } else {
+                    dir
+                };
+                let pid_list = pids
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let msg = format!(
+                    "{comm} ({} pid{}: {pid_list}) in {unit} writes to the root filesystem: {}",
+                    pids.len(),
+                    if pids.len() == 1 { "" } else { "s" },
+                    shown.display()
+                );
                 lines.push(if build {
                     fail(msg, "a build or test writing to the root disk breaks the disk model; point its cargo home, target and temp dirs at their SSD per wiki disk-model.")
                 } else {
@@ -785,7 +1026,11 @@ pub fn check_root_writers(w: &dyn World) -> Vec<Line> {
             }
         }
     }
-    for t in w.root_targets().into_iter().filter(|t| !held.iter().any(|h| h.starts_with(t))) {
+    for t in w
+        .root_targets()
+        .into_iter()
+        .filter(|t| !held.iter().any(|h| h.starts_with(t)))
+    {
         lines.push(warn(
             format!("cargo target on the root filesystem: {} — no live process holds it; reclaim it (lossless) and point whatever made it at its SSD per wiki disk-model", t.display()),
             "",
@@ -806,21 +1051,37 @@ pub fn check_round_vm_mirror(w: &dyn World) -> Vec<Line> {
     let state = w
         .env("SPIRA_ROUND_VM_STATE_DIR")
         .filter(|v| !v.is_empty())
-        .or_else(|| w.env("SPIRA_RUN").filter(|v| !v.is_empty()).map(|r| format!("{}/round-vm", r.trim_end_matches('/'))));
+        .or_else(|| {
+            w.env("SPIRA_RUN")
+                .filter(|v| !v.is_empty())
+                .map(|r| format!("{}/round-vm", r.trim_end_matches('/')))
+        });
     let Some(state) = state else {
         return vec![ok("no round-vm state dir configured — nothing to check")];
     };
-    let port = w.env("SPIRA_ROUND_VM_MIRROR_PORT").and_then(|v| v.parse::<u16>().ok()).unwrap_or(9430);
+    let port = w
+        .env("SPIRA_ROUND_VM_MIRROR_PORT")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(9430);
     let bases = w.git_daemon_base_paths(port);
     if bases.is_empty() {
-        return vec![ok(format!("no git-daemon on the round-vm mirror port {port}"))];
+        return vec![ok(format!(
+            "no git-daemon on the round-vm mirror port {port}"
+        ))];
     }
     let want = state.trim_end_matches('/');
-    let stray: Vec<&String> = bases.iter().filter(|b| b.trim_end_matches('/') != want).collect();
+    let stray: Vec<&String> = bases
+        .iter()
+        .filter(|b| b.trim_end_matches('/') != want)
+        .collect();
     if stray.is_empty() {
         return vec![ok(format!("git-daemon on port {port} serves {want}"))];
     }
-    let list = stray.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+    let list = stray
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     vec![warn(
         format!("git-daemon on round-vm mirror port {port} serves {list}, not the configured {want}"),
         format!("round-vm reuses a live daemon without checking its --base-path, so rounds read the wrong mirror. Stop it and the next round starts one on {want}."),
@@ -858,7 +1119,9 @@ pub fn check_events_probe(w: &dyn World) -> Vec<Line> {
     } else {
         vec![fail(
             format!("events write/read round trip failed — writes via {path} are discarded"),
-            format!("The write reported success and did not come back. Check that {db} is writable."),
+            format!(
+                "The write reported success and did not come back. Check that {db} is writable."
+            ),
         )]
     }
 }
@@ -868,15 +1131,29 @@ pub fn check_events_probe(w: &dyn World) -> Vec<Line> {
 pub fn check_failed_units(w: &dyn World) -> Vec<Line> {
     let install = installing(w);
     match w.systemd_failed_units("spira-*") {
-        Err(e) => vec![fail(format!("cannot query failed units: {}", e.lines().next().unwrap_or("")), "Check the systemd user manager: systemctl --user status")],
+        Err(e) => vec![fail(
+            format!(
+                "cannot query failed units: {}",
+                e.lines().next().unwrap_or("")
+            ),
+            "Check the systemd user manager: systemctl --user status",
+        )],
         Ok(units) if units.is_empty() => vec![ok("no failed spira-* units")],
         Ok(units) => units
             .into_iter()
             .map(|unit| {
                 if install {
-                    warn(format!("{unit} is a failed systemd unit — pre-existing, predates this install"), format!("Check: systemctl --user status {unit}"))
+                    warn(
+                        format!(
+                            "{unit} is a failed systemd unit — pre-existing, predates this install"
+                        ),
+                        format!("Check: systemctl --user status {unit}"),
+                    )
                 } else {
-                    fail(format!("{unit} is a failed systemd unit"), format!("Check: systemctl --user status {unit}"))
+                    fail(
+                        format!("{unit} is a failed systemd unit"),
+                        format!("Check: systemctl --user status {unit}"),
+                    )
                 }
             })
             .collect(),
@@ -891,15 +1168,28 @@ pub fn check_failed_units(w: &dyn World) -> Vec<Line> {
 pub fn check_prod_checkout(w: &dyn World) -> Vec<Line> {
     let rows = match w.systemd_installed_unit_execs() {
         Ok(r) => r,
-        Err(e) => return vec![fail(format!("cannot query installed unit files: {e}"), "Check the systemd user manager: systemctl --user status")],
+        Err(e) => {
+            return vec![fail(
+                format!("cannot query installed unit files: {e}"),
+                "Check the systemd user manager: systemctl --user status",
+            )]
+        }
     };
     let releases = w.env("SPIRA_RELEASES").unwrap_or_default();
     let root = format!("{}/", releases.trim_end_matches('/'));
-    let env_root = w.env("HOME").filter(|h| !h.is_empty()).map(|h| format!("{}/", spira_config::spira_env_bin(&h)));
+    let env_root = w
+        .env("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| format!("{}/", spira_config::spira_env_bin(&h)));
     let mut out = Vec::new();
     for (unit, state, path) in &rows {
         let in_env = env_root.as_deref().is_some_and(|e| path.starts_with(e));
-        if state == "transient" || unit.starts_with("spira-dwarf-") || path.is_empty() || path.starts_with(&root) || in_env {
+        if state == "transient"
+            || unit.starts_with("spira-dwarf-")
+            || path.is_empty()
+            || path.starts_with(&root)
+            || in_env
+        {
             continue;
         }
         out.push(fail(
@@ -908,7 +1198,9 @@ pub fn check_prod_checkout(w: &dyn World) -> Vec<Line> {
         ));
     }
     if out.is_empty() {
-        out.push(ok(format!("every installed spira-* unit runs from {releases}")));
+        out.push(ok(format!(
+            "every installed spira-* unit runs from {releases}"
+        )));
     }
     out
 }
@@ -922,7 +1214,10 @@ const DOVECOT_DROPIN: &str = system_paths::DOVECOT_DROPIN;
 
 /// Release promotion runs unprivileged, so the drop-in is written only by the root installer phase.
 pub fn check_dovecot_dropin(w: &dyn World) -> Vec<Line> {
-    if !DOVECOT_UNIT_DIRS.iter().any(|d| w.file_exists(&Path::new(d).join("dovecot.service"))) {
+    if !DOVECOT_UNIT_DIRS
+        .iter()
+        .any(|d| w.file_exists(&Path::new(d).join("dovecot.service")))
+    {
         return Vec::new();
     }
     if w.file_exists(Path::new(DOVECOT_DROPIN)) {
@@ -947,7 +1242,11 @@ pub fn check_channel_managed_settings(w: &dyn World) -> Vec<Line> {
             let msg = format!("{path} does not admit the spira-sub channel: {why}");
             let detail = spira_config::claude_channel::how_to_admit(path);
             // The install preflight must pass: the phase after it installs the plugin the file admits.
-            vec![if installing(w) { warn(msg, detail) } else { fail(msg, detail) }]
+            vec![if installing(w) {
+                warn(msg, detail)
+            } else {
+                fail(msg, detail)
+            }]
         }
     }
 }
@@ -956,19 +1255,41 @@ pub fn check_channel_managed_settings(w: &dyn World) -> Vec<Line> {
 /// the plugin is there to use it.
 pub fn check_channel_plugin_installed(w: &dyn World) -> Vec<Line> {
     // The install preflight must pass: install is what installs the plugin.
-    let judged = |msg: String, detail: String| vec![if installing(w) { warn(msg, detail) } else { fail(msg, detail) }];
-    let Some(releases) = w.env("SPIRA_RELEASES").filter(|v| !v.is_empty()).map(PathBuf::from) else {
-        return judged("cannot check the spira-sub channel plugin: SPIRA_RELEASES is not set".into(), "Set spira.releases in the config SPIRA_TOML names.".into());
+    let judged = |msg: String, detail: String| {
+        vec![if installing(w) {
+            warn(msg, detail)
+        } else {
+            fail(msg, detail)
+        }]
+    };
+    let Some(releases) = w
+        .env("SPIRA_RELEASES")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    else {
+        return judged(
+            "cannot check the spira-sub channel plugin: SPIRA_RELEASES is not set".into(),
+            "Set spira.releases in the config SPIRA_TOML names.".into(),
+        );
     };
     let marketplace = spira_config::claude_channel::marketplace_dir(&releases);
     if !w.dir_exists(&marketplace) {
         return Vec::new();
     }
-    match w.claude_plugin_list().and_then(|list| spira_config::claude_channel::installed_from_current(&list, &releases)) {
-        Ok(()) => vec![ok(format!("the client has the spira-sub channel plugin from {}", marketplace.display()))],
+    match w
+        .claude_plugin_list()
+        .and_then(|list| spira_config::claude_channel::installed_from_current(&list, &releases))
+    {
+        Ok(()) => vec![ok(format!(
+            "the client has the spira-sub channel plugin from {}",
+            marketplace.display()
+        ))],
         Err(why) => {
             let msg = format!("the client does not have the spira-sub channel plugin: {why}");
-            let detail = format!("Install it: {} --channel-plugin", releases.join("current/bin/spira-install").display());
+            let detail = format!(
+                "Install it: {} --channel-plugin",
+                releases.join("current/bin/spira-install").display()
+            );
             judged(msg, detail)
         }
     }
@@ -1003,9 +1324,20 @@ pub fn check_claude_sign_ins(w: &dyn World) -> Vec<Line> {
 fn last_reading(w: &dyn World, dir: &Path) -> String {
     let run = w.env("SPIRA_RUN").unwrap_or_default();
     let path = spira_config::claude_usage::reading_path(Path::new(&run), dir);
-    let Some(r) = w.read_file(&path).and_then(|t| spira_config::claude_usage::parse(t.as_bytes())) else { return "no reading yet".into() };
-    let pct = |h: Option<spira_config::claude_usage::Held>| h.map_or("?".to_string(), |h| format!("{}%", (h.util * 100.0).round()));
-    let Some(stamp) = r.age_stamp() else { return "no reading yet".into() };
+    let Some(r) = w
+        .read_file(&path)
+        .and_then(|t| spira_config::claude_usage::parse(t.as_bytes()))
+    else {
+        return "no reading yet".into();
+    };
+    let pct = |h: Option<spira_config::claude_usage::Held>| {
+        h.map_or("?".to_string(), |h| {
+            format!("{}%", (h.util * 100.0).round())
+        })
+    };
+    let Some(stamp) = r.age_stamp() else {
+        return "no reading yet".into();
+    };
     let held = r.held_after_seen();
     let age = (spira_config::vtime::now_epoch() as i64 - stamp).max(0);
     let age = match age {
@@ -1014,8 +1346,16 @@ fn last_reading(w: &dyn World, dir: &Path) -> String {
         3600..=86399 => format!("{}h", age / 3600),
         _ => format!("{}d", age / 86400),
     };
-    let by = if held.is_some() { ", held by a live session" } else { "" };
-    format!("last reading {} 5h / {} 7d, {age} ago{by}", pct(r.five_hour), pct(r.seven_day))
+    let by = if held.is_some() {
+        ", held by a live session"
+    } else {
+        ""
+    };
+    format!(
+        "last reading {} 5h / {} 7d, {age} ago{by}",
+        pct(r.five_hour),
+        pct(r.seven_day)
+    )
 }
 
 // ============================================================================ snapshot freshness
@@ -1025,16 +1365,37 @@ pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
     let snap = Path::new(&run).join("cockpit.env");
     let hint = w.spira_unit("runtime", "service");
     if w.file_age_secs(&snap).is_none() {
-        return vec![warn(format!("no cockpit snapshot at {} — collector may not have run yet", snap.display()), format!("Check: systemctl --user status {hint}"))];
+        return vec![warn(
+            format!(
+                "no cockpit snapshot at {} — collector may not have run yet",
+                snap.display()
+            ),
+            format!("Check: systemctl --user status {hint}"),
+        )];
     }
     // The file is written only when a value changes, so its own age says nothing.
-    let limit = w.env("SPIRA_SNAP_STALE_S").and_then(|v| v.parse::<i64>().ok()).unwrap_or(60);
+    let limit = w
+        .env("SPIRA_SNAP_STALE_S")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(60);
     let now = spira_config::vtime::now_epoch() as i64;
-    let stale = |why: String| vec![fail(format!("cockpit snapshot stale — {why} (limit {limit}s)"), format!("The collector is not writing. Check: systemctl --user status {hint}"))];
-    match spira_config::scheduler_link::cockpit_writer_overdue(w.scheduler_status().as_deref(), now) {
-        None => stale(format!("the scheduler gave no state for {}", spira_config::scheduler_link::COCKPIT_WRITER_TASK)),
+    let stale = |why: String| {
+        vec![fail(
+            format!("cockpit snapshot stale — {why} (limit {limit}s)"),
+            format!("The collector is not writing. Check: systemctl --user status {hint}"),
+        )]
+    };
+    match spira_config::scheduler_link::cockpit_writer_overdue(w.scheduler_status().as_deref(), now)
+    {
+        None => stale(format!(
+            "the scheduler gave no state for {}",
+            spira_config::scheduler_link::COCKPIT_WRITER_TASK
+        )),
         Some(age) if age > limit => stale(format!("last written {age}s ago")),
-        Some(age) => vec![ok(format!("cockpit snapshot fresh — {} ({age}s old)", snap.display()))],
+        Some(age) => vec![ok(format!(
+            "cockpit snapshot fresh — {} ({age}s old)",
+            snap.display()
+        ))],
     }
 }
 
@@ -1044,7 +1405,12 @@ pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
 /// Detects only: `spira-install` sets the mapping (`law-detect-drift-never-install`).
 pub fn check_funnel(w: &dyn World) -> Vec<Line> {
     let port = |k: &str| w.env(k).and_then(|v| v.trim().parse::<u16>().ok());
-    let (Some(hook), Some(funnel)) = (port("SPIRA_FORGE_HOOK_PORT"), port("SPIRA_FORGE_HOOK_FUNNEL_PORT")) else { return Vec::new() };
+    let (Some(hook), Some(funnel)) = (
+        port("SPIRA_FORGE_HOOK_PORT"),
+        port("SPIRA_FORGE_HOOK_FUNNEL_PORT"),
+    ) else {
+        return Vec::new();
+    };
     let Some((status, serve)) = w.funnel_documents() else {
         return vec![warn("the forge.changed listener is configured but tailscale could not be read, so Funnel is not known to forward /github", "Check: tailscale status")];
     };
@@ -1061,8 +1427,11 @@ pub fn check_funnel(w: &dyn World) -> Vec<Line> {
 
 /// Reads `spira-submission status`. Silent where the binary is absent.
 pub fn check_submission(w: &dyn World) -> Vec<Line> {
-    let Some(text) = w.submission_status() else { return Vec::new() };
-    let kv: std::collections::BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).collect();
+    let Some(text) = w.submission_status() else {
+        return Vec::new();
+    };
+    let kv: std::collections::BTreeMap<&str, &str> =
+        text.lines().filter_map(|l| l.split_once('=')).collect();
     let get = |k: &str| kv.get(k).copied().unwrap_or("");
     if get("configured") != "1" {
         return vec![if get("operator") == "missing" {
@@ -1122,17 +1491,27 @@ pub fn check_submission(w: &dyn World) -> Vec<Line> {
 pub fn check_operator_channel(w: &dyn World) -> Vec<Line> {
     let operated = w.env("SPIRA_OPERATED").map(|v| v != "0").unwrap_or(true);
     let make = |msg: String, detail: String| -> Line {
-        if operated { fail(msg, detail) } else { warn(msg, detail) }
+        if operated {
+            fail(msg, detail)
+        } else {
+            warn(msg, detail)
+        }
     };
     let mut out = Vec::new();
 
-    if matches!(w.env("SPIRA_MAIL_MUTE").as_deref(), Some("1") | Some("true")) {
+    if matches!(
+        w.env("SPIRA_MAIL_MUTE").as_deref(),
+        Some("1") | Some("true")
+    ) {
         out.push(ok("mail is muted (spira.mail_mute) — messages are recorded already read; no mailbox shows unread"));
     }
 
     match w.which("inotifywait") {
         Some(p) => out.push(ok(format!("inotifywait — {}", p.display()))),
-        None => out.push(make("inotifywait is not on PATH — no mail reaches you until a session starts".into(), "Install: apt install inotify-tools".into())),
+        None => out.push(make(
+            "inotifywait is not on PATH — no mail reaches you until a session starts".into(),
+            "Install: apt install inotify-tools".into(),
+        )),
     }
 
     let sessions = w.env("COCKPIT_SESSIONS").unwrap_or_default();
@@ -1159,13 +1538,26 @@ pub fn check_concierge_singleton(w: &dyn World) -> Vec<Line> {
     if let Some(home) = w.env("SPIRA_HOME").filter(|h| !h.is_empty()) {
         candidates.push(Path::new(&home).join("..").join("concierge.sh"));
     }
-    let Some(conc) = candidates.iter().find(|c| w.is_executable_file(&c.to_string_lossy())).cloned() else {
-        let tried = candidates.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ");
-        return vec![warn(format!("no concierge.sh at {tried} — cannot check for a second concierge"), "")];
+    let Some(conc) = candidates
+        .iter()
+        .find(|c| w.is_executable_file(&c.to_string_lossy()))
+        .cloned()
+    else {
+        let tried = candidates
+            .iter()
+            .map(|c| c.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return vec![warn(
+            format!("no concierge.sh at {tried} — cannot check for a second concierge"),
+            "",
+        )];
     };
     let stray = w.concierge_stray_holders(&conc);
     if stray.is_empty() {
-        vec![ok("Remote Control name 'concierge' held by no more than the managed session")]
+        vec![ok(
+            "Remote Control name 'concierge' held by no more than the managed session",
+        )]
     } else {
         vec![fail(
             "a second concierge is live outside the managed session",
@@ -1201,7 +1593,10 @@ pub fn check_hooks_path(w: &dyn World) -> Vec<Line> {
         w.env("SPIRA_REPO").filter(|v| !v.is_empty()),
         w.env("SPIRA_HOME").filter(|v| !v.is_empty()),
     ) else {
-        return vec![warn("SPIRA_REPO or SPIRA_HOME is unset — cannot check core.hooksPath", "")];
+        return vec![warn(
+            "SPIRA_REPO or SPIRA_HOME is unset — cannot check core.hooksPath",
+            "",
+        )];
     };
     let want = lexical(&Path::new(&home).join("hooks"));
     let Some(got) = w.git_hooks_path(Path::new(&repo)) else {
@@ -1214,7 +1609,10 @@ pub fn check_hooks_path(w: &dyn World) -> Vec<Line> {
         vec![ok(format!("core.hooksPath is {}", want.display()))]
     } else {
         vec![fail(
-            format!("core.hooksPath is {got}, not the harness hooks directory {}", want.display()),
+            format!(
+                "core.hooksPath is {got}, not the harness hooks directory {}",
+                want.display()
+            ),
             "The harness hooks do not run. Re-run: exclude.sh install",
         )]
     }
@@ -1253,15 +1651,25 @@ pub fn check_spira_env(w: &dyn World) -> Vec<Line> {
                 "",
             ));
         }
-        let Some(found) = w.which(&name) else { continue };
+        let Some(found) = w.which(&name) else {
+            continue;
+        };
         if !found.starts_with(&env_bin) {
             out.push(warn(
                 format!("{name} resolves to {}, outside spira-env", found.display()),
                 format!("spira-env's {env_bin}/{name} is shadowed on PATH; remove the stray binary or put {env_bin} first."),
             ));
         }
-        if w.tool_version_line(&found).is_some_and(|v| v.contains("dev:")) {
-            out.push(warn(format!("{name} at {} reports a commit-stamped dev build", found.display()), "It is not the pinned release."));
+        if w.tool_version_line(&found)
+            .is_some_and(|v| v.contains("dev:"))
+        {
+            out.push(warn(
+                format!(
+                    "{name} at {} reports a commit-stamped dev build",
+                    found.display()
+                ),
+                "It is not the pinned release.",
+            ));
         }
     }
     out

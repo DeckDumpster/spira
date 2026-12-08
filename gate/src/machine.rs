@@ -73,7 +73,12 @@ pub struct Run {
 
 impl Run {
     pub fn new(id: &str, branch: &str, repo: &str) -> Run {
-        Run { id: id.into(), branch: branch.into(), repo: repo.into(), events: Vec::new() }
+        Run {
+            id: id.into(),
+            branch: branch.into(),
+            repo: repo.into(),
+            events: Vec::new(),
+        }
     }
 
     pub fn state(&self) -> Option<GateState> {
@@ -88,9 +93,17 @@ impl Run {
         };
         if !ok {
             let from = self.state().map_or("unstarted", GateState::as_str);
-            return Err(format!("gate: {} is {from}; it cannot become {} ({reason})", self.id, to.as_str()));
+            return Err(format!(
+                "gate: {} is {from}; it cannot become {} ({reason})",
+                self.id,
+                to.as_str()
+            ));
         }
-        self.events.push(GateEvent { to, reason: reason.into(), at });
+        self.events.push(GateEvent {
+            to,
+            reason: reason.into(),
+            at,
+        });
         Ok(())
     }
 
@@ -113,17 +126,39 @@ impl Run {
 
     pub fn from_json(text: &str) -> Result<Run, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not a gate record: {e}"))?;
-        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("gate record has no {k}"));
+        let s = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("gate record has no {k}"))
+        };
         let mut events = Vec::new();
-        for e in v.get("events").and_then(Value::as_array).ok_or("gate record has no events")? {
-            let to = e.get("to").and_then(Value::as_str).and_then(GateState::parse).ok_or("gate record has an event with an unknown state")?;
+        for e in v
+            .get("events")
+            .and_then(Value::as_array)
+            .ok_or("gate record has no events")?
+        {
+            let to = e
+                .get("to")
+                .and_then(Value::as_str)
+                .and_then(GateState::parse)
+                .ok_or("gate record has an event with an unknown state")?;
             events.push(GateEvent {
                 to,
-                reason: e.get("reason").and_then(Value::as_str).unwrap_or_default().to_string(),
+                reason: e
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
                 at: e.get("at").and_then(Value::as_u64).unwrap_or(0),
             });
         }
-        Ok(Run { id: s("id")?, branch: s("branch")?, repo: s("repo")?, events })
+        Ok(Run {
+            id: s("id")?,
+            branch: s("branch")?,
+            repo: s("repo")?,
+            events,
+        })
     }
 
     /// The read: exactly the recorded state, how long it has held, and the events behind it.
@@ -146,7 +181,15 @@ impl Run {
 /// The file name a bead or branch name gets: one path component.
 pub fn id_for(bead: &str, branch: &str) -> String {
     let raw = if bead.is_empty() { branch } else { bead };
-    raw.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_') { c } else { '_' }).collect()
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 pub fn dir(run: &Path) -> PathBuf {
@@ -173,8 +216,10 @@ pub fn save(run: &Path, r: &Run) -> Result<(), String> {
     let d = dir(run);
     std::fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let tmp = d.join(format!(".{}.{}", r.id, std::process::id()));
-    std::fs::write(&tmp, format!("{}\n", r.to_json())).map_err(|e| format!("cannot record {}: {e}", r.id))?;
-    std::fs::rename(&tmp, record_path(run, &r.id)).map_err(|e| format!("cannot record {}: {e}", r.id))
+    std::fs::write(&tmp, format!("{}\n", r.to_json()))
+        .map_err(|e| format!("cannot record {}: {e}", r.id))?;
+    std::fs::rename(&tmp, record_path(run, &r.id))
+        .map_err(|e| format!("cannot record {}: {e}", r.id))
 }
 
 pub fn cancel_requested(run: &Path, id: &str) -> bool {
@@ -194,13 +239,23 @@ pub fn request_cancel(run: &Path, id: &str, why: &str) -> Result<String, String>
     if r.state() == Some(GateState::Verdict) || r.state().is_none() {
         return Err(format!("gate {id} is {state}; there is nothing to cancel"));
     }
-    let why = if why.is_empty() { "cancelled by the operator" } else { why };
-    std::fs::write(cancel_path(run, id), format!("{why}\n")).map_err(|e| format!("cannot record the cancel: {e}"))?;
-    Ok(format!("gate {id} is {state}; it will end NO_VERDICT cancelled at its next check"))
+    let why = if why.is_empty() {
+        "cancelled by the operator"
+    } else {
+        why
+    };
+    std::fs::write(cancel_path(run, id), format!("{why}\n"))
+        .map_err(|e| format!("cannot record the cancel: {e}"))?;
+    Ok(format!(
+        "gate {id} is {state}; it will end NO_VERDICT cancelled at its next check"
+    ))
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// `gate status <bead>`: prints the record as JSON. Exit 0 read, 1 no record, 2 usage.
@@ -280,7 +335,11 @@ mod tests {
 
     fn at(state: GateState) -> Run {
         let mut r = Run::new("sp-1", "b", "spira");
-        r.events.push(GateEvent { to: state, reason: "fixture".into(), at: 0 });
+        r.events.push(GateEvent {
+            to: state,
+            reason: "fixture".into(),
+            at: 0,
+        });
         r
     }
 
@@ -293,7 +352,8 @@ mod tests {
     fn every_legal_transition_applies_and_is_recorded() {
         for (from, to) in LEGAL {
             let mut r = at(from);
-            r.record(to, "because", 9).unwrap_or_else(|e| panic!("{from:?}->{to:?}: {e}"));
+            r.record(to, "because", 9)
+                .unwrap_or_else(|e| panic!("{from:?}->{to:?}: {e}"));
             let last = r.events.last().unwrap();
             assert_eq!((last.to, last.reason.as_str(), last.at), (to, "because", 9));
             assert_eq!(r.state(), Some(to));
@@ -344,7 +404,15 @@ mod tests {
             let got = load(t.path(), "sp-1").unwrap().unwrap();
             assert_eq!(got, r);
             let j = got.status_json(130);
-            assert_eq!((j["state"].as_str(), j["reason"].as_str(), j["since"].as_u64(), j["age_s"].as_u64()), (Some(s.as_str()), Some(why), Some(100), Some(30)));
+            assert_eq!(
+                (
+                    j["state"].as_str(),
+                    j["reason"].as_str(),
+                    j["since"].as_u64(),
+                    j["age_s"].as_u64()
+                ),
+                (Some(s.as_str()), Some(why), Some(100), Some(30))
+            );
             assert_eq!(j["events"].as_array().unwrap().len(), r.events.len());
         }
     }
@@ -368,7 +436,10 @@ mod tests {
         r.record(Verdict, "done", 2).unwrap();
         save(t.path(), &r).unwrap();
         let e = request_cancel(t.path(), "sp-1", "").unwrap_err();
-        assert!(e.contains("verdict") && !cancel_requested(t.path(), "sp-1"), "{e}");
+        assert!(
+            e.contains("verdict") && !cancel_requested(t.path(), "sp-1"),
+            "{e}"
+        );
         let mut r = Run::new("sp-2", "b", "spira");
         r.record(Queued, "q", 1).unwrap();
         save(t.path(), &r).unwrap();

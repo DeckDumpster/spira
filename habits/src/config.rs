@@ -70,16 +70,28 @@ impl Habit {
     pub fn format(&self) -> &str {
         match self.format.as_deref() {
             Some(f) => f,
-            None if matches!(self.name.as_str(), "rustfmt" | "complexity" | "traceability") => &self.name,
+            None if matches!(
+                self.name.as_str(),
+                "rustfmt" | "complexity" | "traceability"
+            ) =>
+            {
+                &self.name
+            }
             None => "gcc",
         }
     }
 
     /// The first integer after `>` in `threshold = "cognitive > 20 per function"`.
     pub fn limit(&self) -> u32 {
-        let Some(t) = self.threshold.as_deref() else { return DEFAULT_LIMIT };
+        let Some(t) = self.threshold.as_deref() else {
+            return DEFAULT_LIMIT;
+        };
         let after = t.split_once('>').map_or("", |(_, r)| r);
-        after.split(|c: char| !c.is_ascii_digit()).find(|d| !d.is_empty()).and_then(|d| d.parse().ok()).unwrap_or(DEFAULT_LIMIT)
+        after
+            .split(|c: char| !c.is_ascii_digit())
+            .find(|d| !d.is_empty())
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(DEFAULT_LIMIT)
     }
 }
 
@@ -119,7 +131,11 @@ pub fn parse_checks(text: &str) -> Result<Vec<Check>, String> {
 /// `run` split on whitespace, `{file}` and `{crate}` substituted; no shell is involved.
 pub fn argv(run: &str, subst: &[(&str, &str)]) -> Vec<String> {
     run.split_whitespace()
-        .map(|tok| subst.iter().fold(tok.to_string(), |t, (k, v)| t.replace(&format!("{{{k}}}"), v)))
+        .map(|tok| {
+            subst.iter().fold(tok.to_string(), |t, (k, v)| {
+                t.replace(&format!("{{{k}}}"), v)
+            })
+        })
         .collect()
 }
 
@@ -137,18 +153,29 @@ mod build_row_tests {
     #[test_id(tp5bnjn)]
     #[test]
     fn a_row_may_declare_the_stage_it_defers_to_and_an_unknown_key_is_refused() {
-        let rows = load("[[check]]\nname = \"u\"\nrun = \"testenv {branch}\"\ndeferred_to = \"gate\"\n").unwrap();
+        let rows =
+            load("[[check]]\nname = \"u\"\nrun = \"testenv {branch}\"\ndeferred_to = \"gate\"\n")
+                .unwrap();
         assert_eq!(rows[0].deferred_to.as_deref(), Some("gate"));
-        assert_eq!(load("[[check]]\nname = \"u\"\nrun = \"x\"\n").unwrap()[0].deferred_to, None);
+        assert_eq!(
+            load("[[check]]\nname = \"u\"\nrun = \"x\"\n").unwrap()[0].deferred_to,
+            None
+        );
         assert!(load("[[check]]\nname = \"u\"\nrun = \"x\"\ndefer = \"gate\"\n").is_err());
     }
 
     #[test_id(thum6gd)]
     #[test]
     fn a_build_row_must_run_the_package_it_builds() {
-        let rows = load("[[check]]\nname = \"a\"\nrun = \"x-lint --diff y\"\nbuild = \"x-lint\"\n").unwrap();
+        let rows = load("[[check]]\nname = \"a\"\nrun = \"x-lint --diff y\"\nbuild = \"x-lint\"\n")
+            .unwrap();
         assert_eq!(rows[0].build.as_deref(), Some("x-lint"));
-        let err = load("[[check]]\nname = \"a\"\nrun = \"other\"\nbuild = \"x-lint\"\n").err().unwrap();
-        assert!(err.contains("\"a\"") && err.contains("\"other\"") && err.contains("\"x-lint\""), "{err}");
+        let err = load("[[check]]\nname = \"a\"\nrun = \"other\"\nbuild = \"x-lint\"\n")
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("\"a\"") && err.contains("\"other\"") && err.contains("\"x-lint\""),
+            "{err}"
+        );
     }
 }

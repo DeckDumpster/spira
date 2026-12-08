@@ -16,7 +16,9 @@ pub fn gate_fits(maxsec: i64, pass_start: u64, reserve: i64, now: u64) -> bool {
 /// admitted past it (a base fix) would get a zero wait and end NO_VERDICT lock-timeout.
 pub fn gate_lock_wait(gate_timeout: i64, explicit: Option<&str>) -> String {
     let floor = gate_timeout * 2;
-    let e = explicit.and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(floor);
+    let e = explicit
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(floor);
     e.max(floor).to_string()
 }
 

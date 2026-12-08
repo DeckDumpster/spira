@@ -68,8 +68,20 @@ fn dispatch(name: String, command: Command) -> u8 {
         Command::Channel { resumed } => return channel(name, socket, resumed),
         Command::Hello => Request::Hello,
         // Judged before the client is looked for, so a bad filter is refused with it down.
-        Command::Add { filter, .. } if !topics::filter_is_well_formed(&filter) => return fail(REFUSED, &spira_sub::core::malformed(&filter)),
-        Command::Add { filter, note, once, batch_s } => Request::Add { filter, note, once, batch_s },
+        Command::Add { filter, .. } if !topics::filter_is_well_formed(&filter) => {
+            return fail(REFUSED, &spira_sub::core::malformed(&filter))
+        }
+        Command::Add {
+            filter,
+            note,
+            once,
+            batch_s,
+        } => Request::Add {
+            filter,
+            note,
+            once,
+            batch_s,
+        },
         Command::Set { id, batch_s } => Request::Set { id, batch_s },
         Command::Drop { id } => Request::Drop { id },
         Command::List => Request::List,
@@ -94,8 +106,16 @@ fn session(name: &str, socket: PathBuf) -> Result<Option<Session>, String> {
     if std::env::var("SPIRA_CONCIERGE").as_deref() != Ok("1") {
         return Ok(None);
     }
-    let command = std::env::args().next().ok_or("started with no command name")?;
-    Ok(Some(Session { name: name.to_string(), command, socket, run: cfg("SPIRA_RUN")?.into(), projects: cfg("SPIRA_TOKEN_PROJECTS")?.into() }))
+    let command = std::env::args()
+        .next()
+        .ok_or("started with no command name")?;
+    Ok(Some(Session {
+        name: name.to_string(),
+        command,
+        socket,
+        run: cfg("SPIRA_RUN")?.into(),
+        projects: cfg("SPIRA_TOKEN_PROJECTS")?.into(),
+    }))
 }
 
 fn channel(name: String, socket: PathBuf, resumed: Option<String>) -> u8 {
@@ -113,7 +133,13 @@ fn channel(name: String, socket: PathBuf, resumed: Option<String>) -> u8 {
         Ok(stdin) => File::from(stdin),
         Err(e) => return fail(FAILED, &format!("cannot read from the client: {e}")),
     };
-    match mcp::serve(session, resumed.as_deref(), BufReader::new(stdin), std::io::stdout(), note) {
+    match mcp::serve(
+        session,
+        resumed.as_deref(),
+        BufReader::new(stdin),
+        std::io::stdout(),
+        note,
+    ) {
         Ok(()) => 0,
         Err(why) => fail(FAILED, &why),
     }
@@ -121,12 +147,17 @@ fn channel(name: String, socket: PathBuf, resumed: Option<String>) -> u8 {
 
 fn seen() -> Result<run::Seen, String> {
     let named = |key: &str| cfg(key).map_err(|why| format!("cannot resolve {key}: {why}"));
-    Ok(run::Seen { mail_root: named("SPIRA_MAIL")?.into(), mailboxes: mail::maildir::reader_mailboxes(&named("SPIRA_MAIL_READERS")?) })
+    Ok(run::Seen {
+        mail_root: named("SPIRA_MAIL")?.into(),
+        mailboxes: mail::maildir::reader_mailboxes(&named("SPIRA_MAIL_READERS")?),
+    })
 }
 
 fn gone_grace() -> Result<Duration, String> {
     const KEY: &str = "SPIRA_SUB_GONE_GRACE_SECS";
-    cfg_parse(KEY).map(Duration::from_secs).map_err(|why| format!("cannot resolve {KEY}: {why}"))
+    cfg_parse(KEY)
+        .map(Duration::from_secs)
+        .map_err(|why| format!("cannot resolve {KEY}: {why}"))
 }
 
 fn serve(name: String, control_dir: PathBuf) -> u8 {
@@ -147,8 +178,18 @@ fn serve(name: String, control_dir: PathBuf) -> u8 {
         Some(secs) => Arc::new(VirtualClock::new(secs.saturating_mul(1000))),
         None => Arc::new(WallClock),
     };
-    let metrics = cfg("SPIRA_METRICS_ENDPOINT").ok().map(|e| MetricsSink::for_component(Some(&e), "spira-sub"));
-    match run::run(Options { name, broker, control_dir, clock, metrics, seen, gone_grace }) {
+    let metrics = cfg("SPIRA_METRICS_ENDPOINT")
+        .ok()
+        .map(|e| MetricsSink::for_component(Some(&e), "spira-sub"));
+    match run::run(Options {
+        name,
+        broker,
+        control_dir,
+        clock,
+        metrics,
+        seen,
+        gone_grace,
+    }) {
         Ok(()) => 0,
         Err(why) => fail(FAILED, &why),
     }

@@ -179,7 +179,9 @@ mod tests {
     }
     impl FakeClock {
         fn new() -> Self {
-            FakeClock { t: Cell::new(Instant::now()) }
+            FakeClock {
+                t: Cell::new(Instant::now()),
+            }
         }
     }
     impl Clock for FakeClock {
@@ -252,7 +254,11 @@ mod tests {
     fn a_caught_signal_s_own_fault_line_is_passed_through() {
         let d = tmp("term");
         let out = d.join("out");
-        fs::write(&out, "batch: interrupted\nVERDICT FAULT rc=2 ran=0 reason=signal\n").unwrap();
+        fs::write(
+            &out,
+            "batch: interrupted\nVERDICT FAULT rc=2 ran=0 reason=signal\n",
+        )
+        .unwrap();
         fs::write(pid_path(&out), "7\n").unwrap();
         let o = wait_for(&out, &FakeClock::new(), &FakeProc::new(7, 1));
         assert_eq!(o.line, "VERDICT FAULT rc=2 ran=0 reason=signal");
@@ -293,7 +299,11 @@ mod tests {
         fs::write(&out, "nothing ran\n").unwrap();
         // no pid file written at all
         let o = wait_for(&out, &FakeClock::new(), &FakeProc::new(1, 0));
-        assert!(o.line.starts_with("VERDICT FAULT rc=2 ran=0 reason=no-pid"), "{}", o.line);
+        assert!(
+            o.line.starts_with("VERDICT FAULT rc=2 ran=0 reason=no-pid"),
+            "{}",
+            o.line
+        );
         assert_eq!(o.rc, 2);
     }
 

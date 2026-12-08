@@ -31,7 +31,8 @@ pub fn lc_landed(lc_bin: &str, env: &[(String, String)], id: &str) -> Option<boo
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .counted().output()
+        .counted()
+        .output()
         .ok()?;
     answer(o.status.code(), &String::from_utf8_lossy(&o.stdout))
 }
@@ -44,7 +45,8 @@ pub fn lc_state(lc_bin: &str, env: &[(String, String)], id: &str) -> Option<Stri
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .counted().output()
+        .counted()
+        .output()
         .ok()?;
     match o.status.code() {
         Some(0) => Some(String::from_utf8_lossy(&o.stdout).trim().to_string()),
@@ -61,9 +63,17 @@ mod tests {
     #[test]
     fn only_a_landed_row_is_landed_and_an_unanswerable_record_is_unknown() {
         assert_eq!(answer(Some(0), "LANDED\n"), Some(true));
-        assert_eq!(answer(Some(0), "WORKING\n"), Some(false), "a fresh claim is never landed");
+        assert_eq!(
+            answer(Some(0), "WORKING\n"),
+            Some(false),
+            "a fresh claim is never landed"
+        );
         assert_eq!(answer(Some(0), "CERTIFIED"), Some(false));
-        assert_eq!(answer(Some(NO_ROW), ""), Some(false), "no row: nothing says it landed");
+        assert_eq!(
+            answer(Some(NO_ROW), ""),
+            Some(false),
+            "no row: nothing says it landed"
+        );
         assert_eq!(answer(Some(2), ""), None, "cannot tell");
         assert_eq!(answer(None, ""), None, "killed by the deadline");
     }
@@ -74,7 +84,12 @@ mod tests {
         // sp-2c1n0 guard: the subject oracle (`git log --grep` for `spira: land <id>`) is gone.
         let src = testkit::unwrapped_source(include_str!("landed.rs"));
         let needle = ["\"log\"", "\"--grep\""].join(",");
-        assert!(testkit::unwrapped_source("x(&[\n    \"log\",\n    \"--grep\",\n])").contains(&needle));
-        assert!(!src.contains(&needle), "a commit-subject landed search came back");
+        assert!(
+            testkit::unwrapped_source("x(&[\n    \"log\",\n    \"--grep\",\n])").contains(&needle)
+        );
+        assert!(
+            !src.contains(&needle),
+            "a commit-subject landed search came back"
+        );
     }
 }

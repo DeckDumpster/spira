@@ -23,20 +23,28 @@ fn blanket_re() -> &'static Regex {
 }
 
 fn is_comment_line(line: &[u8]) -> bool {
-    let start = line.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(line.len());
+    let start = line
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(line.len());
     line[start..].starts_with(b"#")
 }
 
 /// Non-comment lines mentioning `SPIRA_WIKI` alongside a blanket-add form: (1-based line, raw
 /// line text).
 pub fn scan(content: &[u8]) -> Vec<(usize, String)> {
-    if !content.windows(b"SPIRA_WIKI".len()).any(|w| w == b"SPIRA_WIKI") {
+    if !content
+        .windows(b"SPIRA_WIKI".len())
+        .any(|w| w == b"SPIRA_WIKI")
+    {
         return Vec::new();
     }
     crate::lines(content)
         .iter()
         .enumerate()
-        .filter(|(_, l)| !is_comment_line(l) && l.windows(b"SPIRA_WIKI".len()).any(|w| w == b"SPIRA_WIKI"))
+        .filter(|(_, l)| {
+            !is_comment_line(l) && l.windows(b"SPIRA_WIKI".len()).any(|w| w == b"SPIRA_WIKI")
+        })
         .filter(|(_, l)| blanket_re().is_match(l))
         .map(|(i, l)| (i + 1, String::from_utf8_lossy(l).into_owned()))
         .collect()
@@ -58,9 +66,16 @@ impl Rule for WikiAddFence {
             if e.path == OWN_SOURCE {
                 continue;
             }
-            let Some(content) = tree.content(e) else { continue };
+            let Some(content) = tree.content(e) else {
+                continue;
+            };
             for (line, text) in scan(content) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         Ok(out)
@@ -73,15 +88,12 @@ the commit. Use wiki-commit.sh — it stages each file explicitly."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(WikiAddFence),
-    ]
+    vec![Box::new(WikiAddFence)]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test_id(taxwxj5)]
     #[test]

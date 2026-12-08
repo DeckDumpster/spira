@@ -15,13 +15,38 @@ pub fn sign(app_id: &str, key_file: &Path, now_secs: u64) -> Result<String, Stri
     if app_id.is_empty() || key_file.as_os_str().is_empty() {
         return Err("no App credentials: SPIRA_GH_APP_ID and SPIRA_GH_APP_KEY are not set".into());
     }
-    let pem = std::fs::read_to_string(key_file).map_err(|e| format!("the App key file cannot be read: {e}"))?;
+    let pem = std::fs::read_to_string(key_file)
+        .map_err(|e| format!("the App key file cannot be read: {e}"))?;
     let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-    let der = base64::engine::general_purpose::STANDARD.decode(body.trim()).map_err(|_| "the App key file is not a PEM".to_string())?;
-    let key = if pem.contains("BEGIN RSA PRIVATE KEY") { RsaKeyPair::from_der(&der) } else { RsaKeyPair::from_pkcs8(&der) }.map_err(|_| "the App key file holds no usable RSA key".to_string())?;
-    let input = format!("{}.{}", b64url(br#"{"alg":"RS256","typ":"JWT"}"#), b64url(format!(r#"{{"iat":{},"exp":{},"iss":"{app_id}"}}"#, now_secs.saturating_sub(60), now_secs + 540).as_bytes()));
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .map_err(|_| "the App key file is not a PEM".to_string())?;
+    let key = if pem.contains("BEGIN RSA PRIVATE KEY") {
+        RsaKeyPair::from_der(&der)
+    } else {
+        RsaKeyPair::from_pkcs8(&der)
+    }
+    .map_err(|_| "the App key file holds no usable RSA key".to_string())?;
+    let input = format!(
+        "{}.{}",
+        b64url(br#"{"alg":"RS256","typ":"JWT"}"#),
+        b64url(
+            format!(
+                r#"{{"iat":{},"exp":{},"iss":"{app_id}"}}"#,
+                now_secs.saturating_sub(60),
+                now_secs + 540
+            )
+            .as_bytes()
+        )
+    );
     let mut sig = vec![0u8; key.public().modulus_len()];
-    key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), input.as_bytes(), &mut sig).map_err(|_| "the App key could not sign".to_string())?;
+    key.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        input.as_bytes(),
+        &mut sig,
+    )
+    .map_err(|_| "the App key could not sign".to_string())?;
     Ok(format!("{input}.{}", b64url(&sig)))
 }
 
@@ -30,7 +55,9 @@ pub(crate) mod tests {
     use super::*;
 
     pub fn fixture_key() -> std::path::PathBuf {
-        spira_config::resolve::checkout_root_for_process().unwrap().join("forge/tests/fixtures/app-key.pem")
+        spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("forge/tests/fixtures/app-key.pem")
     }
 
     #[test_id(t55dqzy)]
@@ -39,9 +66,16 @@ pub(crate) mod tests {
         let jwt = sign("123", &fixture_key(), 1_000_000).unwrap();
         let parts: Vec<&str> = jwt.split('.').collect();
         assert_eq!(parts.len(), 3);
-        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(parts[1]).unwrap();
-        assert_eq!(String::from_utf8(claims).unwrap(), r#"{"iat":999940,"exp":1000540,"iss":"123"}"#);
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(parts[1])
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(claims).unwrap(),
+            r#"{"iat":999940,"exp":1000540,"iss":"123"}"#
+        );
         assert!(sign("", &fixture_key(), 0).is_err() && sign("1", Path::new(""), 0).is_err());
-        assert!(sign("1", Path::new("no-such-key.pem"), 0).unwrap_err().contains("cannot be read"));
+        assert!(sign("1", Path::new("no-such-key.pem"), 0)
+            .unwrap_err()
+            .contains("cannot be read"));
     }
 }

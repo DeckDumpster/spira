@@ -28,10 +28,19 @@ pub fn should_alert(verdict: &Verdict, prev_alerted_since: Option<u64>) -> (bool
 
 /// The evidence-carrying body a wake to the Concierge must always include: the invariant,
 /// desired vs observed, how long it has been true, and the last remedy tried (if any).
-pub fn compose_alert(invariant: &str, now: u64, verdict: &Verdict, last_remedy: Option<&str>) -> String {
+pub fn compose_alert(
+    invariant: &str,
+    now: u64,
+    verdict: &Verdict,
+    last_remedy: Option<&str>,
+) -> String {
     let (desired, observed) = match &verdict.status {
-        RawStatus::Satisfied | RawStatus::Deliberate { .. } => ("satisfied".to_string(), "satisfied".to_string()),
-        RawStatus::Gap { desired, observed, .. } => (desired.clone(), observed.clone()),
+        RawStatus::Satisfied | RawStatus::Deliberate { .. } => {
+            ("satisfied".to_string(), "satisfied".to_string())
+        }
+        RawStatus::Gap {
+            desired, observed, ..
+        } => (desired.clone(), observed.clone()),
         RawStatus::Unobservable { reason } => ("(unobservable)".to_string(), reason.clone()),
     };
     let since_desc = match verdict.since {
@@ -74,7 +83,11 @@ mod tests {
     use crate::core::{step, HysteresisState};
 
     fn gap_verdict(now: u64, grace: u64, prev: HysteresisState) -> (Verdict, HysteresisState) {
-        let raw = RawStatus::Gap { desired: "8 dwarves".into(), observed: "3 dwarves".into(), since_hint: None };
+        let raw = RawStatus::Gap {
+            desired: "8 dwarves".into(),
+            observed: "3 dwarves".into(),
+            since_hint: None,
+        };
         step(now, raw, grace, prev)
     }
 
@@ -142,7 +155,9 @@ mod tests {
     #[test_id(t4h679a)]
     #[test]
     fn unobservable_past_grace_alerts_like_a_gap() {
-        let raw = RawStatus::Unobservable { reason: "forge call failed".into() };
+        let raw = RawStatus::Unobservable {
+            reason: "forge call failed".into(),
+        };
         let (_, st1) = step(0, raw.clone(), 0, HysteresisState::default());
         let (v2, _) = step(10, raw, 0, st1);
         assert!(v2.is_gap);
@@ -166,7 +181,11 @@ mod tests {
     #[test_id(twqn64c)]
     #[test]
     fn compose_alert_names_a_failed_remedy_as_failed() {
-        let raw = RawStatus::Gap { desired: "d".into(), observed: "o".into(), since_hint: None };
+        let raw = RawStatus::Gap {
+            desired: "d".into(),
+            observed: "o".into(),
+            since_hint: None,
+        };
         let (_, mut st1) = step(0, raw.clone(), 0, HysteresisState::default());
         crate::core::record_remedy(&mut st1, 0, "restarted the unit");
         let (v2, _) = step(10, raw, 0, st1);
@@ -187,7 +206,9 @@ mod tests {
     #[test_id(tvzr0a0)]
     #[test]
     fn compose_alert_reports_unobservable_reason_as_observed() {
-        let raw = RawStatus::Unobservable { reason: "queue-watch: no reading".into() };
+        let raw = RawStatus::Unobservable {
+            reason: "queue-watch: no reading".into(),
+        };
         let (_, st1) = step(0, raw.clone(), 0, HysteresisState::default());
         let (v2, _) = step(10, raw, 0, st1);
         let body = compose_alert("queue-watch", 10, &v2, None);
@@ -198,15 +219,24 @@ mod tests {
     #[test_id(tka7ila)]
     #[test]
     fn classify_escalation_accepts_exactly_the_three_named_classes() {
-        assert_eq!(classify_escalation("permissions"), Some(EscalationClass::Permissions));
+        assert_eq!(
+            classify_escalation("permissions"),
+            Some(EscalationClass::Permissions)
+        );
         assert_eq!(classify_escalation("policy"), Some(EscalationClass::Policy));
-        assert_eq!(classify_escalation("destructive"), Some(EscalationClass::Destructive));
+        assert_eq!(
+            classify_escalation("destructive"),
+            Some(EscalationClass::Destructive)
+        );
     }
 
     #[test_id(tjsk1jb)]
     #[test]
     fn classify_escalation_is_case_and_whitespace_insensitive() {
-        assert_eq!(classify_escalation(" Permissions \n"), Some(EscalationClass::Permissions));
+        assert_eq!(
+            classify_escalation(" Permissions \n"),
+            Some(EscalationClass::Permissions)
+        );
         assert_eq!(classify_escalation("POLICY"), Some(EscalationClass::Policy));
     }
 
@@ -216,7 +246,14 @@ mod tests {
     #[test_id(t3eyzlv)]
     #[test]
     fn classify_escalation_refuses_everything_else() {
-        for label in ["urgent", "queue-stall", "", "permission", "destructive action", "tech-debt"] {
+        for label in [
+            "urgent",
+            "queue-stall",
+            "",
+            "permission",
+            "destructive action",
+            "tech-debt",
+        ] {
             assert_eq!(classify_escalation(label), None, "must refuse: {label}");
         }
     }

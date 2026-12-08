@@ -302,7 +302,10 @@ fn combine_orders_express_first_then_rank_then_arrival() {
 #[test_id(tbw94dw)]
 #[test]
 fn a_resolved_conflict_is_merged_at_its_resolution_and_only_an_unresolved_one_is_set_aside() {
-    let resolved_tip = Member { tip: "resolution".into(), ..m("sp-b", 1, false, 0) };
+    let resolved_tip = Member {
+        tip: "resolution".into(),
+        ..m("sp-b", 1, false, 0)
+    };
     let pool = vec![m("sp-a", 1, false, 0), resolved_tip, m("sp-c", 1, false, 0)];
     let mut merges = BTreeMap::new();
     merges.insert("sp-a".to_string(), MergeResult::Ok);
@@ -315,12 +318,24 @@ fn a_resolved_conflict_is_merged_at_its_resolution_and_only_an_unresolved_one_is
         sequenced: &BTreeMap::new(),
         siblings: &BTreeMap::new(),
     });
-    let merged: Vec<(&str, &str)> = combined.merged.iter().map(|m| (m.id.as_str(), m.tip.as_str())).collect();
-    assert_eq!(merged.iter().find(|(id, _)| *id == "sp-b").map(|(_, t)| *t), Some("resolution"));
+    let merged: Vec<(&str, &str)> = combined
+        .merged
+        .iter()
+        .map(|m| (m.id.as_str(), m.tip.as_str()))
+        .collect();
+    assert_eq!(
+        merged.iter().find(|(id, _)| *id == "sp-b").map(|(_, t)| *t),
+        Some("resolution")
+    );
     assert_eq!(merged.len(), 2);
     assert_eq!(
         combined.set_aside,
-        vec![SetAside { id: "sp-c".into(), reason: SetAsideReason::Conflict { deleted_suites: vec![] } }]
+        vec![SetAside {
+            id: "sp-c".into(),
+            reason: SetAsideReason::Conflict {
+                deleted_suites: vec![]
+            }
+        }]
     );
 }
 
@@ -328,7 +343,10 @@ fn a_resolved_conflict_is_merged_at_its_resolution_and_only_an_unresolved_one_is
 #[test]
 fn a_pending_conflict_stays_in_the_round_at_its_certified_tip_and_is_not_set_aside() {
     let pool = vec![m("sp-a", 1, false, 0), m("sp-b", 1, false, 0)];
-    let merges = BTreeMap::from([("sp-a".to_string(), MergeResult::Ok), ("sp-b".to_string(), MergeResult::Pending)]);
+    let merges = BTreeMap::from([
+        ("sp-a".to_string(), MergeResult::Ok),
+        ("sp-b".to_string(), MergeResult::Pending),
+    ]);
     let combined = combine(&CombineInput {
         pool: &pool,
         merges: &merges,
@@ -336,7 +354,14 @@ fn a_pending_conflict_stays_in_the_round_at_its_certified_tip_and_is_not_set_asi
         sequenced: &BTreeMap::new(),
         siblings: &BTreeMap::new(),
     });
-    assert_eq!(combined.merged.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["sp-a", "sp-b"]);
+    assert_eq!(
+        combined
+            .merged
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["sp-a", "sp-b"]
+    );
     assert!(combined.set_aside.is_empty(), "{:?}", combined.set_aside);
 }
 
@@ -1463,7 +1488,11 @@ fn an_unresolved_sibling_loser_names_the_p0_it_lost_to_and_a_resolved_one_is_mer
         siblings: &siblings,
     });
     assert_eq!(
-        combined.merged.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        combined
+            .merged
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
         vec!["sp-p0", "sp-p3"]
     );
     let text = evicted_event(&combined.set_aside[0]).text;
@@ -1480,7 +1509,10 @@ fn round_ids(pool: &[Member]) -> Vec<&str> {
 fn pooled(pairs: &[(&str, &str)]) -> Vec<Member> {
     pairs
         .iter()
-        .map(|(id, tip)| Member { tip: tip.to_string(), ..m(id, 2, false, 0) })
+        .map(|(id, tip)| Member {
+            tip: tip.to_string(),
+            ..m(id, 2, false, 0)
+        })
         .collect()
 }
 
@@ -1495,32 +1527,49 @@ fn red_set(pairs: &[(&str, &str)]) -> BisectState {
     }
 }
 
-
 #[test_id(tx25b1t)]
 #[test]
 fn a_red_set_cut_holds_back_the_back_half_of_its_unchanged_members() {
-    let set = [("sp-gy0o1o", "t1"), ("sp-h7q93c", "t2"), ("sp-hkegiy", "t3"), ("sp-uxn1gf", "t4"), ("sp-oddzuw", "t5")];
+    let set = [
+        ("sp-gy0o1o", "t1"),
+        ("sp-h7q93c", "t2"),
+        ("sp-hkegiy", "t3"),
+        ("sp-uxn1gf", "t4"),
+        ("sp-oddzuw", "t5"),
+    ];
     let mut pool = set.to_vec();
     pool.push(("sp-ykougm", "t6"));
     let (cut, withheld, stale) = red_set_withhold(pooled(&pool), &red_set(&set));
-    assert_eq!(ids(&cut), ["sp-gy0o1o", "sp-h7q93c", "sp-hkegiy", "sp-ykougm"]);
+    assert_eq!(
+        ids(&cut),
+        ["sp-gy0o1o", "sp-h7q93c", "sp-hkegiy", "sp-ykougm"]
+    );
     assert_eq!(withheld, ["sp-uxn1gf", "sp-oddzuw"]);
     assert!(!stale);
 }
 
-
 #[test_id(thgw0vl)]
 #[test]
 fn a_red_set_member_whose_tip_moved_is_cut_and_the_unchanged_ones_still_split() {
-    let set = [("sp-gy0o1o", "t1"), ("sp-h7q93c", "t2"), ("sp-hkegiy", "t3"), ("sp-uxn1gf", "t4"), ("sp-oddzuw", "t5")];
-    let pool = [("sp-gy0o1o", "t1"), ("sp-h7q93c", "t9"), ("sp-hkegiy", "t3"), ("sp-uxn1gf", "t4")];
+    let set = [
+        ("sp-gy0o1o", "t1"),
+        ("sp-h7q93c", "t2"),
+        ("sp-hkegiy", "t3"),
+        ("sp-uxn1gf", "t4"),
+        ("sp-oddzuw", "t5"),
+    ];
+    let pool = [
+        ("sp-gy0o1o", "t1"),
+        ("sp-h7q93c", "t9"),
+        ("sp-hkegiy", "t3"),
+        ("sp-uxn1gf", "t4"),
+    ];
     let (cut, withheld, stale) = red_set_withhold(pooled(&pool), &red_set(&set));
     assert!(ids(&cut).contains(&"sp-h7q93c"));
     assert_eq!(ids(&cut), ["sp-gy0o1o", "sp-h7q93c", "sp-hkegiy"]);
     assert_eq!(withheld, ["sp-uxn1gf"]);
     assert!(!stale);
 }
-
 
 #[test_id(t97cky7)]
 #[test]
@@ -1562,7 +1611,12 @@ fn a_member_outside_the_feature_sharing_a_file_with_a_kept_member_joins_the_roun
 #[test_id(tt0ez16)]
 #[test]
 fn a_member_sharing_a_file_only_with_a_joined_member_joins_too() {
-    let changed = files(&[("sp-f.1", &["a.rs"]), ("sp-x", &["a.rs", "b.rs"]), ("sp-y", &["b.rs"]), ("sp-z", &["c.rs"])]);
+    let changed = files(&[
+        ("sp-f.1", &["a.rs"]),
+        ("sp-x", &["a.rs", "b.rs"]),
+        ("sp-y", &["b.rs"]),
+        ("sp-z", &["c.rs"]),
+    ]);
     let (round, _, _) = select_round_sharing(same_file_pool(), &changed);
     assert_eq!(round_ids(&round), ["sp-f.1", "sp-f.2", "sp-x", "sp-y"]);
 }
@@ -1579,7 +1633,11 @@ fn a_member_sharing_no_file_waits_for_the_next_round() {
 #[test_id(tt0ez18)]
 #[test]
 fn a_same_file_group_that_fits_under_the_cap_is_kept_whole() {
-    let changed = files(&[("sp-f.1", &["a.rs"]), ("sp-x", &["a.rs"]), ("sp-y", &["a.rs"])]);
+    let changed = files(&[
+        ("sp-f.1", &["a.rs"]),
+        ("sp-x", &["a.rs"]),
+        ("sp-y", &["a.rs"]),
+    ]);
     let (round, _, _) = select_round_sharing(same_file_pool(), &changed);
     let (kept, refused) = cap_round(topo_order(&round), 4);
     assert_eq!(round_ids(&kept), ["sp-f.1", "sp-f.2", "sp-x", "sp-y"]);
@@ -1589,7 +1647,10 @@ fn a_same_file_group_that_fits_under_the_cap_is_kept_whole() {
 #[test_id(tt0ez19)]
 #[test]
 fn the_cut_event_names_the_file_a_member_was_kept_for() {
-    let combined = Combined { merged: vec![m("sp-f.1", 1, false, 0), m("sp-x", 1, false, 1)], set_aside: vec![] };
+    let combined = Combined {
+        merged: vec![m("sp-f.1", 1, false, 0), m("sp-x", 1, false, 1)],
+        set_aside: vec![],
+    };
     let joined = BTreeMap::from([("sp-x".to_string(), "a.rs".to_string())]);
     let e = cut_event(&TriggerReason::PoolFull(2), &combined, &joined);
     assert!(e.text.contains("sp-x for shared file a.rs"), "{}", e.text);
@@ -1599,9 +1660,20 @@ fn the_cut_event_names_the_file_a_member_was_kept_for() {
 #[test]
 fn latecomers_are_the_unscreened_members_chained_to_a_screened_file() {
     let pool = same_file_pool();
-    let sifted: BTreeMap<String, String> = [("sp-f.1", "sp-f.1-tip")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-    let changed = files(&[("sp-f.1", &["a.rs"]), ("sp-x", &["a.rs", "b.rs"]), ("sp-y", &["b.rs"]), ("sp-z", &["c.rs"])]);
-    assert_eq!(same_file_latecomers(&pool, &sifted, &changed), ["sp-x", "sp-y"]);
+    let sifted: BTreeMap<String, String> = [("sp-f.1", "sp-f.1-tip")]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+    let changed = files(&[
+        ("sp-f.1", &["a.rs"]),
+        ("sp-x", &["a.rs", "b.rs"]),
+        ("sp-y", &["b.rs"]),
+        ("sp-z", &["c.rs"]),
+    ]);
+    assert_eq!(
+        same_file_latecomers(&pool, &sifted, &changed),
+        ["sp-x", "sp-y"]
+    );
 }
 
 fn entangled_with(mut member: Member, partners: &[&str]) -> Member {
@@ -1635,7 +1707,10 @@ fn a_cap_that_cannot_hold_an_entangled_unit_whole_refuses_every_member_of_it() {
     assert_eq!(round_ids(&kept), ["a"]);
     assert_eq!(
         full,
-        ["b: the round is full at 2 members — not cut", "c: the round is full at 2 members — not cut"]
+        [
+            "b: the round is full at 2 members — not cut",
+            "c: the round is full at 2 members — not cut"
+        ]
     );
 }
 
@@ -1655,7 +1730,11 @@ fn an_entangled_unit_larger_than_the_cap_is_cut_by_order_when_it_is_first() {
 #[test_id(t8ehjyf)]
 #[test]
 fn an_inner_member_is_moved_ahead_of_the_outer_that_carries_it() {
-    let order = vec![m("outer", 1, false, 0), m("other", 2, false, 1), m("inner", 3, false, 2)];
+    let order = vec![
+        m("outer", 1, false, 0),
+        m("other", 2, false, 1),
+        m("inner", 3, false, 2),
+    ];
     let got = inner_before_outer(order, &[("outer".into(), "inner".into())]);
     assert_eq!(round_ids(&got), ["inner", "outer", "other"]);
 }

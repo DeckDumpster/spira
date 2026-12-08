@@ -25,8 +25,17 @@ fn encode_base36(data: &[u8], length: usize) -> String {
 
 /// bd's `GenerateHashID`: the digest of `title|description|creator|unix-nanos|nonce`, cut to
 /// the bytes `length` calls for and written in base36.
-pub fn hash_id(prefix: &str, title: &str, description: &str, creator: &str, unix_nanos: i128, length: usize, nonce: usize) -> String {
-    let digest = Sha256::digest(format!("{title}|{description}|{creator}|{unix_nanos}|{nonce}").as_bytes());
+pub fn hash_id(
+    prefix: &str,
+    title: &str,
+    description: &str,
+    creator: &str,
+    unix_nanos: i128,
+    length: usize,
+    nonce: usize,
+) -> String {
+    let digest =
+        Sha256::digest(format!("{title}|{description}|{creator}|{unix_nanos}|{nonce}").as_bytes());
     let bytes = match length {
         3 => 2,
         4 => 3,
@@ -51,7 +60,10 @@ pub fn adaptive_length(count: u64, max_probability: f64, min: usize, max: usize)
 /// bd's `depid.New`: the RFC 4122 version-5 UUID of `issue 0x1f target` in bd's dependency
 /// namespace, so an edge has the same primary key whoever writes it.
 pub fn dependency_id(issue: &str, target: &str) -> String {
-    const NAMESPACE: [u8; 16] = [0xbd, 0xd7, 0x4e, 0xb9, 0xa2, 0x0a, 0x55, 0x4a, 0x98, 0x5b, 0x54, 0xb8, 0xf3, 0xe6, 0x4d, 0x8b];
+    const NAMESPACE: [u8; 16] = [
+        0xbd, 0xd7, 0x4e, 0xb9, 0xa2, 0x0a, 0x55, 0x4a, 0x98, 0x5b, 0x54, 0xb8, 0xf3, 0xe6, 0x4d,
+        0x8b,
+    ];
     let mut name = NAMESPACE.to_vec();
     name.extend_from_slice(format!("{issue}\u{1f}{target}").as_bytes());
     let mut b = [0u8; 16];
@@ -59,7 +71,14 @@ pub fn dependency_id(issue: &str, target: &str) -> String {
     b[6] = (b[6] & 0x0f) | 0x50;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 /// The fields of a new bead that bd's `ComputeContentHash` reads, for a bead made by `create`
@@ -79,7 +98,34 @@ pub struct Content<'a> {
 /// bd's content hash: each field followed by a NUL, in bd's order.
 pub fn content_hash(c: &Content) -> String {
     let priority = c.priority.to_string();
-    let fields = [c.title, c.description, "", "", "", "", c.status, &priority, c.issue_type, c.assignee, c.owner, c.created_by, c.external_ref, "", "", "", "", "", "", "0", "", "", "", "", "", ""];
+    let fields = [
+        c.title,
+        c.description,
+        "",
+        "",
+        "",
+        "",
+        c.status,
+        &priority,
+        c.issue_type,
+        c.assignee,
+        c.owner,
+        c.created_by,
+        c.external_ref,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "0",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+    ];
     let mut h = Sha256::new();
     for f in fields {
         h.update(f.as_bytes());
@@ -104,8 +150,19 @@ mod tests {
     #[test]
     fn a_hash_id_is_the_one_bd_gives_the_same_inputs() {
         let nanos = 1_704_164_645_006_000_000i128;
-        for (len, want) in [(3, "bd-vju"), (4, "bd-8d8e"), (5, "bd-bi3tk"), (6, "bd-8bi3tk"), (7, "bd-r5sr6bm"), (8, "bd-8r5sr6bm")] {
-            assert_eq!(hash_id("bd", "Fix login", "Details", "jira-import", nanos, len, 0), want, "length {len}");
+        for (len, want) in [
+            (3, "bd-vju"),
+            (4, "bd-8d8e"),
+            (5, "bd-bi3tk"),
+            (6, "bd-8bi3tk"),
+            (7, "bd-r5sr6bm"),
+            (8, "bd-8r5sr6bm"),
+        ] {
+            assert_eq!(
+                hash_id("bd", "Fix login", "Details", "jira-import", nanos, len, 0),
+                want,
+                "length {len}"
+            );
         }
     }
 
@@ -114,8 +171,16 @@ mod tests {
     fn a_dependency_id_is_the_one_bd_gives_the_same_edge() {
         for (issue, target, want) in [
             ("issue-1", "issue-2", "91990ee3-275c-59c5-9291-30f8a8732228"),
-            ("mybd-7x76", "mybd-kd8a", "c77e0366-7f45-5f8c-9f12-2c51e0a0c5fd"),
-            ("a", "external:https://x/y", "0ac7aa98-536c-5bfa-9e11-df69cc67438a"),
+            (
+                "mybd-7x76",
+                "mybd-kd8a",
+                "c77e0366-7f45-5f8c-9f12-2c51e0a0c5fd",
+            ),
+            (
+                "a",
+                "external:https://x/y",
+                "0ac7aa98-536c-5bfa-9e11-df69cc67438a",
+            ),
             ("w-1", "wisp-2", "a98c6757-0779-51f0-8fc1-8d2c8be7cb97"),
         ] {
             assert_eq!(dependency_id(issue, target), want);
@@ -144,7 +209,10 @@ mod tests {
     #[test]
     fn the_coordination_cell_is_one_of_4096_per_tier() {
         let key = coordination_key("sp-parent", "dependencies");
-        assert!(key.starts_with("dependency-coordination/v1/dependencies/"), "{key}");
+        assert!(
+            key.starts_with("dependency-coordination/v1/dependencies/"),
+            "{key}"
+        );
         assert_eq!(key.rsplit('/').next().unwrap().len(), 3);
         assert_eq!(key, coordination_key("sp-parent", "dependencies"));
     }

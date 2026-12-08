@@ -37,7 +37,10 @@ impl Lexer<'_> {
     fn end_segment(&mut self) {
         self.end_word();
         if !self.words.is_empty() {
-            self.segs.push(Segment { words: std::mem::take(&mut self.words), heredoc: String::new() });
+            self.segs.push(Segment {
+                words: std::mem::take(&mut self.words),
+                heredoc: String::new(),
+            });
         }
     }
 
@@ -73,7 +76,11 @@ impl Lexer<'_> {
                 self.chars.next();
             }
             self.end_word();
-            while self.chars.peek().is_some_and(|c| c.is_whitespace() && *c != '\n') {
+            while self
+                .chars
+                .peek()
+                .is_some_and(|c| c.is_whitespace() && *c != '\n')
+            {
                 self.chars.next();
             }
             let mut delim = String::new();
@@ -86,10 +93,15 @@ impl Lexer<'_> {
                     delim.push(c);
                 }
             }
-            self.pending.push((delim, self.segs.len() + usize::from(!self.words.is_empty())));
+            self.pending
+                .push((delim, self.segs.len() + usize::from(!self.words.is_empty())));
             return;
         }
-        while self.chars.peek().is_some_and(|c| matches!(c, '<' | '>' | '&')) {
+        while self
+            .chars
+            .peek()
+            .is_some_and(|c| matches!(c, '<' | '>' | '&'))
+        {
             self.chars.next();
         }
         self.end_word();
@@ -124,7 +136,15 @@ impl Lexer<'_> {
 }
 
 fn lex(cmd: &str) -> Vec<Segment> {
-    let mut l = Lexer { chars: cmd.chars().peekable(), segs: vec![], words: vec![], word: String::new(), has_word: false, skip_next: false, pending: vec![] };
+    let mut l = Lexer {
+        chars: cmd.chars().peekable(),
+        segs: vec![],
+        words: vec![],
+        word: String::new(),
+        has_word: false,
+        skip_next: false,
+        pending: vec![],
+    };
     while let Some(c) = l.chars.next() {
         match c {
             '\'' | '"' => l.quoted(c),
@@ -176,7 +196,10 @@ fn resolve(operand: &str, cwd: Option<&Path>, home: &str) -> Option<PathBuf> {
     let mut s = operand.to_string();
     if s == "~" || s.starts_with("~/") {
         s = format!("{home}{}", &s[1..]);
-    } else if let Some(r) = s.strip_prefix("${HOME}").or_else(|| s.strip_prefix("$HOME")) {
+    } else if let Some(r) = s
+        .strip_prefix("${HOME}")
+        .or_else(|| s.strip_prefix("$HOME"))
+    {
         if r.is_empty() || r.starts_with('/') {
             s = format!("{home}{r}");
         }
@@ -207,20 +230,67 @@ fn resolve(operand: &str, cwd: Option<&Path>, home: &str) -> Option<PathBuf> {
 
 /// The hook's whole stdout for one stdin payload: the block JSON on a refusal, else nothing.
 /// An unparseable payload passes; the override lifts the search fence only, never the store fence.
-pub fn hook_output(raw: &str, search: Option<(&Path, &Path)>, home: &str, overridden: bool) -> Option<String> {
+pub fn hook_output(
+    raw: &str,
+    search: Option<(&Path, &Path)>,
+    home: &str,
+    overridden: bool,
+) -> Option<String> {
     let payload: Value = serde_json::from_str(raw).ok()?;
     let search = search.filter(|_| !overridden);
-    refusal(&payload, search, home).map(|reason| json!({"decision": "block", "reason": reason}).to_string())
+    refusal(&payload, search, home)
+        .map(|reason| json!({"decision": "block", "reason": reason}).to_string())
 }
 
 const GREP_ARG_SHORT: &str = "efABCmdD";
-const GREP_ARG_LONG: &[&str] = &["include", "exclude", "exclude-dir", "exclude-from", "regexp", "file", "max-count", "after-context", "before-context", "context", "directories", "devices", "label", "binary-files"];
+const GREP_ARG_LONG: &[&str] = &[
+    "include",
+    "exclude",
+    "exclude-dir",
+    "exclude-from",
+    "regexp",
+    "file",
+    "max-count",
+    "after-context",
+    "before-context",
+    "context",
+    "directories",
+    "devices",
+    "label",
+    "binary-files",
+];
 const RG_ARG_SHORT: &str = "efgtTABCmjMEdr";
-const RG_ARG_LONG: &[&str] = &["regexp", "file", "glob", "iglob", "type", "type-not", "max-count", "max-depth", "maxdepth", "threads", "replace", "after-context", "before-context", "context", "max-filesize", "encoding", "sort", "sortr", "ignore-file", "pre", "pre-glob"];
+const RG_ARG_LONG: &[&str] = &[
+    "regexp",
+    "file",
+    "glob",
+    "iglob",
+    "type",
+    "type-not",
+    "max-count",
+    "max-depth",
+    "maxdepth",
+    "threads",
+    "replace",
+    "after-context",
+    "before-context",
+    "context",
+    "max-filesize",
+    "encoding",
+    "sort",
+    "sortr",
+    "ignore-file",
+    "pre",
+    "pre-glob",
+];
 
 /// The path operands of a grep or rg command line, and whether the search is recursive.
 fn grep_operands(args: &[String], rg: bool) -> (bool, Vec<String>) {
-    let (short_arg, long_arg) = if rg { (RG_ARG_SHORT, RG_ARG_LONG) } else { (GREP_ARG_SHORT, GREP_ARG_LONG) };
+    let (short_arg, long_arg) = if rg {
+        (RG_ARG_SHORT, RG_ARG_LONG)
+    } else {
+        (GREP_ARG_SHORT, GREP_ARG_LONG)
+    };
     let (mut recursive, mut have_pattern, mut files_mode) = (rg, false, false);
     let mut operands = Vec::new();
     let mut i = 0;
@@ -237,14 +307,18 @@ fn grep_operands(args: &[String], rg: bool) -> (bool, Vec<String>) {
             continue;
         }
         if let Some(long) = a.strip_prefix("--") {
-            let (name, inline) = long.split_once('=').map_or((long, false), |(n, _)| (n, true));
+            let (name, inline) = long
+                .split_once('=')
+                .map_or((long, false), |(n, _)| (n, true));
             match name {
                 "recursive" | "dereference-recursive" => recursive = true,
                 "files" => files_mode = true,
                 "regexp" | "file" => have_pattern = true,
                 _ => {}
             }
-            if name == "directories" && (long.ends_with("=recurse") || args.get(i).is_some_and(|v| v == "recurse")) {
+            if name == "directories"
+                && (long.ends_with("=recurse") || args.get(i).is_some_and(|v| v == "recurse"))
+            {
                 recursive = true;
             }
             if !inline && long_arg.contains(&name) {
@@ -258,7 +332,12 @@ fn grep_operands(args: &[String], rg: bool) -> (bool, Vec<String>) {
                 recursive = true;
             }
             if short_arg.contains(c) {
-                let val: String = if k + 1 < cluster.len() { cluster[k + 1..].iter().collect() } else { i += 1; args.get(i - 1).cloned().unwrap_or_default() };
+                let val: String = if k + 1 < cluster.len() {
+                    cluster[k + 1..].iter().collect()
+                } else {
+                    i += 1;
+                    args.get(i - 1).cloned().unwrap_or_default()
+                };
                 if c == 'e' || c == 'f' {
                     have_pattern = true;
                 }
@@ -277,14 +356,26 @@ fn grep_operands(args: &[String], rg: bool) -> (bool, Vec<String>) {
 
 /// The path operands of a `find`, or `None` when `-maxdepth 0|1` bounds it.
 fn find_operands(args: &[String]) -> Option<Vec<String>> {
-    if args.windows(2).any(|w| w[0] == "-maxdepth" && (w[1] == "0" || w[1] == "1")) {
+    if args
+        .windows(2)
+        .any(|w| w[0] == "-maxdepth" && (w[1] == "0" || w[1] == "1"))
+    {
         return None;
     }
     let mut i = 0;
-    while i < args.len() && matches!(args[i].as_str(), "-H" | "-L" | "-P" | "-D" | "-O1" | "-O2" | "-O3") {
+    while i < args.len()
+        && matches!(
+            args[i].as_str(),
+            "-H" | "-L" | "-P" | "-D" | "-O1" | "-O2" | "-O3"
+        )
+    {
         i += if args[i] == "-D" { 2 } else { 1 };
     }
-    let ops = args[i.min(args.len())..].iter().take_while(|a| !(a.starts_with('-') || *a == "(" || *a == "!")).cloned().collect();
+    let ops = args[i.min(args.len())..]
+        .iter()
+        .take_while(|a| !(a.starts_with('-') || *a == "(" || *a == "!"))
+        .cloned()
+        .collect();
     Some(ops)
 }
 
@@ -292,14 +383,35 @@ fn strip_wrappers(words: &[String]) -> &[String] {
     let mut i = 0;
     while i < words.len() {
         let w = words[i].as_str();
-        let is_assign = w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !k.starts_with(|c: char| c.is_ascii_digit()));
+        let is_assign = w.split_once('=').is_some_and(|(k, _)| {
+            !k.is_empty()
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !k.starts_with(|c: char| c.is_ascii_digit())
+        });
         match w {
             _ if is_assign => i += 1,
             "command" | "nohup" | "exec" | "time" => i += 1,
             "xargs" => {
                 i += 1;
                 while i < words.len() && words[i].starts_with('-') {
-                    let takes_value = matches!(words[i].as_str(), "-n" | "-I" | "-L" | "-P" | "-d" | "-E" | "-s" | "-a" | "-S" | "--max-args" | "--max-procs" | "--delimiter" | "--arg-file" | "--max-lines" | "--eof" | "--max-chars");
+                    let takes_value = matches!(
+                        words[i].as_str(),
+                        "-n" | "-I"
+                            | "-L"
+                            | "-P"
+                            | "-d"
+                            | "-E"
+                            | "-s"
+                            | "-a"
+                            | "-S"
+                            | "--max-args"
+                            | "--max-procs"
+                            | "--delimiter"
+                            | "--arg-file"
+                            | "--max-lines"
+                            | "--eof"
+                            | "--max-chars"
+                    );
                     i += if takes_value { 2 } else { 1 };
                 }
             }
@@ -346,8 +458,20 @@ impl Ctx<'_> {
 
     fn check(&self, head: &str, operands: &[String], cwd: Option<&Path>) -> Option<String> {
         let (run, worktree) = self.search?;
-        let roots: Vec<Option<PathBuf>> = if operands.is_empty() { vec![cwd.map(normalize)] } else { operands.iter().filter(|o| *o != "-").map(|o| resolve(o, cwd, self.home)).collect() };
-        roots.into_iter().flatten().find(|r| Self::refused_root(run, worktree, r)).map(|r| Self::reason(run, worktree, head, &r))
+        let roots: Vec<Option<PathBuf>> = if operands.is_empty() {
+            vec![cwd.map(normalize)]
+        } else {
+            operands
+                .iter()
+                .filter(|o| *o != "-")
+                .map(|o| resolve(o, cwd, self.home))
+                .collect()
+        };
+        roots
+            .into_iter()
+            .flatten()
+            .find(|r| Self::refused_root(run, worktree, r))
+            .map(|r| Self::reason(run, worktree, head, &r))
     }
 
     fn reason(run: &Path, worktree: &Path, head: &str, root: &Path) -> String {
@@ -383,7 +507,9 @@ impl Ctx<'_> {
                 }
                 "popd" => cwd = None,
                 "bash" | "sh" | "zsh" | "dash" => {
-                    let c = args.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'));
+                    let c = args.iter().position(|a| {
+                        a.starts_with('-') && !a.starts_with("--") && a.ends_with('c')
+                    });
                     let body = match c.and_then(|i| args.get(i + 1)) {
                         Some(b) => b.as_str(),
                         None => seg.heredoc.as_str(),
@@ -417,12 +543,19 @@ impl Ctx<'_> {
 /// The refusal for a PreToolUse payload, or `None` when the call may run.
 pub fn refusal(payload: &Value, search: Option<(&Path, &Path)>, home: &str) -> Option<String> {
     let ctx = Ctx { search, home };
-    let cwd = payload["cwd"].as_str().map(PathBuf::from).or_else(|| search.map(|(_, w)| w.to_path_buf()));
+    let cwd = payload["cwd"]
+        .as_str()
+        .map(PathBuf::from)
+        .or_else(|| search.map(|(_, w)| w.to_path_buf()));
     let input = &payload["tool_input"];
     match payload["tool_name"].as_str()? {
         "Bash" => ctx.command(input["command"].as_str()?, cwd, 0),
         "Grep" => {
-            let ops: Vec<String> = input["path"].as_str().map(|p| p.to_string()).into_iter().collect();
+            let ops: Vec<String> = input["path"]
+                .as_str()
+                .map(|p| p.to_string())
+                .into_iter()
+                .collect();
             ctx.check("the Grep tool", &ops, cwd.as_deref())
         }
         "Glob" => {
@@ -431,7 +564,11 @@ pub fn refusal(payload: &Value, search: Option<(&Path, &Path)>, home: &str) -> O
                 return None;
             }
             let root = input["path"].as_str();
-            let ops: Vec<String> = if pattern.starts_with(['/', '~']) { vec![pattern.to_string()] } else { root.map(String::from).into_iter().collect() };
+            let ops: Vec<String> = if pattern.starts_with(['/', '~']) {
+                vec![pattern.to_string()]
+            } else {
+                root.map(String::from).into_iter().collect()
+            };
             ctx.check("the Glob tool", &ops, cwd.as_deref())
         }
         _ => None,
@@ -463,7 +600,11 @@ mod tests {
     }
 
     fn verdict(payload: Value) -> Option<String> {
-        refusal(&payload, Some((Path::new(&run_dir()), Path::new(&wt_dir()))), &root())
+        refusal(
+            &payload,
+            Some((Path::new(&run_dir()), Path::new(&wt_dir()))),
+            &root(),
+        )
     }
 
     #[test_id(t5gp4zg)]
@@ -471,17 +612,52 @@ mod tests {
     fn the_hook_prints_block_json_on_a_refusal_and_nothing_otherwise() {
         let (run, wt) = (run_dir(), wt_dir());
         let (run, wt) = (Path::new(&run), Path::new(&wt));
-        let call = |cmd: &str| json!({"tool_name": "Bash", "cwd": wt_dir(), "tool_input": {"command": cmd}}).to_string();
-        let out = hook_output(&call(&at("grep -rl x @R/spira/run")), Some((run, wt)), &root(), false).expect("refused");
+        let call = |cmd: &str| {
+            json!({"tool_name": "Bash", "cwd": wt_dir(), "tool_input": {"command": cmd}})
+                .to_string()
+        };
+        let out = hook_output(
+            &call(&at("grep -rl x @R/spira/run")),
+            Some((run, wt)),
+            &root(),
+            false,
+        )
+        .expect("refused");
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["decision"], "block");
         assert!(v["reason"].as_str().unwrap().contains("work show"));
-        assert_eq!(hook_output(&call("grep -rn x ."), Some((run, wt)), &root(), false), None);
-        assert_eq!(hook_output(&call(&at("grep -rl x @R/spira/run")), Some((run, wt)), &root(), true), None, "override passes the search fence");
-        assert!(hook_output(&call("bd show sp-a"), Some((run, wt)), &root(), true).is_some(), "override does not lift the store fence");
-        assert!(hook_output(&call("bd show sp-a"), None, &root(), false).is_some(), "store fence needs no run dir");
-        assert_eq!(hook_output(&call(&at("grep -rl x @R/spira/run")), None, &root(), false), None, "no search fence without a run dir");
-        assert_eq!(hook_output("not json", Some((run, wt)), &root(), false), None, "unparseable passes");
+        assert_eq!(
+            hook_output(&call("grep -rn x ."), Some((run, wt)), &root(), false),
+            None
+        );
+        assert_eq!(
+            hook_output(
+                &call(&at("grep -rl x @R/spira/run")),
+                Some((run, wt)),
+                &root(),
+                true
+            ),
+            None,
+            "override passes the search fence"
+        );
+        assert!(
+            hook_output(&call("bd show sp-a"), Some((run, wt)), &root(), true).is_some(),
+            "override does not lift the store fence"
+        );
+        assert!(
+            hook_output(&call("bd show sp-a"), None, &root(), false).is_some(),
+            "store fence needs no run dir"
+        );
+        assert_eq!(
+            hook_output(&call(&at("grep -rl x @R/spira/run")), None, &root(), false),
+            None,
+            "no search fence without a run dir"
+        );
+        assert_eq!(
+            hook_output("not json", Some((run, wt)), &root(), false),
+            None,
+            "unparseable passes"
+        );
     }
 
     #[test_id(t1cdot6)]
@@ -512,7 +688,26 @@ mod tests {
     #[test_id(thyrstj)]
     #[test]
     fn every_way_of_reaching_a_store_binary_is_refused() {
-        for c in ["bd show sp-a", "@R/bin/bdq list", "env A=1 bd create x", "timeout 5 bd-embedded", "bash -c 'bd dep add a b'", "sh <<'EOF'\nbdq ready\nEOF", "echo sp-a | xargs bd show", "echo sp-a | xargs -n 1 bd show", "echo sp-a | xargs --max-args 1 bd show", "echo sp-a | xargs -I{} bd show {}", "eval env A=1 bd show", "nice -n 5 bd list", "command bd list", "exec bd list", "nohup bd list", "eval \"bd close sp-a\"", "dolt sql", "cd /tmp && ./bd list"] {
+        for c in [
+            "bd show sp-a",
+            "@R/bin/bdq list",
+            "env A=1 bd create x",
+            "timeout 5 bd-embedded",
+            "bash -c 'bd dep add a b'",
+            "sh <<'EOF'\nbdq ready\nEOF",
+            "echo sp-a | xargs bd show",
+            "echo sp-a | xargs -n 1 bd show",
+            "echo sp-a | xargs --max-args 1 bd show",
+            "echo sp-a | xargs -I{} bd show {}",
+            "eval env A=1 bd show",
+            "nice -n 5 bd list",
+            "command bd list",
+            "exec bd list",
+            "nohup bd list",
+            "eval \"bd close sp-a\"",
+            "dolt sql",
+            "cd /tmp && ./bd list",
+        ] {
             store_refused(c);
         }
     }
@@ -520,7 +715,14 @@ mod tests {
     #[test_id(t4vtg21)]
     #[test]
     fn commands_that_only_mention_a_store_binary_run() {
-        for c in ["work show", "spira-lc show sp-a", "grep bd file.rs", "git grep bdq", "echo bd", "cat bead/src/bin/bdq.rs"] {
+        for c in [
+            "work show",
+            "spira-lc show sp-a",
+            "grep bd file.rs",
+            "git grep bdq",
+            "echo bd",
+            "cat bead/src/bin/bdq.rs",
+        ] {
             allowed(c);
         }
     }
@@ -536,7 +738,9 @@ mod tests {
     #[test_id(t821oq9)]
     #[test]
     fn the_scar_command_is_refused_through_its_cd() {
-        refused(r#"cd @R/spira/run; ls -dt */ 2>/dev/null | head -5; grep -rl "spira-20261114T055931Z" . 2>/dev/null | head"#);
+        refused(
+            r#"cd @R/spira/run; ls -dt */ 2>/dev/null | head -5; grep -rl "spira-20261114T055931Z" . 2>/dev/null | head"#,
+        );
     }
 
     #[test_id(tafwkqv)]
@@ -560,12 +764,27 @@ mod tests {
     #[test_id(tivnbja)]
     #[test]
     fn the_grep_tool_and_a_recursive_glob_are_refused() {
-        let r = verdict(json!({"tool_name": "Grep", "tool_input": {"pattern": "x", "path": run_dir()}})).unwrap();
+        let r = verdict(
+            json!({"tool_name": "Grep", "tool_input": {"pattern": "x", "path": run_dir()}}),
+        )
+        .unwrap();
         assert!(r.contains("work show"));
-        assert!(verdict(json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.log", "path": run_dir()}})).is_some());
-        assert!(verdict(json!({"tool_name": "Glob", "tool_input": {"pattern": at("@R/spira/run/**/*.log")}})).is_some());
-        assert_eq!(verdict(json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs"}})), None);
-        assert!(verdict(json!({"tool_name": "Glob", "cwd": run_dir(), "tool_input": {"pattern": "**/*.rs"}})).is_some());
+        assert!(verdict(
+            json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.log", "path": run_dir()}})
+        )
+        .is_some());
+        assert!(verdict(
+            json!({"tool_name": "Glob", "tool_input": {"pattern": at("@R/spira/run/**/*.log")}})
+        )
+        .is_some());
+        assert_eq!(
+            verdict(json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs"}})),
+            None
+        );
+        assert!(verdict(
+            json!({"tool_name": "Glob", "cwd": run_dir(), "tool_input": {"pattern": "**/*.rs"}})
+        )
+        .is_some());
         refused("find @R/spira/run/* -name x");
     }
 
@@ -596,9 +815,20 @@ mod tests {
     #[test_id(tsm26j2)]
     #[test]
     fn the_grep_tool_without_a_path_and_other_tools_pass() {
-        assert_eq!(verdict(json!({"tool_name": "Grep", "tool_input": {"pattern": "x"}})), None);
-        assert_eq!(verdict(json!({"tool_name": "Read", "tool_input": {"file_path": run_dir()}})), None);
-        assert_eq!(verdict(json!({"tool_name": "Glob", "tool_input": {"pattern": "*.log", "path": run_dir()}})), None);
+        assert_eq!(
+            verdict(json!({"tool_name": "Grep", "tool_input": {"pattern": "x"}})),
+            None
+        );
+        assert_eq!(
+            verdict(json!({"tool_name": "Read", "tool_input": {"file_path": run_dir()}})),
+            None
+        );
+        assert_eq!(
+            verdict(
+                json!({"tool_name": "Glob", "tool_input": {"pattern": "*.log", "path": run_dir()}})
+            ),
+            None
+        );
     }
 
     #[test_id(txw8wws)]

@@ -277,7 +277,10 @@ mod tests {
             ["green_unlanded_minutes", "repeat_identity_open"]
         );
         let v = e
-            .eval(&fields(&[("green_unlanded_minutes", 10.0), ("repeat_identity_open", 1.0)]))
+            .eval(&fields(&[
+                ("green_unlanded_minutes", 10.0),
+                ("repeat_identity_open", 1.0),
+            ]))
             .unwrap();
         assert_eq!(v, 3.0);
     }

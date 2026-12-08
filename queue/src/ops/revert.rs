@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use super::hand_land::{
-    self, build_tip, consequence, hold_cut, last_build, needs_release_build, open_rounds, record_full_suite, release_in_force_name,
-    subvert, verify_release, wait_out, Policy,
+    self, build_tip, consequence, hold_cut, last_build, needs_release_build, open_rounds,
+    record_full_suite, release_in_force_name, subvert, verify_release, wait_out, Policy,
 };
 use super::land::UngatedOverride;
 use super::{
@@ -37,7 +37,16 @@ struct Built {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn log(w: &World, c: &Ctx, a: &Args, built: &Built, policy: Policy, voided: &str, verify: &str, reason: &str) {
+fn log(
+    w: &World,
+    c: &Ctx,
+    a: &Args,
+    built: &Built,
+    policy: Policy,
+    voided: &str,
+    verify: &str,
+    reason: &str,
+) {
     landing_log(
         &c.s.run,
         &format!(
@@ -63,12 +72,22 @@ fn unwrapped(subject: &str) -> &str {
 }
 
 /// The revert of `tip`'s landing onto `base_sha`, or the revert handed in with `--tip`.
-fn build(w: &World, c: &Ctx, path: &Path, a: &Args, reason: &str, tip: &str, base_sha: &str) -> Result<Built, String> {
+fn build(
+    w: &World,
+    c: &Ctx,
+    path: &Path,
+    a: &Args,
+    reason: &str,
+    tip: &str,
+    base_sha: &str,
+) -> Result<Built, String> {
     let range = w
         .git
         .log_range(path, &format!("{tip}..{base_sha}"))
         .map_err(|e| format!("cannot read {tip}..{base_sha}: {e}"))?;
-    let landing = range.iter().find(|m| m.parents.get(1).map(String::as_str) == Some(tip));
+    let landing = range
+        .iter()
+        .find(|m| m.parents.get(1).map(String::as_str) == Some(tip));
     if let Some(given) = a.tip {
         let given_commit = w
             .git
@@ -78,12 +97,18 @@ fn build(w: &World, c: &Ctx, path: &Path, a: &Args, reason: &str, tip: &str, bas
             .first()
             .is_some_and(|m| m.sha == given && m.parents.len() == 1 && m.parents[0] == base_sha);
         if !ok {
-            return Err(format!("--tip {given} is not a commit whose parent is {base_sha}"));
+            return Err(format!(
+                "--tip {given} is not a commit whose parent is {base_sha}"
+            ));
         }
         let subject = landing
             .map(|l| l.subject.clone())
             .unwrap_or_else(|| unwrapped(&given_commit[0].subject).to_string());
-        return Ok(Built { landing: landing.map(|l| l.sha.clone()), revert: given.to_string(), subject });
+        return Ok(Built {
+            landing: landing.map(|l| l.sha.clone()),
+            revert: given.to_string(),
+            subject,
+        });
     }
     let Some(l) = landing else {
         return Err(format!(
@@ -128,7 +153,11 @@ pub fn revert(w: &World, a: &Args) -> i32 {
         return USAGE;
     }
     if !BYS.contains(&a.by) {
-        w.err(format!("queue {label}: refused — only {} may revert a landing (--by {}); nothing changed", BYS.join(", "), a.by));
+        w.err(format!(
+            "queue {label}: refused — only {} may revert a landing (--by {}); nothing changed",
+            BYS.join(", "),
+            a.by
+        ));
         return FAIL;
     }
     if a.round.is_none() && !a.dry_run {
@@ -146,7 +175,14 @@ pub fn revert(w: &World, a: &Args) -> i32 {
     let Ok(path) = repo_path(w, label, &c) else {
         return FAIL;
     };
-    if idents(w, label, &[("bead id", a.id), ("repo", &c.r.name), ("by", a.by)]).is_err() || require_lc(w, label).is_err() {
+    if idents(
+        w,
+        label,
+        &[("bead id", a.id), ("repo", &c.r.name), ("by", a.by)],
+    )
+    .is_err()
+        || require_lc(w, label).is_err()
+    {
         return FAIL;
     }
     if let Some(t) = a.tip {
@@ -160,11 +196,16 @@ pub fn revert(w: &World, a: &Args) -> i32 {
         return FAIL;
     };
     let Some(base_sha) = w.git.rev_parse(&path, &base) else {
-        w.err(format!("queue {label}: cannot resolve {base} — refused, nothing changed"));
+        w.err(format!(
+            "queue {label}: cannot resolve {base} — refused, nothing changed"
+        ));
         return FAIL;
     };
     let Some(row) = w.lc.bead_row(a.id) else {
-        w.err(format!("queue {label}: {}: no lifecycle row — refused, nothing changed", a.id));
+        w.err(format!(
+            "queue {label}: {}: no lifecycle row — refused, nothing changed",
+            a.id
+        ));
         return FAIL;
     };
     if row.state != "LANDED" {
@@ -173,11 +214,17 @@ pub fn revert(w: &World, a: &Args) -> i32 {
         } else {
             ""
         };
-        w.err(format!("queue {label}: {} is {}, not LANDED{hint} — refused, nothing changed", a.id, row.state));
+        w.err(format!(
+            "queue {label}: {} is {}, not LANDED{hint} — refused, nothing changed",
+            a.id, row.state
+        ));
         return FAIL;
     }
     let Some(tip) = row.tip.filter(|t| simple::is_full_sha(t)) else {
-        w.err(format!("queue {label}: {} has no full-sha tip on its row — refused, nothing changed", a.id));
+        w.err(format!(
+            "queue {label}: {} has no full-sha tip on its row — refused, nothing changed",
+            a.id
+        ));
         return FAIL;
     };
     let rounds = match open_rounds(w, &c, &path) {
@@ -197,7 +244,12 @@ pub fn revert(w: &World, a: &Args) -> i32 {
     for r in &rounds {
         w.out(format!(
             "queue {label}: round {} phase {}, {} min in, members {}, {} green pass(es), cut on {}",
-            r.batch, r.phase, r.minutes, hand_land::ids(&r.members), r.greens, r.base
+            r.batch,
+            r.phase,
+            r.minutes,
+            hand_land::ids(&r.members),
+            r.greens,
+            r.base
         ));
     }
     w.out(format!(
@@ -207,11 +259,17 @@ pub fn revert(w: &World, a: &Args) -> i32 {
         built.revert
     ));
     w.out(format!("queue {label}: {}", consequence(&rounds, a.round)));
-    let needs_build = super::land::ships_release(&c.s, &c.r.name) && needs_release_build(w, &c, &path, &built.revert);
+    let needs_build = super::land::ships_release(&c.s, &c.r.name)
+        && needs_release_build(w, &c, &path, &built.revert);
     if needs_build {
-        w.out(format!("queue {label}: will build the release from the revert before landing ({})", last_build(w, &c)));
+        w.out(format!(
+            "queue {label}: will build the release from the revert before landing ({})",
+            last_build(w, &c)
+        ));
     } else if super::land::ships_release(&c.s, &c.r.name) {
-        w.out(format!("queue {label}: the release reuses an existing release's binaries; nothing to build"));
+        w.out(format!(
+            "queue {label}: the release reuses an existing release's binaries; nothing to build"
+        ));
     }
     if a.dry_run {
         return OK;
@@ -220,11 +278,16 @@ pub fn revert(w: &World, a: &Args) -> i32 {
     let tree_of = |sha: &str| w.git.rev_parse(&path, &format!("{sha}^{{tree}}"));
     let held_tree = tree_of(&built.revert);
     let tip_build = if needs_build {
-        w.out(format!("queue {label}: building the release from {} for {}", built.revert, a.id));
+        w.out(format!(
+            "queue {label}: building the release from {} for {}",
+            built.revert, a.id
+        ));
         match build_tip(w, &c, &path, a.id, &built.revert) {
             Ok(b) => Some(b),
             Err(e) => {
-                w.err(format!("queue {label}: the release build failed: {e} — nothing landed"));
+                w.err(format!(
+                    "queue {label}: the release build failed: {e} — nothing landed"
+                ));
                 log(w, &c, a, &built, policy, "-", "refused: build", &reason);
                 return FAIL;
             }
@@ -233,7 +296,13 @@ pub fn revert(w: &World, a: &Args) -> i32 {
         None
     };
     let wait_bound = c.s.round_wall_secs;
-    let _hold = match hold_cut(w, &c, format!("revert {} by {}", a.id, a.by), &reason, label) {
+    let _hold = match hold_cut(
+        w,
+        &c,
+        format!("revert {} by {}", a.id, a.by),
+        &reason,
+        label,
+    ) {
         Ok(g) => g,
         Err(rc) => return rc,
     };
@@ -263,12 +332,30 @@ pub fn revert(w: &World, a: &Args) -> i32 {
             Ok(b) if tip_build.is_none() || tree_of(&b.revert) == held_tree => built = b,
             Ok(_) => {
                 w.err(format!("queue {label}: {base} moved to {head} while this waited and the revert's tree changed with it, so the release built for it no longer fits — run again; nothing landed, the cut hold is lifted"));
-                log(w, &c, a, &built, policy, &voided, "refused: base moved", &reason);
+                log(
+                    w,
+                    &c,
+                    a,
+                    &built,
+                    policy,
+                    &voided,
+                    "refused: base moved",
+                    &reason,
+                );
                 return FAIL;
             }
             Err(why) => {
                 w.err(format!("queue {label}: {base} moved to {head} while this waited: {why} — nothing landed, the cut hold is lifted"));
-                log(w, &c, a, &built, policy, &voided, "refused: base moved", &reason);
+                log(
+                    w,
+                    &c,
+                    a,
+                    &built,
+                    policy,
+                    &voided,
+                    "refused: base moved",
+                    &reason,
+                );
                 return FAIL;
             }
         }
@@ -290,13 +377,29 @@ pub fn revert(w: &World, a: &Args) -> i32 {
         true,
         Some(&ungated),
     );
-    let landed = w.git.is_ancestor(&path, &built.revert, &w.git.rev_parse(&path, &base).unwrap_or_default());
+    let landed = w.git.is_ancestor(
+        &path,
+        &built.revert,
+        &w.git.rev_parse(&path, &base).unwrap_or_default(),
+    );
     if rc != OK && !landed {
         if let Some(p) = pending {
             p.discard(w);
         }
-        w.err(format!("queue {label}: {} did not land; {base} is unchanged", built.revert));
-        log(w, &c, a, &built, policy, &voided, "refused: landing", &reason);
+        w.err(format!(
+            "queue {label}: {} did not land; {base} is unchanged",
+            built.revert
+        ));
+        log(
+            w,
+            &c,
+            a,
+            &built,
+            policy,
+            &voided,
+            "refused: landing",
+            &reason,
+        );
         return rc;
     }
     let rollback = pending.as_ref().map(|p| p.rollback_plan());
@@ -304,7 +407,12 @@ pub fn revert(w: &World, a: &Args) -> i32 {
     let verify = verify_release(w, a.id, &outcome, rollback.as_ref(), previous.as_deref());
     let publishable = record_full_suite(w, &c, &path, &built.revert, false, a.id, a.by);
     log(w, &c, a, &built, policy, &voided, &verify.line, &reason);
-    w.out(format!("queue {label}: {base} is at {} (revert of {}); verify: {}", built.revert, built.landing.as_deref().unwrap_or("-"), verify.line));
+    w.out(format!(
+        "queue {label}: {base} is at {} (revert of {}); verify: {}",
+        built.revert,
+        built.landing.as_deref().unwrap_or("-"),
+        verify.line
+    ));
     if !publishable {
         w.out(format!("queue {label}: no full-suite pass is recorded for {}; `queue publish` will refuse this head until one is", built.revert));
     }
@@ -315,15 +423,39 @@ pub fn revert(w: &World, a: &Args) -> i32 {
     if verify.ok {
         return OK;
     }
-    w.err(format!("queue {label}: {base} stays at {} — the previous release was re-activated if one could be", built.revert));
+    w.err(format!(
+        "queue {label}: {base} stays at {} — the previous release was re-activated if one could be",
+        built.revert
+    ));
     DEPLOY_FAULT
 }
 
 #[allow(clippy::too_many_arguments)]
-fn send_back(w: &World, c: &Ctx, path: &Path, a: &Args, built: &Built, before: &str, reason: &str, verify: &str) -> i32 {
+fn send_back(
+    w: &World,
+    c: &Ctx,
+    path: &Path,
+    a: &Args,
+    built: &Built,
+    before: &str,
+    reason: &str,
+    verify: &str,
+) -> i32 {
     let label = "revert";
-    let message = format!("Reapply \"{}\"\n\nThis reverts commit {}.\n", unwrapped(&built.subject), built.revert);
-    let again = match w.git.revert_onto(path, &built.revert, &built.revert, before, &message, &c.s.git_name, &c.s.git_email) {
+    let message = format!(
+        "Reapply \"{}\"\n\nThis reverts commit {}.\n",
+        unwrapped(&built.subject),
+        built.revert
+    );
+    let again = match w.git.revert_onto(
+        path,
+        &built.revert,
+        &built.revert,
+        before,
+        &message,
+        &c.s.git_name,
+        &c.s.git_email,
+    ) {
         Ok(sha) => sha,
         Err(_) => {
             w.err(format!("queue {label}: {} is reverted, but its re-application could not be built; {} is not sent back — build a commit on {} that restores {before}'s tree, then send Reverted by hand", a.id, a.id, built.revert));
@@ -332,7 +464,10 @@ fn send_back(w: &World, c: &Ctx, path: &Path, a: &Args, built: &Built, before: &
     };
     let branch = format!("refs/heads/spira/{}", a.id);
     if !w.git.update_ref(path, &branch, &again, None) {
-        w.err(format!("queue {label}: {} is reverted, but {branch} could not be set to {again}", a.id));
+        w.err(format!(
+            "queue {label}: {} is reverted, but {branch} could not be set to {again}",
+            a.id
+        ));
         return FAIL;
     }
     let Some((state, version)) = w.lc.bead_state(a.id) else {
@@ -362,13 +497,21 @@ fn send_back(w: &World, c: &Ctx, path: &Path, a: &Args, built: &Built, before: &
         ));
         return FAIL;
     }
-    if let Err((rc, e)) = w.lc.fact(a.id, fact_kind::SEND_BACK, a.by, &spira_config::send_back::encode(&again, reason)) {
+    if let Err((rc, e)) = w.lc.fact(
+        a.id,
+        fact_kind::SEND_BACK,
+        a.by,
+        &spira_config::send_back::encode(&again, reason),
+    ) {
         w.err(format!("queue {label}: {} is sent back, but its send-back fact was not recorded (rc={rc}): {e}", a.id));
     }
     w.lib.comment(
         a.id,
         &format!("Landing reverted by {} as {}; returned to rework on {again}, which re-applies the change.\n\n{reason}", a.by, built.revert),
     );
-    w.out(format!("queue {label}: {} {state} -> REWORK on {again}; a builder fixes forward from {branch}", a.id));
+    w.out(format!(
+        "queue {label}: {} {state} -> REWORK on {again}; a builder fixes forward from {branch}",
+        a.id
+    ));
     OK
 }

@@ -4,20 +4,48 @@
 use std::collections::BTreeMap;
 
 use spira_runtime::tasks::b::kit::{names, testing as t, Input};
-use spira_runtime::tasks::c::sweep_archive::{self as task, Carry, Index, Phase, Row, Snapshot, Source, SweepArchive as H};
+use spira_runtime::tasks::c::sweep_archive::{
+    self as task, Carry, Index, Phase, Row, Snapshot, Source, SweepArchive as H,
+};
 
 const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "1200")];
 const TICK: u64 = 1_200_000;
 
 fn src(rel: &str, size: u64, mtime: u64) -> Source {
-    Source { rel: rel.into(), size, mtime }
+    Source {
+        rel: rel.into(),
+        size,
+        mtime,
+    }
 }
 
 /// Three transcripts, the index already matching each size and mtime.
 fn matching() -> Snapshot {
-    let sources = vec![src("p/a.jsonl", 10, 1), src("p/b.jsonl", 20, 2), src("q/c.jsonl", 30, 3)];
-    let index = sources.iter().map(|s| (s.rel.clone(), Row { bytes: s.size, mtime: s.mtime, body_exists: true })).collect::<BTreeMap<_, _>>();
-    Snapshot { sources, index, projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() }
+    let sources = vec![
+        src("p/a.jsonl", 10, 1),
+        src("p/b.jsonl", 20, 2),
+        src("q/c.jsonl", 30, 3),
+    ];
+    let index = sources
+        .iter()
+        .map(|s| {
+            (
+                s.rel.clone(),
+                Row {
+                    bytes: s.size,
+                    mtime: s.mtime,
+                    body_exists: true,
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    Snapshot {
+        sources,
+        index,
+        projects_dir_exists: true,
+        projects_dir_configured: false,
+        ..Snapshot::default()
+    }
 }
 
 fn json(s: &Snapshot) -> String {
@@ -43,12 +71,48 @@ fn t3_a_changed_rel_is_stored_the_index_goes_current_and_an_index_while_storing_
     let mut grown = matching();
     grown.sources[0].size = 15;
     let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(grown), TICK).unwrap();
-    assert_eq!((c.rels.get("p/a.jsonl").copied(), names(&acts)), (Some(Phase::Storing), vec![task::STORE]));
-    let refused = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::INDEX.into(), ok: true, body: String::new() }, TICK).unwrap_err();
+    assert_eq!(
+        (c.rels.get("p/a.jsonl").copied(), names(&acts)),
+        (Some(Phase::Storing), vec![task::STORE])
+    );
+    let refused = task::decide(
+        &h.cfg,
+        &c,
+        &Input::Outcome {
+            effect: task::INDEX.into(),
+            ok: true,
+            body: String::new(),
+        },
+        TICK,
+    )
+    .unwrap_err();
     assert!(refused.contains("storing"), "{refused}");
-    let (c, acts) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::STORE.into(), ok: true, body: "p/a.jsonl".into() }, TICK).unwrap();
-    assert_eq!((c.rels.get("p/a.jsonl").copied(), c.index, names(&acts)), (Some(Phase::Stored), Index::Stale, vec![task::INDEX]));
-    let (c, _) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::INDEX.into(), ok: true, body: String::new() }, TICK).unwrap();
+    let (c, acts) = task::decide(
+        &h.cfg,
+        &c,
+        &Input::Outcome {
+            effect: task::STORE.into(),
+            ok: true,
+            body: "p/a.jsonl".into(),
+        },
+        TICK,
+    )
+    .unwrap();
+    assert_eq!(
+        (c.rels.get("p/a.jsonl").copied(), c.index, names(&acts)),
+        (Some(Phase::Stored), Index::Stale, vec![task::INDEX])
+    );
+    let (c, _) = task::decide(
+        &h.cfg,
+        &c,
+        &Input::Outcome {
+            effect: task::INDEX.into(),
+            ok: true,
+            body: String::new(),
+        },
+        TICK,
+    )
+    .unwrap();
     assert_eq!(c.index, Index::Current);
 }
 
@@ -56,7 +120,10 @@ fn t3_a_changed_rel_is_stored_the_index_goes_current_and_an_index_while_storing_
 #[test]
 fn t4_its_effects_are_runnable_and_the_module_spawns_neither_python3_nor_zstd() {
     let sim = sim::doubles::service().names();
-    t::t4_runnable::<H>(include_str!("../../src/tasks/c/sweep_archive.rs"), &sim.iter().map(String::as_str).collect::<Vec<_>>());
+    t::t4_runnable::<H>(
+        include_str!("../../src/tasks/c/sweep_archive.rs"),
+        &sim.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
 }
 
 #[test_id(tcp9mzy)]
@@ -66,57 +133,175 @@ fn t5_the_fast_path_stores_new_changed_and_bodiless_rels_and_keeps_vanished_rows
     let mut snap = matching();
     snap.sources.push(src("r/new.jsonl", 5, 9));
     snap.index.get_mut("p/b.jsonl").unwrap().body_exists = false;
-    snap.index.insert("gone/old.jsonl".into(), Row { bytes: 1, mtime: 1, body_exists: true });
+    snap.index.insert(
+        "gone/old.jsonl".into(),
+        Row {
+            bytes: 1,
+            mtime: 1,
+            body_exists: true,
+        },
+    );
     let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
     assert_eq!(names(&acts), [task::STORE]);
-    let all: Vec<&str> = c.rels.keys().map(String::as_str).chain(c.queue.iter().map(|q| q.rel.as_str())).collect();
-    assert!(all.contains(&"r/new.jsonl") && all.contains(&"p/b.jsonl") && all.len() == 2, "{all:?}");
-    let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(Snapshot { projects_dir_exists: false, ..Snapshot::default() }), TICK).unwrap();
-    assert!(acts.is_empty(), "a missing default projects dir stores nothing");
-    assert!(task::decide(&h.cfg, &Carry::default(), &Input::Observed(Snapshot { projects_dir_exists: false, projects_dir_configured: true, ..Snapshot::default() }), TICK).is_err(), "a configured one that is missing refuses");
+    let all: Vec<&str> = c
+        .rels
+        .keys()
+        .map(String::as_str)
+        .chain(c.queue.iter().map(|q| q.rel.as_str()))
+        .collect();
+    assert!(
+        all.contains(&"r/new.jsonl") && all.contains(&"p/b.jsonl") && all.len() == 2,
+        "{all:?}"
+    );
+    let (_, acts) = task::decide(
+        &h.cfg,
+        &Carry::default(),
+        &Input::Observed(Snapshot {
+            projects_dir_exists: false,
+            ..Snapshot::default()
+        }),
+        TICK,
+    )
+    .unwrap();
+    assert!(
+        acts.is_empty(),
+        "a missing default projects dir stores nothing"
+    );
+    assert!(
+        task::decide(
+            &h.cfg,
+            &Carry::default(),
+            &Input::Observed(Snapshot {
+                projects_dir_exists: false,
+                projects_dir_configured: true,
+                ..Snapshot::default()
+            }),
+            TICK
+        )
+        .is_err(),
+        "a configured one that is missing refuses"
+    );
 }
 
 #[test_id(tc1d0fe)]
 #[test]
 fn t7_one_pass_stores_at_most_a_bounded_batch_so_the_carry_fits_one_journal_record() {
     let h = t::handler::<H>(SET);
-    let sources: Vec<Source> = (0..5000).map(|i| src(&format!("-home-ryan-spira-run-worktree-sp-{i:06}/{i:036}.jsonl"), 10, 1)).collect();
-    let snap = Snapshot { sources, index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() };
-    let (carry, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
+    let sources: Vec<Source> = (0..5000)
+        .map(|i| {
+            src(
+                &format!("-home-ryan-spira-run-worktree-sp-{i:06}/{i:036}.jsonl"),
+                10,
+                1,
+            )
+        })
+        .collect();
+    let snap = Snapshot {
+        sources,
+        index: BTreeMap::new(),
+        projects_dir_exists: true,
+        projects_dir_configured: false,
+        ..Snapshot::default()
+    };
+    let (carry, acts) =
+        task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
     assert_eq!(acts.len(), 1);
-    assert_eq!(carry.rels.len() + carry.queue.len(), task::PASS_MAX, "one pass stores at most PASS_MAX transcripts; the next pass takes the rest");
+    assert_eq!(
+        carry.rels.len() + carry.queue.len(),
+        task::PASS_MAX,
+        "one pass stores at most PASS_MAX transcripts; the next pass takes the rest"
+    );
     let record = serde_json::to_string(&carry).unwrap();
-    assert!(record.len() < 64 * 1024, "the carry is one journal record and must stay under the store's string limit: {} bytes", record.len());
+    assert!(
+        record.len() < 64 * 1024,
+        "the carry is one journal record and must stay under the store's string limit: {} bytes",
+        record.len()
+    );
 }
 
 #[test_id(txsvuwq)]
 #[test]
 fn t8_a_pass_of_long_transcript_paths_is_bounded_by_the_carry_bytes_not_by_the_count() {
     let h = t::handler::<H>(SET);
-    let sources: Vec<Source> = (0..5000).map(|i| src(&format!("-home-ryan-spira-brain/{i:036}/subagents/agent-{}{i:06}.jsonl", "a".repeat(300)), 10, 1)).collect();
-    let snap = Snapshot { sources, index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() };
-    let (carry, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
+    let sources: Vec<Source> = (0..5000)
+        .map(|i| {
+            src(
+                &format!(
+                    "-home-ryan-spira-brain/{i:036}/subagents/agent-{}{i:06}.jsonl",
+                    "a".repeat(300)
+                ),
+                10,
+                1,
+            )
+        })
+        .collect();
+    let snap = Snapshot {
+        sources,
+        index: BTreeMap::new(),
+        projects_dir_exists: true,
+        projects_dir_configured: false,
+        ..Snapshot::default()
+    };
+    let (carry, acts) =
+        task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
     assert_eq!(acts.len(), 1, "a pass stores something");
-    assert!(carry.rels.len() + carry.queue.len() > 1 && carry.rels.len() + carry.queue.len() < task::PASS_MAX);
+    assert!(
+        carry.rels.len() + carry.queue.len() > 1
+            && carry.rels.len() + carry.queue.len() < task::PASS_MAX
+    );
     let record = serde_json::to_string(&carry).unwrap();
-    assert!(record.len() < 64 * 1024, "the carry is one journal record and must stay under the store's string limit: {} bytes", record.len());
+    assert!(
+        record.len() < 64 * 1024,
+        "the carry is one journal record and must stay under the store's string limit: {} bytes",
+        record.len()
+    );
 }
 
 #[test_id(t1lzses)]
 #[test]
 fn t9_a_pass_of_200_changed_rels_never_has_more_than_one_store_in_flight() {
     let h = t::handler::<H>(SET);
-    let sources: Vec<Source> = (0..task::PASS_MAX).map(|i| src(&format!("p/{i:04}.jsonl"), 10, 1)).collect();
-    let snap = Snapshot { sources, index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() };
-    let (mut carry, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
+    let sources: Vec<Source> = (0..task::PASS_MAX)
+        .map(|i| src(&format!("p/{i:04}.jsonl"), 10, 1))
+        .collect();
+    let snap = Snapshot {
+        sources,
+        index: BTreeMap::new(),
+        projects_dir_exists: true,
+        projects_dir_configured: false,
+        ..Snapshot::default()
+    };
+    let (mut carry, acts) =
+        task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
     let mut issued = 0;
-    let mut pending: Vec<String> = acts.iter().map(|a| serde_json::from_str::<task::Store>(&a.input).unwrap().rel).collect();
+    let mut pending: Vec<String> = acts
+        .iter()
+        .map(|a| serde_json::from_str::<task::Store>(&a.input).unwrap().rel)
+        .collect();
     while let Some(rel) = pending.pop() {
         issued += 1;
-        let (c, acts) = task::decide(&h.cfg, &carry, &Input::Outcome { effect: task::STORE.into(), ok: true, body: rel }, TICK).unwrap();
+        let (c, acts) = task::decide(
+            &h.cfg,
+            &carry,
+            &Input::Outcome {
+                effect: task::STORE.into(),
+                ok: true,
+                body: rel,
+            },
+            TICK,
+        )
+        .unwrap();
         carry = c;
-        pending.extend(acts.iter().filter(|a| a.name == task::STORE).map(|a| serde_json::from_str::<task::Store>(&a.input).unwrap().rel));
-        assert!(pending.len() <= 1, "at most one store in flight, got {}", pending.len());
+        pending.extend(
+            acts.iter()
+                .filter(|a| a.name == task::STORE)
+                .map(|a| serde_json::from_str::<task::Store>(&a.input).unwrap().rel),
+        );
+        assert!(
+            pending.len() <= 1,
+            "at most one store in flight, got {}",
+            pending.len()
+        );
     }
     assert_eq!(issued, task::PASS_MAX);
     assert!(carry.queue.is_empty());
@@ -131,9 +316,25 @@ fn t10_the_index_waits_for_the_queued_stores_not_just_the_one_in_flight() {
     grown.sources[1].size = 25;
     let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(grown), TICK).unwrap();
     assert_eq!(names(&acts), vec![task::STORE]);
-    let first = serde_json::from_str::<task::Store>(&acts[0].input).unwrap().rel;
-    let (_, acts) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::STORE.into(), ok: true, body: first }, TICK).unwrap();
-    assert_eq!(names(&acts), vec![task::STORE], "the next store, not the index");
+    let first = serde_json::from_str::<task::Store>(&acts[0].input)
+        .unwrap()
+        .rel;
+    let (_, acts) = task::decide(
+        &h.cfg,
+        &c,
+        &Input::Outcome {
+            effect: task::STORE.into(),
+            ok: true,
+            body: first,
+        },
+        TICK,
+    )
+    .unwrap();
+    assert_eq!(
+        names(&acts),
+        vec![task::STORE],
+        "the next store, not the index"
+    );
 }
 
 const RUN_WT: &str = "-home-ryan-spira-run-worktree-";
@@ -142,15 +343,32 @@ const WINDOW_SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "1200"), (task::WINDOW
 const OLD: u64 = NOW - 6 * 3600;
 
 fn wt_dir(key: &str, name: &str, newest: u64) -> task::WorktreeDir {
-    task::WorktreeDir { key: key.into(), name: name.into(), newest }
+    task::WorktreeDir {
+        key: key.into(),
+        name: name.into(),
+        newest,
+    }
 }
 
 /// Each `(key, name)` directory holds one transcript, archived and older than the window; `sp-live` is live.
 fn retired_world(dirs: &[(&str, &str)]) -> Snapshot {
-    let mut snap = Snapshot { projects_dir_exists: true, now: NOW, live: vec![format!("{RUN_WT}sp-live")], prefix: RUN_WT.into(), ..Snapshot::default() };
+    let mut snap = Snapshot {
+        projects_dir_exists: true,
+        now: NOW,
+        live: vec![format!("{RUN_WT}sp-live")],
+        prefix: RUN_WT.into(),
+        ..Snapshot::default()
+    };
     for (key, name) in dirs {
         let s = src(&format!("{key}/s.jsonl"), 10, OLD);
-        snap.index.insert(s.rel.clone(), Row { bytes: 10, mtime: OLD, body_exists: true });
+        snap.index.insert(
+            s.rel.clone(),
+            Row {
+                bytes: 10,
+                mtime: OLD,
+                body_exists: true,
+            },
+        );
         snap.sources.push(s);
         snap.dirs.push(wt_dir(key, name, OLD));
     }
@@ -160,9 +378,17 @@ fn retired_world(dirs: &[(&str, &str)]) -> Snapshot {
 fn reclaimed(snap: Snapshot) -> Vec<String> {
     let h = t::handler::<H>(WINDOW_SET);
     let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
-    let named: Vec<&spira_runtime::tasks::b::kit::Act> = acts.iter().filter(|a| a.name == task::RECLAIM).collect();
+    let named: Vec<&spira_runtime::tasks::b::kit::Act> =
+        acts.iter().filter(|a| a.name == task::RECLAIM).collect();
     assert!(named.len() <= 1, "at most one reclaim act");
-    named.first().map(|a| serde_json::from_str::<task::Reclaim>(&a.input).unwrap().keys).unwrap_or_default()
+    named
+        .first()
+        .map(|a| {
+            serde_json::from_str::<task::Reclaim>(&a.input)
+                .unwrap()
+                .keys
+        })
+        .unwrap_or_default()
 }
 
 #[test_id(tagfaob)]
@@ -170,7 +396,10 @@ fn reclaimed(snap: Snapshot) -> Vec<String> {
 fn a_retired_worktrees_dir_with_every_transcript_archived_is_reclaimed_in_each_root() {
     let default = format!("{RUN_WT}sp-gone");
     let extra_key = format!("claude-config/builder/{RUN_WT}sp-gone2");
-    let snap = retired_world(&[(&default, &default), (&extra_key, &format!("{RUN_WT}sp-gone2"))]);
+    let snap = retired_world(&[
+        (&default, &default),
+        (&extra_key, &format!("{RUN_WT}sp-gone2")),
+    ]);
     assert_eq!(reclaimed(snap), [default, extra_key]);
 }
 
@@ -184,21 +413,58 @@ fn a_dir_with_one_transcript_unarchived_or_changed_is_not_reclaimed_until_stored
         ("no row", |s, rel| {
             s.index.remove(rel);
         }),
-        ("different bytes", |s, rel| s.index.get_mut(rel).unwrap().bytes = 11),
-        ("different mtime", |s, rel| s.index.get_mut(rel).unwrap().mtime = OLD - 1),
-        ("no body", |s, rel| s.index.get_mut(rel).unwrap().body_exists = false),
+        ("different bytes", |s, rel| {
+            s.index.get_mut(rel).unwrap().bytes = 11
+        }),
+        ("different mtime", |s, rel| {
+            s.index.get_mut(rel).unwrap().mtime = OLD - 1
+        }),
+        ("no body", |s, rel| {
+            s.index.get_mut(rel).unwrap().body_exists = false
+        }),
     ];
     for (why, change) in cases {
         let mut snap = retired_world(&[(&name, &name)]);
         change(&mut snap, &rel);
         assert!(reclaimed(snap.clone()).is_empty(), "{why}");
         let h = t::handler::<H>(WINDOW_SET);
-        let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
-        assert_eq!(names(&acts), [task::STORE], "{why}: stored, not reclaimed, in the same pass");
-        let (c, acts) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::STORE.into(), ok: true, body: rel.clone() }, TICK).unwrap();
+        let (c, acts) =
+            task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
+        assert_eq!(
+            names(&acts),
+            [task::STORE],
+            "{why}: stored, not reclaimed, in the same pass"
+        );
+        let (c, acts) = task::decide(
+            &h.cfg,
+            &c,
+            &Input::Outcome {
+                effect: task::STORE.into(),
+                ok: true,
+                body: rel.clone(),
+            },
+            TICK,
+        )
+        .unwrap();
         assert_eq!(names(&acts), [task::INDEX], "{why}");
-        let (c, _) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::INDEX.into(), ok: true, body: String::new() }, TICK).unwrap();
-        let (_, acts) = task::decide(&h.cfg, &c, &Input::Observed(retired_world(&[(&name, &name)])), TICK).unwrap();
+        let (c, _) = task::decide(
+            &h.cfg,
+            &c,
+            &Input::Outcome {
+                effect: task::INDEX.into(),
+                ok: true,
+                body: String::new(),
+            },
+            TICK,
+        )
+        .unwrap();
+        let (_, acts) = task::decide(
+            &h.cfg,
+            &c,
+            &Input::Observed(retired_world(&[(&name, &name)])),
+            TICK,
+        )
+        .unwrap();
         assert_eq!(names(&acts), [task::RECLAIM], "{why}");
     }
 }
@@ -217,9 +483,13 @@ fn a_non_worktree_or_live_worktree_dir_is_never_reclaimed() {
     ];
     let pairs: Vec<(&str, &str)> = kept.iter().map(|k| (k.as_str(), k.as_str())).collect();
     assert!(reclaimed(retired_world(&pairs)).is_empty());
-    let mut unreadable = retired_world(&[(&format!("{RUN_WT}sp-gone"), &format!("{RUN_WT}sp-gone"))]);
+    let mut unreadable =
+        retired_world(&[(&format!("{RUN_WT}sp-gone"), &format!("{RUN_WT}sp-gone"))]);
     unreadable.prefix = String::new();
-    assert!(reclaimed(unreadable).is_empty(), "an unreadable worktree root reclaims nothing");
+    assert!(
+        reclaimed(unreadable).is_empty(),
+        "an unreadable worktree root reclaims nothing"
+    );
 }
 
 #[test_id(tu16py8)]
@@ -230,7 +500,16 @@ fn a_dir_touched_inside_the_token_window_is_not_reclaimed() {
     snap.dirs[0].newest = NOW - 4 * 3600;
     assert!(reclaimed(snap).is_empty());
     let h = t::handler::<H>(&[(task::CADENCE_KEY, "1200"), (task::WINDOW_KEY, "soon")]);
-    assert!(task::decide(&h.cfg, &Carry::default(), &Input::Observed(retired_world(&[(&name, &name)])), TICK).is_err(), "an unparseable window is an error, not a default");
+    assert!(
+        task::decide(
+            &h.cfg,
+            &Carry::default(),
+            &Input::Observed(retired_world(&[(&name, &name)])),
+            TICK
+        )
+        .is_err(),
+        "an unparseable window is an error, not a default"
+    );
 }
 
 #[test_id(trr0sd2)]
@@ -238,10 +517,29 @@ fn a_dir_touched_inside_the_token_window_is_not_reclaimed() {
 fn one_pass_reclaims_at_most_reclaim_pass_max_dirs_and_does_not_re_pass_at_once() {
     let names: Vec<String> = (0..250).map(|i| format!("{RUN_WT}sp-gone{i:04}")).collect();
     let pairs: Vec<(&str, &str)> = names.iter().map(|k| (k.as_str(), k.as_str())).collect();
-    assert_eq!(reclaimed(retired_world(&pairs)).len(), task::RECLAIM_PASS_MAX);
+    assert_eq!(
+        reclaimed(retired_world(&pairs)).len(),
+        task::RECLAIM_PASS_MAX
+    );
     let h = t::handler::<H>(WINDOW_SET);
-    let (c, _) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(retired_world(&pairs)), TICK).unwrap();
-    let (c, acts) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::RECLAIM.into(), ok: true, body: String::new() }, TICK).unwrap();
+    let (c, _) = task::decide(
+        &h.cfg,
+        &Carry::default(),
+        &Input::Observed(retired_world(&pairs)),
+        TICK,
+    )
+    .unwrap();
+    let (c, acts) = task::decide(
+        &h.cfg,
+        &c,
+        &Input::Outcome {
+            effect: task::RECLAIM.into(),
+            ok: true,
+            body: String::new(),
+        },
+        TICK,
+    )
+    .unwrap();
     assert!(acts.is_empty());
     assert!(!c.more);
 }
@@ -252,10 +550,23 @@ use spira_runtime::tasks::b::kit::FIRE;
 
 /// The first pass stores one transcript but the index rewrite fails; the next world has a second transcript whose store fails.
 fn index_stale_after_a_failed_rewrite() -> TaskRig {
-    let first = Snapshot { sources: vec![src("p/a.jsonl", 10, 1)], index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() };
+    let first = Snapshot {
+        sources: vec![src("p/a.jsonl", 10, 1)],
+        index: BTreeMap::new(),
+        projects_dir_exists: true,
+        projects_dir_configured: false,
+        ..Snapshot::default()
+    };
     let mut second = first.clone();
     second.sources.push(src("p/b.jsonl", 20, 2));
-    second.index.insert("p/a.jsonl".into(), Row { bytes: 10, mtime: 1, body_exists: true });
+    second.index.insert(
+        "p/a.jsonl".into(),
+        Row {
+            bytes: 10,
+            mtime: 1,
+            body_exists: true,
+        },
+    );
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration())
         .unwrap()
         .double(task::OBSERVE, kit::cycling(vec![first, second], 1))
@@ -285,7 +596,12 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test_id(twlwsac)]
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
-    kit::assert_boot_matches_an_unstopped_run(index_stale_after_a_failed_rewrite, || t::handler::<H>(SET).registration(), task::STREAM, runtime::event::EventKind::new(task::TICK, FIRE));
+    kit::assert_boot_matches_an_unstopped_run(
+        index_stale_after_a_failed_rewrite,
+        || t::handler::<H>(SET).registration(),
+        task::STREAM,
+        runtime::event::EventKind::new(task::TICK, FIRE),
+    );
 }
 
 mod extra_roots {
@@ -302,9 +618,15 @@ mod extra_roots {
     }
 
     fn spec(tmp: &Path, acct: Option<&Path>) -> String {
-        let key = acct.map(|a| format!("claude_config_dir = \"{}\"\n", a.display())).unwrap_or_default();
+        let key = acct
+            .map(|a| format!("claude_config_dir = \"{}\"\n", a.display()))
+            .unwrap_or_default();
         let f = tmp.join("spec.toml");
-        std::fs::write(&f, format!("[persona.builder]\nmodel = \"claude-x\"\n{key}")).unwrap();
+        std::fs::write(
+            &f,
+            format!("[persona.builder]\nmodel = \"claude-x\"\n{key}"),
+        )
+        .unwrap();
         f.display().to_string()
     }
 
@@ -329,12 +651,25 @@ mod extra_roots {
     }
 
     fn rows(p: &archive::Paths) -> Vec<serde_json::Value> {
-        archive::load_index(&p.index()).into_iter().map(serde_json::Value::Object).collect()
+        archive::load_index(&p.index())
+            .into_iter()
+            .map(serde_json::Value::Object)
+            .collect()
     }
 
     fn pass(p: &archive::Paths, rels: &[String]) {
         for rel in rels {
-            archive::store(p, &SysProc, &Store { rel: rel.clone(), size: 0, mtime: 0 }, 1_800_000_000).unwrap();
+            archive::store(
+                p,
+                &SysProc,
+                &Store {
+                    rel: rel.clone(),
+                    size: 0,
+                    mtime: 0,
+                },
+                1_800_000_000,
+            )
+            .unwrap();
         }
         archive::index(p).unwrap();
     }
@@ -346,7 +681,11 @@ mod extra_roots {
     }
 
     fn rels(p: &archive::Paths) -> Vec<String> {
-        archive::observe(p).sources.into_iter().map(|s| s.rel).collect()
+        archive::observe(p)
+            .sources
+            .into_iter()
+            .map(|s| s.rel)
+            .collect()
     }
 
     #[test_id(tc3vkt7)]
@@ -356,11 +695,18 @@ mod extra_roots {
         let acct = d.join("acct");
         std::fs::create_dir_all(acct.join("projects/-w-x")).unwrap();
         let body = line(1) + &line(2);
-        std::fs::write(acct.join("projects/-w-x").join(format!("{SID}.jsonl")), &body).unwrap();
+        std::fs::write(
+            acct.join("projects/-w-x").join(format!("{SID}.jsonl")),
+            &body,
+        )
+        .unwrap();
         let p = resolved(&d, Some(&acct));
         assert!(rels(&p).contains(&REL.to_string()), "{:?}", rels(&p));
         pass(&p, &rels(&p));
-        let row = rows(&p).into_iter().find(|r| r["source"] == REL).expect("a row for the builder transcript");
+        let row = rows(&p)
+            .into_iter()
+            .find(|r| r["source"] == REL)
+            .expect("a row for the builder transcript");
         assert_eq!(row["sha256"].as_str().unwrap(), sha(body.as_bytes()));
         assert!(p.archive.join(row["path"].as_str().unwrap()).exists());
         assert!(row["path"].as_str().unwrap().starts_with("bodies/"));
@@ -376,7 +722,11 @@ mod extra_roots {
         std::fs::write(&file, line(1)).unwrap();
         let p = resolved(&d, Some(&acct));
         pass(&p, &[REL.to_string()]);
-        assert!(p.archive.join("cursors").join(format!("{REL}.json")).exists());
+        assert!(p
+            .archive
+            .join("cursors")
+            .join(format!("{REL}.json"))
+            .exists());
         let all = line(1) + &line(2);
         std::fs::write(&file, &all).unwrap();
         pass(&p, &[REL.to_string()]);
@@ -401,10 +751,20 @@ mod extra_roots {
         std::fs::remove_dir_all(d.join("projects")).unwrap();
         let acct = d.join("acct");
         std::fs::create_dir_all(acct.join("projects/-w-x")).unwrap();
-        std::fs::write(acct.join("projects/-w-x").join(format!("{SID}.jsonl")), line(1)).unwrap();
+        std::fs::write(
+            acct.join("projects/-w-x").join(format!("{SID}.jsonl")),
+            line(1),
+        )
+        .unwrap();
         let snap = archive::observe(&resolved(&d, Some(&acct)));
         assert!(snap.projects_dir_exists && snap.projects_dir_configured);
-        assert_eq!(snap.sources.iter().map(|s| s.rel.as_str()).collect::<Vec<_>>(), [REL]);
+        assert_eq!(
+            snap.sources
+                .iter()
+                .map(|s| s.rel.as_str())
+                .collect::<Vec<_>>(),
+            [REL]
+        );
     }
 
     #[test_id(tdnmwv3)]
@@ -412,7 +772,17 @@ mod extra_roots {
     fn a_claude_config_rel_naming_no_configured_rune_is_refused() {
         let (_t, d) = tmp("sweep-extra-unknown");
         let p = resolved(&d, None);
-        let err = archive::store(&p, &SysProc, &Store { rel: "claude-config/ghost/-w/x.jsonl".into(), size: 0, mtime: 0 }, 1).unwrap_err();
+        let err = archive::store(
+            &p,
+            &SysProc,
+            &Store {
+                rel: "claude-config/ghost/-w/x.jsonl".into(),
+                size: 0,
+                mtime: 0,
+            },
+            1,
+        )
+        .unwrap_err();
         assert!(err.contains("outside every transcript root"), "{err}");
     }
 
@@ -421,14 +791,22 @@ mod extra_roots {
     fn a_persona_whose_name_would_break_the_source_key_gets_no_extra_root() {
         let (_t, d) = tmp("sweep-extra-badname");
         let f = d.join("spec.toml");
-        std::fs::write(&f, "[persona.\"a/b\"]\nmodel = \"claude-x\"\nclaude_config_dir = \"/x\"\n").unwrap();
+        std::fs::write(
+            &f,
+            "[persona.\"a/b\"]\nmodel = \"claude-x\"\nclaude_config_dir = \"/x\"\n",
+        )
+        .unwrap();
         let get = |k: &str| -> Result<String, String> { Ok(d.join(k).display().to_string()) };
-        assert!(paths(&get, &d, &f.display().to_string()).unwrap().extra.is_empty());
+        assert!(paths(&get, &d, &f.display().to_string())
+            .unwrap()
+            .extra
+            .is_empty());
     }
 
     #[test_id(t2dl9xr)]
     #[test]
-    fn a_list_of_directories_gets_one_root_each_keyed_by_account_and_one_directory_keeps_the_plain_key() {
+    fn a_list_of_directories_gets_one_root_each_keyed_by_account_and_one_directory_keeps_the_plain_key(
+    ) {
         let (_t, d) = tmp("sweep-extra-list");
         let (a, b) = (d.join("acc/a"), d.join("acc/b"));
         for acct in [&a, &b] {
@@ -436,15 +814,34 @@ mod extra_roots {
             std::fs::write(acct.join(format!("projects/-w-x/{SID}.jsonl")), line(1)).unwrap();
         }
         let f = d.join("spec.toml");
-        std::fs::write(&f, format!("[persona.builder]\nmodel = \"claude-x\"\nclaude_config_dir = [\"{}\", \"{}\"]\n", a.display(), b.display())).unwrap();
+        std::fs::write(
+            &f,
+            format!(
+                "[persona.builder]\nmodel = \"claude-x\"\nclaude_config_dir = [\"{}\", \"{}\"]\n",
+                a.display(),
+                b.display()
+            ),
+        )
+        .unwrap();
         let get = |k: &str| -> Result<String, String> { Ok(d.join(k).display().to_string()) };
         let p = paths(&get, &d, &f.display().to_string()).unwrap();
-        let key = |acct: &Path| format!("claude-config/builder/{}/-w-x/{SID}.jsonl", spira_config::claude_usage::account_key(acct));
+        let key = |acct: &Path| {
+            format!(
+                "claude-config/builder/{}/-w-x/{SID}.jsonl",
+                spira_config::claude_usage::account_key(acct)
+            )
+        };
         let got = rels(&p);
         assert!(got.contains(&key(&a)) && got.contains(&key(&b)), "{got:?}");
-        assert_eq!(p.source(&key(&b)), Some(b.join(format!("projects/-w-x/{SID}.jsonl"))));
+        assert_eq!(
+            p.source(&key(&b)),
+            Some(b.join(format!("projects/-w-x/{SID}.jsonl")))
+        );
         let one = resolved(&d, Some(&a));
-        assert_eq!(one.source(REL), Some(a.join(format!("projects/-w-x/{SID}.jsonl"))));
+        assert_eq!(
+            one.source(REL),
+            Some(a.join(format!("projects/-w-x/{SID}.jsonl")))
+        );
     }
 
     #[test_id(t436l9f)]
@@ -468,25 +865,42 @@ mod incremental {
 
     use runtime::ports::{Proc, ProcOutput, ProcSpec};
     use spira_runtime::tasks::b::kit::{testing as t, Input};
-    use spira_runtime::tasks::c::sweep_archive::{self as task, archive, live, live::Sweeper, Carry, Store, SweepArchive as H};
+    use spira_runtime::tasks::c::sweep_archive::{
+        self as task, archive, live, live::Sweeper, Carry, Store, SweepArchive as H,
+    };
 
     /// Stands in for the compressor, so a world of a thousand transcripts spawns nothing.
     struct Echo;
 
     impl Proc for Echo {
         fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
-            Ok(ProcOutput { code: Some(0), stdout: spec.stdin.clone(), stderr: vec![] })
+            Ok(ProcOutput {
+                code: Some(0),
+                stdout: spec.stdin.clone(),
+                stderr: vec![],
+            })
         }
     }
 
     fn append(path: &Path, text: &str) {
-        std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
     }
 
     const DAY: u64 = 86_400;
 
     fn age(path: &Path, secs: u64) {
-        std::fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(secs))
+            .unwrap();
     }
 
     struct World {
@@ -509,10 +923,17 @@ mod incremental {
             let d = tmp.path();
             std::fs::create_dir_all(d.join("projects/-d-e")).unwrap();
             std::fs::create_dir_all(d.join("run/worktree")).unwrap();
-            let p = archive::Paths { archive: d.join("archive"), projects: d.join("projects"), default_projects: d.join("home"), extra: vec![], worktree_root: d.join("run/worktree") };
+            let p = archive::Paths {
+                archive: d.join("archive"),
+                projects: d.join("projects"),
+                default_projects: d.join("home"),
+                extra: vec![],
+                worktree_root: d.join("run/worktree"),
+            };
             let w = World { _tmp: tmp, p };
             for i in 0..n {
-                std::fs::create_dir_all(w.source(&rel(i)).with_extension("").join("subagents")).unwrap();
+                std::fs::create_dir_all(w.source(&rel(i)).with_extension("").join("subagents"))
+                    .unwrap();
                 append(&w.source(&rel(i)), "{\"type\":\"assistant\"}\n");
                 age(&w.source(&rel(i)), if i == 0 { 3600 } else { 10 * DAY });
             }
@@ -532,7 +953,8 @@ mod incremental {
         fn pass(&self, sweeper: &mut Sweeper) -> Vec<String> {
             let cfg = t::handler::<H>(&[(task::CADENCE_KEY, "1200"), (task::WINDOW_KEY, "5")]).cfg;
             let snapshot = sweeper.observe(&self.p).unwrap();
-            let (mut carry, mut acts) = task::decide(&cfg, &Carry::default(), &Input::Observed(snapshot), 0).unwrap();
+            let (mut carry, mut acts) =
+                task::decide(&cfg, &Carry::default(), &Input::Observed(snapshot), 0).unwrap();
             let mut stored = vec![];
             while let Some(act) = acts.pop() {
                 let body = match act.name.as_str() {
@@ -545,7 +967,17 @@ mod incremental {
                     task::RECLAIM => task::reclaim(&self.p, &act.input).unwrap(),
                     other => panic!("{other}"),
                 };
-                let (next, more) = task::decide(&cfg, &carry, &Input::Outcome { effect: act.name, ok: true, body }, 0).unwrap();
+                let (next, more) = task::decide(
+                    &cfg,
+                    &carry,
+                    &Input::Outcome {
+                        effect: act.name,
+                        ok: true,
+                        body,
+                    },
+                    0,
+                )
+                .unwrap();
                 carry = next;
                 acts.extend(more);
             }
@@ -559,12 +991,20 @@ mod incremental {
         }
 
         fn index_stamp(&self) -> (Vec<u8>, SystemTime) {
-            (std::fs::read(self.p.index()).unwrap(), std::fs::metadata(self.p.index()).unwrap().modified().unwrap())
+            (
+                std::fs::read(self.p.index()).unwrap(),
+                std::fs::metadata(self.p.index())
+                    .unwrap()
+                    .modified()
+                    .unwrap(),
+            )
         }
 
         fn archived_bytes(&self, rel: &str) -> u64 {
             let rows = archive::load_index(&self.p.index());
-            rows.iter().find(|r| r["source"] == rel).map_or(0, |r| r["bytes"].as_u64().unwrap())
+            rows.iter()
+                .find(|r| r["source"] == rel)
+                .map_or(0, |r| r["bytes"].as_u64().unwrap())
         }
 
         fn len(&self, rel: &str) -> u64 {
@@ -575,7 +1015,10 @@ mod incremental {
         fn await_heard(&self, rel: &str) {
             let mut inotify = inotify::Inotify::init().unwrap();
             std::fs::create_dir_all(&self.p.archive).unwrap();
-            inotify.watches().add(&self.p.archive, inotify::WatchMask::CLOSE_WRITE).unwrap();
+            inotify
+                .watches()
+                .add(&self.p.archive, inotify::WatchMask::CLOSE_WRITE)
+                .unwrap();
             let line = self.source(rel).display().to_string();
             let log = live::heard_log(&self.p);
             while !std::fs::read_to_string(&log).is_ok_and(|t| t.lines().any(|l| l == line)) {
@@ -594,7 +1037,11 @@ mod incremental {
             let (stored, ops) = w.counted(&mut s);
             assert!(stored.is_empty(), "{stored:?}");
             let bodies = w.p.archive.join("bodies");
-            assert!(ops.iter().all(|(_, path)| !path.starts_with(&bodies) && *path != w.p.index()), "{ops:?}");
+            assert!(
+                ops.iter()
+                    .all(|(_, path)| !path.starts_with(&bodies) && *path != w.p.index()),
+                "{ops:?}"
+            );
             assert_eq!(w.index_stamp(), before);
             counts.push(ops.len());
         }
@@ -615,10 +1062,18 @@ mod incremental {
             assert_eq!(stored, std::slice::from_ref(&one));
             assert_eq!(w.archived_bytes(&one), w.len(&one));
             let others = (0..n).map(rel).filter(|r| *r != one).collect::<Vec<_>>();
-            assert!(ops.iter().all(|(_, path)| !others.iter().any(|r| path.to_string_lossy().contains(r.as_str()))), "{ops:?}");
+            assert!(
+                ops.iter().all(|(_, path)| !others
+                    .iter()
+                    .any(|r| path.to_string_lossy().contains(r.as_str()))),
+                "{ops:?}"
+            );
             extra.push(ops.len() - quiet.len());
         }
-        assert_eq!(extra[0], extra[1], "one store costs the same beside 9 others and beside 999");
+        assert_eq!(
+            extra[0], extra[1],
+            "one store costs the same beside 9 others and beside 999"
+        );
     }
 
     #[test_id(ty3cwmq)]
@@ -652,7 +1107,8 @@ mod incremental {
 
     #[test_id(t2go5um)]
     #[test]
-    fn a_transcript_in_a_directory_made_after_the_start_is_stored_on_the_next_pass_and_so_is_its_growth() {
+    fn a_transcript_in_a_directory_made_after_the_start_is_stored_on_the_next_pass_and_so_is_its_growth(
+    ) {
         let (w, mut s) = World::archived(3);
         std::fs::create_dir_all(w.source("-made")).unwrap();
         append(&w.source("-made/a.jsonl"), "{}\n");
@@ -697,7 +1153,12 @@ mod incremental {
         drop(stopped);
         std::fs::remove_file(w.p.archive.join("bodies").join(format!("{}.zst", rel(0)))).unwrap();
         assert_eq!(w.pass(&mut Sweeper::default()), [rel(0)]);
-        assert!(w.p.archive.join("bodies").join(format!("{}.zst", rel(0))).exists());
+        assert!(w
+            .p
+            .archive
+            .join("bodies")
+            .join(format!("{}.zst", rel(0)))
+            .exists());
     }
 
     #[test_id(tqpudyh)]
@@ -743,7 +1204,8 @@ mod incremental {
 
     #[test_id(ty2kswx)]
     #[test]
-    fn an_old_transcript_heard_but_not_yet_passed_when_the_runtime_stops_is_stored_after_the_start() {
+    fn an_old_transcript_heard_but_not_yet_passed_when_the_runtime_stops_is_stored_after_the_start()
+    {
         let (w, s) = World::archived(3);
         append(&w.source(&rel(2)), "{}\n");
         w.await_heard(&rel(2));
@@ -790,6 +1252,9 @@ mod incremental {
         assert!(snapshot.dirs.is_empty(), "{:?}", snapshot.dirs);
         while !w.pass(&mut s).is_empty() {}
         w.pass(&mut s);
-        assert!(!w.source(&name).exists(), "reclaimed once every one is stored");
+        assert!(
+            !w.source(&name).exists(),
+            "reclaimed once every one is stored"
+        );
     }
 }

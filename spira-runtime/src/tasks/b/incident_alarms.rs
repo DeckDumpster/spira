@@ -26,7 +26,20 @@ pub const EFFECTS: &[&str] = &[OBSERVE, PAGE, FLOOR_ASK, ATTEMPT, PUBLISH];
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INCIDENT_ALARMS_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_RUN", "SPIRA_MAIL"];
 
-pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 5_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
+pub const SPEC: Spec = Spec {
+    name: NAME,
+    stream: STREAM,
+    tick: TICK,
+    state: STATE,
+    probe: OBSERVE,
+    probe_deadline_ms: 5_000,
+    cadence_key: CADENCE_KEY,
+    calendar: false,
+    effects: EFFECTS,
+    keys: KEYS,
+    probe_input_key: None,
+    jitter_key: None,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -50,7 +63,12 @@ pub enum Floor {
 }
 
 /// A second floor ask for an asked binding is refused, naming `asked`.
-pub const FLOORS: &[(Floor, &str, Floor)] = &[(Floor::None, "below_floor", Floor::Asking), (Floor::Asking, "asked", Floor::Asked), (Floor::Asked, "cleared", Floor::Cleared), (Floor::Cleared, "below_floor", Floor::Asking)];
+pub const FLOORS: &[(Floor, &str, Floor)] = &[
+    (Floor::None, "below_floor", Floor::Asking),
+    (Floor::Asking, "asked", Floor::Asked),
+    (Floor::Asked, "cleared", Floor::Cleared),
+    (Floor::Cleared, "below_floor", Floor::Asking),
+];
 
 /// One page row, `incident::page::Row` carried: what was paged, under which identity, and when.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,11 +82,21 @@ pub struct PageRow {
 
 impl PageRow {
     fn of(r: &incident::page::Row) -> PageRow {
-        PageRow { section: r.section.clone(), condition: r.condition.clone(), identity: r.identity.clone(), sent: r.sent }
+        PageRow {
+            section: r.section.clone(),
+            condition: r.condition.clone(),
+            identity: r.identity.clone(),
+            sent: r.sent,
+        }
     }
 
     fn row(&self) -> incident::page::Row {
-        incident::page::Row { section: self.section.clone(), condition: self.condition.clone(), identity: self.identity.clone(), sent: self.sent }
+        incident::page::Row {
+            section: self.section.clone(),
+            condition: self.condition.clone(),
+            identity: self.identity.clone(),
+            sent: self.sent,
+        }
     }
 }
 
@@ -110,15 +138,30 @@ pub struct Publish {
 pub const STORE_DEADLINE_MS: u64 = 15_000;
 pub const SHORT_DEADLINE_MS: u64 = 5_000;
 
-fn act(name: &str, key: String, input: &impl Serialize, deadline_ms: u64, probe: bool) -> Result<Act, String> {
-    Ok(Act { name: name.into(), key, input: serde_json::to_string(input).map_err(|e| e.to_string())?, deadline_ms, probe })
+fn act(
+    name: &str,
+    key: String,
+    input: &impl Serialize,
+    deadline_ms: u64,
+    probe: bool,
+) -> Result<Act, String> {
+    Ok(Act {
+        name: name.into(),
+        key,
+        input: serde_json::to_string(input).map_err(|e| e.to_string())?,
+        deadline_ms,
+        probe,
+    })
 }
 
 /// The status without its clock field (each condition's transition time), so one standing
 /// status is asked for once.
 fn status_key(status: &serde_json::Value) -> String {
     let mut s = status.clone();
-    if let Some(cs) = s.get_mut("conditions").and_then(serde_json::Value::as_array_mut) {
+    if let Some(cs) = s
+        .get_mut("conditions")
+        .and_then(serde_json::Value::as_array_mut)
+    {
         for c in cs.iter_mut().filter_map(serde_json::Value::as_object_mut) {
             c.remove("lastTransitionTime");
         }
@@ -145,7 +188,15 @@ pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -
         Input::Observed(s) => s,
         Input::Outcome { effect, ok, body } => return outcome(carry, effect, *ok, body),
         // The store refuses a second ask of one binding, so the floor stays asking.
-        Input::Lost(a) => return Ok((carry.clone(), Some(a.clone()).into_iter().filter(|a| a.name == FLOOR_ASK).collect())),
+        Input::Lost(a) => {
+            return Ok((
+                carry.clone(),
+                Some(a.clone())
+                    .into_iter()
+                    .filter(|a| a.name == FLOOR_ASK)
+                    .collect(),
+            ))
+        }
         Input::Ran(r) => return Err(format!("{NAME}: no unit is expected, got {r:?}")),
     };
     let now = now_ms / 1000;
@@ -158,7 +209,18 @@ pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -
     for c in &cands {
         if incident::page::decide(&rows, c) == incident::page::Verdict::Send {
             rows = incident::page::sent(&rows, c, now_i);
-            acts.push(act(PAGE, format!("{NAME}:page:{}", c.reference()), &Send { reference: c.reference(), kind: ap::PAGE.into(), message: ap::message_of(c), binding: None }, STORE_DEADLINE_MS, false)?);
+            acts.push(act(
+                PAGE,
+                format!("{NAME}:page:{}", c.reference()),
+                &Send {
+                    reference: c.reference(),
+                    kind: ap::PAGE.into(),
+                    message: ap::message_of(c),
+                    binding: None,
+                },
+                STORE_DEADLINE_MS,
+                false,
+            )?);
         }
     }
     next.pages = rows.iter().map(PageRow::of).collect();
@@ -171,20 +233,48 @@ pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -
         Some((binding, message)) => {
             next.floors = BTreeMap::from([(binding.clone(), Floor::Asking)]);
             next.floor_asks.clear();
-            acts.push(act(FLOOR_ASK, format!("{NAME}:floor:{binding}"), &Send { reference: format!("floor:{binding}"), kind: ap::FLOOR.into(), message, binding: Some(binding) }, STORE_DEADLINE_MS, false)?);
+            acts.push(act(
+                FLOOR_ASK,
+                format!("{NAME}:floor:{binding}"),
+                &Send {
+                    reference: format!("floor:{binding}"),
+                    kind: ap::FLOOR.into(),
+                    message,
+                    binding: Some(binding),
+                },
+                STORE_DEADLINE_MS,
+                false,
+            )?);
         }
     }
     let prev = ap::previous(&seen);
     let (status, unchanged) = ap::status_of(prev, &snap.attempts, now);
     if !unchanged {
         let key = status_key(&status);
-        let rev = prev.and_then(|s| s.metadata.resource_version.clone()).unwrap_or_else(|| "0".into());
-        let publish = Publish { body: ap::section_body(&status, now), rev };
+        let rev = prev
+            .and_then(|s| s.metadata.resource_version.clone())
+            .unwrap_or_else(|| "0".into());
+        let publish = Publish {
+            body: ap::section_body(&status, now),
+            rev,
+        };
         if key != carry.status {
             next.status = key;
-            acts.push(act(PUBLISH, format!("{NAME}:publish:{}", publish.rev), &publish, SHORT_DEADLINE_MS, false)?);
+            acts.push(act(
+                PUBLISH,
+                format!("{NAME}:publish:{}", publish.rev),
+                &publish,
+                SHORT_DEADLINE_MS,
+                false,
+            )?);
         } else {
-            acts.push(act(PUBLISH, format!("{NAME}:publish:{}", publish.rev), &publish, SHORT_DEADLINE_MS, true)?);
+            acts.push(act(
+                PUBLISH,
+                format!("{NAME}:publish:{}", publish.rev),
+                &publish,
+                SHORT_DEADLINE_MS,
+                true,
+            )?);
         }
     }
     Ok((next, acts))
@@ -199,10 +289,16 @@ fn outcome(carry: &Carry, effect: &str, ok: bool, body: &str) -> Decision<Carry>
                 Some(Floor::Asking) => {
                     let mut next = carry.clone();
                     next.floors.insert(binding.to_string(), Floor::Asked);
-                    next.floor_asks.insert(binding.to_string(), if ok { ask.to_string() } else { String::new() });
+                    next.floor_asks.insert(
+                        binding.to_string(),
+                        if ok { ask.to_string() } else { String::new() },
+                    );
                     Ok((next, vec![]))
                 }
-                Some(f) if ok => Err(format!("{NAME}: the floor for {binding} is {}; it is asked once", floor_name(f))),
+                Some(f) if ok => Err(format!(
+                    "{NAME}: the floor for {binding} is {}; it is asked once",
+                    floor_name(f)
+                )),
                 _ if !ok => {
                     // A failed ask names no binding: the one in flight is asked, unanswered, as the
                     // pass's own row was written with an empty ask.
@@ -229,9 +325,19 @@ pub struct Observed<'a> {
 
 /// The runner of [`OBSERVE`]: the store's `section snapshot` and the attempt record's reading.
 pub fn observe(o: &Observed) -> Result<String, String> {
-    let section_snapshot: serde_json::Value = serde_json::from_str(o.lc.answer(&["section", "snapshot"]).map_err(String::from)?.trim()).map_err(|e| format!("section snapshot answered non-JSON: {e}"))?;
-    let attempts = incident::alarms_pass::AttemptReading::of(&tsd::alarm::read(o.run_dir), o.now_ms / 1000);
-    serde_json::to_string(&Snapshot { section_snapshot, attempts }).map_err(|e| e.to_string())
+    let section_snapshot: serde_json::Value = serde_json::from_str(
+        o.lc.answer(&["section", "snapshot"])
+            .map_err(String::from)?
+            .trim(),
+    )
+    .map_err(|e| format!("section snapshot answered non-JSON: {e}"))?;
+    let attempts =
+        incident::alarms_pass::AttemptReading::of(&tsd::alarm::read(o.run_dir), o.now_ms / 1000);
+    serde_json::to_string(&Snapshot {
+        section_snapshot,
+        attempts,
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// The ports a page delivers through: the store, mail in-process with its
@@ -246,28 +352,63 @@ pub struct Delivery {
 impl Delivery {
     /// Delivery through the edges `e` was composed with: its mail environment, store socket and run directory.
     pub fn over(e: &crate::Effects) -> Result<Delivery, String> {
-        let env = e.base_mail.as_deref().ok_or("no mail environment configured")?.clone();
+        let env = e
+            .base_mail
+            .as_deref()
+            .ok_or("no mail environment configured")?
+            .clone();
         let (lc, run_dir) = (crate::tasks::b::lc(e), &e.world.run_dir);
         let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
-        let fallback = incident::alarms_pass::MaildirFallback { mail_root: env.mail_root.clone(), mute: env.mute };
-        let cfg = incident::alarms_pass::Config { run_dir: run_dir.clone(), host: incident::intake::hostname(), fallback: true };
-        Ok(Delivery { lc: reconciler_engine::lc::Socket(lc), primary: incident::alarms_pass::MailPrimary { env, bd }, fallback, cfg })
+        let fallback = incident::alarms_pass::MaildirFallback {
+            mail_root: env.mail_root.clone(),
+            mute: env.mute,
+        };
+        let cfg = incident::alarms_pass::Config {
+            run_dir: run_dir.clone(),
+            host: incident::intake::hostname(),
+            fallback: true,
+        };
+        Ok(Delivery {
+            lc: reconciler_engine::lc::Socket(lc),
+            primary: incident::alarms_pass::MailPrimary { env, bd },
+            fallback,
+            cfg,
+        })
     }
 
     fn with<R>(&self, f: impl FnOnce(&incident::alarms_pass::Ports) -> R) -> R {
-        let ports = incident::alarms_pass::Ports { lc: &self.lc, primary: &self.primary, fallback: &self.fallback, clock: &runtime::ports::WallClock };
+        let ports = incident::alarms_pass::Ports {
+            lc: &self.lc,
+            primary: &self.primary,
+            fallback: &self.fallback,
+            clock: &runtime::ports::WallClock,
+        };
         f(&ports)
     }
 }
 
 /// The observe runner over the process's run dir and socket.
-pub fn observe_with(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, now_ms: u64) -> Result<String, String> {
-    observe(&Observed { lc, run_dir, now_ms })
+pub fn observe_with(
+    lc: &spira_store::lc_call::LcClient,
+    run_dir: &std::path::Path,
+    now_ms: u64,
+) -> Result<String, String> {
+    observe(&Observed {
+        lc,
+        run_dir,
+        now_ms,
+    })
 }
 
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
-    vec![Declared { delivers: Delivery::Alert { mailbox: "operator", subject: "composition page" }, drive: |hosted, _| crate::compose::run_with(hosted, PAGE, &Send::ask("composition page")) }]
+    vec![Declared {
+        delivers: Delivery::Alert {
+            mailbox: "operator",
+            subject: "composition page",
+        },
+        drive: |hosted, _| crate::compose::run_with(hosted, PAGE, &Send::ask("composition page")),
+    }]
 }
 
 impl Send {
@@ -275,8 +416,20 @@ impl Send {
     pub fn ask(subject: &str) -> Send {
         let default = "Leave it.";
         let body = format!("## Question\nIs this ask delivered?\n\n## Default\n{default}\n\n## Class basis\nWhether it is delivered is policy.\n");
-        let message = tsd::alarm::Message { mailbox: "operator".into(), subject: subject.into(), kind: "question".into(), class: Some("policy".into()), default: default.into(), body };
-        Send { reference: subject.into(), kind: "page".into(), message, binding: None }
+        let message = tsd::alarm::Message {
+            mailbox: "operator".into(),
+            subject: subject.into(),
+            kind: "question".into(),
+            class: Some("policy".into()),
+            default: default.into(),
+            body,
+        };
+        Send {
+            reference: subject.into(),
+            kind: "page".into(),
+            message,
+            binding: None,
+        }
     }
 }
 
@@ -284,7 +437,17 @@ impl Send {
 /// records each attempt itself. A page answers the ask; a floor ask answers `<binding>\t<ask>`.
 pub fn send(d: &Delivery, input: &str) -> Result<String, String> {
     let s: Send = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    let ask = d.with(|p| incident::alarms_pass::deliver(p, &d.cfg, incident::alarms_pass::CALLER, &s.kind, &s.reference, &s.message, d.cfg.fallback))?;
+    let ask = d.with(|p| {
+        incident::alarms_pass::deliver(
+            p,
+            &d.cfg,
+            incident::alarms_pass::CALLER,
+            &s.kind,
+            &s.reference,
+            &s.message,
+            d.cfg.fallback,
+        )
+    })?;
     match s.binding {
         Some(b) => Ok(format!("{b}\t{ask}")),
         None => Ok(ask),
@@ -294,7 +457,12 @@ pub fn send(d: &Delivery, input: &str) -> Result<String, String> {
 /// The runner of [`PUBLISH`]: `section publish-status --expect-rev`.
 pub fn publish(lc: &spira_store::lc_call::LcClient, input: &str) -> Result<String, String> {
     let p: Publish = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    incident::alarms_pass::publish_section(&reconciler_engine::lc::Socket(lc.clone()), &p.body, &p.rev).map(|()| "published".into())
+    incident::alarms_pass::publish_section(
+        &reconciler_engine::lc::Socket(lc.clone()),
+        &p.body,
+        &p.rev,
+    )
+    .map(|()| "published".into())
 }
 
 /// The runner of [`ATTEMPT`]: one attempt row, as `incident alarm` writes it. The page
@@ -302,16 +470,44 @@ pub fn publish(lc: &spira_store::lc_call::LcClient, input: &str) -> Result<Strin
 pub fn attempt(run_dir: &std::path::Path, input: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-    let outcome = if v["delivered"].as_bool() == Some(true) { tsd::alarm::Outcome::Delivered { id: s("id") } } else { tsd::alarm::Outcome::Failed { reason: s("reason") } };
-    let a = tsd::alarm::Attempt { at: v["at"].as_u64().unwrap_or(0), caller: s("caller"), kind: s("kind"), reference: s("reference"), outcome, message: None };
-    a.write(run_dir, &incident::intake::hostname()).map(|_| "recorded".into()).map_err(|e| e.to_string())
+    let outcome = if v["delivered"].as_bool() == Some(true) {
+        tsd::alarm::Outcome::Delivered { id: s("id") }
+    } else {
+        tsd::alarm::Outcome::Failed {
+            reason: s("reason"),
+        }
+    };
+    let a = tsd::alarm::Attempt {
+        at: v["at"].as_u64().unwrap_or(0),
+        caller: s("caller"),
+        kind: s("kind"),
+        reference: s("reference"),
+        outcome,
+        message: None,
+    };
+    a.write(run_dir, &incident::intake::hostname())
+        .map(|_| "recorded".into())
+        .map_err(|e| e.to_string())
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("pages"), runtime::rows::Part::Map { name: "floors", drop: &[] }, runtime::rows::Part::Map { name: "floor_asks", drop: &[] }, runtime::rows::Part::Field("status")];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Field("pages"),
+    runtime::rows::Part::Map {
+        name: "floors",
+        drop: &[],
+    },
+    runtime::rows::Part::Map {
+        name: "floor_asks",
+        drop: &[],
+    },
+    runtime::rows::Part::Field("status"),
+];
 
 /// An observe arms one deadline: the Alarms section reaching its target latency.
 fn due_on(snap: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
-    let Input::Observed(snap) = snap else { return None };
+    let Input::Observed(snap) = snap else {
+        return None;
+    };
     Some(republish_due(snap, now_ms)).filter(|at| *at > now_ms)
 }
 
@@ -322,10 +518,31 @@ fn republish_due(snap: &Snapshot, now_ms: u64) -> u64 {
 
 /// With no period, nothing else retries a publish the store refused before the next deadline.
 fn retry_at(cfg: &Cfg, effect: &str, ok: bool, now_ms: u64) -> Option<u64> {
-    (effect == PUBLISH && !ok).then(|| super::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap)).flatten()
+    (effect == PUBLISH && !ok)
+        .then(|| super::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap))
+        .flatten()
 }
 
-super::hosted!(IncidentAlarms, extra = { const RETRY_PROBE: bool = true; const QUIET: &'static [&'static str] = &[PUBLISH]; fn due_after_outcome(cfg: &Cfg, _carry: &Carry, effect: &str, ok: bool, now_ms: u64) -> Option<u64> { retry_at(cfg, effect, ok, now_ms) } fn due_on(_cfg: &Cfg, _carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(input, now_ms) } }, failure = super::kit::plain_failure);
+super::hosted!(
+    IncidentAlarms,
+    extra = {
+        const RETRY_PROBE: bool = true;
+        const QUIET: &'static [&'static str] = &[PUBLISH];
+        fn due_after_outcome(
+            cfg: &Cfg,
+            _carry: &Carry,
+            effect: &str,
+            ok: bool,
+            now_ms: u64,
+        ) -> Option<u64> {
+            retry_at(cfg, effect, ok, now_ms)
+        }
+        fn due_on(_cfg: &Cfg, _carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+            due_on(input, now_ms)
+        }
+    },
+    failure = super::kit::plain_failure
+);
 
 #[cfg(test)]
 mod due_tests {
@@ -334,7 +551,10 @@ mod due_tests {
     #[test_id(tquo9gd)]
     #[test]
     fn the_only_wake_owed_is_the_sections_target_latency() {
-        assert_eq!(due_on(&Input::Observed(Snapshot::default()), 0), Some(301_000));
+        assert_eq!(
+            due_on(&Input::Observed(Snapshot::default()), 0),
+            Some(301_000)
+        );
         assert_eq!(due_on(&Input::Fire, 0), None);
     }
 }

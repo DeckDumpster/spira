@@ -27,12 +27,19 @@ pub struct LockfileLint {
 pub fn package_versions(text: &str) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let v: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for p in v.get("package").and_then(|p| p.as_array()).into_iter().flatten() {
+    for p in v
+        .get("package")
+        .and_then(|p| p.as_array())
+        .into_iter()
+        .flatten()
+    {
         if let (Some(n), Some(ver)) = (
             p.get("name").and_then(|x| x.as_str()),
             p.get("version").and_then(|x| x.as_str()),
         ) {
-            out.entry(n.to_string()).or_default().insert(ver.to_string());
+            out.entry(n.to_string())
+                .or_default()
+                .insert(ver.to_string());
         }
     }
     Ok(out)
@@ -41,7 +48,10 @@ pub fn package_versions(text: &str) -> Result<BTreeMap<String, BTreeSet<String>>
 /// The first three dot-separated parts as integers; `None` when any is not one (a
 /// pre-release), which the lint does not judge.
 pub fn version_tuple(v: &str) -> Option<Vec<u64>> {
-    v.split('.').take(3).map(|p| p.parse::<u64>().ok()).collect()
+    v.split('.')
+        .take(3)
+        .map(|p| p.parse::<u64>().ok())
+        .collect()
 }
 
 /// `(name, base versions, the new version)` for each bump no Cargo.toml diff names.
@@ -51,7 +61,8 @@ pub fn offenders(
     toml_diff: &str,
 ) -> Vec<(String, Vec<String>, String)> {
     let named = |name: &str| {
-        regex::Regex::new(&format!(r"\b{}\b", regex::escape(name))).is_ok_and(|r| r.is_match(toml_diff))
+        regex::Regex::new(&format!(r"\b{}\b", regex::escape(name)))
+            .is_ok_and(|r| r.is_match(toml_diff))
     };
     let mut out = Vec::new();
     for (name, hv) in head {
@@ -81,14 +92,21 @@ impl Rule for LockfileLint {
         let base = tree.base_commit()?;
         let head = std::fs::read_to_string(tree.root.join(LOCK))
             .map_err(|_| LintError::Refused(format!("no {LOCK} in this tree — nothing to lint")))?;
-        let prior = tree
-            .show(&base, LOCK)
-            .ok_or_else(|| LintError::Refused(format!("no {LOCK} at the base {} — nothing to compare a bump against", tree.base.as_deref().unwrap_or_default())))?;
-        let bad_lock = |which: &str, e: String| LintError::Refused(format!("{which} {LOCK} does not parse: {e}"));
+        let prior = tree.show(&base, LOCK).ok_or_else(|| {
+            LintError::Refused(format!(
+                "no {LOCK} at the base {} — nothing to compare a bump against",
+                tree.base.as_deref().unwrap_or_default()
+            ))
+        })?;
+        let bad_lock = |which: &str, e: String| {
+            LintError::Refused(format!("{which} {LOCK} does not parse: {e}"))
+        };
         let head = package_versions(&head).map_err(|e| bad_lock("this tree's", e))?;
         let prior = package_versions(&prior).map_err(|e| bad_lock("the base's", e))?;
         if head.is_empty() {
-            return Err(LintError::Refused(format!("{LOCK} locks no package — nothing to lint")));
+            return Err(LintError::Refused(format!(
+                "{LOCK} locks no package — nothing to lint"
+            )));
         }
         let diff = tree
             .git(&["diff", &base, "--", "*Cargo.toml"])
@@ -100,11 +118,15 @@ impl Rule for LockfileLint {
                 rule: NAME,
                 path: LOCK.into(),
                 line: None,
-                message: format!("{n} {} -> {hv} with no matching Cargo.toml change", bv.join("/")),
+                message: format!(
+                    "{n} {} -> {hv} with no matching Cargo.toml change",
+                    bv.join("/")
+                ),
             })
             .collect();
         if out.is_empty() {
-            self.checked.set(Some(head.values().map(BTreeSet::len).sum()));
+            self.checked
+                .set(Some(head.values().map(BTreeSet::len).sum()));
         }
         Ok(out)
     }
@@ -119,15 +141,12 @@ impl Rule for LockfileLint {
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(LockfileLint::default()),
-    ]
+    vec![Box::new(LockfileLint::default())]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test_id(tvr9qsx)]
     #[test]

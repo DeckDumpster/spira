@@ -8,10 +8,22 @@ use super::*;
 #[test_id(tmhv2vv)]
 #[test]
 fn the_verdict_line_records_slot_wait_and_suite_time_separately() {
-    let timed = Finish { timing: Some(Box::new((1212, 62))), ..Finish::green(1) };
-    assert_eq!(timed.verdict_line(), "VERDICT GREEN ran=1 slot_wait=1212s suite=62s");
-    let fault = Finish { timing: Some(Box::new((7, 600))), ..Finish::fault(2, "over-cap", 0) };
-    assert_eq!(fault.verdict_line(), "VERDICT FAULT rc=2 ran=0 reason=over-cap slot_wait=7s suite=600s");
+    let timed = Finish {
+        timing: Some(Box::new((1212, 62))),
+        ..Finish::green(1)
+    };
+    assert_eq!(
+        timed.verdict_line(),
+        "VERDICT GREEN ran=1 slot_wait=1212s suite=62s"
+    );
+    let fault = Finish {
+        timing: Some(Box::new((7, 600))),
+        ..Finish::fault(2, "over-cap", 0)
+    };
+    assert_eq!(
+        fault.verdict_line(),
+        "VERDICT FAULT rc=2 ran=0 reason=over-cap slot_wait=7s suite=600s"
+    );
 }
 
 #[test_id(trof4xj)]
@@ -110,10 +122,20 @@ fn verdict_lines() {
         Finish::fault(3, "install", 0).verdict_line(),
         "VERDICT FAULT rc=3 ran=0 reason=install"
     );
-    assert_eq!(Finish::green(1).verdict_line_filtered(Some("a,b")), "VERDICT GREEN ran=1 tests=a,b");
     assert_eq!(
-        Finish { first_red: Some("unit-tests.sh: case 1 x".into()), ..Finish { rc: 1, red: 1, ..Finish::green(1) } }
-            .verdict_line_filtered(Some("x")),
+        Finish::green(1).verdict_line_filtered(Some("a,b")),
+        "VERDICT GREEN ran=1 tests=a,b"
+    );
+    assert_eq!(
+        Finish {
+            first_red: Some("unit-tests.sh: case 1 x".into()),
+            ..Finish {
+                rc: 1,
+                red: 1,
+                ..Finish::green(1)
+            }
+        }
+        .verdict_line_filtered(Some("x")),
         "VERDICT RED ran=1 red=1 tests=x first=unit-tests.sh: case 1 x"
     );
 }
@@ -178,79 +200,94 @@ mod admission_wait {
         }
     }
 
-fn test_settings(env: &HashMap<String, String>) -> Settings {
-    let get = |k: &str| env.get(k).filter(|v| !v.is_empty()).cloned();
-    fn parsed<T: std::str::FromStr>(v: Option<String>) -> Option<T> {
-        v.and_then(|v| v.trim().parse().ok())
+    fn test_settings(env: &HashMap<String, String>) -> Settings {
+        let get = |k: &str| env.get(k).filter(|v| !v.is_empty()).cloned();
+        fn parsed<T: std::str::FromStr>(v: Option<String>) -> Option<T> {
+            v.and_then(|v| v.trim().parse().ok())
+        }
+        macro_rules! num {
+            ($k:expr) => {
+                parsed(get($k))
+            };
+        }
+        let run = get("SPIRA_RUN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(format!("{}-run", system_paths::NONEXISTENT)));
+        let (maxpar_requested, maxpar_refusal) =
+            crate::settings::resolve_maxpar(&get("SPIRA_BATCH_MAXPAR").unwrap_or_default());
+        Settings {
+            resume: get("SPIRA_TESTENV_RESUME"),
+            tier_events: get(gate::tier::EVENTS_ENV).map(PathBuf::from),
+            results_root: get("SPIRA_BATCH_RESULTS")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| run.join("batch-results")),
+            verdicts: get("SPIRA_VERDICTS")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| run.join("verdicts")),
+            verdict_ttl: num!("SPIRA_VERDICT_TTL").unwrap_or(86_400),
+            repeat_reason: get("SPIRA_VERDICT_REPEAT_CONSIDERED"),
+            suite_timeout: num!("SPIRA_SUITE_TIMEOUT").unwrap_or(600),
+            suite_cap: num!("SPIRA_TESTENV_SUITE_CAP").unwrap_or(900),
+            gate_cap: num!("SPIRA_TESTENV_GATE_CAP").unwrap_or(300),
+            build_hang_secs: num!("SPIRA_TESTENV_BUILD_HANG_SECS").unwrap_or(1800),
+            load_max_pct: num!("SPIRA_TESTENV_LOAD_MAX_PCT").unwrap_or(0),
+            load_wait: num!("SPIRA_TESTENV_LOAD_WAIT").unwrap_or(0),
+            slot_wait: num!("SPIRA_TESTENV_SLOT_WAIT").unwrap_or(600),
+            run_scope: false,
+            maxpar_requested,
+            maxpar_refusal,
+            maxpar_ceiling: num!("SPIRA_BATCH_MAXPAR_CEILING"),
+            mem_reserve_mib: num!("SPIRA_BATCH_MEM_RESERVE_MIB").unwrap_or(1024),
+            mem_per_suite_mib: num!("SPIRA_BATCH_MEM_PER_SUITE_MIB").unwrap_or(192),
+            mem_avail_mib: num!("SPIRA_BATCH_MEM_AVAIL_MIB"),
+            psi_threshold: num!("SPIRA_BATCH_PSI_THRESHOLD").unwrap_or(10.0),
+            orphan_min_age: num!("SPIRA_BATCH_ORPHAN_MIN_AGE").unwrap_or(3600),
+            orphan_prefix: get("SPIRA_BATCH_ORPHAN_PREFIX")
+                .unwrap_or_else(|| "spira-batch-".into()),
+            peak_warn_frac: num!("SPIRA_BATCH_PEAK_WARN_FRAC").unwrap_or(60),
+            exec_fault_threshold: num!("SPIRA_BATCH_EXEC_FAULT_THRESHOLD").unwrap_or(5).max(1),
+            liveness_retries: num!("SPIRA_BATCH_LIVENESS_RETRIES").unwrap_or(3).max(1),
+            liveness_sleep: num!("SPIRA_BATCH_LIVENESS_SLEEP").unwrap_or(3),
+            instance: get("SPIRA_BATCH_INSTANCE"),
+            suite_dir: get("SPIRA_BATCH_SUITE_DIR").map(PathBuf::from),
+            skip_install: env
+                .get("SPIRA_BATCH_SKIP_INSTALL")
+                .is_some_and(|v| !v.is_empty()),
+            mail_cmd: get("SPIRA_BATCH_MAIL_CMD").map(PathBuf::from),
+            incident_cmd: get("SPIRA_BATCH_INCIDENT_CMD").map(PathBuf::from),
+            round_batch_id: get("SPIRA_ROUND_BATCH_ID"),
+            round_members: num!("SPIRA_ROUND_MEMBERS").unwrap_or(0),
+            run_id: get("GITHUB_RUN_ID")
+                .or_else(|| get("SPIRA_BATCH_RUN_ID"))
+                .unwrap_or_else(|| "local-1000".into()),
+            scratch_slots: num!("SPIRA_TESTENV_SCRATCH_SLOTS").unwrap_or(4),
+            max_runs: num!("SPIRA_TESTENV_MAX_RUNS"),
+            scratch_root: run.join("scratch"),
+            unit_runner: crate::sandbox::Runner::Container,
+            sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
+            sandbox_target_keep: 24,
+            results_retention: spira_config::results_retention::Retention {
+                keep_days: 7,
+                max: 50,
+                rounds_keep: num!("SPIRA_ROUNDS_KEEP").unwrap_or(100),
+            },
+            pids_limit: 32768,
+            foreign_target_max_gib: 40,
+            foreign_target_idle_hours: 48,
+            warm_slots: num!("SPIRA_TESTENV_WARM_SLOTS").unwrap_or(3),
+            setup_share: num!("SPIRA_TESTENV_SETUP_SHARE")
+                .unwrap_or(50u64)
+                .clamp(10, 90),
+            warm_boot_timeout: num!("SPIRA_TESTENV_WARM_BOOT_TIMEOUT")
+                .unwrap_or(600u64)
+                .max(1),
+            warm_shed_free_mib: num!("SPIRA_TMPFS_SHED_FREE_MIB").unwrap_or(6144),
+            landing_containers: get("SPIRA_LANDING_CONTAINERS").map(PathBuf::from),
+            spira_db: get("SPIRA_DB"),
+            otlp_endpoint: get("SPIRA_OTEL_COLLECTOR_ENDPOINT").unwrap_or_default(),
+            run,
+        }
     }
-    macro_rules! num {
-        ($k:expr) => {
-            parsed(get($k))
-        };
-    }
-    let run = get("SPIRA_RUN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("{}-run", system_paths::NONEXISTENT)));
-    let (maxpar_requested, maxpar_refusal) =
-        crate::settings::resolve_maxpar(&get("SPIRA_BATCH_MAXPAR").unwrap_or_default());
-    Settings {
-        resume: get("SPIRA_TESTENV_RESUME"),
-        tier_events: get(gate::tier::EVENTS_ENV).map(PathBuf::from),
-        results_root: get("SPIRA_BATCH_RESULTS").map(PathBuf::from).unwrap_or_else(|| run.join("batch-results")),
-        verdicts: get("SPIRA_VERDICTS").map(PathBuf::from).unwrap_or_else(|| run.join("verdicts")),
-        verdict_ttl: num!("SPIRA_VERDICT_TTL").unwrap_or(86_400),
-        repeat_reason: get("SPIRA_VERDICT_REPEAT_CONSIDERED"),
-        suite_timeout: num!("SPIRA_SUITE_TIMEOUT").unwrap_or(600),
-        suite_cap: num!("SPIRA_TESTENV_SUITE_CAP").unwrap_or(900),
-        gate_cap: num!("SPIRA_TESTENV_GATE_CAP").unwrap_or(300),
-        build_hang_secs: num!("SPIRA_TESTENV_BUILD_HANG_SECS").unwrap_or(1800),
-        load_max_pct: num!("SPIRA_TESTENV_LOAD_MAX_PCT").unwrap_or(0),
-        load_wait: num!("SPIRA_TESTENV_LOAD_WAIT").unwrap_or(0),
-        slot_wait: num!("SPIRA_TESTENV_SLOT_WAIT").unwrap_or(600),
-        run_scope: false,
-        maxpar_requested,
-        maxpar_refusal,
-        maxpar_ceiling: num!("SPIRA_BATCH_MAXPAR_CEILING"),
-        mem_reserve_mib: num!("SPIRA_BATCH_MEM_RESERVE_MIB").unwrap_or(1024),
-        mem_per_suite_mib: num!("SPIRA_BATCH_MEM_PER_SUITE_MIB").unwrap_or(192),
-        mem_avail_mib: num!("SPIRA_BATCH_MEM_AVAIL_MIB"),
-        psi_threshold: num!("SPIRA_BATCH_PSI_THRESHOLD").unwrap_or(10.0),
-        orphan_min_age: num!("SPIRA_BATCH_ORPHAN_MIN_AGE").unwrap_or(3600),
-        orphan_prefix: get("SPIRA_BATCH_ORPHAN_PREFIX").unwrap_or_else(|| "spira-batch-".into()),
-        peak_warn_frac: num!("SPIRA_BATCH_PEAK_WARN_FRAC").unwrap_or(60),
-        exec_fault_threshold: num!("SPIRA_BATCH_EXEC_FAULT_THRESHOLD").unwrap_or(5).max(1),
-        liveness_retries: num!("SPIRA_BATCH_LIVENESS_RETRIES").unwrap_or(3).max(1),
-        liveness_sleep: num!("SPIRA_BATCH_LIVENESS_SLEEP").unwrap_or(3),
-        instance: get("SPIRA_BATCH_INSTANCE"),
-        suite_dir: get("SPIRA_BATCH_SUITE_DIR").map(PathBuf::from),
-        skip_install: env.get("SPIRA_BATCH_SKIP_INSTALL").is_some_and(|v| !v.is_empty()),
-        mail_cmd: get("SPIRA_BATCH_MAIL_CMD").map(PathBuf::from),
-        incident_cmd: get("SPIRA_BATCH_INCIDENT_CMD").map(PathBuf::from),
-        round_batch_id: get("SPIRA_ROUND_BATCH_ID"),
-        round_members: num!("SPIRA_ROUND_MEMBERS").unwrap_or(0),
-        run_id: get("GITHUB_RUN_ID")
-            .or_else(|| get("SPIRA_BATCH_RUN_ID"))
-            .unwrap_or_else(|| "local-1000".into()),
-        scratch_slots: num!("SPIRA_TESTENV_SCRATCH_SLOTS").unwrap_or(4),
-        max_runs: num!("SPIRA_TESTENV_MAX_RUNS"),
-        scratch_root: run.join("scratch"),
-        unit_runner: crate::sandbox::Runner::Container,
-        sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
-        sandbox_target_keep: 24,
-        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: num!("SPIRA_ROUNDS_KEEP").unwrap_or(100) },
-        pids_limit: 32768,
-        foreign_target_max_gib: 40,
-        foreign_target_idle_hours: 48,
-        warm_slots: num!("SPIRA_TESTENV_WARM_SLOTS").unwrap_or(3),
-        setup_share: num!("SPIRA_TESTENV_SETUP_SHARE").unwrap_or(50u64).clamp(10, 90),
-        warm_boot_timeout: num!("SPIRA_TESTENV_WARM_BOOT_TIMEOUT").unwrap_or(600u64).max(1),
-        warm_shed_free_mib: num!("SPIRA_TMPFS_SHED_FREE_MIB").unwrap_or(6144),
-        landing_containers: get("SPIRA_LANDING_CONTAINERS").map(PathBuf::from),
-        spira_db: get("SPIRA_DB"),
-        otlp_endpoint: get("SPIRA_OTEL_COLLECTOR_ENDPOINT").unwrap_or_default(),
-        run,
-    }
-}
 
     fn git(dir: &Path, cmd: &str) {
         let ok = Command::new("sh")
@@ -276,52 +313,129 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     }
 
     /// As above over the suites of the csv `suite`, with `deny` as the run's deny-list file; also the output lines.
-    fn run_with_deny(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>) -> (String, Vec<String>, usize, Vec<String>) {
+    fn run_with_deny(
+        pool: &str,
+        suite: &str,
+        deny: Option<&str>,
+        state: Option<&str>,
+    ) -> (String, Vec<String>, usize, Vec<String>) {
         run_flags(pool, suite, deny, state, &["--suites", suite], "")
     }
 
     /// As above with the run's own flags; `shell_only` makes the branch touch a script, not crate `c`.
-    pub(super) fn run_flags(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str) -> (String, Vec<String>, usize, Vec<String>) {
+    pub(super) fn run_flags(
+        pool: &str,
+        suite: &str,
+        deny: Option<&str>,
+        state: Option<&str>,
+        flags: &[&str],
+        shell_only: &str,
+    ) -> (String, Vec<String>, usize, Vec<String>) {
         run_flags_env(pool, suite, deny, state, flags, shell_only, &[])
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn run_flags_env(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)]) -> (String, Vec<String>, usize, Vec<String>) {
-        run_flags_rt(pool, suite, deny, state, flags, shell_only, more_env, &|_, _| {}, &|| {})
+    pub(super) fn run_flags_env(
+        pool: &str,
+        suite: &str,
+        deny: Option<&str>,
+        state: Option<&str>,
+        flags: &[&str],
+        shell_only: &str,
+        more_env: &[(&str, &str)],
+    ) -> (String, Vec<String>, usize, Vec<String>) {
+        run_flags_rt(
+            pool,
+            suite,
+            deny,
+            state,
+            flags,
+            shell_only,
+            more_env,
+            &|_, _| {},
+            &|| {},
+        )
     }
 
     /// As above; `setup` adds the fake container's answers, given the run's scratch root, and
     /// `after` looks at that root once the run is over, before it is removed.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn run_flags_rt(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)], setup: &dyn Fn(&FakeRuntime, &Path), after: &dyn Fn()) -> (String, Vec<String>, usize, Vec<String>) {
-        run_flags_built(pool, suite, deny, state, flags, shell_only, more_env, setup, after, &NoBuild)
+    pub(super) fn run_flags_rt(
+        pool: &str,
+        suite: &str,
+        deny: Option<&str>,
+        state: Option<&str>,
+        flags: &[&str],
+        shell_only: &str,
+        more_env: &[(&str, &str)],
+        setup: &dyn Fn(&FakeRuntime, &Path),
+        after: &dyn Fn(),
+    ) -> (String, Vec<String>, usize, Vec<String>) {
+        run_flags_built(
+            pool, suite, deny, state, flags, shell_only, more_env, setup, after, &NoBuild,
+        )
     }
 
     /// As above with the run's own host builder.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn run_flags_built(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)], setup: &dyn Fn(&FakeRuntime, &Path), after: &dyn Fn(), builder: &dyn Builder) -> (String, Vec<String>, usize, Vec<String>) {
+    pub(super) fn run_flags_built(
+        pool: &str,
+        suite: &str,
+        deny: Option<&str>,
+        state: Option<&str>,
+        flags: &[&str],
+        shell_only: &str,
+        more_env: &[(&str, &str)],
+        setup: &dyn Fn(&FakeRuntime, &Path),
+        after: &dyn Fn(),
+        builder: &dyn Builder,
+    ) -> (String, Vec<String>, usize, Vec<String>) {
         let root = testkit::TempDir::new("testenv-admission-cancel");
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join("spira"), &harness.join("spira"), &owner] {
             fs::create_dir_all(d).unwrap();
         }
         for one in suite.split(',') {
-            fs::write(repo.join("spira").join(one), "#!/usr/bin/env bash\nset -uo pipefail\necho ok\n").unwrap();
+            fs::write(
+                repo.join("spira").join(one),
+                "#!/usr/bin/env bash\nset -uo pipefail\necho ok\n",
+            )
+            .unwrap();
         }
         if let Some(text) = state {
             fs::write(repo.join("spira/suite-state"), text).unwrap();
         }
         fs::write(repo.join(".gitignore"), "target/\n").unwrap();
         fs::create_dir_all(repo.join("c/src")).unwrap();
-        fs::write(repo.join("Cargo.toml"), "[workspace]\nmembers = [\"c\"]\nresolver = \"2\"\n").unwrap();
-        fs::write(repo.join("c/Cargo.toml"), "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"c\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("c/Cargo.toml"),
+            "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
         fs::write(repo.join("c/src/lib.rs"), "").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo '// x' > c/src/lib.rs && git add . && git commit -qm topic && git checkout -q main");
         if !shell_only.is_empty() {
-            fs::write(repo.join("c/src/lib.rs"), format!("#[test]\nfn {shell_only}() {{}}\n")).unwrap();
+            fs::write(
+                repo.join("c/src/lib.rs"),
+                format!("#[test]\nfn {shell_only}() {{}}\n"),
+            )
+            .unwrap();
             fs::create_dir_all(repo.join("d/src")).unwrap();
-            fs::write(repo.join("Cargo.toml"), "[workspace]\nmembers = [\"c\", \"d\"]\nresolver = \"2\"\n").unwrap();
-            fs::write(repo.join("d/Cargo.toml"), "[package]\nname = \"d\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+            fs::write(
+                repo.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"c\", \"d\"]\nresolver = \"2\"\n",
+            )
+            .unwrap();
+            fs::write(
+                repo.join("d/Cargo.toml"),
+                "[package]\nname = \"d\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )
+            .unwrap();
             fs::write(repo.join("d/src/lib.rs"), "").unwrap();
             git(&repo, "git add . && git commit -qm held && git checkout -qb shell && git commit -q --allow-empty -m s && echo '#!/bin/sh' > spira/x.sh && git add . && git commit -qm sh && git checkout -q main");
         }
@@ -349,12 +463,17 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         .map(|(k, v)| (k.to_string(), v))
         .chain(more_env.iter().map(|(k, v)| (k.to_string(), v.to_string())))
         .collect();
-        let start = spira_config::admission::Procs::start_of(&spira_config::admission::RealProcs, 1).expect("pid 1");
+        let start =
+            spira_config::admission::Procs::start_of(&spira_config::admission::RealProcs, 1)
+                .expect("pid 1");
         let dir = root.join(format!("run/{pool}-admission"));
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("slot.1"),
-            format!("pid=1 start={start} who=blocker since={} waited=0 last=0\n", spira_config::admission::now_epoch()),
+            format!(
+                "pid=1 start={start} who=blocker since={} waited=0 last=0\n",
+                spira_config::admission::now_epoch()
+            ),
         )
         .unwrap();
 
@@ -377,7 +496,9 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             rt: &rt,
             tier_host: &crate::fixture::fake::NO_HOST,
             builder,
-            harness: Harness { root: harness.clone() },
+            harness: Harness {
+                root: harness.clone(),
+            },
             env: &envf,
             config: None,
             repo_root: &|_| None,
@@ -393,15 +514,29 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             load1: &|| Some(0.0),
             sleep: &sleep,
         };
-        let branch = if shell_only.is_empty() { "topic" } else { "shell" };
-        let full: Vec<String> = flags.iter().chain([&branch]).map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
+        let branch = if shell_only.is_empty() {
+            "topic"
+        } else {
+            "shell"
+        };
+        let full: Vec<String> = flags
+            .iter()
+            .chain([&branch])
+            .map(|s| s.to_string())
+            .chain([repo.display().to_string()])
+            .collect();
         let inv = parse(&full).unwrap();
         assert!(matches!(inv, Invocation::Run(_)));
         execute(inv, &deps);
         after();
         crate::runtime::LOCAL_CANCEL.with(|l| *l.borrow_mut() = None);
         let last = lines.lock().unwrap().last().cloned().unwrap_or_default();
-        let left = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("slot.") || n.starts_with("wait.")).collect();
+        let left = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("slot.") || n.starts_with("wait."))
+            .collect();
         let all = lines.lock().unwrap().clone();
         (last, left, sleeps.load(Ordering::SeqCst), all)
     }
@@ -411,15 +546,27 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         if here.is_file() {
             return Some(here);
         }
-        fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).find_map(|e| find_file(&e.path(), rel))
+        fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .find_map(|e| find_file(&e.path(), rel))
     }
 
     #[test_id(tughh6n)]
     #[test]
     fn a_run_naming_no_suites_over_an_undeclared_tree_runs_nothing_and_says_so() {
         let (last, _, _, lines) = run_flags("none", "test-a.sh", None, None, &[], "");
-        assert!(last.starts_with("VERDICT GREEN ran=0 selected=0"), "{lines:#?}");
-        assert!(lines.iter().any(|l| l.contains("no --suites and the tree declares no .spira/testenv.toml — nothing to run")), "{lines:#?}");
+        assert!(
+            last.starts_with("VERDICT GREEN ran=0 selected=0"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains(
+                "no --suites and the tree declares no .spira/testenv.toml — nothing to run"
+            )),
+            "{lines:#?}"
+        );
     }
 
     #[test_id(t36eoy3)]
@@ -431,12 +578,21 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let setup = move |rt: &FakeRuntime, root: &Path| {
             let (root, at_exec) = (root.to_path_buf(), at_exec.clone());
             rt.on(
-                |r| r.argv.get(1).is_some_and(|a| a.ends_with("spira/unit-tests.sh")),
+                |r| {
+                    r.argv
+                        .get(1)
+                        .is_some_and(|a| a.ends_with("spira/unit-tests.sh"))
+                },
                 move |_| {
                     if let Some(copy) = find_file(&root, crate::unit::CLEAN_REPORT_REL) {
                         let meta = fs::metadata(&copy).unwrap();
-                        *at_exec.lock().unwrap() = Some((copy.clone(), meta.permissions().mode() & 0o777, meta.len()));
-                        fs::write(&copy, r#"{"at":"2026-09-29T19:18:40.000000000Z","rc":0,"acts":[]}"#).unwrap();
+                        *at_exec.lock().unwrap() =
+                            Some((copy.clone(), meta.permissions().mode() & 0o777, meta.len()));
+                        fs::write(
+                            &copy,
+                            r#"{"at":"2026-09-29T19:18:40.000000000Z","rc":0,"acts":[]}"#,
+                        )
+                        .unwrap();
                     }
                     Default::default()
                 },
@@ -445,12 +601,39 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         // Whether the copy and the directory holding it are there once the run is over.
         let left = std::cell::Cell::new(None);
         let after = || {
-            left.set(seen.lock().unwrap().as_ref().map(|(copy, ..)| (copy.exists(), copy.parent().is_some_and(Path::is_dir))));
+            left.set(
+                seen.lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|(copy, ..)| (copy.exists(), copy.parent().is_some_and(Path::is_dir))),
+            );
         };
-        let (_, _, _, lines) = run_flags_rt("none", "unit-tests.sh", None, None, &["--suites", "unit-tests.sh"], "", &[], &setup, &after);
-        let (_, mode, len) = seen.lock().unwrap().clone().unwrap_or_else(|| panic!("the script ran and found the copy: {lines:?}"));
-        assert_eq!((mode, len), (0o666, 0), "empty, and the container's uid can rewrite it");
-        assert_eq!(left.get(), Some((false, true)), "the copy is removed once read, from a tree still there: {lines:?}");
+        let (_, _, _, lines) = run_flags_rt(
+            "none",
+            "unit-tests.sh",
+            None,
+            None,
+            &["--suites", "unit-tests.sh"],
+            "",
+            &[],
+            &setup,
+            &after,
+        );
+        let (_, mode, len) = seen
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| panic!("the script ran and found the copy: {lines:?}"));
+        assert_eq!(
+            (mode, len),
+            (0o666, 0),
+            "empty, and the container's uid can rewrite it"
+        );
+        assert_eq!(
+            left.get(),
+            Some((false, true)),
+            "the copy is removed once read, from a tree still there: {lines:?}"
+        );
     }
 
     #[test_id(txxzj9f)]
@@ -471,11 +654,28 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         };
         let after = || {};
         let more = [("SPIRA_WORK_BEAD_ID", "sp-bt")];
-        let (_, _, _, lines) = run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &more, &setup, &after);
-        let started = seen.lock().unwrap().clone().unwrap_or_else(|| panic!("the container came up: {lines:?}"));
+        let (_, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh"],
+            "",
+            &more,
+            &setup,
+            &after,
+        );
+        let started = seen
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| panic!("the container came up: {lines:?}"));
         assert_eq!(started.len(), 1, "{started:?}");
         assert!(started[0].starts_with("spira-batch-"), "{started:?}");
-        assert!(owned(&root_seen.lock().unwrap().join("run"), Who::Bead("sp-bt")).is_empty(), "{lines:?}");
+        assert!(
+            owned(&root_seen.lock().unwrap().join("run"), Who::Bead("sp-bt")).is_empty(),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tsxtdrb)]
@@ -484,12 +684,23 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         use spira_config::session_containers::{owned, register, Who};
         let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-dwarf-builder-17.service\n";
         let owner = crate::run::session_owner_in("sp-bt".into(), cgroup).unwrap();
-        assert_eq!(owner.unit, "spira-dwarf-builder-17.service", "spelled as the ExecStopPost's %n");
+        assert_eq!(
+            owner.unit, "spira-dwarf-builder-17.service",
+            "spelled as the ExecStopPost's %n"
+        );
         let run = testkit::TempDir::new("session-owner-unit");
         register(run.path(), &owner, "spira-batch-aa").unwrap();
-        assert_eq!(owned(run.path(), Who::Unit("spira-dwarf-builder-17.service")), ["spira-batch-aa"]);
-        let outside = crate::run::session_owner_in("sp-bt".into(), "0::/user.slice/session-3.scope\n").unwrap();
-        assert_eq!(outside.unit, "", "a bead bound outside a dwarf unit names no unit");
+        assert_eq!(
+            owned(run.path(), Who::Unit("spira-dwarf-builder-17.service")),
+            ["spira-batch-aa"]
+        );
+        let outside =
+            crate::run::session_owner_in("sp-bt".into(), "0::/user.slice/session-3.scope\n")
+                .unwrap();
+        assert_eq!(
+            outside.unit, "",
+            "a bead bound outside a dwarf unit names no unit"
+        );
     }
 
     /// Runs two suites, `test-a.sh` and `test-b.sh`, with `b_rc` the second's exit code; the
@@ -499,12 +710,29 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let setup = |rt: &FakeRuntime, root: &Path| {
             *root_seen.lock().unwrap() = root.to_path_buf();
             rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
-            rt.suite("test-b.sh", b_rc, "TAP version 14\n1..2\nok 1 - two\nok 2 - three\n");
+            rt.suite(
+                "test-b.sh",
+                b_rc,
+                "TAP version 14\n1..2\nok 1 - two\nok 2 - three\n",
+            );
         };
         let left = std::cell::RefCell::new(None);
-        let after = || *left.borrow_mut() = find_file(&root_seen.lock().unwrap().join("run"), "results.jsonl").map(|p| fs::read_to_string(p).unwrap());
+        let after = || {
+            *left.borrow_mut() = find_file(&root_seen.lock().unwrap().join("run"), "results.jsonl")
+                .map(|p| fs::read_to_string(p).unwrap())
+        };
         let csv = "test-a.sh,test-b.sh";
-        let (last, ..) = run_flags_rt("none", csv, deny, None, &["--suites", csv], "", &[], &setup, &after);
+        let (last, ..) = run_flags_rt(
+            "none",
+            csv,
+            deny,
+            None,
+            &["--suites", csv],
+            "",
+            &[],
+            &setup,
+            &after,
+        );
         (last, left.into_inner())
     }
 
@@ -526,8 +754,19 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
         };
         let row = std::cell::Cell::new(false);
-        let after = || row.set(find_file(&root_seen.lock().unwrap().join("run"), "round.jsonl").is_some());
-        let (last, _, _, lines) = run_flags_rt("none", "test-a.sh", None, None, &flags, "", &[("SPIRA_ROUND_BATCH_ID", "round-9")], &setup, &after);
+        let after =
+            || row.set(find_file(&root_seen.lock().unwrap().join("run"), "round.jsonl").is_some());
+        let (last, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &flags,
+            "",
+            &[("SPIRA_ROUND_BATCH_ID", "round-9")],
+            &setup,
+            &after,
+        );
         assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
         row.get()
     }
@@ -535,7 +774,10 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     #[test_id(th5bhz5)]
     #[test]
     fn a_rounds_prebuilt_run_records_no_build_phase() {
-        assert!(round_run_leaves_a_round_row(false), "positive control: a round's run that builds records its build");
+        assert!(
+            round_run_leaves_a_round_row(false),
+            "positive control: a round's run that builds records its build"
+        );
         assert!(!round_run_leaves_a_round_row(true));
     }
 
@@ -553,8 +795,16 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
                 (f("suite"), f("case"), f("status"))
             })
             .collect();
-        let want = [("test-a.sh", "one"), ("test-b.sh", "two"), ("test-b.sh", "three")];
-        assert_eq!(rows, want.map(|(s, c)| (s.to_string(), c.to_string(), "pass".to_string())), "{jsonl}");
+        let want = [
+            ("test-a.sh", "one"),
+            ("test-b.sh", "two"),
+            ("test-b.sh", "three"),
+        ];
+        assert_eq!(
+            rows,
+            want.map(|(s, c)| (s.to_string(), c.to_string(), "pass".to_string())),
+            "{jsonl}"
+        );
     }
 
     #[test_id(t3gtvv8)]
@@ -563,7 +813,10 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let (last, jsonl) = two_suite_run(0, Some("disabled\tsuite:test-b.sh\tsp-1\t-\n"));
         assert!(last.starts_with("VERDICT GREEN"), "{last}");
         let jsonl = jsonl.expect("a green run leaves results.jsonl");
-        let rows: Vec<serde_json::Value> = jsonl.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let rows: Vec<serde_json::Value> = jsonl
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
         assert!(rows.iter().all(|r| r["status"] != "fail"), "{jsonl}");
         let b: Vec<(&str, &str)> = rows
             .iter()
@@ -585,9 +838,24 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             fs::File::open(&d).unwrap().set_modified(at).unwrap();
         }
         let spec = format!("dir:{}", store.path().display());
-        let setup = |rt: &FakeRuntime, _: &Path| rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
-        let keys = [("SPIRA_TESTENV_RESUME", spec.as_str()), ("SPIRA_ROUNDS_KEEP", "2")];
-        let (last, _, _, lines) = run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &keys, &setup, &|| {});
+        let setup = |rt: &FakeRuntime, _: &Path| {
+            rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n")
+        };
+        let keys = [
+            ("SPIRA_TESTENV_RESUME", spec.as_str()),
+            ("SPIRA_ROUNDS_KEEP", "2"),
+        ];
+        let (last, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh"],
+            "",
+            &keys,
+            &setup,
+            &|| {},
+        );
         assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
         let (mut stale, own): (Vec<String>, Vec<String>) = fs::read_dir(&repo)
             .unwrap()
@@ -605,7 +873,10 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     fn a_red_run_leaves_results_jsonl_to_gate_diag() {
         let (last, jsonl) = two_suite_run(1, None);
         assert!(last.starts_with("VERDICT RED"), "{last}");
-        assert_eq!(jsonl, None, "no gate-diag runs here, so testenv itself wrote none");
+        assert_eq!(
+            jsonl, None,
+            "no gate-diag runs here, so testenv itself wrote none"
+        );
     }
 
     fn deadline_run(bead: &str, flags: &[&str]) -> (Vec<String>, Vec<String>) {
@@ -624,14 +895,24 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     fn a_builder_run_with_a_deadline_above_the_suite_cap_is_refused_before_any_slot() {
         let (left, lines) = deadline_run("sp-x", &["--deadline", "3000"]);
         assert!(lines.iter().any(|l| l.contains("VERDICT FAULT rc=2") && l.contains("reason=deadline-over-cap")), "{lines:?}");
-        assert_eq!(left, ["slot.1"], "only the planted holder's lease may exist");
+        assert_eq!(
+            left,
+            ["slot.1"],
+            "only the planted holder's lease may exist"
+        );
     }
 
     #[test_id(tdrxb6s)]
     #[test]
     fn the_refusal_names_the_bead_the_deadline_the_cap_and_the_way_through() {
         let msg = builder_deadline_refusal(Some(3000), 600, Some("sp-x".into())).unwrap();
-        for want in ["--deadline 3000", "600s", "sp-x", "drop --deadline", "no SPIRA_WORK_BEAD_ID"] {
+        for want in [
+            "--deadline 3000",
+            "600s",
+            "sp-x",
+            "drop --deadline",
+            "no SPIRA_WORK_BEAD_ID",
+        ] {
             assert!(msg.contains(want), "{want}: {msg}");
         }
     }
@@ -639,9 +920,16 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     #[test_id(tjutywm)]
     #[test]
     fn a_builder_deadline_at_the_cap_or_none_and_a_non_builder_deadline_are_not_refused() {
-        for (bead, flags) in [("sp-x", &["--deadline", "600"][..]), ("sp-x", &[][..]), ("", &["--deadline", "3000"][..])] {
+        for (bead, flags) in [
+            ("sp-x", &["--deadline", "600"][..]),
+            ("sp-x", &[][..]),
+            ("", &["--deadline", "3000"][..]),
+        ] {
             let (_, lines) = deadline_run(bead, flags);
-            assert!(!lines.iter().any(|l| l.contains("deadline-over-cap")), "{bead} {flags:?}: {lines:?}");
+            assert!(
+                !lines.iter().any(|l| l.contains("deadline-over-cap")),
+                "{bead} {flags:?}: {lines:?}"
+            );
         }
     }
 
@@ -653,7 +941,11 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
             fs::create_dir_all(d).unwrap();
         }
-        fs::write(repo.join(".spira/testenv.toml"), "image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n").unwrap();
+        fs::write(
+            repo.join(".spira/testenv.toml"),
+            "image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n",
+        )
+        .unwrap();
         fs::write(repo.join("f"), "1").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
         let env: HashMap<String, String> = [
@@ -678,7 +970,9 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             rt: &rt,
             tier_host: &crate::fixture::fake::NO_HOST,
             builder: &NoBuild,
-            harness: Harness { root: harness.clone() },
+            harness: Harness {
+                root: harness.clone(),
+            },
             env: &envf,
             config: None,
             repo_root: &|_| None,
@@ -695,22 +989,40 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             sleep: &sleep,
         };
         let call = |flag: &str| {
-            let argv: Vec<String> = [flag, "g", "topic"].iter().map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
+            let argv: Vec<String> = [flag, "g", "topic"]
+                .iter()
+                .map(|s| s.to_string())
+                .chain([repo.display().to_string()])
+                .collect();
             execute(parse(&argv).unwrap(), &deps)
         };
         assert_eq!(call("--share-keep"), 0, "{:?}", lines.lock().unwrap());
         let share = root.join("run/foreign-cache/repo/runs/share-g");
         assert!(share.join("upper").is_dir(), "{:?}", lines.lock().unwrap());
         fs::write(share.join("upper/built.o"), "x").unwrap();
-        let (calls, seen) = (rt.once_calls.lock().unwrap().len(), lines.lock().unwrap().len());
+        let (calls, seen) = (
+            rt.once_calls.lock().unwrap().len(),
+            lines.lock().unwrap().len(),
+        );
         assert_eq!(call("--share-publish"), 0);
-        assert_eq!(rt.once_calls.lock().unwrap().len(), calls, "no container ran");
+        assert_eq!(
+            rt.once_calls.lock().unwrap().len(),
+            calls,
+            "no container ran"
+        );
         let after = lines.lock().unwrap()[seen..].to_vec();
         assert!(after.iter().all(|l| !l.starts_with("VERDICT")), "{after:?}");
-        assert!(root.join("run/foreign-cache/repo/target/built.o").exists(), "{after:?}");
+        assert!(
+            root.join("run/foreign-cache/repo/target/built.o").exists(),
+            "{after:?}"
+        );
         assert!(!share.exists());
         let seen = lines.lock().unwrap().len();
-        assert_eq!(call("--share-publish"), 0, "a share already published is not a failure");
+        assert_eq!(
+            call("--share-publish"),
+            0,
+            "a share already published is not a failure"
+        );
         let again = lines.lock().unwrap()[seen..].join("\n");
         assert!(again.contains("not found: nothing to publish"), "{again}");
     }
@@ -724,7 +1036,12 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
 
     impl ForeignRun {
         fn results(&self) -> PathBuf {
-            fs::read_dir(self.root.join("run/batch-results")).unwrap().flatten().next().expect("a results dir").path()
+            fs::read_dir(self.root.join("run/batch-results"))
+                .unwrap()
+                .flatten()
+                .next()
+                .expect("a results dir")
+                .path()
         }
     }
 
@@ -734,17 +1051,38 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         foreign_run_env(name, tier_extra, deny, &[])
     }
 
-    fn foreign_run_env(name: &str, tier_extra: &str, deny: Option<&str>, more_env: &[(&str, &str)]) -> ForeignRun {
-        foreign_run_on(name, tier_extra, deny, more_env, &crate::fixture::fake::NO_HOST)
+    fn foreign_run_env(
+        name: &str,
+        tier_extra: &str,
+        deny: Option<&str>,
+        more_env: &[(&str, &str)],
+    ) -> ForeignRun {
+        foreign_run_on(
+            name,
+            tier_extra,
+            deny,
+            more_env,
+            &crate::fixture::fake::NO_HOST,
+        )
     }
 
-    fn foreign_run_on(name: &str, tier_extra: &str, deny: Option<&str>, more_env: &[(&str, &str)], host: &dyn crate::tierhost::TierHost) -> ForeignRun {
+    fn foreign_run_on(
+        name: &str,
+        tier_extra: &str,
+        deny: Option<&str>,
+        more_env: &[(&str, &str)],
+        host: &dyn crate::tierhost::TierHost,
+    ) -> ForeignRun {
         let root = testkit::TempDir::new(name);
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
             fs::create_dir_all(d).unwrap();
         }
-        fs::write(repo.join(".spira/testenv.toml"), format!("image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n{tier_extra}")).unwrap();
+        fs::write(
+            repo.join(".spira/testenv.toml"),
+            format!("image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n{tier_extra}"),
+        )
+        .unwrap();
         fs::write(repo.join("f"), "1").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
         let deny_file = root.join("deny-list");
@@ -754,7 +1092,10 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
             ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
-            (gate::tier::EVENTS_ENV, root.join("handed.events").display().to_string()),
+            (
+                gate::tier::EVENTS_ENV,
+                root.join("handed.events").display().to_string(),
+            ),
             ("HOME", root.display().to_string()),
         ]
         .into_iter()
@@ -763,7 +1104,10 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         .collect();
         if let Some(text) = deny {
             fs::write(&deny_file, text).unwrap();
-            env.insert("SPIRA_TEST_DENY_LIST".into(), deny_file.display().to_string());
+            env.insert(
+                "SPIRA_TEST_DENY_LIST".into(),
+                deny_file.display().to_string(),
+            );
         }
         let lines = std::sync::Mutex::new(vec![]);
         let envf = |k: &str| env.get(k).cloned();
@@ -776,7 +1120,9 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             rt: &rt,
             tier_host: host,
             builder: &NoBuild,
-            harness: Harness { root: harness.clone() },
+            harness: Harness {
+                root: harness.clone(),
+            },
             env: &envf,
             config: None,
             repo_root: &|_| None,
@@ -792,11 +1138,20 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             load1: &|| Some(0.0),
             sleep: &sleep,
         };
-        let argv: Vec<String> = ["--suites", "gate", "topic"].iter().map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
+        let argv: Vec<String> = ["--suites", "gate", "topic"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([repo.display().to_string()])
+            .collect();
         execute(parse(&argv).unwrap(), &deps);
         let seen = lines.lock().unwrap().join("\n");
         let calls = rt.once_calls.lock().unwrap().clone();
-        ForeignRun { root, seen, calls, deny_file }
+        ForeignRun {
+            root,
+            seen,
+            calls,
+            deny_file,
+        }
     }
 
     const NEEDS_PODMAN: &str = "needs = [\"podman\", \"systemd\"]\n";
@@ -804,48 +1159,110 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     #[test_id(tjs15gp)]
     #[test]
     fn a_tier_whose_need_the_host_lacks_is_a_fault_naming_it_and_never_a_red() {
-        let host = crate::fixture::fake::FakeHost { provides: vec!["systemd".into()], rc: 1, ..Default::default() };
+        let host = crate::fixture::fake::FakeHost {
+            provides: vec!["systemd".into()],
+            rc: 1,
+            ..Default::default()
+        };
         let run = foreign_run_on("testenv-tier-needs-missing", NEEDS_PODMAN, None, &[], &host);
         assert!(run.seen.contains("VERDICT FAULT rc=2"), "{}", run.seen);
         assert!(run.seen.contains("reason=tier-needs"), "{}", run.seen);
         assert!(!run.seen.contains("VERDICT RED"), "{}", run.seen);
-        assert!(run.seen.contains("gate: needs podman, which is missing"), "{}", run.seen);
-        assert!(!run.seen.contains("needs systemd"), "only the missing need is named: {}", run.seen);
-        assert!(run.seen.contains("remove podman from the tier's needs"), "the line says how to get past it: {}", run.seen);
-        assert!(host.calls.lock().unwrap().is_empty() && run.calls.is_empty(), "nothing started");
+        assert!(
+            run.seen.contains("gate: needs podman, which is missing"),
+            "{}",
+            run.seen
+        );
+        assert!(
+            !run.seen.contains("needs systemd"),
+            "only the missing need is named: {}",
+            run.seen
+        );
+        assert!(
+            run.seen.contains("remove podman from the tier's needs"),
+            "the line says how to get past it: {}",
+            run.seen
+        );
+        assert!(
+            host.calls.lock().unwrap().is_empty() && run.calls.is_empty(),
+            "nothing started"
+        );
     }
 
     #[test_id(t5str5n)]
     #[test]
     fn a_tier_whose_needs_the_host_gives_runs_there_and_gives_its_own_verdict() {
         for (rc, verdict) in [(0, "VERDICT GREEN"), (1, "VERDICT RED")] {
-            let host = crate::fixture::fake::FakeHost { provides: vec!["podman".into(), "systemd".into()], rc, ..Default::default() };
-            let run = foreign_run_on(&format!("testenv-tier-needs-given-{rc}"), NEEDS_PODMAN, None, &[], &host);
+            let host = crate::fixture::fake::FakeHost {
+                provides: vec!["podman".into(), "systemd".into()],
+                rc,
+                ..Default::default()
+            };
+            let run = foreign_run_on(
+                &format!("testenv-tier-needs-given-{rc}"),
+                NEEDS_PODMAN,
+                None,
+                &[],
+                &host,
+            );
             assert!(run.seen.contains(verdict), "rc {rc}: {}", run.seen);
-            assert!(run.calls.is_empty(), "the tier never ran in its image: {:?}", run.calls);
+            assert!(
+                run.calls.is_empty(),
+                "the tier never ran in its image: {:?}",
+                run.calls
+            );
             let calls = host.calls.lock().unwrap();
             assert_eq!(calls.len(), 1, "{}", run.seen);
-            assert_eq!((calls[0].0.argv.clone(), calls[0].1.as_str()), (vec!["x".to_string()], "repo"));
+            assert_eq!(
+                (calls[0].0.argv.clone(), calls[0].1.as_str()),
+                (vec!["x".to_string()], "repo")
+            );
         }
     }
 
     #[test_id(trann9q)]
     #[test]
     fn a_tier_whose_host_fails_is_a_fault_not_a_red() {
-        let host = crate::fixture::fake::FakeHost { provides: vec!["podman".into(), "systemd".into()], rc: crate::foreign::RC_PODMAN, ..Default::default() };
-        let run = foreign_run_on("testenv-tier-needs-host-fault", NEEDS_PODMAN, None, &[], &host);
-        assert!(run.seen.contains("VERDICT FAULT rc=2") && run.seen.contains("reason=tier-host"), "{}", run.seen);
+        let host = crate::fixture::fake::FakeHost {
+            provides: vec!["podman".into(), "systemd".into()],
+            rc: crate::foreign::RC_PODMAN,
+            ..Default::default()
+        };
+        let run = foreign_run_on(
+            "testenv-tier-needs-host-fault",
+            NEEDS_PODMAN,
+            None,
+            &[],
+            &host,
+        );
+        assert!(
+            run.seen.contains("VERDICT FAULT rc=2") && run.seen.contains("reason=tier-host"),
+            "{}",
+            run.seen
+        );
     }
 
     #[test_id(tjnhyc9)]
     #[test]
-    fn a_foreign_tier_run_records_each_tier_status_beside_its_results_and_in_the_file_the_caller_named() {
+    fn a_foreign_tier_run_records_each_tier_status_beside_its_results_and_in_the_file_the_caller_named(
+    ) {
         let run = foreign_run("testenv-tier-events", "", None);
         let seen = &run.seen;
         let handed = fs::read_to_string(run.root.join("handed.events")).unwrap_or_default();
-        assert_eq!(gate::tier::read(&handed), [gate::tier::Tier { name: "gate".into(), status: gate::tier::Status::Ok }], "{seen}");
+        assert_eq!(
+            gate::tier::read(&handed),
+            [gate::tier::Tier {
+                name: "gate".into(),
+                status: gate::tier::Status::Ok
+            }],
+            "{seen}"
+        );
         let kept = crate::phase::RunLog::in_dir(&run.results()).load().unwrap();
-        assert_eq!(kept.suites().get("gate").map(String::as_str), Some("ok"), "{seen}");
+        assert_eq!(
+            kept.suites().get("gate").map(String::as_str),
+            Some("ok"),
+            "{seen}"
+        );
     }
 
     #[test_id(tj27go8)]
@@ -853,12 +1270,23 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     fn a_foreign_runs_verdict_record_names_its_tiers_and_falls_back_to_bead_id() {
         use spira_otel::logs::Attr;
         let collector = spira_otel::fixture::Collector::start();
-        let keys = [("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr()), ("BEAD_ID", "sp-other")];
+        let keys = [
+            ("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr()),
+            ("BEAD_ID", "sp-other"),
+        ];
         let run = foreign_run_env("testenv-foreign-record", "", None, &keys);
         let got = collector.events();
         assert_eq!(got.len(), 1, "{got:?} {}", run.seen);
-        assert_eq!(got[0].attr("suites"), Some(&Attr::Strs(vec!["gate".into()])), "{got:?}");
-        assert_eq!(got[0].attr("bead"), Some(&Attr::Str("sp-other".into())), "{got:?}");
+        assert_eq!(
+            got[0].attr("suites"),
+            Some(&Attr::Strs(vec!["gate".into()])),
+            "{got:?}"
+        );
+        assert_eq!(
+            got[0].attr("bead"),
+            Some(&Attr::Str("sp-other".into())),
+            "{got:?}"
+        );
     }
 
     const DECLARED_DENY: &str = "env = { SPIRA_TEST_DENY_LIST = \"declared\" }\n";
@@ -868,12 +1296,34 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     #[test]
     fn a_foreign_tier_gets_the_handed_deny_list_as_a_file_and_only_when_one_is_handed() {
         use system_paths::guest::FOREIGN_DENY_LIST;
-        let handed = |r: &ForeignRun| r.calls[0].env.iter().filter(|(k, _)| k == "SPIRA_TEST_DENY_LIST").map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        let handed = |r: &ForeignRun| {
+            r.calls[0]
+                .env
+                .iter()
+                .filter(|(k, _)| k == "SPIRA_TEST_DENY_LIST")
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
+        };
         let with = foreign_run("testenv-tier-deny", DECLARED_DENY, Some(ONE_DENIED));
-        assert!(with.calls[0].mounts.contains(&(with.deny_file.clone(), FOREIGN_DENY_LIST.to_string())), "{:?}\n{}", with.calls[0].mounts, with.seen);
+        assert!(
+            with.calls[0]
+                .mounts
+                .contains(&(with.deny_file.clone(), FOREIGN_DENY_LIST.to_string())),
+            "{:?}\n{}",
+            with.calls[0].mounts,
+            with.seen
+        );
         assert_eq!(handed(&with), [FOREIGN_DENY_LIST], "{}", with.seen);
         let without = foreign_run("testenv-tier-no-deny", DECLARED_DENY, None);
-        assert!(without.calls[0].mounts.iter().all(|(_, at)| at != FOREIGN_DENY_LIST), "{:?}\n{}", without.calls[0].mounts, without.seen);
+        assert!(
+            without.calls[0]
+                .mounts
+                .iter()
+                .all(|(_, at)| at != FOREIGN_DENY_LIST),
+            "{:?}\n{}",
+            without.calls[0].mounts,
+            without.seen
+        );
         assert_eq!(handed(&without), ["declared"], "{}", without.seen);
     }
 
@@ -882,19 +1332,43 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     fn a_foreign_run_handed_a_malformed_deny_list_faults_before_any_container() {
         let run = foreign_run("testenv-tier-bad-deny", "", Some("disabled\tsuite:x\n"));
         let last = run.seen.lines().last().unwrap_or_default();
-        assert!(last.starts_with("VERDICT FAULT") && last.contains("reason=deny-list"), "{}", run.seen);
-        assert!(run.calls.is_empty(), "{} containers started", run.calls.len());
+        assert!(
+            last.starts_with("VERDICT FAULT") && last.contains("reason=deny-list"),
+            "{}",
+            run.seen
+        );
+        assert!(
+            run.calls.is_empty(),
+            "{} containers started",
+            run.calls.len()
+        );
     }
 
     #[test_id(tpth8tu)]
     #[test]
     fn a_foreign_verdict_is_filed_under_the_deny_list_it_was_reached_under() {
-        let key = |name: &str, deny: Option<&str>| foreign_run(name, "", deny).results().file_name().unwrap().to_owned();
+        let key = |name: &str, deny: Option<&str>| {
+            foreign_run(name, "", deny)
+                .results()
+                .file_name()
+                .unwrap()
+                .to_owned()
+        };
         let none = key("testenv-key-none", None);
-        assert_eq!(key("testenv-key-none-again", None), none, "positive control: the same tree and tiers share a key");
+        assert_eq!(
+            key("testenv-key-none-again", None),
+            none,
+            "positive control: the same tree and tiers share a key"
+        );
         let one = key("testenv-key-one", Some(ONE_DENIED));
-        let other = key("testenv-key-other", Some("disabled\ttest:t0bbbbb\tsp-1\t-\n"));
-        assert!(one != none && other != none && one != other, "{none:?} {one:?} {other:?}");
+        let other = key(
+            "testenv-key-other",
+            Some("disabled\ttest:t0bbbbb\tsp-1\t-\n"),
+        );
+        assert!(
+            one != none && other != none && one != other,
+            "{none:?} {one:?} {other:?}"
+        );
     }
 
     #[test_id(txd1ajj)]
@@ -905,7 +1379,11 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
             fs::create_dir_all(d).unwrap();
         }
-        fs::write(repo.join(".spira/testenv.toml"), "image = \"i\"\ncap = 0\n[tier.gate]\nargv = [\"x\"]\n").unwrap();
+        fs::write(
+            repo.join(".spira/testenv.toml"),
+            "image = \"i\"\ncap = 0\n[tier.gate]\nargv = [\"x\"]\n",
+        )
+        .unwrap();
         fs::write(repo.join("f"), "1").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
         let env: HashMap<String, String> = [
@@ -930,7 +1408,9 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             rt: &rt,
             tier_host: &crate::fixture::fake::NO_HOST,
             builder: &NoBuild,
-            harness: Harness { root: harness.clone() },
+            harness: Harness {
+                root: harness.clone(),
+            },
             env: &envf,
             config: None,
             repo_root: &|_| None,
@@ -946,13 +1426,24 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             load1: &|| Some(0.0),
             sleep: &sleep,
         };
-        let cache = spira_config::foreign_cache::dir(&spira_config::foreign_cache::root(&root.join("run")), "repo");
+        let cache = spira_config::foreign_cache::dir(
+            &spira_config::foreign_cache::root(&root.join("run")),
+            "repo",
+        );
         spira_config::foreign_cache::prepare(&cache).unwrap();
-        let _round = spira_config::foreign_cache::Exclusive::try_take(&cache, "round-vm x").unwrap();
-        let argv: Vec<String> = ["--suites", "gate", "topic"].iter().map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
+        let _round =
+            spira_config::foreign_cache::Exclusive::try_take(&cache, "round-vm x").unwrap();
+        let argv: Vec<String> = ["--suites", "gate", "topic"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([repo.display().to_string()])
+            .collect();
         execute(parse(&argv).unwrap(), &deps);
         let seen = lines.lock().unwrap().join("\n");
-        assert!(seen.contains("the warm cache stayed held for the 0s cap by round-vm x"), "{seen}");
+        assert!(
+            seen.contains("the warm cache stayed held for the 0s cap by round-vm x"),
+            "{seen}"
+        );
         assert!(seen.contains("reason=cache-wait"), "{seen}");
         assert!(rt.once_calls.lock().unwrap().is_empty());
     }
@@ -961,49 +1452,103 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     #[test]
     fn a_suite_the_deny_list_disables_is_preempted_and_the_others_still_run() {
         let list = "disabled\tsuite:test-a.sh\tsp-1\t-\nquarantined\ttest:t0xxxxx\tsp-2\t-\n";
-        let (last, _, slept, lines) = run_with_deny("test", "test-a.sh,test-b.sh", Some(list), None);
-        assert!(lines.iter().any(|l| l.contains("test-a.sh") && l.to_lowercase().contains("disabled")), "{lines:?}");
-        assert!(!lines.iter().any(|l| l.contains("test-b.sh") && l.to_lowercase().contains("disabled")), "{lines:?}");
+        let (last, _, slept, lines) =
+            run_with_deny("test", "test-a.sh,test-b.sh", Some(list), None);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("test-a.sh") && l.to_lowercase().contains("disabled")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("test-b.sh") && l.to_lowercase().contains("disabled")),
+            "{lines:?}"
+        );
         assert_eq!(slept, 1, "test-b.sh went on to the pool wait; last={last}");
     }
 
     #[test_id(tc6msgp)]
     #[test]
     fn a_quarantined_deny_row_runs_the_suite_and_a_tree_suite_state_row_is_not_read() {
-        let one = |deny: &str, state: Option<&str>| run_with_deny("test", "test-a.sh", Some(deny), state);
-        let preempted = |lines: &[String]| lines.iter().any(|l| l.contains("test-a.sh") && l.to_lowercase().contains("disabled"));
+        let one =
+            |deny: &str, state: Option<&str>| run_with_deny("test", "test-a.sh", Some(deny), state);
+        let preempted = |lines: &[String]| {
+            lines
+                .iter()
+                .any(|l| l.contains("test-a.sh") && l.to_lowercase().contains("disabled"))
+        };
         let (_, _, slept, lines) = one("quarantined\tsuite:test-a.sh\tsp-1\t-\n", None);
-        assert!(!preempted(&lines) && slept == 1, "quarantined runs: {lines:?}");
+        assert!(
+            !preempted(&lines) && slept == 1,
+            "quarantined runs: {lines:?}"
+        );
         let disabling_row = Some("test-a.sh | disabled | 2020-01-01T00:00:00Z | sp-9 | x\n");
         let (_, _, slept, lines) = one("", disabling_row);
-        assert!(!preempted(&lines) && slept == 1, "a suite-state row in the tree decides nothing: {lines:?}");
+        assert!(
+            !preempted(&lines) && slept == 1,
+            "a suite-state row in the tree decides nothing: {lines:?}"
+        );
         let (_, _, slept, lines) = one("quarantined\tsuite:test-a.sh\tsp-1\t-\n", disabling_row);
-        assert!(!preempted(&lines) && slept == 1, "nor does it widen a quarantined deny row: {lines:?}");
-        let (_, _, _, lines) = one("quarantined\tsuite:test-a.sh\tsp-1\t-\ndisabled\tsuite:test-a.sh\tsp-2\t-\n", None);
-        assert!(preempted(&lines), "disabled and quarantined together disable: {lines:?}");
+        assert!(
+            !preempted(&lines) && slept == 1,
+            "nor does it widen a quarantined deny row: {lines:?}"
+        );
+        let (_, _, _, lines) = one(
+            "quarantined\tsuite:test-a.sh\tsp-1\t-\ndisabled\tsuite:test-a.sh\tsp-2\t-\n",
+            None,
+        );
+        assert!(
+            preempted(&lines),
+            "disabled and quarantined together disable: {lines:?}"
+        );
     }
 
     #[test_id(tf00fqv)]
     #[test]
     fn tests_without_suites_select_the_unit_tier_alone() {
-        let (last, _, _, lines) = run_flags("test", "unit-tests.sh", None, None, &["--tests", "foo"], "");
+        let (last, _, _, lines) =
+            run_flags("test", "unit-tests.sh", None, None, &["--tests", "foo"], "");
         assert!(!last.contains("tests-without-unit-tier"), "{last}");
-        assert!(lines.iter().any(|l| l.contains("the unit-tests tier alone")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("the unit-tests tier alone")),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tpgowvg)]
     #[test]
     fn an_explicit_suite_list_without_the_unit_tier_is_refused_naming_both_exits() {
-        let (last, _, _, _) = run_flags("test", "test-a.sh", None, None, &["--suites", "test-a.sh", "--tests", "foo"], "");
+        let (last, _, _, _) = run_flags(
+            "test",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh", "--tests", "foo"],
+            "",
+        );
         assert!(last.contains("reason=tests-without-unit-tier"), "{last}");
         let m = crate::run::TESTS_WITHOUT_UNIT_TIER;
-        assert!(m.contains("add unit-tests to --suites") && m.contains("drop --suites"), "{m}");
+        assert!(
+            m.contains("add unit-tests to --suites") && m.contains("drop --suites"),
+            "{m}"
+        );
     }
 
     #[test_id(t81n0yb)]
     #[test]
     fn tests_on_a_diff_touching_no_crate_run_the_crates_that_hold_them() {
-        let (last, _, _, lines) = run_flags("test", "unit-tests.sh", None, None, &["--tests", "held_test_name"], "held_test_name");
+        let (last, _, _, lines) = run_flags(
+            "test",
+            "unit-tests.sh",
+            None,
+            None,
+            &["--tests", "held_test_name"],
+            "held_test_name",
+        );
         assert!(!last.contains("tests-no-crates"), "{last}");
         assert!(lines.iter().any(|l| l.contains("the diff touches no crate; 1 workspace crate(s) hold them: c")), "{lines:?}");
     }
@@ -1011,8 +1556,16 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     #[test_id(tlao49l)]
     #[test]
     fn a_malformed_deny_list_faults_the_run_before_any_suite() {
-        let (last, _, slept, _) = run_with_deny("test", "test-a.sh", Some("disabled\tsuite:test-a.sh\n"), None);
-        assert!(last.starts_with("VERDICT FAULT") && last.contains("reason=deny-list"), "{last}");
+        let (last, _, slept, _) = run_with_deny(
+            "test",
+            "test-a.sh",
+            Some("disabled\tsuite:test-a.sh\n"),
+            None,
+        );
+        assert!(
+            last.starts_with("VERDICT FAULT") && last.contains("reason=deny-list"),
+            "{last}"
+        );
         assert_eq!(slept, 0);
     }
 
@@ -1020,18 +1573,30 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     #[test]
     fn a_unit_pool_wait_ends_interrupted_on_a_caught_signal_and_leaves_no_waiter_file() {
         let (last, left, slept) = run_cancelled_while_waiting("unit", "unit-tests.sh");
-        assert!(last.starts_with("VERDICT FAULT") && last.contains("reason=interrupted"), "{last}");
+        assert!(
+            last.starts_with("VERDICT FAULT") && last.contains("reason=interrupted"),
+            "{last}"
+        );
         assert_eq!(left, ["slot.1"], "only the holder's file remains: {left:?}");
-        assert_eq!(slept, 1, "the wait loop, not an earlier check, ended the run");
+        assert_eq!(
+            slept, 1,
+            "the wait loop, not an earlier check, ended the run"
+        );
     }
 
     #[test_id(tibk7ci)]
     #[test]
     fn a_test_pool_wait_ends_interrupted_on_a_caught_signal_and_leaves_no_waiter_file() {
         let (last, left, slept) = run_cancelled_while_waiting("test", "test-a.sh");
-        assert!(last.starts_with("VERDICT FAULT") && last.contains("reason=interrupted"), "{last}");
+        assert!(
+            last.starts_with("VERDICT FAULT") && last.contains("reason=interrupted"),
+            "{last}"
+        );
         assert_eq!(left, ["slot.1"], "only the holder's file remains: {left:?}");
-        assert_eq!(slept, 1, "the wait loop, not an earlier check, ended the run");
+        assert_eq!(
+            slept, 1,
+            "the wait loop, not an earlier check, ended the run"
+        );
     }
 
     /// Runs `--suites test-a.sh topic` twice against one repo: once to learn the key, then with
@@ -1042,7 +1607,11 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         for d in [&repo.join("spira"), &harness.join("spira"), &owner] {
             fs::create_dir_all(d).unwrap();
         }
-        fs::write(repo.join("spira/test-a.sh"), "#!/usr/bin/env bash\nset -uo pipefail\necho ok\n").unwrap();
+        fs::write(
+            repo.join("spira/test-a.sh"),
+            "#!/usr/bin/env bash\nset -uo pipefail\necho ok\n",
+        )
+        .unwrap();
         fs::write(repo.join(".gitignore"), "target/\n").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo x > x && git add . && git commit -qm topic && git checkout -q main");
         let env: HashMap<String, String> = [
@@ -1066,13 +1635,19 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let envf = |k: &str| env.get(k).cloned();
         let out = |l: &str| lines.lock().unwrap().push(l.to_string());
         let rt = FakeRuntime::new();
-        let full: Vec<String> = ["--suites", "test-a.sh", "topic"].iter().map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
+        let full: Vec<String> = ["--suites", "test-a.sh", "topic"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([repo.display().to_string()])
+            .collect();
         let go = || {
             let deps = Deps {
                 rt: &rt,
                 tier_host: &crate::fixture::fake::NO_HOST,
                 builder: &NoBuild,
-                harness: Harness { root: harness.clone() },
+                harness: Harness {
+                    root: harness.clone(),
+                },
                 env: &envf,
                 config: None,
                 repo_root: &|_| None,
@@ -1092,7 +1667,14 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         };
         go();
         let results_root = root.join("run/batch-results");
-        let key = fs::read_dir(&results_root).unwrap().flatten().next().expect("the first run made a results dir").file_name().to_string_lossy().into_owned();
+        let key = fs::read_dir(&results_root)
+            .unwrap()
+            .flatten()
+            .next()
+            .expect("the first run made a results dir")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
         let dir = results_root.join(&key);
         for f in fs::read_dir(&dir).unwrap().flatten() {
             let _ = fs::remove_file(f.path());
@@ -1103,11 +1685,22 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         fs::create_dir_all(root.join("run/verdicts")).unwrap();
         fs::write(
             root.join(format!("run/verdicts/batch-{key}")),
-            format!("verdict=green\nwhen=2026-11-16T07:33:31Z\nby=testenv-batch\nat={}\n", now_epoch()),
+            format!(
+                "verdict=green\nwhen=2026-11-16T07:33:31Z\nby=testenv-batch\nat={}\n",
+                now_epoch()
+            ),
         )
         .unwrap();
         lines.lock().unwrap().clear();
-        let work_done = || rt.testenv_calls.lock().unwrap().iter().filter(|c| c.first().map(String::as_str) != Some("tag")).count() + rt.execs.lock().unwrap().len();
+        let work_done = || {
+            rt.testenv_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.first().map(String::as_str) != Some("tag"))
+                .count()
+                + rt.execs.lock().unwrap().len()
+        };
         let before = work_done();
         go();
         let after = work_done();
@@ -1115,7 +1708,12 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         (got, after - before)
     }
 
-    fn first_run_lines(suite_src: &str, tree_files: &[(&str, &str)], deny: Option<&str>, on_runtime: &dyn Fn(&FakeRuntime)) -> Vec<String> {
+    fn first_run_lines(
+        suite_src: &str,
+        tree_files: &[(&str, &str)],
+        deny: Option<&str>,
+        on_runtime: &dyn Fn(&FakeRuntime),
+    ) -> Vec<String> {
         let root = testkit::TempDir::new("testenv-skip-red");
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join("spira"), &harness.join("spira"), &owner] {
@@ -1156,12 +1754,18 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let out = |l: &str| lines.lock().unwrap().push(l.to_string());
         let rt = FakeRuntime::new();
         on_runtime(&rt);
-        let full: Vec<String> = ["--suites", "test-a.sh", "topic"].iter().map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
+        let full: Vec<String> = ["--suites", "test-a.sh", "topic"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([repo.display().to_string()])
+            .collect();
         let deps = Deps {
             rt: &rt,
             tier_host: &crate::fixture::fake::NO_HOST,
             builder: &NoBuild,
-            harness: Harness { root: harness.clone() },
+            harness: Harness {
+                root: harness.clone(),
+            },
             env: &envf,
             config: None,
             repo_root: &|_| None,
@@ -1182,7 +1786,10 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         got
     }
 
-    const ALLOWLIST: [(&str, &str); 1] = [("spira/skip-allowlist.tsv", "test-a.sh\tskip:nothing_to_test\tdeclared\ntest-a.sh\trequires:dolt\tdeclared\n")];
+    const ALLOWLIST: [(&str, &str); 1] = [(
+        "spira/skip-allowlist.tsv",
+        "test-a.sh\tskip:nothing_to_test\tdeclared\ntest-a.sh\trequires:dolt\tdeclared\n",
+    )];
 
     fn exits_77(rt: &FakeRuntime) {
         rt.suite("test-a.sh", 77, "1..0 # SKIP nothing to test\n");
@@ -1191,35 +1798,68 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     #[test_id(tur16lg)]
     #[test]
     fn a_suite_exiting_77_is_red_naming_its_requirement_whatever_the_tree_carries() {
-        let lines = first_run_lines("#!/usr/bin/env bash\nexit 77\n", &ALLOWLIST, None, &exits_77);
+        let lines = first_run_lines(
+            "#!/usr/bin/env bash\nexit 77\n",
+            &ALLOWLIST,
+            None,
+            &exits_77,
+        );
         assert!(
-            lines.iter().any(|l| l.contains("test-a.sh") && l.contains("RED") && l.contains("undeclared skip — skip:nothing_to_test")),
+            lines.iter().any(|l| l.contains("test-a.sh")
+                && l.contains("RED")
+                && l.contains("undeclared skip — skip:nothing_to_test")),
             "{lines:#?}"
         );
-        assert!(lines.iter().any(|l| l.starts_with("VERDICT RED")), "{lines:#?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("VERDICT RED")),
+            "{lines:#?}"
+        );
     }
 
     #[test_id(tewuznu)]
     #[test]
     fn a_suite_with_an_unmet_requirement_is_red_naming_it_whatever_the_tree_carries() {
         let unmet = |rt: &FakeRuntime| {
-            rt.on(|r| r.argv.last().map(String::as_str) == Some("dolt"), |_| crate::runtime::ExecOutcome { rc: 1, output: String::new() });
+            rt.on(
+                |r| r.argv.last().map(String::as_str) == Some("dolt"),
+                |_| crate::runtime::ExecOutcome {
+                    rc: 1,
+                    output: String::new(),
+                },
+            );
         };
-        let lines = first_run_lines("#!/usr/bin/env bash\n# requires: dolt\nexit 0\n", &ALLOWLIST, None, &unmet);
+        let lines = first_run_lines(
+            "#!/usr/bin/env bash\n# requires: dolt\nexit 0\n",
+            &ALLOWLIST,
+            None,
+            &unmet,
+        );
         assert!(
-            lines.iter().any(|l| l.contains("test-a.sh") && l.contains("RED") && l.contains("undeclared skip — requires:dolt")),
+            lines.iter().any(|l| l.contains("test-a.sh")
+                && l.contains("RED")
+                && l.contains("undeclared skip — requires:dolt")),
             "{lines:#?}"
         );
-        assert!(lines.iter().any(|l| l.starts_with("VERDICT RED")), "{lines:#?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("VERDICT RED")),
+            "{lines:#?}"
+        );
     }
 
     #[test_id(tow8d2y)]
     #[test]
     fn a_quarantined_suite_exiting_77_is_quarantined_red_not_a_skip() {
         let deny = "quarantined\tsuite:test-a.sh\tsp-1\t-\n";
-        let lines = first_run_lines("#!/usr/bin/env bash\nexit 77\n", &ALLOWLIST, Some(deny), &exits_77);
+        let lines = first_run_lines(
+            "#!/usr/bin/env bash\nexit 77\n",
+            &ALLOWLIST,
+            Some(deny),
+            &exits_77,
+        );
         assert!(
-            lines.iter().any(|l| l.contains("test-a.sh") && l.contains("QUARANTINED-RED") && l.contains("undeclared skip — skip:nothing_to_test")),
+            lines.iter().any(|l| l.contains("test-a.sh")
+                && l.contains("QUARANTINED-RED")
+                && l.contains("undeclared skip — skip:nothing_to_test")),
             "{lines:#?}"
         );
     }
@@ -1229,8 +1869,16 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     fn a_cached_green_replays_each_suites_recorded_line_before_the_verdict() {
         let (lines, calls) = replay_cached_green(Some("ok 100 334 - batch testenv 0"));
         assert_eq!(calls, 0, "a hit must not reach the runtime: {lines:#?}");
-        let at = lines.iter().position(|l| l.trim_start().starts_with("test-a.sh") && l.contains("ok") && l.contains("334s")).unwrap_or_else(|| panic!("no replayed suite line: {lines:#?}"));
-        let verdict = lines.iter().position(|l| l.starts_with("VERDICT GREEN ran=0 cached=")).unwrap_or_else(|| panic!("not served from cache: {lines:#?}"));
+        let at = lines
+            .iter()
+            .position(|l| {
+                l.trim_start().starts_with("test-a.sh") && l.contains("ok") && l.contains("334s")
+            })
+            .unwrap_or_else(|| panic!("no replayed suite line: {lines:#?}"));
+        let verdict = lines
+            .iter()
+            .position(|l| l.starts_with("VERDICT GREEN ran=0 cached="))
+            .unwrap_or_else(|| panic!("not served from cache: {lines:#?}"));
         assert!(at < verdict, "{lines:#?}");
     }
 
@@ -1239,17 +1887,35 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     fn a_cached_green_replays_a_skipped_suite_as_skipped() {
         let (lines, calls) = replay_cached_green(Some("skip 100 0 - batch testenv 0"));
         assert_eq!(calls, 0, "a hit must not reach the runtime: {lines:#?}");
-        assert!(lines.iter().any(|l| l.contains("test-a.sh") && l.contains("SKIPPED")), "{lines:#?}");
-        assert!(!lines.iter().any(|l| l.contains("test-a.sh") && l.contains(" ok ")), "{lines:#?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("test-a.sh") && l.contains("SKIPPED")),
+            "{lines:#?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("test-a.sh") && l.contains(" ok ")),
+            "{lines:#?}"
+        );
     }
 
     #[test_id(tjkmyhx)]
     #[test]
     fn a_cached_green_with_no_suite_record_is_a_miss_and_runs() {
         let (lines, calls) = replay_cached_green(None);
-        assert!(lines.iter().any(|l| l.contains("has no record for test-a.sh — running")), "{lines:#?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("has no record for test-a.sh — running")),
+            "{lines:#?}"
+        );
         assert!(!lines.iter().any(|l| l.contains("cached=")), "{lines:#?}");
-        assert!(calls > 0, "the run did not proceed to the runtime: {lines:#?}");
+        assert!(
+            calls > 0,
+            "the run did not proceed to the runtime: {lines:#?}"
+        );
     }
 
     #[test_id(t0bvzl5)]
@@ -1258,19 +1924,43 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let dir = testkit::TempDir::new("testenv-cached-lines");
         fs::write(dir.join("test-a.sh.result"), "ok 100 5 - batch testenv 0\n").unwrap();
         let both = ["test-a.sh".to_string(), "test-b.sh".to_string()];
-        assert_eq!(cached_suite_lines(&dir, &both), Err("test-b.sh".to_string()));
-        fs::write(dir.join("test-b.sh.result"), "skip 100 0 - batch testenv 0\n").unwrap();
+        assert_eq!(
+            cached_suite_lines(&dir, &both),
+            Err("test-b.sh".to_string())
+        );
+        fs::write(
+            dir.join("test-b.sh.result"),
+            "skip 100 0 - batch testenv 0\n",
+        )
+        .unwrap();
         let lines = cached_suite_lines(&dir, &both).unwrap();
-        assert!(lines[0].contains("test-a.sh") && lines[0].contains("ok"), "{lines:?}");
-        assert!(lines[1].contains("test-b.sh") && lines[1].contains("SKIPPED"), "{lines:?}");
+        assert!(
+            lines[0].contains("test-a.sh") && lines[0].contains("ok"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].contains("test-b.sh") && lines[1].contains("SKIPPED"),
+            "{lines:?}"
+        );
     }
 }
 
 #[test_id(t6ij5vg)]
 #[test]
-fn a_sandbox_run_stopped_from_outside_names_its_sender_in_the_red_verdict_and_a_plain_red_does_not() {
-    let stopped = crate::sandbox::Stopped { sig: 15, by_pid: Some(4242), cmd: "kill -TERM 9".into(), cgroup: "/user.slice/user-1000.slice/user@1000.service/app.slice/x.service".into() }; // not a path: a cgroup name
-    let ran = crate::sandbox::Ran { rc: Some(143), secs: 424, timed_out: false, stopped: Some(stopped) };
+fn a_sandbox_run_stopped_from_outside_names_its_sender_in_the_red_verdict_and_a_plain_red_does_not()
+{
+    let stopped = crate::sandbox::Stopped {
+        sig: 15,
+        by_pid: Some(4242),
+        cmd: "kill -TERM 9".into(),
+        cgroup: "/user.slice/user-1000.slice/user@1000.service/app.slice/x.service".into(),
+    }; // not a path: a cgroup name
+    let ran = crate::sandbox::Ran {
+        rc: Some(143),
+        secs: 424,
+        timed_out: false,
+        stopped: Some(stopped),
+    };
     assert_eq!(
         sandbox_red("unit-tests.sh", &ran).verdict_line(),
         "VERDICT RED ran=1 red=1 first=unit-tests.sh: exit 143 stopped=outside sig=15 by=4242:kill cgroup=x.service"
@@ -1279,19 +1969,37 @@ fn a_sandbox_run_stopped_from_outside_names_its_sender_in_the_red_verdict_and_a_
         sandbox_metrics(&ran, 320),
         "sandbox-metrics runner=sandbox secs=424 compiled=320 rc=143 timed_out=false stopped=outside sig=15 by=4242:kill"
     );
-    let plain = crate::sandbox::Ran { stopped: None, ..ran };
-    assert_eq!(sandbox_metrics(&plain, 320), "sandbox-metrics runner=sandbox secs=424 compiled=320 rc=143 timed_out=false");
-    assert_eq!(sandbox_red("unit-tests.sh", &plain).verdict_line(), "VERDICT RED ran=1 red=1 first=unit-tests.sh: exit 143");
+    let plain = crate::sandbox::Ran {
+        stopped: None,
+        ..ran
+    };
+    assert_eq!(
+        sandbox_metrics(&plain, 320),
+        "sandbox-metrics runner=sandbox secs=424 compiled=320 rc=143 timed_out=false"
+    );
+    assert_eq!(
+        sandbox_red("unit-tests.sh", &plain).verdict_line(),
+        "VERDICT RED ran=1 red=1 first=unit-tests.sh: exit 143"
+    );
 }
 
 /// A unit run whose stub script compiles for `compile`, writes the built marker if testenv left
 /// one, then tests for `tests`. Either step ends early when this run's cap trips. The run's
 /// output, the unit result record it left, and the per-suite timeout the script was run under.
-fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> (Vec<String>, Option<String>, Option<Option<Duration>>) {
+fn timed_unit_run(
+    keys: &[(&str, &str)],
+    compile: Duration,
+    tests: Duration,
+) -> (Vec<String>, Option<String>, Option<Option<Duration>>) {
     timed_unit_run_flags(&[], keys, compile, tests)
 }
 
-fn timed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], compile: Duration, tests: Duration) -> (Vec<String>, Option<String>, Option<Option<Duration>>) {
+fn timed_unit_run_flags(
+    more_flags: &[&str],
+    keys: &[(&str, &str)],
+    compile: Duration,
+    tests: Duration,
+) -> (Vec<String>, Option<String>, Option<Option<Duration>>) {
     use crate::fixture::fake::FakeRuntime;
     let at = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
     let timeout = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -1300,7 +2008,11 @@ fn timed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], compile: Dur
         *seen.lock().unwrap() = root.to_path_buf();
         let (root, timed) = (root.to_path_buf(), timed.clone());
         rt.on(
-            |r| r.argv.get(1).is_some_and(|a| a.ends_with("spira/unit-tests.sh")),
+            |r| {
+                r.argv
+                    .get(1)
+                    .is_some_and(|a| a.ends_with("spira/unit-tests.sh"))
+            },
             move |req| {
                 *timed.lock().unwrap() = Some(req.timeout);
                 // Serial mode: the script runs on the thread the run's cap is armed on.
@@ -1309,12 +2021,20 @@ fn timed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], compile: Dur
                 let past_deadline = || req.live_deadline().is_some_and(|d| Instant::now() >= d);
                 let cut_within = |step: Duration| {
                     let began = Instant::now();
-                    while began.elapsed() < step && !crate::cap::tripped() && !past_deadline() { // clock-safe: the stub step's length, cut short by the cap's trip signal or the exec's deadline; neither has an injectable clock
+                    while began.elapsed() < step && !crate::cap::tripped() && !past_deadline() {
+                        // clock-safe: the stub step's length, cut short by the cap's trip signal or the exec's deadline; neither has an injectable clock
                         std::thread::yield_now();
                     }
                     crate::cap::tripped() || past_deadline()
                 };
-                let killed = || crate::runtime::ExecOutcome { rc: if past_deadline() { crate::runtime::RC_DEADLINE } else { crate::runtime::RC_CANCELLED }, ..Default::default() };
+                let killed = || crate::runtime::ExecOutcome {
+                    rc: if past_deadline() {
+                        crate::runtime::RC_DEADLINE
+                    } else {
+                        crate::runtime::RC_CANCELLED
+                    },
+                    ..Default::default()
+                };
                 if cut_within(compile) {
                     return killed();
                 }
@@ -1330,15 +2050,30 @@ fn timed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], compile: Dur
     };
     let record = std::cell::RefCell::new(None);
     let after = || *record.borrow_mut() = unit_result(&at.lock().unwrap());
-    let flags: Vec<&str> = more_flags.iter().copied().chain(["--mode", "serial", "--suites", "unit-tests.sh"]).collect();
-    let (.., lines) = admission_wait::run_flags_rt("none", "unit-tests.sh", None, None, &flags, "", keys, &setup, &after);
+    let flags: Vec<&str> = more_flags
+        .iter()
+        .copied()
+        .chain(["--mode", "serial", "--suites", "unit-tests.sh"])
+        .collect();
+    let (.., lines) = admission_wait::run_flags_rt(
+        "none",
+        "unit-tests.sh",
+        None,
+        None,
+        &flags,
+        "",
+        keys,
+        &setup,
+        &after,
+    );
     crate::cap::OBSERVE_CAP.with(|o| o.set(false));
     let timeout = *timeout.lock().unwrap();
     (lines, record.into_inner(), timeout)
 }
 
 fn unit_result(root: &Path) -> Option<String> {
-    admission_wait::find_file(&root.join("run/batch-results"), "unit-tests.sh.result").map(|p| fs::read_to_string(p).unwrap())
+    admission_wait::find_file(&root.join("run/batch-results"), "unit-tests.sh.result")
+        .map(|p| fs::read_to_string(p).unwrap())
 }
 
 #[test_id(t2axxuc)]
@@ -1349,25 +2084,64 @@ fn every_run_sends_one_verdict_record_naming_its_bead_suites_and_seconds() {
     let endpoint = ("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr());
     let text = |v: &str| Some(Attr::Str(v.into()));
 
-    let cut = [endpoint, ("SPIRA_TESTENV_SUITE_CAP", "0"), ("SPIRA_WORK_BEAD_ID", "sp-fixture")];
+    let cut = [
+        endpoint,
+        ("SPIRA_TESTENV_SUITE_CAP", "0"),
+        ("SPIRA_WORK_BEAD_ID", "sp-fixture"),
+    ];
     let (lines, ..) = timed_unit_run(&cut, Duration::ZERO, Duration::from_secs(20));
-    assert!(lines.last().unwrap().contains(" reason=over-cap "), "{lines:?}");
+    assert!(
+        lines.last().unwrap().contains(" reason=over-cap "),
+        "{lines:?}"
+    );
     let got = collector.events();
     assert_eq!(got.len(), 1, "{got:?}");
     let fault = &got[0];
-    assert_eq!((fault.service.as_str(), fault.body.as_str()), ("spira-testenv", "testenv.verdict"));
-    for (key, want) in [("verdict", "FAULT"), ("reason", "over-cap"), ("bead", "sp-fixture"), ("repo", "repo"), ("branch", "topic")] {
+    assert_eq!(
+        (fault.service.as_str(), fault.body.as_str()),
+        ("spira-testenv", "testenv.verdict")
+    );
+    for (key, want) in [
+        ("verdict", "FAULT"),
+        ("reason", "over-cap"),
+        ("bead", "sp-fixture"),
+        ("repo", "repo"),
+        ("branch", "topic"),
+    ] {
         assert_eq!(fault.attr(key).cloned(), text(want), "{key}: {fault:?}");
     }
     assert_eq!(fault.attr("rc"), Some(&Attr::Int(2)), "{fault:?}");
-    assert_eq!(fault.attr("suites"), Some(&Attr::Strs(vec!["unit-tests.sh".into()])), "{fault:?}");
+    assert_eq!(
+        fault.attr("suites"),
+        Some(&Attr::Strs(vec!["unit-tests.sh".into()])),
+        "{fault:?}"
+    );
     for key in ["suite_s", "slot_wait_s", "ran", "red", "skipped"] {
-        assert!(matches!(fault.attr(key), Some(Attr::Int(_))), "{key}: {fault:?}");
+        assert!(
+            matches!(fault.attr(key), Some(Attr::Int(_))),
+            "{key}: {fault:?}"
+        );
     }
-    assert_eq!((fault.attr("session"), fault.attr("tests")), (None, None), "{fault:?}");
+    assert_eq!(
+        (fault.attr("session"), fault.attr("tests")),
+        (None, None),
+        "{fault:?}"
+    );
 
-    let setup = |rt: &crate::fixture::fake::FakeRuntime, _: &Path| rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
-    let (last, ..) = admission_wait::run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &[endpoint], &setup, &|| {});
+    let setup = |rt: &crate::fixture::fake::FakeRuntime, _: &Path| {
+        rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n")
+    };
+    let (last, ..) = admission_wait::run_flags_rt(
+        "none",
+        "test-a.sh",
+        None,
+        None,
+        &["--suites", "test-a.sh"],
+        "",
+        &[endpoint],
+        &setup,
+        &|| {},
+    );
     assert!(last.starts_with("VERDICT GREEN ran=1"), "{last}");
     let got = collector.events();
     assert_eq!(got.len(), 2, "one record a run: {got:?}");
@@ -1400,16 +2174,40 @@ fn a_collector_that_is_unset_or_never_answers_changes_no_verdict_and_cannot_hold
         let took = std::cell::Cell::new(None);
         let after = || took.set(started.lock().unwrap().map(|t: Instant| t.elapsed()));
         let keys = [("SPIRA_OTEL_COLLECTOR_ENDPOINT", endpoint)];
-        let (.., lines) = admission_wait::run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &keys, &setup, &after);
-        let stdout: Vec<String> = lines.iter().filter(|l| !l.contains(" spira: batch: ")).map(|l| l.replace(|c: char| c.is_ascii_digit(), "")).collect();
-        (stdout, lines.last().unwrap().clone(), took.get().expect("the suite ran"))
+        let (.., lines) = admission_wait::run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh"],
+            "",
+            &keys,
+            &setup,
+            &after,
+        );
+        let stdout: Vec<String> = lines
+            .iter()
+            .filter(|l| !l.contains(" spira: batch: "))
+            .map(|l| l.replace(|c: char| c.is_ascii_digit(), ""))
+            .collect();
+        (
+            stdout,
+            lines.last().unwrap().clone(),
+            took.get().expect("the suite ran"),
+        )
     };
     let (unset, last, _) = run("");
     let (unanswered, _, took) = run(silent.addr());
-    assert!(silent.wait_until(|p| !p.is_empty(), Duration::from_secs(30)), "positive control: the record is on the wire");
+    assert!(
+        silent.wait_until(|p| !p.is_empty(), Duration::from_secs(30)),
+        "positive control: the record is on the wire"
+    );
     assert_eq!(unanswered, unset);
     assert!(last.starts_with("VERDICT GREEN ran=1 "), "{last}");
-    assert!(took < crate::telemetry::VERDICT_BOUND + Duration::from_secs(1), "{took:?}");
+    assert!(
+        took < crate::telemetry::VERDICT_BOUND + Duration::from_secs(1),
+        "{took:?}"
+    );
 }
 
 #[test_id(tlqbtt3)]
@@ -1430,23 +2228,66 @@ fn a_run_cut_off_by_the_watchdog_sends_its_one_record_with_the_suites_and_second
                 // Serial mode: this is the thread the cap is armed on, and it does not unwind
                 // until the watchdog has had its last act.
                 crate::cap::handle().cut(crate::cap::OVER_CAP, "cut".into());
-                exited.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("the watchdog cut the run off");
+                exited
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("the watchdog cut the run off");
                 *seen.lock().unwrap() = Some(held.events().len());
                 Default::default()
             },
         );
     };
-    let keys = [("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr()), ("SPIRA_WORK_BEAD_ID", "sp-fixture")];
+    let keys = [
+        ("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr()),
+        ("SPIRA_WORK_BEAD_ID", "sp-fixture"),
+    ];
     let flags = ["--mode", "serial", "--suites", "test-a.sh"];
-    let (last, ..) = admission_wait::run_flags_rt("none", "test-a.sh", None, None, &flags, "", &keys, &setup, &|| {});
-    assert!(last.contains(" reason=over-cap "), "positive control: the run unwound afterwards too: {last}");
-    assert_eq!(*at_exit.lock().unwrap(), Some(1), "delivered before the watchdog's exit, while the run was still stuck");
+    let (last, ..) = admission_wait::run_flags_rt(
+        "none",
+        "test-a.sh",
+        None,
+        None,
+        &flags,
+        "",
+        &keys,
+        &setup,
+        &|| {},
+    );
+    assert!(
+        last.contains(" reason=over-cap "),
+        "positive control: the run unwound afterwards too: {last}"
+    );
+    assert_eq!(
+        *at_exit.lock().unwrap(),
+        Some(1),
+        "delivered before the watchdog's exit, while the run was still stuck"
+    );
     let got = collector.events();
-    assert_eq!(got.len(), 1, "the unwound run sends no second record: {got:?}");
-    assert_eq!(got[0].attr("reason"), Some(&Attr::Str("over-cap".into())), "{got:?}");
-    assert_eq!(got[0].attr("bead"), Some(&Attr::Str("sp-fixture".into())), "{got:?}");
-    assert_eq!(got[0].attr("suites"), Some(&Attr::Strs(vec!["test-a.sh".into()])), "{got:?}");
-    assert!(matches!(got[0].attr("suite_s"), Some(Attr::Int(_))), "{got:?}");
+    assert_eq!(
+        got.len(),
+        1,
+        "the unwound run sends no second record: {got:?}"
+    );
+    assert_eq!(
+        got[0].attr("reason"),
+        Some(&Attr::Str("over-cap".into())),
+        "{got:?}"
+    );
+    assert_eq!(
+        got[0].attr("bead"),
+        Some(&Attr::Str("sp-fixture".into())),
+        "{got:?}"
+    );
+    assert_eq!(
+        got[0].attr("suites"),
+        Some(&Attr::Strs(vec!["test-a.sh".into()])),
+        "{got:?}"
+    );
+    assert!(
+        matches!(got[0].attr("suite_s"), Some(Attr::Int(_))),
+        "{got:?}"
+    );
 }
 
 #[test_id(tx15w0e)]
@@ -1455,17 +2296,34 @@ fn a_run_that_panics_still_sends_its_record() {
     use spira_otel::logs::Attr;
     let collector = spira_otel::fixture::Collector::start();
     let setup = |rt: &crate::fixture::fake::FakeRuntime, _: &Path| {
-        rt.on(|r| r.argv.last().is_some_and(|a| a.ends_with("test-a.sh")), |_| panic!("planted"));
+        rt.on(
+            |r| r.argv.last().is_some_and(|a| a.ends_with("test-a.sh")),
+            |_| panic!("planted"),
+        );
     };
     let keys = [("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr())];
     let flags = ["--mode", "serial", "--suites", "test-a.sh"];
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        admission_wait::run_flags_rt("none", "test-a.sh", None, None, &flags, "", &keys, &setup, &|| {})
+        admission_wait::run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &flags,
+            "",
+            &keys,
+            &setup,
+            &|| {},
+        )
     }));
     assert!(ran.is_err(), "the panic still reaches the caller");
     let got = collector.events();
     assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!(got[0].attr("reason"), Some(&Attr::Str("exit-101".into())), "{got:?}");
+    assert_eq!(
+        got[0].attr("reason"),
+        Some(&Attr::Str("exit-101".into())),
+        "{got:?}"
+    );
     assert_eq!(got[0].attr("rc"), Some(&Attr::Int(101)), "{got:?}");
 }
 
@@ -1475,7 +2333,11 @@ fn sandboxed_unit_run(keys: &[(&str, &str)], stub: &str) -> (Vec<String>, Option
     sandboxed_unit_run_flags(&[], keys, stub)
 }
 
-fn sandboxed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], stub: &str) -> (Vec<String>, Option<String>) {
+fn sandboxed_unit_run_flags(
+    more_flags: &[&str],
+    keys: &[(&str, &str)],
+    stub: &str,
+) -> (Vec<String>, Option<String>) {
     let tools = testkit::TempDir::new("testenv-bwrap-stand-in");
     let bwrap = tools.path().join("bwrap");
     testkit::write_exe(
@@ -1489,13 +2351,33 @@ fn sandboxed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], stub: &s
     crate::cap::OBSERVE_CAP.with(|o| o.set(true));
     let at = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
     let seen = at.clone();
-    let setup = move |_: &crate::fixture::fake::FakeRuntime, root: &Path| *seen.lock().unwrap() = root.to_path_buf();
+    let setup = move |_: &crate::fixture::fake::FakeRuntime, root: &Path| {
+        *seen.lock().unwrap() = root.to_path_buf()
+    };
     let record = std::cell::RefCell::new(None);
     let after = || *record.borrow_mut() = unit_result(&at.lock().unwrap());
     let target = tools.path().join("targets").display().to_string();
-    let keys: Vec<(&str, &str)> = keys.iter().copied().chain([("SPIRA_TESTENV_SANDBOX_TARGET_ROOT", target.as_str())]).collect();
-    let flags: Vec<&str> = more_flags.iter().copied().chain(["--runner", "sandbox", "--suites", "unit-tests.sh"]).collect();
-    let (.., lines) = admission_wait::run_flags_rt("none", "unit-tests.sh", None, None, &flags, "", &keys, &setup, &after);
+    let keys: Vec<(&str, &str)> = keys
+        .iter()
+        .copied()
+        .chain([("SPIRA_TESTENV_SANDBOX_TARGET_ROOT", target.as_str())])
+        .collect();
+    let flags: Vec<&str> = more_flags
+        .iter()
+        .copied()
+        .chain(["--runner", "sandbox", "--suites", "unit-tests.sh"])
+        .collect();
+    let (.., lines) = admission_wait::run_flags_rt(
+        "none",
+        "unit-tests.sh",
+        None,
+        None,
+        &flags,
+        "",
+        &keys,
+        &setup,
+        &after,
+    );
     crate::cap::OBSERVE_CAP.with(|o| o.set(false));
     BWRAP_STAND_IN.with(|b| *b.borrow_mut() = None);
     (lines, record.into_inner())
@@ -1503,37 +2385,76 @@ fn sandboxed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], stub: &s
 
 fn assert_build_hang(lines: &[String]) {
     let last = lines.last().unwrap();
-    assert!(last.starts_with("VERDICT FAULT rc=2 ") && last.contains(" reason=build-hang "), "{lines:?}");
+    assert!(
+        last.starts_with("VERDICT FAULT rc=2 ") && last.contains(" reason=build-hang "),
+        "{lines:?}"
+    );
     let want = "unit-tests: compile still running at the 1s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after ";
-    assert!(lines.iter().any(|l| l.contains(want) && l.ends_with("s — a hang, not a test verdict")), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(want) && l.ends_with("s — a hang, not a test verdict")),
+        "{lines:?}"
+    );
     assert!(!lines.iter().any(|l| l.contains("over-cap")), "{lines:?}");
 }
 
 #[test_id(t8vl4hd)]
 #[test]
 fn a_compile_longer_than_the_suite_cap_does_not_spend_it_and_the_tests_verdict_stands() {
-    let (lines, _, timeout) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::from_secs(6), Duration::ZERO);
+    let (lines, _, timeout) = timed_unit_run(
+        &[("SPIRA_TESTENV_SUITE_CAP", "5")],
+        Duration::from_secs(6),
+        Duration::ZERO,
+    );
     let last = lines.last().unwrap();
     assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:?}");
-    assert!(last.contains(" slot_wait=0s "), "a compile is not queueing: {lines:?}");
-    assert_eq!(timeout, Some(None), "the per-suite timeout bounds no compile");
+    assert!(
+        last.contains(" slot_wait=0s "),
+        "a compile is not queueing: {lines:?}"
+    );
+    assert_eq!(
+        timeout,
+        Some(None),
+        "the per-suite timeout bounds no compile"
+    );
 }
 
 #[test_id(txa9gwx)]
 #[test]
 fn a_compile_still_running_at_the_hang_guard_is_a_build_hang_and_no_test_verdict() {
-    let keys = [("SPIRA_TESTENV_SUITE_CAP", "600"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "1")];
+    let keys = [
+        ("SPIRA_TESTENV_SUITE_CAP", "600"),
+        ("SPIRA_TESTENV_BUILD_HANG_SECS", "1"),
+    ];
     let (lines, record, _) = timed_unit_run(&keys, Duration::from_secs(15), Duration::ZERO);
     assert_build_hang(&lines);
-    assert!(record.as_deref().is_none_or(|r| r.starts_with("unreached ")), "{record:?}");
+    assert!(
+        record
+            .as_deref()
+            .is_none_or(|r| r.starts_with("unreached ")),
+        "{record:?}"
+    );
 }
 
 #[test_id(t15699s)]
 #[test]
 fn tests_that_outlive_the_suite_cap_after_the_compile_are_still_over_cap() {
-    let (lines, ..) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::ZERO, Duration::from_secs(20));
-    assert!(lines.last().unwrap().contains(" reason=over-cap "), "{lines:?}");
-    assert!(lines.iter().any(|l| l.contains("was still running at the 5s cap (suite cap)")), "{lines:?}");
+    let (lines, ..) = timed_unit_run(
+        &[("SPIRA_TESTENV_SUITE_CAP", "5")],
+        Duration::ZERO,
+        Duration::from_secs(20),
+    );
+    assert!(
+        lines.last().unwrap().contains(" reason=over-cap "),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("was still running at the 5s cap (suite cap)")),
+        "{lines:?}"
+    );
 }
 
 #[test_id(tc60liy)]
@@ -1541,16 +2462,29 @@ fn tests_that_outlive_the_suite_cap_after_the_compile_are_still_over_cap() {
 fn a_sandboxed_compile_longer_than_the_suite_cap_does_not_spend_it() {
     let stub = "sleep 6; echo built > \"$tree/target/unit-tests.built\"";
     let (lines, record) = sandboxed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], stub);
-    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 slot_wait=0s "), "{lines:?}");
-    assert!(record.as_deref().is_some_and(|r| r.starts_with("ok ")), "{record:?}");
+    assert!(
+        lines
+            .last()
+            .unwrap()
+            .starts_with("VERDICT GREEN ran=1 slot_wait=0s "),
+        "{lines:?}"
+    );
+    assert!(
+        record.as_deref().is_some_and(|r| r.starts_with("ok ")),
+        "{record:?}"
+    );
 }
 
 #[test_id(tm48ky5)]
 #[test]
 fn a_sandboxed_compile_at_the_hang_guard_is_a_build_hang_that_leaves_no_result_record() {
     // Ends with its supervisor, which the cut kills.
-    let stub = "n=0; while kill -0 $PPID 2>/dev/null && [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done";
-    let keys = [("SPIRA_TESTENV_SUITE_CAP", "600"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "1")];
+    let stub =
+        "n=0; while kill -0 $PPID 2>/dev/null && [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done";
+    let keys = [
+        ("SPIRA_TESTENV_SUITE_CAP", "600"),
+        ("SPIRA_TESTENV_BUILD_HANG_SECS", "1"),
+    ];
     let (lines, record) = sandboxed_unit_run(&keys, stub);
     assert_build_hang(&lines);
     assert_eq!(record, None);
@@ -1559,15 +2493,31 @@ fn a_sandboxed_compile_at_the_hang_guard_is_a_build_hang_that_leaves_no_result_r
 #[test_id(txiqru4)]
 #[test]
 fn under_a_deadline_the_unit_tiers_compile_does_not_spend_it() {
-    let (lines, ..) = timed_unit_run_flags(&["--deadline", "6"], &[], Duration::from_secs(7), Duration::ZERO);
-    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+    let (lines, ..) = timed_unit_run_flags(
+        &["--deadline", "6"],
+        &[],
+        Duration::from_secs(7),
+        Duration::ZERO,
+    );
+    assert!(
+        lines.last().unwrap().starts_with("VERDICT GREEN ran=1"),
+        "{lines:?}"
+    );
 }
 
 #[test_id(tv2ntut)]
 #[test]
 fn under_a_deadline_unit_tests_that_outlive_it_after_the_compile_are_still_deferred() {
-    let (lines, ..) = timed_unit_run_flags(&["--deadline", "4"], &[], Duration::ZERO, Duration::from_secs(20));
-    assert!(lines.last().unwrap().contains(" reason=deadline-suites "), "{lines:?}");
+    let (lines, ..) = timed_unit_run_flags(
+        &["--deadline", "4"],
+        &[],
+        Duration::ZERO,
+        Duration::from_secs(20),
+    );
+    assert!(
+        lines.last().unwrap().contains(" reason=deadline-suites "),
+        "{lines:?}"
+    );
 }
 
 #[test_id(tg72d3f)]
@@ -1575,8 +2525,14 @@ fn under_a_deadline_unit_tests_that_outlive_it_after_the_compile_are_still_defer
 fn under_a_deadline_a_sandboxed_compile_does_not_spend_it() {
     let stub = "sleep 6; echo built > \"$tree/target/unit-tests.built\"";
     let (lines, record) = sandboxed_unit_run_flags(&["--deadline", "5"], &[], stub);
-    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
-    assert!(record.as_deref().is_some_and(|r| r.starts_with("ok ")), "{record:?}");
+    assert!(
+        lines.last().unwrap().starts_with("VERDICT GREEN ran=1"),
+        "{lines:?}"
+    );
+    assert!(
+        record.as_deref().is_some_and(|r| r.starts_with("ok ")),
+        "{record:?}"
+    );
 }
 
 // ---- the host build is outside the deadline and the cap, under the hang guard ------------
@@ -1589,13 +2545,19 @@ struct SlowBuild {
 
 impl SlowBuild {
     fn taking(secs: u64) -> Self {
-        SlowBuild { takes: Duration::from_secs(secs), cap_counted: Default::default() }
+        SlowBuild {
+            takes: Duration::from_secs(secs),
+            cap_counted: Default::default(),
+        }
     }
 }
 
 impl Builder for SlowBuild {
     fn build(&self, _: &Path, _: &str, cutoff: Option<Instant>) -> Result<Duration, BuildError> {
-        self.cap_counted.store(crate::cap::armed_here(), std::sync::atomic::Ordering::SeqCst);
+        self.cap_counted.store(
+            crate::cap::armed_here(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         let began = Instant::now();
         // clock-safe: the stub build's length; the Builder seam takes no clock
         while began.elapsed() < self.takes {
@@ -1611,17 +2573,32 @@ impl Builder for SlowBuild {
 
 fn assert_host_build_hang(lines: &[String], guard: u64) {
     let want = format!("batch: cargo was still building at the {guard}s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after ");
-    assert!(lines.iter().any(|l| l.contains(&want) && l.ends_with("s — a hang, not the candidate's build failure")), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(&want)
+                && l.ends_with("s — a hang, not the candidate's build failure")),
+        "{lines:?}"
+    );
 }
 
 /// One green suite behind `builder`'s host build. The output, the `__batch__` timing row and
 /// `runner.meta`.
-fn built_run(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild) -> (Vec<String>, Option<serde_json::Value>, String) {
+fn built_run(
+    flags: &[&str],
+    keys: &[(&str, &str)],
+    builder: &SlowBuild,
+) -> (Vec<String>, Option<serde_json::Value>, String) {
     built_run_on(flags, keys, builder, &|_| {})
 }
 
 /// [`built_run`] with `script` adding to the fake container's answers.
-fn built_run_on(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild, script: &dyn Fn(&crate::fixture::fake::FakeRuntime)) -> (Vec<String>, Option<serde_json::Value>, String) {
+fn built_run_on(
+    flags: &[&str],
+    keys: &[(&str, &str)],
+    builder: &SlowBuild,
+    script: &dyn Fn(&crate::fixture::fake::FakeRuntime),
+) -> (Vec<String>, Option<serde_json::Value>, String) {
     let at = std::sync::Mutex::new(PathBuf::new());
     let setup = |rt: &crate::fixture::fake::FakeRuntime, root: &Path| {
         *at.lock().unwrap() = root.to_path_buf();
@@ -1631,34 +2608,75 @@ fn built_run_on(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild, scri
     let left = std::cell::RefCell::new((None, String::new()));
     let after = || {
         let run = at.lock().unwrap().join("run");
-        let rows = admission_wait::find_file(&run, "suite-timing.jsonl").map(|p| fs::read_to_string(p).unwrap()).unwrap_or_default();
-        let batch = rows.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).find(|v| v["suite"] == "__batch__");
-        let meta = admission_wait::find_file(&run.join("batch-results"), "runner.meta").map(|p| fs::read_to_string(p).unwrap()).unwrap_or_default();
+        let rows = admission_wait::find_file(&run, "suite-timing.jsonl")
+            .map(|p| fs::read_to_string(p).unwrap())
+            .unwrap_or_default();
+        let batch = rows
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .find(|v| v["suite"] == "__batch__");
+        let meta = admission_wait::find_file(&run.join("batch-results"), "runner.meta")
+            .map(|p| fs::read_to_string(p).unwrap())
+            .unwrap_or_default();
         *left.borrow_mut() = (batch, meta);
     };
-    let flags: Vec<&str> = flags.iter().copied().chain(["--suites", "test-a.sh"]).collect();
-    let (.., lines) = admission_wait::run_flags_built("none", "test-a.sh", None, None, &flags, "", keys, &setup, &after, builder);
+    let flags: Vec<&str> = flags
+        .iter()
+        .copied()
+        .chain(["--suites", "test-a.sh"])
+        .collect();
+    let (.., lines) = admission_wait::run_flags_built(
+        "none",
+        "test-a.sh",
+        None,
+        None,
+        &flags,
+        "",
+        keys,
+        &setup,
+        &after,
+        builder,
+    );
     let (batch, meta) = left.into_inner();
     (lines, batch, meta)
 }
 
 #[test_id(t5wgzty)]
 #[test]
-fn a_build_longer_than_the_setup_share_and_the_gate_cap_spends_neither_and_the_suites_verdict_stands() {
-    let keys = [("SPIRA_TESTENV_SETUP_SHARE", "40"), ("SPIRA_TESTENV_GATE_CAP", "2")];
+fn a_build_longer_than_the_setup_share_and_the_gate_cap_spends_neither_and_the_suites_verdict_stands(
+) {
+    let keys = [
+        ("SPIRA_TESTENV_SETUP_SHARE", "40"),
+        ("SPIRA_TESTENV_GATE_CAP", "2"),
+    ];
     let build = SlowBuild::taking(5);
     let (lines, ..) = built_run(&["--deadline", "10"], &keys, &build);
-    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 deferred=0 (deadline 10s) slot_wait=0s "), "{lines:?}");
-    assert!(!build.cap_counted.load(std::sync::atomic::Ordering::SeqCst), "the run's cap counted during the build");
+    assert!(
+        lines
+            .last()
+            .unwrap()
+            .starts_with("VERDICT GREEN ran=1 deferred=0 (deadline 10s) slot_wait=0s "),
+        "{lines:?}"
+    );
+    assert!(
+        !build.cap_counted.load(std::sync::atomic::Ordering::SeqCst),
+        "the run's cap counted during the build"
+    );
 }
 
 #[test_id(tapu8lh)]
 #[test]
 fn a_build_still_running_at_the_hang_guard_is_a_build_hang_named_with_its_seconds() {
-    let keys = [("SPIRA_TESTENV_SETUP_SHARE", "20"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "3")];
+    let keys = [
+        ("SPIRA_TESTENV_SETUP_SHARE", "20"),
+        ("SPIRA_TESTENV_BUILD_HANG_SECS", "3"),
+    ];
     let (lines, ..) = built_run(&["--deadline", "10"], &keys, &SlowBuild::taking(60));
     let last = lines.last().unwrap();
-    assert!(last.starts_with("VERDICT FAULT rc=2 ran=0 reason=build-hang"), "{lines:?}");
+    assert!(
+        last.starts_with("VERDICT FAULT rc=2 ran=0 reason=build-hang"),
+        "{lines:?}"
+    );
     assert_host_build_hang(&lines, 3);
 }
 
@@ -1666,14 +2684,30 @@ fn a_build_still_running_at_the_hang_guard_is_a_build_hang_named_with_its_second
 #[test]
 fn the_batch_rows_setup_seconds_leave_out_the_build_which_runner_meta_records() {
     let (lines, row, meta) = built_run(&["--deadline", "600"], &[], &SlowBuild::taking(4));
-    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
-    let field = |k: &str| row.as_ref().and_then(|r| r[k].as_u64()).unwrap_or_else(|| panic!("no {k}: {row:?}"));
+    assert!(
+        lines.last().unwrap().starts_with("VERDICT GREEN ran=1"),
+        "{lines:?}"
+    );
+    let field = |k: &str| {
+        row.as_ref()
+            .and_then(|r| r[k].as_u64())
+            .unwrap_or_else(|| panic!("no {k}: {row:?}"))
+    };
     let (setup, wall) = (field("setup_secs"), field("wall_secs"));
     // However loaded the host, a run's wall holds its setup and, apart from it, its build.
-    assert!(setup + 4 <= wall, "setup_secs {setup} of {wall}s wall counts the 4s build");
+    assert!(
+        setup + 4 <= wall,
+        "setup_secs {setup} of {wall}s wall counts the 4s build"
+    );
     let excused = field("excused_secs");
-    assert!(excused >= 4, "excused_secs {excused} leaves out part of the 4s build");
-    assert!(setup + excused <= wall, "setup_secs {setup} + excused_secs {excused} exceed {wall}s wall");
+    assert!(
+        excused >= 4,
+        "excused_secs {excused} leaves out part of the 4s build"
+    );
+    assert!(
+        setup + excused <= wall,
+        "setup_secs {setup} + excused_secs {excused} exceed {wall}s wall"
+    );
     assert!(meta.lines().any(|l| l == "build_wall_s=4"), "{meta}");
 }
 
@@ -1681,14 +2715,36 @@ fn the_batch_rows_setup_seconds_leave_out_the_build_which_runner_meta_records() 
 #[test]
 fn a_trial_cut_at_its_setup_share_still_records_the_seconds_it_excused() {
     let cut_at_up = |rt: &crate::fixture::fake::FakeRuntime| {
-        rt.testenv_rc.lock().unwrap().insert("up".into(), crate::runtime::RC_DEADLINE);
+        rt.testenv_rc
+            .lock()
+            .unwrap()
+            .insert("up".into(), crate::runtime::RC_DEADLINE);
     };
-    let (lines, row, _) = built_run_on(&["--deadline", "600"], &[], &SlowBuild::taking(2), &cut_at_up);
-    let field = |k: &str| row.as_ref().and_then(|r| r[k].as_u64()).unwrap_or_else(|| panic!("no {k}: {row:?} {lines:?}"));
+    let (lines, row, _) = built_run_on(
+        &["--deadline", "600"],
+        &[],
+        &SlowBuild::taking(2),
+        &cut_at_up,
+    );
+    let field = |k: &str| {
+        row.as_ref()
+            .and_then(|r| r[k].as_u64())
+            .unwrap_or_else(|| panic!("no {k}: {row:?} {lines:?}"))
+    };
     assert_eq!(field("rc"), 2, "{row:?}");
-    let (setup, excused, wall) = (field("setup_secs"), field("excused_secs"), field("wall_secs"));
-    assert!(excused >= 2, "excused_secs {excused} leaves out part of the 2s build");
-    assert!(setup + excused <= wall, "setup_secs {setup} + excused_secs {excused} exceed {wall}s wall");
+    let (setup, excused, wall) = (
+        field("setup_secs"),
+        field("excused_secs"),
+        field("wall_secs"),
+    );
+    assert!(
+        excused >= 2,
+        "excused_secs {excused} leaves out part of the 2s build"
+    );
+    assert!(
+        setup + excused <= wall,
+        "setup_secs {setup} + excused_secs {excused} exceed {wall}s wall"
+    );
 }
 
 #[test_id(ta5k0j2)]
@@ -1696,17 +2752,43 @@ fn a_trial_cut_at_its_setup_share_still_records_the_seconds_it_excused() {
 fn without_a_deadline_the_host_build_is_outside_the_suite_cap_and_under_the_same_hang_guard() {
     let build = SlowBuild::taking(3);
     let (lines, ..) = built_run(&[], &[("SPIRA_TESTENV_SUITE_CAP", "600")], &build);
-    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 slot_wait=0s "), "{lines:?}");
-    assert!(!build.cap_counted.load(std::sync::atomic::Ordering::SeqCst), "the suite cap counted during the build");
-    let (lines, ..) = built_run(&[], &[("SPIRA_TESTENV_BUILD_HANG_SECS", "1")], &SlowBuild::taking(60));
-    assert!(lines.last().unwrap().starts_with("VERDICT FAULT rc=2 ran=0 reason=build-hang"), "{lines:?}");
+    assert!(
+        lines
+            .last()
+            .unwrap()
+            .starts_with("VERDICT GREEN ran=1 slot_wait=0s "),
+        "{lines:?}"
+    );
+    assert!(
+        !build.cap_counted.load(std::sync::atomic::Ordering::SeqCst),
+        "the suite cap counted during the build"
+    );
+    let (lines, ..) = built_run(
+        &[],
+        &[("SPIRA_TESTENV_BUILD_HANG_SECS", "1")],
+        &SlowBuild::taking(60),
+    );
+    assert!(
+        lines
+            .last()
+            .unwrap()
+            .starts_with("VERDICT FAULT rc=2 ran=0 reason=build-hang"),
+        "{lines:?}"
+    );
     assert_host_build_hang(&lines, 1);
 }
 
 #[test_id(t11y1jt)]
 #[test]
 fn in_a_mixed_selection_the_unit_script_runs_with_no_suite_beside_it() {
-    let (.., lines) = admission_wait::run_flags("none", "unit-tests.sh,test-a.sh", None, None, &["--suites", "test-a.sh,unit-tests.sh"], "");
+    let (.., lines) = admission_wait::run_flags(
+        "none",
+        "unit-tests.sh,test-a.sh",
+        None,
+        None,
+        &["--suites", "test-a.sh,unit-tests.sh"],
+        "",
+    );
     assert!(lines.iter().any(|l| l.contains("draining for exclusive suite unit-tests.sh (the suite cap stands still while it compiles)")), "{lines:?}");
 }
 
@@ -1718,11 +2800,24 @@ fn a_unit_runs_clean_report_is_pushed_under_mode_unit_tests_and_its_copy_removed
     fs::create_dir_all(copy.parent().unwrap()).unwrap();
     fs::write(&copy, r#"{"at":"2026-09-29T19:18:40.000000000Z","rc":0,"acts":[{"branch":"whole-workspace","cause":"missing-record","inputs":[],"crates":[],"bytes":9,"files":1}]}"#).unwrap();
     let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
-    let sink = spira_otel::metrics::MetricsSink::new(Some(&addr), "build-dir", std::time::Duration::from_secs(2));
+    let sink = spira_otel::metrics::MetricsSink::new(
+        Some(&addr),
+        "build-dir",
+        std::time::Duration::from_secs(2),
+    );
     crate::unit::push_clean_report(d.path(), "unit-volume", "spira/some-branch", "spira", &sink);
     let body = h.join().unwrap();
-    for want in ["build_dir_clean_bytes", "mode", "unit-tests", "unit-volume", "spira/some-branch"] {
+    for want in [
+        "build_dir_clean_bytes",
+        "mode",
+        "unit-tests",
+        "unit-volume",
+        "spira/some-branch",
+    ] {
         assert!(body.contains(want), "{want} missing from the push");
     }
-    assert!(!copy.exists(), "a read copy is removed, so no later run pushes it again");
+    assert!(
+        !copy.exists(),
+        "a read copy is removed, so no later run pushes it again"
+    );
 }

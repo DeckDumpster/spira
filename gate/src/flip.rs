@@ -27,7 +27,10 @@ pub fn bead_id(out: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_str(&out[start..])
         .map_err(|e| format!("bead.sh file: unparsed output: {e}"))?;
     let v = match v {
-        serde_json::Value::Array(a) => a.into_iter().next().ok_or("bead.sh file: empty JSON array")?,
+        serde_json::Value::Array(a) => a
+            .into_iter()
+            .next()
+            .ok_or("bead.sh file: empty JSON array")?,
         o => o,
     };
     v.get("id")
@@ -38,12 +41,27 @@ pub fn bead_id(out: &str) -> Result<String, String> {
 
 /// Files a bead for `batcher`-persona work in `repo` and returns its id, parsed from the JSON
 /// (law-never-derive-an-id-from-output).
-pub fn file_bead(tmp_dir: &Path, repo: &str, persona: &str, tag: &str, title: &str, body: &str) -> Result<String, String> {
+pub fn file_bead(
+    tmp_dir: &Path,
+    repo: &str,
+    persona: &str,
+    tag: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, String> {
     file_bead_via(&Bounded::output, tmp_dir, repo, persona, tag, title, body)
 }
 
 /// [`file_bead`], its child run by `run`.
-pub fn file_bead_via(run: Runner, tmp_dir: &Path, repo: &str, persona: &str, tag: &str, title: &str, body: &str) -> Result<String, String> {
+pub fn file_bead_via(
+    run: Runner,
+    tmp_dir: &Path,
+    repo: &str,
+    persona: &str,
+    tag: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, String> {
     fs::create_dir_all(tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
     let now = spira_config::vtime::now_epoch();
     let tmp = tmp_dir.join(format!("{tag}-{repo}-{now}.txt"));
@@ -52,11 +70,20 @@ pub fn file_bead_via(run: Runner, tmp_dir: &Path, repo: &str, persona: &str, tag
     let out = spira_config::release_env::child_path_env_for_process().and_then(|path| {
         run(spira_config::bounded::bounded_for("bead.sh", FILE_DEADLINE)
             .envs(path)
-            .args(["file", title, "--for", persona, "--repo", repo, "--harness-title", "--body-file"])
+            .args([
+                "file",
+                title,
+                "--for",
+                persona,
+                "--repo",
+                repo,
+                "--harness-title",
+                "--body-file",
+            ])
             .arg(&tmp)
             .arg("--json")
             .stdin(Stdio::null()))
-            .map_err(|e| format!("bead.sh file: {e}"))
+        .map_err(|e| format!("bead.sh file: {e}"))
     });
     let _ = fs::remove_file(&tmp);
     let out = out?;
@@ -72,19 +99,37 @@ pub fn file_bead_via(run: Runner, tmp_dir: &Path, repo: &str, persona: &str, tag
 }
 
 /// `test-registry disable` of `test` for the registry's own hold, as `actor`.
-pub fn registry_disable(bin: &str, home: &Path, test: &str, bead: &str, reason: &str, actor: &str) -> Result<DisabledRow, String> {
+pub fn registry_disable(
+    bin: &str,
+    home: &Path,
+    test: &str,
+    bead: &str,
+    reason: &str,
+    actor: &str,
+) -> Result<DisabledRow, String> {
     registry_disable_via(&Bounded::output, bin, home, test, bead, reason, actor)
 }
 
 /// [`registry_disable`], its child run by `run`.
-pub fn registry_disable_via(run: Runner, bin: &str, home: &Path, test: &str, bead: &str, reason: &str, actor: &str) -> Result<DisabledRow, String> {
+pub fn registry_disable_via(
+    run: Runner,
+    bin: &str,
+    home: &Path,
+    test: &str,
+    bead: &str,
+    reason: &str,
+    actor: &str,
+) -> Result<DisabledRow, String> {
     // batch-job: a registry write, bounded by the registry's own busy timeout
     // FORK-EDGE: machine leg test-registry (disable a flipped test)
     let out = run(spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
-        .args(["disable", "--json", "--test", test, "--bead", bead, "--reason", reason, "--actor", actor])
+        .args([
+            "disable", "--json", "--test", test, "--bead", bead, "--reason", reason, "--actor",
+            actor,
+        ])
         .env(crate::real::HOME_ENV, home)
         .stdin(Stdio::null()))
-        .map_err(|e| format!("{bin} disable: {e}"))?;
+    .map_err(|e| format!("{bin} disable: {e}"))?;
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
         return Err(format!(
@@ -99,27 +144,41 @@ pub fn registry_disable_via(run: Runner, bin: &str, home: &Path, test: &str, bea
 
 /// `test-registry history` of `test`: its past rows and their fix beads.
 pub fn registry_history(bin: &str, home: &Path, test: &str) -> Result<String, String> {
-    let out = Bounded::output(spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
-        .args(["history", "--test", test])
-        .env(crate::real::HOME_ENV, home)
-        .stdin(Stdio::null()))
-        .map_err(|e| format!("{bin} history: {e}"))?;
+    let out = Bounded::output(
+        spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
+            .args(["history", "--test", test])
+            .env(crate::real::HOME_ENV, home)
+            .stdin(Stdio::null()),
+    )
+    .map_err(|e| format!("{bin} history: {e}"))?;
     if !out.status.success() {
-        return Err(format!("{bin} history --test {test} exited {}: {}", out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "{bin} history --test {test} exited {}: {}",
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The row in `test-registry disable --json`'s stdout.
 pub fn parse_disabled_row(said: &str) -> Result<DisabledRow, String> {
-    let v: serde_json::Value = serde_json::from_str(said).map_err(|e| format!("unparsed output: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(said).map_err(|e| format!("unparsed output: {e}"))?;
     let row = &v["row"];
-    let text = |k: &str| row[k].as_str().map(str::to_string).ok_or_else(|| format!("no {k} in {said}"));
+    let text = |k: &str| {
+        row[k]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("no {k} in {said}"))
+    };
     Ok(DisabledRow {
         test: text("test")?,
         state: text("state")?,
         bead: text("bead")?,
-        until: row["until"].as_i64().ok_or_else(|| format!("no until in {said}"))?,
+        until: row["until"]
+            .as_i64()
+            .ok_or_else(|| format!("no until in {said}"))?,
     })
 }
 
@@ -137,10 +196,21 @@ mod tests {
             &tool,
             &format!("#!/bin/sh\necho \"$@\" > {}\necho '{{\"row\":{{\"test\":\"test:t0aaaaa\",\"state\":\"disabled\",\"bead\":\"sp-fix\",\"until\":1790000000}}}}'\n", log.display()),
         );
-        let row = registry_disable(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa", "sp-fix", "flipped", "gate").unwrap();
+        let row = registry_disable(
+            tool.to_str().unwrap(),
+            dir.path(),
+            "test:t0aaaaa",
+            "sp-fix",
+            "flipped",
+            "gate",
+        )
+        .unwrap();
         assert_eq!((row.bead.as_str(), row.until), ("sp-fix", 1790000000));
         let argv = std::fs::read_to_string(&log).unwrap();
-        assert!(argv.contains("--test test:t0aaaaa --bead sp-fix --reason flipped --actor gate"), "{argv}");
+        assert!(
+            argv.contains("--test test:t0aaaaa --bead sp-fix --reason flipped --actor gate"),
+            "{argv}"
+        );
     }
 
     #[test_id(t9xp7ub)]
@@ -149,7 +219,15 @@ mod tests {
         let dir = testkit::TempDir::new("gate-flip-refused");
         let tool = dir.path().join("test-registry");
         testkit::write_exe(&tool, "#!/bin/sh\necho busy\nexit 3\n");
-        let e = registry_disable(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa", "sp-fix", "r", "gate").unwrap_err();
+        let e = registry_disable(
+            tool.to_str().unwrap(),
+            dir.path(),
+            "test:t0aaaaa",
+            "sp-fix",
+            "r",
+            "gate",
+        )
+        .unwrap_err();
         assert!(e.contains("exited 3") && e.contains("busy"), "{e}");
     }
 
@@ -160,8 +238,15 @@ mod tests {
         let tool = dir.path().join("test-registry");
         testkit::write_exe(&tool, "#!/bin/sh\necho \"$1 $2 $3: disabled by sp-old\"\n");
         let said = registry_history(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa").unwrap();
-        assert_eq!(said.trim(), "history --test test:t0aaaaa: disabled by sp-old");
+        assert_eq!(
+            said.trim(),
+            "history --test test:t0aaaaa: disabled by sp-old"
+        );
         testkit::write_exe(&tool, "#!/bin/sh\nexit 3\n");
-        assert!(registry_history(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa").unwrap_err().contains("exited 3"));
+        assert!(
+            registry_history(tool.to_str().unwrap(), dir.path(), "test:t0aaaaa")
+                .unwrap_err()
+                .contains("exited 3")
+        );
     }
 }

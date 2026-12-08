@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use spira_otel::vlogs::ShipCounts;
 
-use crate::event::{EffectSpec, Event, EventId, EventKind, StreamKey, EFFECT_FAILED, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT};
+use crate::event::{
+    EffectSpec, Event, EventId, EventKind, StreamKey, EFFECT_FAILED, EFFECT_SUCCEEDED,
+    EFFECT_TIMED_OUT,
+};
 use crate::{Class, Result, RuntimeError};
 
 pub fn is_outcome(tag: &str) -> bool {
@@ -85,12 +88,22 @@ pub struct Turn {
 
 impl Turn {
     pub fn is_empty(&self) -> bool {
-        self.state.is_empty() && self.cleared.is_empty() && self.effects.is_empty() && self.resolved.is_empty() && self.schedules.is_empty() && self.fired.is_empty()
+        self.state.is_empty()
+            && self.cleared.is_empty()
+            && self.effects.is_empty()
+            && self.resolved.is_empty()
+            && self.schedules.is_empty()
+            && self.fired.is_empty()
     }
 
     /// Every task whose rows the turn carries.
     pub fn task_names(&self) -> BTreeSet<&str> {
-        let rows = self.state.iter().map(|r| &r.task).chain(self.cleared.iter().map(|c| &c.0)).chain(self.effects.iter().map(|e| &e.task));
+        let rows = self
+            .state
+            .iter()
+            .map(|r| &r.task)
+            .chain(self.cleared.iter().map(|c| &c.0))
+            .chain(self.effects.iter().map(|e| &e.task));
         rows.chain(&self.tasks).map(String::as_str).collect()
     }
 }
@@ -161,7 +174,11 @@ impl MemJournal {
 
     /// The turns committed from the `start`th on.
     pub fn commits_from(&self, start: usize) -> Vec<Turn> {
-        self.lock().commits.get(start..).unwrap_or_default().to_vec()
+        self.lock()
+            .commits
+            .get(start..)
+            .unwrap_or_default()
+            .to_vec()
     }
 
     /// One state row as stored.
@@ -176,7 +193,11 @@ impl MemJournal {
 
     /// Every state key as stored.
     pub fn state(&self) -> BTreeMap<(String, String), String> {
-        self.lock().state.iter().map(|(k, r)| (k.clone(), r.value.clone())).collect()
+        self.lock()
+            .state
+            .iter()
+            .map(|(k, r)| (k.clone(), r.value.clone()))
+            .collect()
     }
 }
 
@@ -190,7 +211,12 @@ impl Journal for MemJournal {
         Ok(Boot {
             state: m.state.values().cloned().collect(),
             effects: m.effects.values().cloned().collect(),
-            schedules: m.schedules.values().filter(|(_, fired)| !fired).map(|(r, _)| r.clone()).collect(),
+            schedules: m
+                .schedules
+                .values()
+                .filter(|(_, fired)| !fired)
+                .map(|(r, _)| r.clone())
+                .collect(),
         })
     }
 
@@ -204,11 +230,15 @@ impl Journal for MemJournal {
             m.state.remove(key);
         }
         for e in &turn.effects {
-            m.effects.insert((e.task.clone(), e.ekey.clone()), e.clone());
+            m.effects
+                .insert((e.task.clone(), e.ekey.clone()), e.clone());
         }
-        m.effects.retain(|_, row| !turn.resolved.contains(&row.request_id));
+        m.effects
+            .retain(|_, row| !turn.resolved.contains(&row.request_id));
         for r in &turn.schedules {
-            m.schedules.entry(r.id.clone()).or_insert((r.clone(), false));
+            m.schedules
+                .entry(r.id.clone())
+                .or_insert((r.clone(), false));
         }
         for id in &turn.fired {
             if let Some((_, fired)) = m.schedules.get_mut(id) {
@@ -220,7 +250,10 @@ impl Journal for MemJournal {
     }
 
     fn poison(&self, p: &Poison) -> Result<()> {
-        self.lock().poison.entry(p.stream.clone()).or_insert_with(|| p.clone());
+        self.lock()
+            .poison
+            .entry(p.stream.clone())
+            .or_insert_with(|| p.clone());
         Ok(())
     }
 
@@ -246,7 +279,11 @@ pub struct FaultyJournal {
 
 impl FaultyJournal {
     pub fn new(inner: Arc<dyn Journal>) -> Arc<Self> {
-        Arc::new(FaultyJournal { inner, fail: Mutex::new(None), gone: Mutex::new(false) })
+        Arc::new(FaultyJournal {
+            inner,
+            fail: Mutex::new(None),
+            gone: Mutex::new(false),
+        })
     }
 
     /// The next call of `op` fails, once; `append` is a crash: that event is dropped and every later call fails.
@@ -336,7 +373,14 @@ mod tests {
     use super::*;
 
     fn ev(id: &str) -> Event {
-        Event { id: EventId(id.into()), stream: StreamKey("s".into()), kind: EventKind::new("t", ""), at: 0, cause: None, correlation: crate::event::CorrelationId(id.into()) }
+        Event {
+            id: EventId(id.into()),
+            stream: StreamKey("s".into()),
+            kind: EventKind::new("t", ""),
+            at: 0,
+            cause: None,
+            correlation: crate::event::CorrelationId(id.into()),
+        }
     }
 
     #[test_id(tcwvht2)]
@@ -350,8 +394,17 @@ mod tests {
         faulty.record(&ev("after"));
         let kept: Vec<String> = inner.history().into_iter().map(|e| e.id.0).collect();
         assert_eq!(kept, ["before"]);
-        assert_eq!(faulty.commit(&Turn::default()).unwrap_err().to_string(), "injected fault in append");
-        assert_eq!(faulty.boot().unwrap_err().to_string(), "injected fault in append");
-        assert!(inner.boot().is_ok(), "the inner journal is what a restart opens");
+        assert_eq!(
+            faulty.commit(&Turn::default()).unwrap_err().to_string(),
+            "injected fault in append"
+        );
+        assert_eq!(
+            faulty.boot().unwrap_err().to_string(),
+            "injected fault in append"
+        );
+        assert!(
+            inner.boot().is_ok(),
+            "the inner journal is what a restart opens"
+        );
     }
 }

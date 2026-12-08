@@ -22,32 +22,65 @@ const OVERRIDE: &str = "BDQ_READ_CONSIDERED=";
 
 /// Path prefixes (or exact files) that may read through bdq, each with why.
 const EXEMPT: &[(&str, &str)] = &[
-    ("spira-lc/", "the door: its content verbs are what bdq reads are moved to"),
-    ("bead/src/bdq.rs", "the argv classifiers the write guards share"),
+    (
+        "spira-lc/",
+        "the door: its content verbs are what bdq reads are moved to",
+    ),
+    (
+        "bead/src/bdq.rs",
+        "the argv classifiers the write guards share",
+    ),
     ("spira/bdq.sh", "the bdq wrapper itself"),
-    ("spira-lint/", "the rule's own fixtures and detectors name the reads it refuses"),
-    ("spira/test-", "suite fixtures drive the throwaway store they created"),
+    (
+        "spira-lint/",
+        "the rule's own fixtures and detectors name the reads it refuses",
+    ),
+    (
+        "spira/test-",
+        "suite fixtures drive the throwaway store they created",
+    ),
 ];
 
 const READ_VERBS: &[&str] = &[
-    "show", "list", "search", "state", "memories", "comments", "children", "ready", "blocked", "history", "sql", "count", "query",
-    "stats", "status", "graph", "find", "export",
+    "show", "list", "search", "state", "memories", "comments", "children", "ready", "blocked",
+    "history", "sql", "count", "query", "stats", "status", "graph", "find", "export",
 ];
 
 /// Verbs that read only with a given second word: `dep list`, `label list`, `kv get`, `config get`.
-const COMPOUND: &[(&str, &str)] = &[("dep", "list"), ("label", "list"), ("kv", "get"), ("config", "get")];
+const COMPOUND: &[(&str, &str)] = &[
+    ("dep", "list"),
+    ("label", "list"),
+    ("kv", "get"),
+    ("config", "get"),
+];
 
 /// Lifecycle-client calls whose argv is the door's, not bd's.
-const CLIENT_CALLS: &[&str] = &[".call(", ".answer(", ".call_stdin(", "lc_run(", "lc_full(", "run_lc(", "lc_list(", "call_held(", "held_read(", "lc_call("];
+const CLIENT_CALLS: &[&str] = &[
+    ".call(",
+    ".answer(",
+    ".call_stdin(",
+    "lc_run(",
+    "lc_full(",
+    "run_lc(",
+    "lc_list(",
+    "call_held(",
+    "held_read(",
+    "lc_call(",
+];
 
 type CrateFile<'t> = (&'t Entry, &'t [u8], String);
 
 fn exempt(path: &str) -> bool {
-    EXEMPT.iter().any(|(p, _)| path.starts_with(p)) || path.starts_with("tests/") || path.contains("/tests/")
+    EXEMPT.iter().any(|(p, _)| path.starts_with(p))
+        || path.starts_with("tests/")
+        || path.contains("/tests/")
 }
 
 fn is_read(first: &str, second: Option<&str>) -> bool {
-    READ_VERBS.contains(&first) || COMPOUND.iter().any(|(a, b)| *a == first && Some(*b) == second)
+    READ_VERBS.contains(&first)
+        || COMPOUND
+            .iter()
+            .any(|(a, b)| *a == first && Some(*b) == second)
 }
 
 fn is_script(e: &Entry) -> bool {
@@ -64,7 +97,9 @@ fn shell_hits(src: &[u8]) -> Vec<usize> {
         if !matches!(name.rsplit('/').next(), Some("bdq" | "bdjson")) {
             continue;
         }
-        let Some(verb) = argv.get(1).map(|w| w.unquoted()) else { continue };
+        let Some(verb) = argv.get(1).map(|w| w.unquoted()) else {
+            continue;
+        };
         let second = argv.get(2).map(|w| w.unquoted());
         if is_read(&verb, second.as_deref()) {
             out.push(head.line);
@@ -97,7 +132,10 @@ fn in_client_call(text: &str, at: usize) -> bool {
 /// Reads as byte offsets.
 fn rust_hits(text: &str) -> Vec<(usize, ())> {
     static ARGV: OnceLock<Regex> = OnceLock::new();
-    let re = ARGV.get_or_init(|| Regex::new(r#"(?:&\s*\[|\bvec!\s*\[)\s*"([a-z-]+)"(?:\s*,\s*"([a-z-]+)")?"#).expect("static regex"));
+    let re = ARGV.get_or_init(|| {
+        Regex::new(r#"(?:&\s*\[|\bvec!\s*\[)\s*"([a-z-]+)"(?:\s*,\s*"([a-z-]+)")?"#)
+            .expect("static regex")
+    });
     re.captures_iter(text)
         .filter(|c| is_read(&c[1], c.get(2).map(|m| m.as_str())))
         .filter(|c| !in_client_call(text, c.get(0).unwrap().start()))
@@ -116,7 +154,9 @@ fn violations(tree: &Tree) -> Result<Vec<(String, usize)>, LintError> {
         for n in lines {
             let line = all.get(n - 1).copied().unwrap_or("");
             if let Some(i) = line.find(OVERRIDE) {
-                let reason = line[i + OVERRIDE.len()..].trim().trim_matches(|c| c == '"' || c == '\'');
+                let reason = line[i + OVERRIDE.len()..]
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'');
                 eprintln!("{NAME}: considered {path}:{n}: {reason}");
                 continue;
             }
@@ -126,7 +166,10 @@ fn violations(tree: &Tree) -> Result<Vec<(String, usize)>, LintError> {
     for e in &files {
         let Some(c) = tree.content(e) else { continue };
         if e.path.ends_with(".rs") {
-            crates.entry(crate_of(&e.path)).or_default().push((e, c, rust_text(c)));
+            crates
+                .entry(crate_of(&e.path))
+                .or_default()
+                .push((e, c, rust_text(c)));
         } else if !exempt(&e.path) {
             keep(&e.path, c, shell_hits(c), &mut out);
         }
@@ -137,7 +180,12 @@ fn violations(tree: &Tree) -> Result<Vec<(String, usize)>, LintError> {
         }
         for (e, c, t) in fs.iter().filter(|(e, _, _)| !exempt(&e.path)) {
             let lines = uncovered(NAME, OVERRIDE, &e.path, c, t, rust_hits(t));
-            keep(&e.path, c, lines.into_iter().map(|(n, ())| n).collect(), &mut out);
+            keep(
+                &e.path,
+                c,
+                lines.into_iter().map(|(n, ())| n).collect(),
+                &mut out,
+            );
         }
     }
     out.sort();
@@ -188,15 +236,28 @@ impl Rule for BdqRead {
             if lines.len() <= allowed {
                 continue;
             }
-            let note = if allowed == 0 { String::new() } else { format!(" ({} allowed, {} found)", allowed, lines.len()) };
+            let note = if allowed == 0 {
+                String::new()
+            } else {
+                format!(" ({} allowed, {} found)", allowed, lines.len())
+            };
             for n in lines {
-                out.push(Finding { rule: NAME, path: path.clone(), line: Some(*n), message: format!("bdq read outside the store{note}") });
+                out.push(Finding {
+                    rule: NAME,
+                    path: path.clone(),
+                    line: Some(*n),
+                    message: format!("bdq read outside the store{note}"),
+                });
             }
         }
         for (path, (n, line)) in &allow {
             let now = by_path.get(path).map_or(0, Vec::len);
             if now < *n {
-                let fix = if now == 0 { "remove the line".to_string() } else { format!("lower it to {now}") };
+                let fix = if now == 0 {
+                    "remove the line".to_string()
+                } else {
+                    format!("lower it to {now}")
+                };
                 out.push(Finding {
                     rule: NAME,
                     path: ALLOW_FILE.to_string(),
@@ -230,7 +291,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        BdqRead.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        BdqRead
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     fn hits(t: &TempDir, files: &[&str]) -> usize {
@@ -243,9 +306,16 @@ mod tests {
     fn a_read_asked_of_the_held_view_or_the_socket_is_the_doors_not_bdqs() {
         let t = TempDir::new("br-held");
         t.write("a/src/x.rs", &format!("{RUST}fn g() {{ call_held(&c, &[\"list\", \"--live\"]); held_read(&[\"list\"]); lc_call(&p, &[\"list\"]); }}\n"));
-        t.write("b/src/y.rs", &format!("{RUST}fn g() {{ other(&[\"list\", \"--live\"]); }}\n"));
+        t.write(
+            "b/src/y.rs",
+            &format!("{RUST}fn g() {{ other(&[\"list\", \"--live\"]); }}\n"),
+        );
         assert_eq!(hits(&t, &["a/src/x.rs"]), 0);
-        assert_eq!(hits(&t, &["b/src/y.rs"]), 1, "the matcher still finds a bare read");
+        assert_eq!(
+            hits(&t, &["b/src/y.rs"]),
+            1,
+            "the matcher still finds a bare read"
+        );
     }
 
     #[test_id(td383la)]
@@ -297,7 +367,10 @@ mod tests {
         let t = TempDir::new("br-mut");
         t.write("c/src/a.rs", &format!("{RUST}// was: bdq show, run(&[\"show\", id])\nfn g() {{ door(&[\"content\", \"show\"]); }}\n"));
         assert_eq!(hits(&t, &["c/src/a.rs"]), 0);
-        t.write("c/src/a.rs", &format!("{RUST}// run(&[\"show\", id]) bdq show\n"));
+        t.write(
+            "c/src/a.rs",
+            &format!("{RUST}// run(&[\"show\", id]) bdq show\n"),
+        );
         assert_eq!(hits(&t, &["c/src/a.rs"]), 0);
         t.write("spira/x.sh", "# bdq show x\nspira-lc content show x\n");
         assert_eq!(hits(&t, &["spira/x.sh"]), 0);
@@ -322,7 +395,10 @@ mod tests {
             vec!["bdq-read: spira-lint/bdq-read-allow:1: allows 2 for spira/x.sh, which now has 1 — lower it to 1 (the list only shrinks)"]
         );
         t.write(ALLOW_FILE, "");
-        assert_eq!(run(&t, &["spira/x.sh"]).unwrap(), vec!["bdq-read: spira/x.sh:1: bdq read outside the store"]);
+        assert_eq!(
+            run(&t, &["spira/x.sh"]).unwrap(),
+            vec!["bdq-read: spira/x.sh:1: bdq read outside the store"]
+        );
     }
 
     #[test_id(tebn4p1)]

@@ -9,7 +9,7 @@ use std::path::Path;
 use serde_json::json;
 use spira_pub::report::Reporter;
 
-use crate::intake::{self, now_epoch, note_of, own_alarm, record_attempt, with_incident_lock};
+use crate::intake::{self, note_of, now_epoch, own_alarm, record_attempt, with_incident_lock};
 use crate::ports::{Bd, Clock, Mailer};
 
 pub const REMINDER_S: i64 = 86_400;
@@ -32,13 +32,20 @@ fn rows(state: &str) -> Vec<Row> {
             let reference = columns.next()?.to_string();
             let noted = columns.next()?.parse().ok()?;
             let since = columns.next().map_or(Some(noted), |s| s.parse().ok())?;
-            Some(Row { reference, noted, since, text: columns.next().unwrap_or_default().to_string() })
+            Some(Row {
+                reference,
+                noted,
+                since,
+                text: columns.next().unwrap_or_default().to_string(),
+            })
         })
         .collect()
 }
 
 fn render(rows: &[Row]) -> String {
-    rows.iter().map(|r| format!("{}\t{}\t{}\t{}\n", r.reference, r.noted, r.since, r.text)).collect()
+    rows.iter()
+        .map(|r| format!("{}\t{}\t{}\t{}\n", r.reference, r.noted, r.since, r.text))
+        .collect()
 }
 
 /// The references the state holds an alarm for.
@@ -57,7 +64,12 @@ pub fn decide(state: &str, reference: &str, now: i64) -> (bool, String) {
             true
         }
         None => {
-            rows.push(Row { reference: reference.to_string(), noted: now, since: now, text: String::new() });
+            rows.push(Row {
+                reference: reference.to_string(),
+                noted: now,
+                since: now,
+                text: String::new(),
+            });
             true
         }
     };
@@ -72,11 +84,18 @@ pub fn topic(reference: &str) -> String {
 /// so the detector's next call tries again; one not due is published again, so a broker that
 /// missed it is told. `Ok(false)` is a condition not due; `Err` a due one that was not published.
 /// The caller holds the incident lock.
-pub fn note(reporter: &Reporter, state_path: &Path, reference: &str, title: &str) -> Result<bool, String> {
+pub fn note(
+    reporter: &Reporter,
+    state_path: &Path,
+    reference: &str,
+    title: &str,
+) -> Result<bool, String> {
     let state = std::fs::read_to_string(state_path).unwrap_or_default();
     let (due, next) = decide(&state, reference, now_epoch());
     let mut next = rows(&next);
-    let Some(row) = next.iter_mut().find(|r| r.reference == reference) else { return Ok(due) };
+    let Some(row) = next.iter_mut().find(|r| r.reference == reference) else {
+        return Ok(due);
+    };
     let untitled = row.text.is_empty();
     if untitled {
         row.text = flat(title);
@@ -91,7 +110,8 @@ pub fn note(reporter: &Reporter, state_path: &Path, reference: &str, title: &str
         eprintln!("incident: {why}");
     }
     if due || untitled {
-        std::fs::write(state_path, render(&next)).map_err(|e| format!("{}: {e}", state_path.display()))?;
+        std::fs::write(state_path, render(&next))
+            .map_err(|e| format!("{}: {e}", state_path.display()))?;
     }
     Ok(due)
 }
@@ -100,7 +120,9 @@ pub fn note(reporter: &Reporter, state_path: &Path, reference: &str, title: &str
 /// once. A clear the broker did not take leaves the entry, for the detector to try again. The
 /// caller holds the incident lock.
 pub fn clear(reporter: &Reporter, state_path: &Path, reference: &str) -> Result<(), String> {
-    reporter.retain(&topic(reference), None).map_err(|e| format!("{} not cleared: {e}", topic(reference)))?;
+    reporter
+        .retain(&topic(reference), None)
+        .map_err(|e| format!("{} not cleared: {e}", topic(reference)))?;
     let state = match std::fs::read_to_string(state_path) {
         Ok(state) => state,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -120,18 +142,37 @@ pub enum Raised {
 /// `incident alarm <title>`: [`note`]s the condition under the incident lock, records the
 /// attempt when one was due, and files the incident that owns a newly noted one.
 #[allow(clippy::too_many_arguments)]
-pub fn raise(env: &intake::Env, reporter: &Reporter, bd: Option<&dyn Bd>, mailer: &dyn Mailer, clock: &dyn Clock, title: &str, body: &[u8]) -> Result<Raised, String> {
-    let reference = env.repo_override_ref().unwrap_or_else(|| format!("incident:{title}"));
+pub fn raise(
+    env: &intake::Env,
+    reporter: &Reporter,
+    bd: Option<&dyn Bd>,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    title: &str,
+    body: &[u8],
+) -> Result<Raised, String> {
+    let reference = env
+        .repo_override_ref()
+        .unwrap_or_else(|| format!("incident:{title}"));
     let state_path = env.spira_run_path("incident-alarms.tsv");
-    let noted = with_incident_lock(&env.lock_path, env.lock_wait_s, || note(reporter, &state_path, &reference, title));
+    let noted = with_incident_lock(&env.lock_path, env.lock_wait_s, || {
+        note(reporter, &state_path, &reference, title)
+    });
     let outcome = match &noted {
         Some(Ok(false)) => None,
-        Some(Ok(true)) => Some(tsd::alarm::Outcome::Delivered { id: topic(&reference) }),
-        Some(Err(_)) => Some(tsd::alarm::Outcome::Failed { reason: format!("{} was not published", topic(&reference)) }),
-        None => Some(tsd::alarm::Outcome::Failed { reason: "another intake held the lock".into() }),
+        Some(Ok(true)) => Some(tsd::alarm::Outcome::Delivered {
+            id: topic(&reference),
+        }),
+        Some(Err(_)) => Some(tsd::alarm::Outcome::Failed {
+            reason: format!("{} was not published", topic(&reference)),
+        }),
+        None => Some(tsd::alarm::Outcome::Failed {
+            reason: "another intake held the lock".into(),
+        }),
     };
     if let Some(outcome) = outcome {
-        let message = matches!(outcome, tsd::alarm::Outcome::Failed { .. }).then(|| note_of(title, line(title, &reference).as_bytes()));
+        let message = matches!(outcome, tsd::alarm::Outcome::Failed { .. })
+            .then(|| note_of(title, line(title, &reference).as_bytes()));
         record_attempt(env, "incident-alarm", "alarm", &reference, outcome, message);
     }
     if !noted.ok_or("another intake held the lock")?? {
@@ -146,7 +187,10 @@ pub fn raise(env: &intake::Env, reporter: &Reporter, bd: Option<&dyn Bd>, mailer
 /// `incident alarm --clear <reference>`: [`clear`] under the incident lock.
 pub fn clear_held(env: &intake::Env, reporter: &Reporter, reference: &str) -> Result<(), String> {
     let state_path = env.spira_run_path("incident-alarms.tsv");
-    with_incident_lock(&env.lock_path, env.lock_wait_s, || clear(reporter, &state_path, reference)).unwrap_or_else(|| Err("another intake held the lock".into()))
+    with_incident_lock(&env.lock_path, env.lock_wait_s, || {
+        clear(reporter, &state_path, reference)
+    })
+    .unwrap_or_else(|| Err("another intake held the lock".into()))
 }
 
 fn flat(s: &str) -> String {

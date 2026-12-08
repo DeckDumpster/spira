@@ -20,7 +20,12 @@ pub struct Watch {
 
 impl Watch {
     pub fn new(bound: u64, now: u64) -> Self {
-        Watch { bound, since: now, cpu: 0, last: String::new() }
+        Watch {
+            bound,
+            since: now,
+            cpu: 0,
+            last: String::new(),
+        }
     }
 
     pub fn line(&mut self, now: u64, line: &str) {
@@ -84,6 +89,8 @@ mod tests {
         let mut w = Watch::new(300, 0);
         assert!(w.message(5).contains("last compiler output: (none)"));
         w.line(10, "Compiling last-crate");
-        assert!(w.message(5).contains("last compiler output: Compiling last-crate"));
+        assert!(w
+            .message(5)
+            .contains("last compiler output: Compiling last-crate"));
     }
 }

@@ -72,13 +72,21 @@ pub const SAMPLE_CPU_SECONDS: &str = "spira_unit_usage_sample_cpu_seconds";
 
 pub const PANEL_CPU: &str = r#"sum by (class) (rate(spira_unit_cpu_seconds{class!="_total"}[5m]))"#;
 pub const PANEL_CPU_TOTAL: &str = r#"rate(spira_unit_cpu_seconds{class="_total"}[5m])"#;
-pub const PANEL_WRITE_BYTES: &str = r#"sum by (class) (rate(spira_unit_io_write_bytes{class!="_total"}[5m]))"#;
-pub const PANEL_ROOT_WRITE_BYTES: &str = r#"sum by (class) (rate(spira_unit_io_write_bytes{role="root",class!="_total"}[5m]))"#;
-pub const PANEL_WRITE_REQUESTS: &str = r#"sum by (role) (rate(spira_unit_io_write_requests{class!="_total"}[5m]))"#;
+pub const PANEL_WRITE_BYTES: &str =
+    r#"sum by (class) (rate(spira_unit_io_write_bytes{class!="_total"}[5m]))"#;
+pub const PANEL_ROOT_WRITE_BYTES: &str =
+    r#"sum by (class) (rate(spira_unit_io_write_bytes{role="root",class!="_total"}[5m]))"#;
+pub const PANEL_WRITE_REQUESTS: &str =
+    r#"sum by (role) (rate(spira_unit_io_write_requests{class!="_total"}[5m]))"#;
 pub const PANEL_PIDS: &str = "spira_unit_pids";
 pub const PANEL_COLLECTOR_SHARE: &str = r#"rate(spira_unit_usage_sample_cpu_seconds[1h]) / rate(spira_unit_cpu_seconds{class="_total"}[1h])"#;
 
-const CYCLE: Cycle = Cycle { stream: STREAM, tick: TICK, observe: SAMPLE, deadline_ms: DEADLINE_MS };
+const CYCLE: Cycle = Cycle {
+    stream: STREAM,
+    tick: TICK,
+    observe: SAMPLE,
+    deadline_ms: DEADLINE_MS,
+};
 
 /// Where the samples go: the metrics store in production, a recorder in a test.
 pub trait Exporter {
@@ -87,7 +95,8 @@ pub trait Exporter {
 
 impl Exporter for MetricsSink {
     fn export(&self, series: &[Series]) -> Result<(), String> {
-        self.try_push_series(series).map_err(|e| format!("metrics push: {e}"))
+        self.try_push_series(series)
+            .map_err(|e| format!("metrics push: {e}"))
     }
 }
 
@@ -129,10 +138,18 @@ impl Tracker {
             }
             let mut io = BTreeMap::new();
             for d in &r.io {
-                let key = (r.class.clone(), r.unit.clone(), d.device.clone(), d.role.clone());
+                let key = (
+                    r.class.clone(),
+                    r.unit.clone(),
+                    d.device.clone(),
+                    d.role.clone(),
+                );
                 let total = self.io.entry(key).or_default();
                 if !first {
-                    let (b, n) = before.and_then(|b| b.io.get(&d.device)).copied().unwrap_or((0, 0));
+                    let (b, n) = before
+                        .and_then(|b| b.io.get(&d.device))
+                        .copied()
+                        .unwrap_or((0, 0));
                     total.0 += increase(d.write_bytes, b);
                     total.1 += increase(d.write_ios, n);
                 }
@@ -141,7 +158,13 @@ impl Tracker {
             let live = self.pids.entry(unit.clone()).or_default();
             live.0 += r.pids_current;
             live.1 = live.1.max(r.pids_peak);
-            seen.insert(r.cgroup.clone(), Seen { cpu_usec: r.cpu_usec, io });
+            seen.insert(
+                r.cgroup.clone(),
+                Seen {
+                    cpu_usec: r.cpu_usec,
+                    io,
+                },
+            );
         }
         self.seen = seen;
     }
@@ -152,27 +175,61 @@ impl Tracker {
 
     /// Every series the totals so far make, each stamped `at`.
     pub fn series(&self, at: SystemTime) -> Vec<Series> {
-        let mk = |name: &str, value: f64, labels: &[(&str, &str)]| Series { name: name.into(), value, labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), at };
+        let mk = |name: &str, value: f64, labels: &[(&str, &str)]| Series {
+            name: name.into(),
+            value,
+            labels: labels
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            at,
+        };
         let mut out = vec![];
         for ((class, unit), usec) in &self.cpu_usec {
-            out.push(mk(CPU_SECONDS, *usec as f64 / 1e6, &[("class", class), ("unit", unit)]));
+            out.push(mk(
+                CPU_SECONDS,
+                *usec as f64 / 1e6,
+                &[("class", class), ("unit", unit)],
+            ));
         }
         for ((class, unit, device, role), (bytes, ios)) in &self.io {
-            let l = [("class", class.as_str()), ("unit", unit.as_str()), ("device", device.as_str()), ("role", role.as_str())];
+            let l = [
+                ("class", class.as_str()),
+                ("unit", unit.as_str()),
+                ("device", device.as_str()),
+                ("role", role.as_str()),
+            ];
             out.push(mk(IO_WRITE_BYTES, *bytes as f64, &l));
             out.push(mk(IO_WRITE_REQUESTS, *ios as f64, &l));
         }
         for ((class, unit), (current, peak)) in &self.pids {
-            out.push(mk(PIDS, *current as f64, &[("class", class), ("unit", unit)]));
-            out.push(mk(PIDS_PEAK, *peak as f64, &[("class", class), ("unit", unit)]));
+            out.push(mk(
+                PIDS,
+                *current as f64,
+                &[("class", class), ("unit", unit)],
+            ));
+            out.push(mk(
+                PIDS_PEAK,
+                *peak as f64,
+                &[("class", class), ("unit", unit)],
+            ));
         }
-        out.push(mk(SAMPLE_CPU_SECONDS, self.own_cpu_ns as f64 / 1e9, &[("class", TOTAL_CLASS), ("unit", TOTAL_CLASS)]));
+        out.push(mk(
+            SAMPLE_CPU_SECONDS,
+            self.own_cpu_ns as f64 / 1e9,
+            &[("class", TOTAL_CLASS), ("unit", TOTAL_CLASS)],
+        ));
         out
     }
 }
 
 /// One sample: `rows` into `tracker`, the totals through `exporter`; says how many series went.
-pub fn push(tracker: &mut Tracker, rows: &[UnitCounters], exporter: &dyn Exporter, at: SystemTime) -> Result<String, String> {
+pub fn push(
+    tracker: &mut Tracker,
+    rows: &[UnitCounters],
+    exporter: &dyn Exporter,
+    at: SystemTime,
+) -> Result<String, String> {
     if rows.is_empty() {
         return Ok("no unit cgroup".into());
     }
@@ -189,17 +246,32 @@ fn thread_cpu_ns() -> u64 {
 }
 
 /// `rows` into `tracker`, and its totals to the metrics endpoint `e` was composed with.
-fn export(e: &crate::Effects, tracker: &mut Tracker, rows: &[UnitCounters]) -> Result<String, String> {
+fn export(
+    e: &crate::Effects,
+    tracker: &mut Tracker,
+    rows: &[UnitCounters],
+) -> Result<String, String> {
     let sink = MetricsSink::for_component(e.world.metrics_endpoint.as_deref(), "spira-runtime");
     push(tracker, rows, &sink, SystemTime::now())
 }
 
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
-    vec![Declared { delivers: Delivery::Metric(SAMPLE_CPU_SECONDS), drive: |hosted, _| {
-        let row = UnitCounters { class: "composition".into(), unit: "composition".into(), cgroup: "composition".into(), cpu_usec: 0, io: vec![], pids_current: 1, pids_peak: 1 };
-        export(&hosted.effects, &mut Tracker::default(), &[row]).map(|_| ())
-    } }]
+    vec![Declared {
+        delivers: Delivery::Metric(SAMPLE_CPU_SECONDS),
+        drive: |hosted, _| {
+            let row = UnitCounters {
+                class: "composition".into(),
+                unit: "composition".into(),
+                cgroup: "composition".into(),
+                cpu_usec: 0,
+                io: vec![],
+                pids_current: 1,
+                pids_peak: 1,
+            };
+            export(&hosted.effects, &mut Tracker::default(), &[row]).map(|_| ())
+        },
+    }]
 }
 
 /// `watch.unit_usage.sample`: the live host's units, pushed to the configured store. The

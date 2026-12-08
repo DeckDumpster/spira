@@ -16,7 +16,13 @@ pub enum ReleaseState {
 }
 
 impl ReleaseState {
-    pub const ALL: [ReleaseState; 5] = [ReleaseState::Cut, ReleaseState::Accepted, ReleaseState::Published, ReleaseState::Activated, ReleaseState::RolledBack];
+    pub const ALL: [ReleaseState; 5] = [
+        ReleaseState::Cut,
+        ReleaseState::Accepted,
+        ReleaseState::Published,
+        ReleaseState::Activated,
+        ReleaseState::RolledBack,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -37,7 +43,12 @@ impl ReleaseState {
         use ReleaseState::*;
         matches!(
             (self, to),
-            (Cut, Accepted) | (Accepted, Published) | (Published, Activated) | (Published, RolledBack) | (Activated, RolledBack) | (RolledBack, Published)
+            (Cut, Accepted)
+                | (Accepted, Published)
+                | (Published, Activated)
+                | (Published, RolledBack)
+                | (Activated, RolledBack)
+                | (RolledBack, Published)
         )
     }
 }
@@ -66,7 +77,10 @@ fn event_json(e: &ReleaseEvent) -> Value {
 
 impl Release {
     pub fn new(sha: &str) -> Release {
-        Release { sha: sha.into(), events: Vec::new() }
+        Release {
+            sha: sha.into(),
+            events: Vec::new(),
+        }
     }
 
     pub fn state(&self) -> Option<ReleaseState> {
@@ -78,16 +92,31 @@ impl Release {
         self.record_with(to, reason, at, &[])
     }
 
-    pub fn record_with(&mut self, to: ReleaseState, reason: &str, at: u64, restarted: &[String]) -> Result<(), String> {
+    pub fn record_with(
+        &mut self,
+        to: ReleaseState,
+        reason: &str,
+        at: u64,
+        restarted: &[String],
+    ) -> Result<(), String> {
         let ok = match self.state() {
             None => to == ReleaseState::Cut,
             Some(from) => from.can_go(to),
         };
         if !ok {
             let from = self.state().map_or("unrecorded", ReleaseState::as_str);
-            return Err(format!("release {} is {from}; it cannot become {} ({reason})", self.sha, to.as_str()));
+            return Err(format!(
+                "release {} is {from}; it cannot become {} ({reason})",
+                self.sha,
+                to.as_str()
+            ));
         }
-        self.events.push(ReleaseEvent { to, reason: reason.into(), at, restarted: restarted.to_vec() });
+        self.events.push(ReleaseEvent {
+            to,
+            reason: reason.into(),
+            at,
+            restarted: restarted.to_vec(),
+        });
         Ok(())
     }
 
@@ -100,16 +129,42 @@ impl Release {
     }
 
     pub fn from_json(text: &str) -> Result<Release, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not a release record: {e}"))?;
-        let sha = v.get("sha").and_then(Value::as_str).ok_or("release record has no sha")?.to_string();
+        let v: Value =
+            serde_json::from_str(text).map_err(|e| format!("not a release record: {e}"))?;
+        let sha = v
+            .get("sha")
+            .and_then(Value::as_str)
+            .ok_or("release record has no sha")?
+            .to_string();
         let mut events = Vec::new();
-        for e in v.get("events").and_then(Value::as_array).ok_or("release record has no events")? {
-            let to = e.get("to").and_then(Value::as_str).and_then(ReleaseState::parse).ok_or("release record has an event with an unknown state")?;
+        for e in v
+            .get("events")
+            .and_then(Value::as_array)
+            .ok_or("release record has no events")?
+        {
+            let to = e
+                .get("to")
+                .and_then(Value::as_str)
+                .and_then(ReleaseState::parse)
+                .ok_or("release record has an event with an unknown state")?;
             events.push(ReleaseEvent {
                 to,
-                reason: e.get("reason").and_then(Value::as_str).unwrap_or_default().to_string(),
+                reason: e
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
                 at: e.get("at").and_then(Value::as_u64).unwrap_or(0),
-                restarted: e.get("restarted").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default(),
+                restarted: e
+                    .get("restarted")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             });
         }
         Ok(Release { sha, events })
@@ -152,8 +207,10 @@ pub fn save(state: &Path, r: &Release) -> Result<(), String> {
     let d = dir(state);
     std::fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let tmp = d.join(format!(".{}.{}", r.sha, std::process::id()));
-    std::fs::write(&tmp, format!("{}\n", r.to_json())).map_err(|e| format!("cannot record {}: {e}", r.sha))?;
-    std::fs::rename(&tmp, record_path(state, &r.sha)).map_err(|e| format!("cannot record {}: {e}", r.sha))
+    std::fs::write(&tmp, format!("{}\n", r.to_json()))
+        .map_err(|e| format!("cannot record {}: {e}", r.sha))?;
+    std::fs::rename(&tmp, record_path(state, &r.sha))
+        .map_err(|e| format!("cannot record {}: {e}", r.sha))
 }
 
 pub fn all(state: &Path) -> Result<Vec<Release>, String> {
@@ -166,17 +223,28 @@ pub fn all(state: &Path) -> Result<Vec<Release>, String> {
     for ent in rd {
         let ent = ent.map_err(|e| format!("cannot read {}: {e}", dir(state).display()))?;
         let name = ent.file_name().to_string_lossy().to_string();
-        let Some(sha) = name.strip_suffix(".json") else { continue };
+        let Some(sha) = name.strip_suffix(".json") else {
+            continue;
+        };
         if let Some(r) = load(state, sha)? {
             out.push(r);
         }
     }
-    out.sort_by(|a, b| b.events.last().map(|e| e.at).cmp(&a.events.last().map(|e| e.at)).then_with(|| a.sha.cmp(&b.sha)));
+    out.sort_by(|a, b| {
+        b.events
+            .last()
+            .map(|e| e.at)
+            .cmp(&a.events.last().map(|e| e.at))
+            .then_with(|| a.sha.cmp(&b.sha))
+    });
     Ok(out)
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Re-verifying or re-activating a release that already passed `to` (rollback re-enters an
@@ -205,14 +273,27 @@ pub fn enter(state: &Path, sha: &str, to: ReleaseState, reason: &str) -> Result<
 }
 
 /// `enter`, the event also recording which services the move restarted.
-pub fn enter_with(state: &Path, sha: &str, to: ReleaseState, reason: &str, restarted: &[String]) -> Result<(), String> {
+pub fn enter_with(
+    state: &Path,
+    sha: &str,
+    to: ReleaseState,
+    reason: &str,
+    restarted: &[String],
+) -> Result<(), String> {
     let mut r = load(state, sha)?.unwrap_or_else(|| Release::new(sha));
     if r.state() == Some(to) || r.state().is_some_and(|from| already_passed(from, to)) {
         return Ok(());
     }
     let now = now_secs();
     if r.state().is_none() {
-        for s in ReleaseState::ALL.into_iter().take_while(|s| *s != to).filter(|s| *s != ReleaseState::RolledBack && !(to == ReleaseState::RolledBack && *s == ReleaseState::Activated)) {
+        for s in ReleaseState::ALL
+            .into_iter()
+            .take_while(|s| *s != to)
+            .filter(|s| {
+                *s != ReleaseState::RolledBack
+                    && !(to == ReleaseState::RolledBack && *s == ReleaseState::Activated)
+            })
+        {
             r.record(s, "backfilled: the release predates its record", now)?;
         }
     }
@@ -235,11 +316,23 @@ mod tests {
     use ReleaseState::*;
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-    const LEGAL: [(ReleaseState, ReleaseState); 6] = [(Cut, Accepted), (Accepted, Published), (Published, Activated), (Published, RolledBack), (Activated, RolledBack), (RolledBack, Published)];
+    const LEGAL: [(ReleaseState, ReleaseState); 6] = [
+        (Cut, Accepted),
+        (Accepted, Published),
+        (Published, Activated),
+        (Published, RolledBack),
+        (Activated, RolledBack),
+        (RolledBack, Published),
+    ];
 
     fn at(state: ReleaseState) -> Release {
         let mut r = Release::new(SHA);
-        r.events.push(ReleaseEvent { to: state, reason: "fixture".into(), at: 0, restarted: Vec::new() });
+        r.events.push(ReleaseEvent {
+            to: state,
+            reason: "fixture".into(),
+            at: 0,
+            restarted: Vec::new(),
+        });
         r
     }
 
@@ -248,11 +341,27 @@ mod tests {
     fn a_recorded_restart_list_reads_back() {
         let t = testkit::TempDir::new("machine-restarted");
         enter(t.path(), SHA, Published, "p").unwrap();
-        enter_with(t.path(), SHA, Activated, "up", &["lc-serve.service".to_string()]).unwrap();
+        enter_with(
+            t.path(),
+            SHA,
+            Activated,
+            "up",
+            &["lc-serve.service".to_string()],
+        )
+        .unwrap();
         let r = load(t.path(), SHA).unwrap().unwrap();
         assert_eq!(r.events[0].restarted, Vec::<String>::new());
-        assert_eq!(r.events.last().unwrap().restarted, vec!["lc-serve.service".to_string()]);
-        assert!(!r.to_json()["events"][0].as_object().unwrap().contains_key("restarted"), "an empty list is not written");
+        assert_eq!(
+            r.events.last().unwrap().restarted,
+            vec!["lc-serve.service".to_string()]
+        );
+        assert!(
+            !r.to_json()["events"][0]
+                .as_object()
+                .unwrap()
+                .contains_key("restarted"),
+            "an empty list is not written"
+        );
     }
 
     #[test_id(tv0drwi)]
@@ -268,7 +377,8 @@ mod tests {
     fn every_legal_transition_applies_and_is_recorded() {
         for (from, to) in LEGAL {
             let mut r = at(from);
-            r.record(to, "because", 9).unwrap_or_else(|e| panic!("{from:?}->{to:?}: {e}"));
+            r.record(to, "because", 9)
+                .unwrap_or_else(|e| panic!("{from:?}->{to:?}: {e}"));
             let last = r.events.last().unwrap();
             assert_eq!((last.to, last.reason.as_str(), last.at), (to, "because", 9));
             assert_eq!(r.state(), Some(to));
@@ -295,7 +405,10 @@ mod tests {
     #[test]
     fn a_release_can_only_begin_cut() {
         let mut r = Release::new(SHA);
-        assert!(r.record(Activated, "x", 1).unwrap_err().contains("unrecorded"));
+        assert!(r
+            .record(Activated, "x", 1)
+            .unwrap_err()
+            .contains("unrecorded"));
         r.record(Cut, "x", 1).unwrap();
     }
 
@@ -304,16 +417,36 @@ mod tests {
     fn the_read_returns_exactly_the_recorded_state() {
         let t = testkit::TempDir::new("rel-read");
         let mut r = Release::new(SHA);
-        for (s, why) in [(Cut, "c"), (Accepted, "a"), (Published, "p"), (Activated, "v"), (RolledBack, "b")] {
+        for (s, why) in [
+            (Cut, "c"),
+            (Accepted, "a"),
+            (Published, "p"),
+            (Activated, "v"),
+            (RolledBack, "b"),
+        ] {
             r.record(s, why, 100).unwrap();
             save(t.path(), &r).unwrap();
             let got = load(t.path(), SHA).unwrap().unwrap();
             assert_eq!(got, r);
             let j = got.status_json(130);
-            assert_eq!((j["state"].as_str(), j["reason"].as_str(), j["since"].as_u64(), j["age_s"].as_u64()), (Some(s.as_str()), Some(why), Some(100), Some(30)));
+            assert_eq!(
+                (
+                    j["state"].as_str(),
+                    j["reason"].as_str(),
+                    j["since"].as_u64(),
+                    j["age_s"].as_u64()
+                ),
+                (Some(s.as_str()), Some(why), Some(100), Some(30))
+            );
             assert_eq!(j["events"].as_array().unwrap().len(), r.events.len());
             let all = status_all_json(t.path(), Some(SHA)).unwrap();
-            assert_eq!((all["current"].as_str(), all["releases"][0]["state"].as_str()), (Some(SHA), Some(s.as_str())));
+            assert_eq!(
+                (
+                    all["current"].as_str(),
+                    all["releases"][0]["state"].as_str()
+                ),
+                (Some(SHA), Some(s.as_str()))
+            );
         }
     }
 
@@ -332,7 +465,11 @@ mod tests {
         enter(t.path(), &other, Accepted, "built").unwrap();
         let e = enter(t.path(), &other, RolledBack, "no").unwrap_err();
         assert!(e.contains("accepted") && e.contains("rolled_back"), "{e}");
-        assert_eq!(load(t.path(), SHA).unwrap().unwrap().events.len(), 3, "a refusal writes nothing");
+        assert_eq!(
+            load(t.path(), SHA).unwrap().unwrap().events.len(),
+            3,
+            "a refusal writes nothing"
+        );
         enter(t.path(), SHA, Activated, "up").unwrap();
         enter(t.path(), SHA, RolledBack, "down").unwrap();
         enter(t.path(), SHA, Published, "again").unwrap();
@@ -350,7 +487,10 @@ mod tests {
         assert_eq!(load(t.path(), SHA).unwrap().unwrap().events.len(), n);
         enter(t.path(), SHA, RolledBack, "down").unwrap();
         enter(t.path(), SHA, Accepted, "verified").unwrap();
-        assert_eq!(load(t.path(), SHA).unwrap().unwrap().state(), Some(RolledBack));
+        assert_eq!(
+            load(t.path(), SHA).unwrap().unwrap().state(),
+            Some(RolledBack)
+        );
         enter(t.path(), SHA, Published, "again").unwrap();
     }
 

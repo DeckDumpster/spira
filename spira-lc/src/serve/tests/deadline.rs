@@ -4,9 +4,24 @@ use super::*;
 #[test]
 fn a_write_held_past_its_request_deadline_answers_cannot_tell_and_never_commits() {
     let _env = testkit::env_read();
-    use state_store::{contract::{Config, Contract, Ports}, MemBackend, Object, Request, Txn};
-    use std::{sync::Arc, time::{Duration, Instant}};
-    let c = Arc::new(Contract::open(MemBackend::new(), Ports::virtual_clock(&runtime::ports::VirtualClock::new(0)), Config { min_lock_ttl_ms: 1_000 }).unwrap());
+    use state_store::{
+        contract::{Config, Contract, Ports},
+        MemBackend, Object, Request, Txn,
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+    let c = Arc::new(
+        Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&runtime::ports::VirtualClock::new(0)),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap(),
+    );
     let worker = Arc::clone(&c);
     let (release, release_rx) = std::sync::mpsc::channel::<()>();
     let (done, done_rx) = std::sync::mpsc::channel();
@@ -15,14 +30,20 @@ fn a_write_held_past_its_request_deadline_answers_cannot_tell_and_never_commits(
     let out = super::within(limit, move || {
         let _deadline = super::bind_deadline(received, limit);
         let _ = release_rx.recv();
-        let r = worker.txn(&Txn::new().put("late", Object::new(serde_json::json!(1))), &Request::new("1", "t", "w"));
+        let r = worker.txn(
+            &Txn::new().put("late", Object::new(serde_json::json!(1))),
+            &Request::new("1", "t", "w"),
+        );
         let _ = done.send(state_store::wire::answer(&r));
     });
     assert!(out.is_err());
     drop(release);
     let (code, text) = done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!((code, text.as_str()), (2, r#"{"cannot_tell":"deadline"}"#));
-    assert!(c.get("late").unwrap().is_none(), "the abandoned write never commits");
+    assert!(
+        c.get("late").unwrap().is_none(),
+        "the abandoned write never commits"
+    );
 }
 
 /// law-calls-have-deadlines: a store call is abandoned at the configured default; only the brokered batch verbs keep the longer bound.
@@ -31,33 +52,91 @@ fn a_write_held_past_its_request_deadline_answers_cannot_tell_and_never_commits(
 fn a_store_call_is_abandoned_at_the_configured_default_and_only_batch_verbs_wait_longer() {
     let _env = testkit::env_read();
     let d = |v: &str| dl(&[v.to_string(), "x".to_string()]);
-    for verb in ["show", "list", "event", "fact", "cut", "land", "stats", "content", "audits", "ops-view", ""] {
+    for verb in [
+        "show", "list", "event", "fact", "cut", "land", "stats", "content", "audits", "ops-view",
+        "",
+    ] {
         assert_eq!(d(verb), std::time::Duration::from_millis(1000), "{verb}");
     }
-    let watch = |wait: &[&str]| dl(&["watch", "p/", "--from-rev", "0"].iter().chain(wait).map(|s| s.to_string()).collect::<Vec<_>>());
-    assert_eq!(watch(&["--wait-ms", "2000"]), std::time::Duration::from_millis(2500));
+    let watch = |wait: &[&str]| {
+        dl(&["watch", "p/", "--from-rev", "0"]
+            .iter()
+            .chain(wait)
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>())
+    };
+    assert_eq!(
+        watch(&["--wait-ms", "2000"]),
+        std::time::Duration::from_millis(2500)
+    );
     assert_eq!(watch(&[]), std::time::Duration::from_millis(30_500));
-    assert_eq!(watch(&["--wait-ms", "30000"]), std::time::Duration::from_millis(30_500));
-    assert_eq!(watch(&["--wait-ms", "99999"]), std::time::Duration::from_millis(30_500));
-    assert_eq!(watch(&["--wait-ms", "x"]), std::time::Duration::from_millis(30_500));
+    assert_eq!(
+        watch(&["--wait-ms", "30000"]),
+        std::time::Duration::from_millis(30_500)
+    );
+    assert_eq!(
+        watch(&["--wait-ms", "99999"]),
+        std::time::Duration::from_millis(30_500)
+    );
+    assert_eq!(
+        watch(&["--wait-ms", "x"]),
+        std::time::Duration::from_millis(30_500)
+    );
     assert_eq!(d("work"), crate::db::QUERY_DEADLINE);
     let w = |v: &str| dl(&["work".to_string(), "sp-x".to_string(), v.to_string()]);
     for verb in ["show", "note", "done"] {
         assert_eq!(w(verb), crate::db::QUERY_DEADLINE, "{verb}");
     }
-    for verb in ["submit", "file-followup", "split", "ack", "blocked", "superseded-by", "stack-on", "groom", "queue", "ask", "file"] {
-        assert!(crate::work::exec_verb(verb), "{verb}: a program-running verb is recorded for the scheduler");
-        assert_eq!(w(verb), crate::db::QUERY_DEADLINE, "{verb}: recording is a plain store write, so it keeps the store-call deadline");
+    for verb in [
+        "submit",
+        "file-followup",
+        "split",
+        "ack",
+        "blocked",
+        "superseded-by",
+        "stack-on",
+        "groom",
+        "queue",
+        "ask",
+        "file",
+    ] {
+        assert!(
+            crate::work::exec_verb(verb),
+            "{verb}: a program-running verb is recorded for the scheduler"
+        );
+        assert_eq!(
+            w(verb),
+            crate::db::QUERY_DEADLINE,
+            "{verb}: recording is a plain store write, so it keeps the store-call deadline"
+        );
     }
-    for verb in ["read", "list", "search", "open-items", "fence", "note-on", "label-add", "label-remove"] {
+    for verb in [
+        "read",
+        "list",
+        "search",
+        "open-items",
+        "fence",
+        "note-on",
+        "label-add",
+        "label-remove",
+    ] {
         assert!(!crate::work::exec_verb(verb), "{verb}");
-        assert_eq!(w(verb), super::TOOL_DEADLINE, "{verb}: answered in the service, with the bound it had");
+        assert_eq!(
+            w(verb),
+            super::TOOL_DEADLINE,
+            "{verb}: answered in the service, with the bound it had"
+        );
     }
 }
 
 fn door_of(work: super::Work) -> Arc<super::Door> {
     let deadlines = super::Deadlines::of(Duration::from_millis(1000));
-    Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None })
+    Arc::new(super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines,
+        task_reads: None,
+    })
 }
 
 #[test_id(tlv64af)]
@@ -67,15 +146,46 @@ fn a_watch_holding_two_seconds_is_not_cut_by_a_one_second_request_cutoff() {
     let (bound_tx, bound_rx) = std::sync::mpsc::channel();
     let work: super::Work = Arc::new(move |_| {
         let _ = bound_tx.send(state_store::phases::deadline());
-        crate::callers::Answer { code: 0, stdout: "idle".into(), stderr: String::new(), cert_log: None, owed: Default::default(), rejudge: false }
+        crate::callers::Answer {
+            code: 0,
+            stdout: "idle".into(),
+            stderr: String::new(),
+            cert_log: None,
+            owed: Default::default(),
+            rejudge: false,
+        }
     });
     let door = door_of(work);
     let received = std::time::Instant::now();
-    let req = super::Request { argv: ["watch", "p/", "--from-rev", "0", "--wait-ms", "2000"].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
-    let called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, received, received);
+    let req = super::Request {
+        argv: ["watch", "p/", "--from-rev", "0", "--wait-ms", "2000"]
+            .map(String::from)
+            .to_vec(),
+        stdin: None,
+        caller: Default::default(),
+        task: None,
+        request_id: None,
+    };
+    let called = super::call_request(
+        req,
+        super::Peer {
+            pid: None,
+            uid: None,
+        },
+        &door,
+        received,
+        received,
+    );
     assert_eq!((called.ans.code, called.ans.stdout.as_str()), (0, "idle"));
-    let bound = bound_rx.recv().unwrap().expect("the work runs under a bound deadline");
-    assert_eq!(bound, received + Duration::from_millis(2500), "the watch is cut at its hold plus margin, not the default");
+    let bound = bound_rx
+        .recv()
+        .unwrap()
+        .expect("the work runs under a bound deadline");
+    assert_eq!(
+        bound,
+        received + Duration::from_millis(2500),
+        "the watch is cut at its hold plus margin, not the default"
+    );
 }
 
 #[test_id(tqvecu8)]
@@ -88,9 +198,21 @@ fn a_zero_wait_watch_is_cut_at_the_margin() {
         let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
         crate::callers::Answer::out(0, "idle".into())
     });
-    let deadlines = super::Deadlines { watch_margin: Duration::from_millis(20), ..test_deadlines() };
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None });
-    let got = send(&door, &["watch", "p/", "--from-rev", "0", "--wait-ms", "0"], None);
+    let deadlines = super::Deadlines {
+        watch_margin: Duration::from_millis(20),
+        ..test_deadlines()
+    };
+    let door = Arc::new(super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines,
+        task_reads: None,
+    });
+    let got = send(
+        &door,
+        &["watch", "p/", "--from-rev", "0", "--wait-ms", "0"],
+        None,
+    );
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
     drop(release);
 }
@@ -112,7 +234,19 @@ fn deadlines_come_from_config_and_bad_config_refuses_naming_its_key() {
 fn a_composed_verb_keeps_the_configured_default_and_only_its_sweeps_are_batch_jobs() {
     let _env = testkit::env_read();
     let d = |v: &str| dl(&[v.to_string(), "x".to_string()]);
-    for verb in ["close", "reopen", "reconcile-closed", "close-ask", "hold", "unhold", "drop", "disposition", "held", "reply", "content"] {
+    for verb in [
+        "close",
+        "reopen",
+        "reconcile-closed",
+        "close-ask",
+        "hold",
+        "unhold",
+        "drop",
+        "disposition",
+        "held",
+        "reply",
+        "content",
+    ] {
         assert_eq!(d(verb), std::time::Duration::from_millis(1000), "{verb}");
     }
     for verb in crate::composed::SWEEPS {
@@ -137,9 +271,13 @@ fn a_write_the_server_cut_at_its_deadline_is_resent_under_its_id_and_applied_onc
         let mut first = true;
         for stream in listener.incoming().flatten() {
             let mut head = String::new();
-            std::io::BufReader::new(&stream).read_line(&mut head).unwrap();
+            std::io::BufReader::new(&stream)
+                .read_line(&mut head)
+                .unwrap();
             let parsed: serde_json::Value = serde_json::from_str(head.trim()).unwrap();
-            seen.lock().unwrap().push(parsed["request_id"].as_str().map(str::to_string));
+            seen.lock()
+                .unwrap()
+                .push(parsed["request_id"].as_str().map(str::to_string));
             let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
             (&client).write_all(head.as_bytes()).unwrap();
             let mut got = Vec::new();
@@ -160,11 +298,21 @@ fn a_write_the_server_cut_at_its_deadline_is_resent_under_its_id_and_applied_onc
             notes.release();
         }
     });
-    let (code, out, err) = spira_config::process::with_fresh(|| crate::client::forward_with(path.to_str().unwrap(), &["content", "note", "sp-a", "x"].map(String::from), None)).expect("the fixture resolves");
+    let (code, out, err) = spira_config::process::with_fresh(|| {
+        crate::client::forward_with(
+            path.to_str().unwrap(),
+            &["content", "note", "sp-a", "x"].map(String::from),
+            None,
+        )
+    })
+    .expect("the fixture resolves");
     assert_eq!(code, 0, "{out}{err}");
     let ids = ids.lock().unwrap().clone();
     assert_eq!(ids.len(), 2, "cut once, then re-sent: {ids:?}");
-    assert!(ids[0].is_some() && ids[0] == ids[1], "both sends carry one request id: {ids:?}");
+    assert!(
+        ids[0].is_some() && ids[0] == ids[1],
+        "both sends carry one request id: {ids:?}"
+    );
     assert_eq!(r.notes.mutations().len(), 1, "the write is applied once");
 }
 
@@ -175,7 +323,8 @@ fn a_test_started_serve_runs_under_the_ceiling_the_complete_fixture_carries() {
     let toml = spira_config::process::fixture_toml(dir.path(), &[]);
     let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
     let read = spira_config::process::fresh(&["SPIRA_LC_REQUEST_DEADLINE_MS".to_string()]).unwrap();
-    let got = super::deadlines_from(|k| read.get(k).cloned().ok_or_else(|| format!("{k} missing"))).unwrap();
+    let got = super::deadlines_from(|k| read.get(k).cloned().ok_or_else(|| format!("{k} missing")))
+        .unwrap();
     assert_eq!(got.default, Duration::from_millis(super::MAX_CONFIGURED_MS));
 }
 
@@ -192,7 +341,11 @@ fn work_outliving_its_deadline_holds_its_runner_and_the_next_call_runs_on_anothe
     assert!(out.is_err());
     let held = started_rx.recv().unwrap();
     let other = super::within(Duration::from_secs(5), || std::thread::current().id());
-    assert_ne!(other.expect("answered in time"), held, "a runner still on abandoned work is not reused");
+    assert_ne!(
+        other.expect("answered in time"),
+        held,
+        "a runner still on abandoned work is not reused"
+    );
     drop(hold_tx);
 }
 
@@ -206,7 +359,10 @@ fn work_that_panics_answers_none_and_the_pool_still_answers() {
 
 fn logged_fields(log: &std::path::Path) -> Vec<(String, String)> {
     let text = std::fs::read_to_string(log).unwrap_or_default();
-    text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).map(|f| (f[1].to_string(), f[4].to_string())).collect()
+    text.lines()
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .map(|f| (f[1].to_string(), f[4].to_string()))
+        .collect()
 }
 
 #[test_id(tk1j8ji)]
@@ -221,16 +377,26 @@ fn a_content_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_cut_
         let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
         crate::callers::Answer::out(0, String::new())
     });
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: fifty_ms(), task_reads: None });
+    let door = Arc::new(super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines: fifty_ms(),
+        task_reads: None,
+    });
     let got = send(&door, &["content", "list", "--limit", "0"], None);
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
-    assert_eq!(logged_fields(&log), [("content:list".to_string(), "REQUEST-CUT".to_string())], "a cut is logged even under the slow threshold");
+    assert_eq!(
+        logged_fields(&log),
+        [("content:list".to_string(), "REQUEST-CUT".to_string())],
+        "a cut is logged even under the slow threshold"
+    );
     drop(release);
 }
 
 #[test_id(t8lv83h)]
 #[test]
-fn a_journal_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_phase_open_at_the_cut() {
+fn a_journal_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_phase_open_at_the_cut()
+{
     let dir = testkit::TempDir::new("lc-serve-journal-cut-line");
     let log = dir.join("slow.log");
     let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
@@ -241,29 +407,76 @@ fn a_journal_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_phas
         let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
         crate::callers::Answer::out(0, String::new())
     });
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: fifty_ms(), task_reads: None });
+    let door = Arc::new(super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines: fifty_ms(),
+        task_reads: None,
+    });
     let got = send(&door, &["journal", "turn", "{}"], None);
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
-    assert_eq!(logged_fields(&log), [("journal:turn@writer_wait".to_string(), "REQUEST-CUT".to_string())]);
+    assert_eq!(
+        logged_fields(&log),
+        [(
+            "journal:turn@writer_wait".to_string(),
+            "REQUEST-CUT".to_string()
+        )]
+    );
     drop(release);
 }
 
 #[test_id(ttrkeum)]
 #[test]
-fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of_a_grouped_subcommand() {
+fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of_a_grouped_subcommand(
+) {
     let dir = testkit::TempDir::new("lc-serve-served-line");
     let log = dir.join("slow.log");
     let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
     let work: super::Work = Arc::new(|_| crate::callers::Answer::out(0, String::new()));
-    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: None };
-    for argv in [&["content", "dep", "list", "sp-a"][..], &["content", "show", "sp-a"], &["content", "comments", "sp-abc"], &["history", "sp-a"]] {
-        let req = super::Request { argv: argv.iter().map(|s| s.to_string()).collect(), stdin: None, caller: Default::default(), task: None, request_id: None };
+    let door = super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines: test_deadlines(),
+        task_reads: None,
+    };
+    for argv in [
+        &["content", "dep", "list", "sp-a"][..],
+        &["content", "show", "sp-a"],
+        &["content", "comments", "sp-abc"],
+        &["history", "sp-a"],
+    ] {
+        let req = super::Request {
+            argv: argv.iter().map(|s| s.to_string()).collect(),
+            stdin: None,
+            caller: Default::default(),
+            task: None,
+            request_id: None,
+        };
         let now = std::time::Instant::now();
-        let called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, now, now);
+        let called = super::call_request(
+            req,
+            super::Peer {
+                pid: None,
+                uid: None,
+            },
+            &door,
+            now,
+            now,
+        );
         super::count_answer(&called, Duration::from_millis(1500));
     }
-    let want = ["content:dep-list", "content:show", "content:comments", "history"].map(|v| (v.to_string(), "REQUEST".to_string()));
-    assert_eq!(logged_fields(&log), want, "a bead id is never part of the name");
+    let want = [
+        "content:dep-list",
+        "content:show",
+        "content:comments",
+        "history",
+    ]
+    .map(|v| (v.to_string(), "REQUEST".to_string()));
+    assert_eq!(
+        logged_fields(&log),
+        want,
+        "a bead id is never part of the name"
+    );
 }
 
 #[test_id(tcbf03f)]
@@ -273,19 +486,48 @@ fn a_slow_request_line_says_how_long_it_waited_before_its_work_began() {
     let log = dir.join("slow.log");
     let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
     let work: super::Work = Arc::new(|_| crate::callers::Answer::out(0, String::new()));
-    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: None };
-    let req = super::Request { argv: vec!["list-duties".into()], stdin: None, caller: Default::default(), task: None, request_id: None };
+    let door = super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines: test_deadlines(),
+        task_reads: None,
+    };
+    let req = super::Request {
+        argv: vec!["list-duties".into()],
+        stdin: None,
+        caller: Default::default(),
+        task: None,
+        request_id: None,
+    };
     let now = std::time::Instant::now();
-    let mut called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, now, now);
+    let mut called = super::call_request(
+        req,
+        super::Peer {
+            pid: None,
+            uid: None,
+        },
+        &door,
+        now,
+        now,
+    );
     let began = called.began.lock().unwrap().expect("the work ran");
     called.read_at = began - Duration::from_millis(1191);
     super::count_answer(&called, Duration::from_millis(1193));
     let got = std::fs::read_to_string(&log).unwrap();
-    assert!(got.trim_end().ends_with("\t1193\tREQUEST\twaited_ms=1191"), "{got}");
+    assert!(
+        got.trim_end().ends_with("\t1193\tREQUEST\twaited_ms=1191"),
+        "{got}"
+    );
 }
 
 fn a_note(id: &str) -> super::Request {
-    super::Request { argv: ["content", "note", "sp-a", "x"].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: Some(id.into()) }
+    super::Request {
+        argv: ["content", "note", "sp-a", "x"].map(String::from).to_vec(),
+        stdin: None,
+        caller: Default::default(),
+        task: None,
+        request_id: Some(id.into()),
+    }
 }
 
 #[test_id(t2weasf)]
@@ -303,21 +545,40 @@ fn a_resend_waiting_on_its_in_flight_original_records_no_wait_before_work() {
         crate::callers::Answer::out(0, String::new())
     });
     let ledger = super::Ledger::new(Duration::from_secs(60));
-    let peer = || super::Peer { pid: None, uid: None };
-    let original = super::Door { ledger: ledger.clone(), work: Arc::clone(&work), deadlines: three_seconds(), task_reads: None };
+    let peer = || super::Peer {
+        pid: None,
+        uid: None,
+    };
+    let original = super::Door {
+        ledger: ledger.clone(),
+        work: Arc::clone(&work),
+        deadlines: three_seconds(),
+        task_reads: None,
+    };
     let first = std::thread::spawn(move || {
         let now = std::time::Instant::now();
         super::call_request(a_note("r1"), peer(), &original, now, now);
     });
     started_rx.recv().unwrap();
-    let resend = super::Door { ledger, work, deadlines: super::super::Deadlines { default: Duration::from_millis(20), ..three_seconds() }, task_reads: None };
+    let resend = super::Door {
+        ledger,
+        work,
+        deadlines: super::super::Deadlines {
+            default: Duration::from_millis(20),
+            ..three_seconds()
+        },
+        task_reads: None,
+    };
     let now = std::time::Instant::now();
     let called = super::call_request(a_note("r1"), peer(), &resend, now, now);
     super::count_answer(&called, Duration::from_millis(1500));
     release.send(()).unwrap();
     first.join().unwrap();
     let got = std::fs::read_to_string(&log).unwrap();
-    assert!(got.contains("REQUEST-CUT") && !got.contains("waited_ms="), "{got}");
+    assert!(
+        got.contains("REQUEST-CUT") && !got.contains("waited_ms="),
+        "{got}"
+    );
 }
 
 #[test_id(t9coymp)]
@@ -332,16 +593,43 @@ fn a_cut_whose_work_never_began_records_its_whole_time_as_waiting() {
         let _ = release_rx.lock().unwrap().recv();
         crate::callers::Answer::out(0, String::new())
     });
-    let deadlines = super::super::Deadlines { default: Duration::from_millis(20), ..three_seconds() };
-    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None };
-    let req = super::Request { argv: vec!["list-duties".into()], stdin: None, caller: Default::default(), task: None, request_id: None };
+    let deadlines = super::super::Deadlines {
+        default: Duration::from_millis(20),
+        ..three_seconds()
+    };
+    let door = super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines,
+        task_reads: None,
+    };
+    let req = super::Request {
+        argv: vec!["list-duties".into()],
+        stdin: None,
+        caller: Default::default(),
+        task: None,
+        request_id: None,
+    };
     let now = std::time::Instant::now();
-    let called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, now, now);
+    let called = super::call_request(
+        req,
+        super::Peer {
+            pid: None,
+            uid: None,
+        },
+        &door,
+        now,
+        now,
+    );
     *called.began.lock().unwrap() = None;
     super::count_answer(&called, Duration::from_millis(1000));
     drop(release);
     let got = std::fs::read_to_string(&log).unwrap();
-    assert!(got.trim_end().ends_with("\t1000\tREQUEST-CUT\twaited_ms=1000"), "{got}");
+    assert!(
+        got.trim_end()
+            .ends_with("\t1000\tREQUEST-CUT\twaited_ms=1000"),
+        "{got}"
+    );
 }
 
 #[test_id(tewhjup)]
@@ -351,7 +639,12 @@ fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {
     let log = dir.join("slow.log");
     let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
     let work: super::Work = Arc::new(|_| panic!("work failed"));
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: three_seconds(), task_reads: None });
+    let door = Arc::new(super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines: three_seconds(),
+        task_reads: None,
+    });
     for request_id in [None, Some("req-panic")] {
         send(&door, &["content", "label", "add", "sp-a", "x"], request_id);
     }
@@ -363,10 +656,28 @@ fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {
 fn every_content_read_may_end_at_its_deadline_and_no_write_may() {
     let _env = testkit::env_read();
     let reads = |said: &str| only_reads(&said.split(' ').map(str::to_string).collect::<Vec<_>>());
-    for said in ["list --state READY", "content list --changed-after x", "content comments sp-a", "content gate list", "content ref x", "content recall k", "content kv get k", "content config get types.custom", "content dep list sp-a"] {
+    for said in [
+        "list --state READY",
+        "content list --changed-after x",
+        "content comments sp-a",
+        "content gate list",
+        "content ref x",
+        "content recall k",
+        "content kv get k",
+        "content config get types.custom",
+        "content dep list sp-a",
+    ] {
         assert!(reads(said), "{said}");
     }
-    for said in ["content comments add sp-a word", "content kv set k v", "content label add sp-a l", "content update sp-a --add-label l", "content close sp-a", "event bead sp-a", "hold sp-a"] {
+    for said in [
+        "content comments add sp-a word",
+        "content kv set k v",
+        "content label add sp-a l",
+        "content update sp-a --add-label l",
+        "content close sp-a",
+        "event bead sp-a",
+        "hold sp-a",
+    ] {
         assert!(!reads(said), "{said}");
     }
 }
@@ -383,10 +694,14 @@ impl crate::db::Session for Stalling {
         if self.stall.swap(false, std::sync::atomic::Ordering::SeqCst) {
             let ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
             match self.limit {
-                Some(until) => drop(ended.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))), // clock-safe: the limit under test is a monotonic instant
+                Some(until) => drop(
+                    ended.recv_timeout(until.saturating_duration_since(std::time::Instant::now())),
+                ), // clock-safe: the limit under test is a monotonic instant
                 None => drop(ended.recv()),
             }
-            return Err(crate::db::ScriptFailure::CannotTell(crate::db::DEADLINE_MESSAGE.to_string()));
+            return Err(crate::db::ScriptFailure::CannotTell(
+                crate::db::DEADLINE_MESSAGE.to_string(),
+            ));
         }
         Ok(vec![Vec::new()])
     }
@@ -402,36 +717,74 @@ impl crate::db::Session for Stalling {
     }
 }
 
-struct OneSession(Arc<crate::db::Sessions<Stalling>>, Arc<std::sync::atomic::AtomicBool>, Arc<Mutex<std::sync::mpsc::Receiver<()>>>);
+struct OneSession(
+    Arc<crate::db::Sessions<Stalling>>,
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+);
 
 impl crate::content_sql::Sql for OneSession {
     fn rows(&self, sql: &str) -> Result<Vec<serde_json::Value>, crate::content_sql::Failure> {
-        let open = || Ok(Stalling { stall: Arc::clone(&self.1), ended: Arc::clone(&self.2), limit: None });
+        let open = || {
+            Ok(Stalling {
+                stall: Arc::clone(&self.1),
+                ended: Arc::clone(&self.2),
+                limit: None,
+            })
+        };
         match self.0.run(open, sql) {
             Ok(mut sets) => Ok(sets.pop().unwrap_or_default()),
-            Err(_) => Err(crate::content_sql::Failure::Store("the statement was not answered".into())),
+            Err(_) => Err(crate::content_sql::Failure::Store(
+                "the statement was not answered".into(),
+            )),
         }
     }
 }
 
 /// A door whose work is the plan reader over one session; dropping the sender ends a statement still held.
-fn stalling_plan_door() -> (Arc<super::Door>, std::sync::mpsc::Sender<()>, Arc<crate::db::Sessions<Stalling>>) {
+fn stalling_plan_door() -> (
+    Arc<super::Door>,
+    std::sync::mpsc::Sender<()>,
+    Arc<crate::db::Sessions<Stalling>>,
+) {
     let (work, end, sessions) = stalling_plan_work();
     (door_cut_at(work, Duration::from_millis(200)), end, sessions)
 }
 
 fn door_cut_at(work: super::Work, default: Duration) -> Arc<super::Door> {
-    Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: super::Deadlines::of(default), task_reads: None })
+    Arc::new(super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines: super::Deadlines::of(default),
+        task_reads: None,
+    })
 }
 
-fn stalling_plan_work() -> (super::Work, std::sync::mpsc::Sender<()>, Arc<crate::db::Sessions<Stalling>>) {
+fn stalling_plan_work() -> (
+    super::Work,
+    std::sync::mpsc::Sender<()>,
+    Arc<crate::db::Sessions<Stalling>>,
+) {
     let (end, ended) = std::sync::mpsc::channel();
     let sessions = Arc::new(crate::db::Sessions::new(1));
-    let conn = OneSession(Arc::clone(&sessions), Arc::new(true.into()), Arc::new(Mutex::new(ended)));
+    let conn = OneSession(
+        Arc::clone(&sessions),
+        Arc::new(true.into()),
+        Arc::new(Mutex::new(ended)),
+    );
     let held: crate::plan::HeldAnswers = Mutex::new((None, Default::default()));
-    let work: super::Work = Arc::new(move |req| match crate::plan::answer_with(&req.argv[1..], &conn, "`db`", None, std::time::Instant::now(), &held) {
-        Ok(v) => crate::callers::Answer::out(0, v.to_string()),
-        Err(e) => crate::callers::Answer::out(2, e),
+    let work: super::Work = Arc::new(move |req| {
+        match crate::plan::answer_with(
+            &req.argv[1..],
+            &conn,
+            "`db`",
+            None,
+            std::time::Instant::now(),
+            &held,
+        ) {
+            Ok(v) => crate::callers::Answer::out(0, v.to_string()),
+            Err(e) => crate::callers::Answer::out(2, e),
+        }
     });
     (work, end, sessions)
 }
@@ -444,10 +797,22 @@ const NO_EDGES: &str = r#"{"watermark":null,"edges":[]}"#;
 fn a_plan_read_cut_at_its_deadline_gives_its_session_to_the_next_plan_read() {
     let _env = testkit::env_read();
     let (work, _end, _) = stalling_plan_work();
-    assert_eq!(send(&door_cut_at(Arc::clone(&work), Duration::from_millis(200)), PLAN_EDGES, Some("req-1")).0, 2, "the stalled read is cut");
+    assert_eq!(
+        send(
+            &door_cut_at(Arc::clone(&work), Duration::from_millis(200)),
+            PLAN_EDGES,
+            Some("req-1")
+        )
+        .0,
+        2,
+        "the stalled read is cut"
+    );
     // The cut worker frees the session at that same instant, so the next read needs room to wait for it on a loaded host.
     let patient = door_cut_at(work, Duration::from_millis(super::MAX_CONFIGURED_MS));
-    assert_eq!(send(&patient, PLAN_EDGES, Some("req-2")), (0, NO_EDGES.to_string()));
+    assert_eq!(
+        send(&patient, PLAN_EDGES, Some("req-2")),
+        (0, NO_EDGES.to_string())
+    );
 }
 
 #[test_id(tm2z5ow)]
@@ -455,9 +820,20 @@ fn a_plan_read_cut_at_its_deadline_gives_its_session_to_the_next_plan_read() {
 fn a_cut_plan_read_sent_again_under_its_request_id_runs_again() {
     let _env = testkit::env_read();
     let (door, _end, sessions) = stalling_plan_door();
-    assert_eq!(send(&door, PLAN_EDGES, Some("req-1")).0, 2, "the stalled read is cut");
-    assert!(sessions.place_free_by(std::time::Instant::now() + Duration::from_secs(5)), "the cut read releases its session"); // clock-safe: a monotonic bound on the wait
-    assert_eq!(send(&door, PLAN_EDGES, Some("req-1")), (0, NO_EDGES.to_string()), "neither queued behind the first send nor given its answer");
+    assert_eq!(
+        send(&door, PLAN_EDGES, Some("req-1")).0,
+        2,
+        "the stalled read is cut"
+    );
+    assert!(
+        sessions.place_free_by(std::time::Instant::now() + Duration::from_secs(5)),
+        "the cut read releases its session"
+    ); // clock-safe: a monotonic bound on the wait
+    assert_eq!(
+        send(&door, PLAN_EDGES, Some("req-1")),
+        (0, NO_EDGES.to_string()),
+        "neither queued behind the first send nor given its answer"
+    );
 }
 
 #[test_id(tc18z7g)]
@@ -465,7 +841,15 @@ fn a_cut_plan_read_sent_again_under_its_request_id_runs_again() {
 fn every_plan_read_may_end_at_its_deadline_and_the_stamp_may_not() {
     let _env = testkit::env_read();
     let reads = |said: &str| only_reads(&said.split(' ').map(str::to_string).collect::<Vec<_>>());
-    for said in ["plan items --ids sp-a", "plan edges --ids sp-a --dependents", "plan children --ids sp-a", "plan watermark", "plan inflow --window-secs 60", "plan repo-labels --valid a", "plan schema"] {
+    for said in [
+        "plan items --ids sp-a",
+        "plan edges --ids sp-a --dependents",
+        "plan children --ids sp-a",
+        "plan watermark",
+        "plan inflow --window-secs 60",
+        "plan repo-labels --valid a",
+        "plan schema",
+    ] {
         assert!(reads(said), "{said}");
     }
     for said in ["plan stamp", "plan", "plan unheard-of"] {
@@ -478,9 +862,19 @@ fn every_plan_read_may_end_at_its_deadline_and_the_stamp_may_not() {
 fn a_content_read_a_client_does_not_call_a_read_runs_each_time_it_is_sent_under_one_id() {
     let _env = testkit::env_read();
     let runs = std::sync::atomic::AtomicUsize::new(0);
-    let work: super::Work = Arc::new(move |_| crate::callers::Answer::out(0, runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst).to_string()));
+    let work: super::Work = Arc::new(move |_| {
+        crate::callers::Answer::out(
+            0,
+            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                .to_string(),
+        )
+    });
     let door = door_of(work);
     let argv = ["content", "comments", "sp-a"];
     assert_eq!(send(&door, &argv, Some("req-1")), (0, "0".to_string()));
-    assert_eq!(send(&door, &argv, Some("req-1")), (0, "1".to_string()), "a read is never answered from the ledger");
+    assert_eq!(
+        send(&door, &argv, Some("req-1")),
+        (0, "1".to_string()),
+        "a read is never answered from the ledger"
+    );
 }

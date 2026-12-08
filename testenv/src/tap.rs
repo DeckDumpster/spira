@@ -58,11 +58,26 @@ impl TapSummary {
 
 fn open_case(status: &str, rest: &str) -> TapCase {
     let rest = rest.trim_start();
-    let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
     let n = rest[..digits].parse().unwrap_or(0);
-    let name = rest[digits..].trim_start().strip_prefix("- ").unwrap_or(rest[digits..].trim_start());
-    let name = name.split_once(" # ").map_or(name, |(head, _)| head).trim_end();
-    TapCase { n, name: name.to_string(), status: status.to_string(), ms: None, at: None, deadline: None }
+    let name = rest[digits..]
+        .trim_start()
+        .strip_prefix("- ")
+        .unwrap_or(rest[digits..].trim_start());
+    let name = name
+        .split_once(" # ")
+        .map_or(name, |(head, _)| head)
+        .trim_end();
+    TapCase {
+        n,
+        name: name.to_string(),
+        status: status.to_string(),
+        ms: None,
+        at: None,
+        deadline: None,
+    }
 }
 
 fn directive(desc: &str) -> Option<&'static str> {
@@ -205,7 +220,11 @@ fn esc_case(s: &str) -> String {
 fn is_uc_token(tok: &str) -> bool {
     let b = tok.as_bytes();
     let n = b.len();
-    n >= 6 && tok.starts_with("UC-") && b[n - 3] == b'-' && b[n - 2].is_ascii_digit() && b[n - 1].is_ascii_digit()
+    n >= 6
+        && tok.starts_with("UC-")
+        && b[n - 3] == b'-'
+        && b[n - 2].is_ascii_digit()
+        && b[n - 1].is_ascii_digit()
 }
 
 /// `[]`, or a JSON array of the tokens verbatim (double-quoted, unescaped — as
@@ -240,7 +259,13 @@ struct Pending {
 /// tier and covers/UC then read as undeclared, exactly as the bash's header accessors do on
 /// a missing file). `out_text` is `None` when the captured output is unreadable, which is
 /// the same "no TAP" case as output that does not open with a `TAP version 14` line.
-pub fn jsonl_rows(suite: &str, suite_source: &str, out_text: Option<&str>, fallback: &str, secs: &str) -> String {
+pub fn jsonl_rows(
+    suite: &str,
+    suite_source: &str,
+    out_text: Option<&str>,
+    fallback: &str,
+    secs: &str,
+) -> String {
     let tier = spira_config::suite_header::tier_of(suite_source).unwrap_or_default();
     let uc: Vec<String> = spira_config::suite_header::covers_of(suite_source)
         .unwrap_or_default()
@@ -274,13 +299,21 @@ pub fn jsonl_rows(suite: &str, suite_source: &str, out_text: Option<&str>, fallb
                     if let Some(p) = pending.take() {
                         emit(&mut rows, p);
                     }
-                    pending = Some(Pending { case, status: "pass", detail: String::new() });
+                    pending = Some(Pending {
+                        case,
+                        status: "pass",
+                        detail: String::new(),
+                    });
                 } else if let Some(case) = strip_case_prefix(line, "not ok") {
                     if let Some(p) = pending.take() {
                         emit(&mut rows, p);
                     }
                     after_fail = true;
-                    pending = Some(Pending { case, status: "fail", detail: String::new() });
+                    pending = Some(Pending {
+                        case,
+                        status: "fail",
+                        detail: String::new(),
+                    });
                 } else if let Some(rest) = line.strip_prefix("# ") {
                     if let Some(p) = pending.as_mut() {
                         if p.status == "fail" && p.detail.is_empty() {
@@ -291,13 +324,27 @@ pub fn jsonl_rows(suite: &str, suite_source: &str, out_text: Option<&str>, fallb
                     if let Some(p) = pending.take() {
                         emit(&mut rows, p);
                     }
-                    emit(&mut rows, Pending { case: "(suite)".into(), status: "skip", detail: detail.to_string() });
+                    emit(
+                        &mut rows,
+                        Pending {
+                            case: "(suite)".into(),
+                            status: "skip",
+                            detail: detail.to_string(),
+                        },
+                    );
                 } else if let Some(detail) = line.strip_prefix("Bail out! ") {
                     if let Some(p) = pending.take() {
                         emit(&mut rows, p);
                     }
                     if !after_fail {
-                        emit(&mut rows, Pending { case: "(suite)".into(), status: "bail", detail: detail.to_string() });
+                        emit(
+                            &mut rows,
+                            Pending {
+                                case: "(suite)".into(),
+                                status: "bail",
+                                detail: detail.to_string(),
+                            },
+                        );
                     }
                 } else if let Some(p) = pending.take() {
                     emit(&mut rows, p);
@@ -337,7 +384,9 @@ pub fn case_of(line: &str, word: &str) -> Option<String> {
 /// regex crate needed for this one shape). `word` is `"ok"` or `"not ok"`.
 fn strip_case_prefix(line: &str, word: &str) -> Option<String> {
     let rest = line.strip_prefix(word)?.strip_prefix(' ')?;
-    let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
     if digits == 0 {
         return None;
     }
@@ -392,7 +441,10 @@ mod tests {
         assert_eq!(skip_all_reason("1..3\nok 1 - a\n"), None);
         assert_eq!(skip_all_reason("some noise\nno plan line here\n"), None);
         // a per-case SKIP directive is not the whole-suite form (plan is not "1..0")
-        assert_eq!(skip_all_reason("1..1\nok 1 - a # SKIP not applicable\n"), None);
+        assert_eq!(
+            skip_all_reason("1..1\nok 1 - a # SKIP not applicable\n"),
+            None
+        );
     }
 
     #[test_id(tz9uv96)]
@@ -403,32 +455,54 @@ mod tests {
         assert_eq!(t.cases.len(), 3);
         assert_eq!(
             t.cases[0],
-            TapCase { n: 1, name: "first".into(), status: "ok".into(), ms: Some(12), at: None, deadline: None }
+            TapCase {
+                n: 1,
+                name: "first".into(),
+                status: "ok".into(),
+                ms: Some(12),
+                at: None,
+                deadline: None
+            }
         );
-        assert_eq!((t.cases[1].status.as_str(), t.cases[1].name.as_str()), ("skip", "slow"));
+        assert_eq!(
+            (t.cases[1].status.as_str(), t.cases[1].name.as_str()),
+            ("skip", "slow")
+        );
         assert_eq!(t.cases[2].ms, Some(2503));
         assert_eq!(t.cases[2].at.as_deref(), Some("spira/test-x.sh:41"));
-        assert_eq!(t.first_failure().as_deref(), Some("case 3 broke at spira/test-x.sh:41"));
+        assert_eq!(
+            t.first_failure().as_deref(),
+            Some("case 3 broke at spira/test-x.sh:41")
+        );
         assert_eq!(t.bail_out.as_deref(), Some("case 3 failed: broke"));
     }
 
     #[test_id(tz7jqbo)]
     #[test]
     fn a_green_suite_names_no_failing_case() {
-        assert_eq!(parse("ok 1 - a\n#ms=1\nok 2 - b\n#ms=1\n").first_failure(), None);
+        assert_eq!(
+            parse("ok 1 - a\n#ms=1\nok 2 - b\n#ms=1\n").first_failure(),
+            None
+        );
     }
 
     #[test_id(tu2xbdm)]
     #[test]
     fn a_hung_case_is_the_first_failure() {
         let t = parse("ok 1 - a\nok 2 - b\nnot ok 3 - case 3 exceeded its 30s deadline\n# at s.sh:9\nBail out! case 3 exceeded its 30s deadline\n");
-        assert_eq!(t.first_failure().as_deref(), Some("case 3 case 3 exceeded its 30s deadline at s.sh:9"));
+        assert_eq!(
+            t.first_failure().as_deref(),
+            Some("case 3 case 3 exceeded its 30s deadline at s.sh:9")
+        );
     }
 
     #[test_id(txmyrbk)]
     #[test]
     fn an_old_tap_json_without_cases_still_reads() {
-        let t: TapSummary = serde_json::from_str(r#"{"plan":1,"passed":1,"failed":0,"skipped":0,"todo":0,"bail_out":null,"not_ok":[]}"#).unwrap();
+        let t: TapSummary = serde_json::from_str(
+            r#"{"plan":1,"passed":1,"failed":0,"skipped":0,"todo":0,"bail_out":null,"not_ok":[]}"#,
+        )
+        .unwrap();
         assert!(t.cases.is_empty());
         let t: TapSummary = serde_json::from_str(r#"{"plan":1,"passed":0,"failed":1,"skipped":0,"todo":0,"bail_out":null,"not_ok":[],"cases":[{"n":1,"name":"a","status":"not ok","ms":1,"at":null}]}"#).unwrap();
         assert_eq!(t.cases[0].deadline, None);
@@ -440,9 +514,18 @@ mod tests {
         let t = parse("not ok 1 - case 1 exceeded its 45s deadline\n# at s.sh:9\n# deadline secs=45 load1=80.10 cpus=32 cpu_some_avg10=41.20 io_some_avg10=60.00\n#ms=45012\nBail out! case 1 exceeded its 45s deadline\n");
         assert_eq!(
             t.cases[0].deadline,
-            Some(CaseDeadline { secs: 45, load: Some("load1=80.10 cpus=32 cpu_some_avg10=41.20 io_some_avg10=60.00".into()) })
+            Some(CaseDeadline {
+                secs: 45,
+                load: Some("load1=80.10 cpus=32 cpu_some_avg10=41.20 io_some_avg10=60.00".into())
+            })
         );
-        assert_eq!(parse("not ok 1 - a\n# deadline secs=7\n").cases[0].deadline, Some(CaseDeadline { secs: 7, load: None }));
+        assert_eq!(
+            parse("not ok 1 - a\n# deadline secs=7\n").cases[0].deadline,
+            Some(CaseDeadline {
+                secs: 7,
+                load: None
+            })
+        );
         assert_eq!(parse("not ok 1 - a\n# at s.sh:1\n").cases[0].deadline, None);
     }
 
@@ -478,14 +561,30 @@ mod tests {
     #[test_id(tvvkwg4)]
     #[test]
     fn jsonl_rows_skip_all_and_bail_out_are_suite_level() {
-        let skip = jsonl_rows("test-s.sh", "", Some("TAP version 14\n1..0 # SKIP no dolt on this host\n"), "red", "1");
+        let skip = jsonl_rows(
+            "test-s.sh",
+            "",
+            Some("TAP version 14\n1..0 # SKIP no dolt on this host\n"),
+            "red",
+            "1",
+        );
         assert_eq!(
             skip.trim_end(),
             r#"{"suite":"test-s.sh","tier":"","case":"(suite)","status":"skip","seconds":1,"uc":[],"detail":"no dolt on this host"}"#
         );
-        let bail = jsonl_rows("test-b.sh", "", Some("TAP version 14\nok 1 - a\nBail out! requires: testenv\n"), "red", "2");
+        let bail = jsonl_rows(
+            "test-b.sh",
+            "",
+            Some("TAP version 14\nok 1 - a\nBail out! requires: testenv\n"),
+            "red",
+            "2",
+        );
         let lines: Vec<&str> = bail.lines().collect();
-        assert_eq!(lines.len(), 2, "the pending pass row is flushed before the bail row: {lines:?}");
+        assert_eq!(
+            lines.len(),
+            2,
+            "the pending pass row is flushed before the bail row: {lines:?}"
+        );
         assert!(lines[1].contains(r#""status":"bail""#));
         assert!(lines[1].contains(r#""detail":"requires: testenv""#));
     }
@@ -499,7 +598,14 @@ mod tests {
         );
         // output exists but does not open with the TAP version line: same fallback.
         assert_eq!(
-            jsonl_rows("test-old.sh", "", Some("some noise\nTAP version 14\n"), "ok", "0").trim_end(),
+            jsonl_rows(
+                "test-old.sh",
+                "",
+                Some("some noise\nTAP version 14\n"),
+                "ok",
+                "0"
+            )
+            .trim_end(),
             r#"{"suite":"test-old.sh","tier":"","case":"(suite)","status":"pass","seconds":0,"uc":[],"detail":"not migrated to testlib.sh"}"#
         );
         for (fallback, status) in [
@@ -515,7 +621,10 @@ mod tests {
             ("skip-req", "skip"),
         ] {
             let row = jsonl_rows("s.sh", "", None, fallback, "0");
-            assert!(row.contains(&format!("\"status\":\"{status}\"")), "{fallback} -> {row}");
+            assert!(
+                row.contains(&format!("\"status\":\"{status}\"")),
+                "{fallback} -> {row}"
+            );
         }
         let row = jsonl_rows("s.sh", "", None, "disabled", "0");
         assert!(row.contains(r#""detail":"not run: disabled""#), "{row}");
@@ -530,7 +639,8 @@ mod tests {
         assert!(row.contains(r#""tier":"T\t2""#));
         // Case/detail from TAP lines: only backslash and quote — a tab stays a literal tab
         // (esc_full would have turned it into the two characters `\t`).
-        let out = "TAP version 14\nnot ok 1 - has \"quotes\" and \\slashes\\\n# detail\twith a tab\n";
+        let out =
+            "TAP version 14\nnot ok 1 - has \"quotes\" and \\slashes\\\n# detail\twith a tab\n";
         let rows = jsonl_rows("t.sh", "", Some(out), "red", "0");
         assert!(rows.contains(r#""case":"has \"quotes\" and \\slashes\\""#));
         assert!(rows.contains("\"detail\":\"detail\twith a tab\""), "{rows}");

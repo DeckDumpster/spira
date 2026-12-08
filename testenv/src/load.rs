@@ -60,7 +60,9 @@ mod tests {
             Some(v)
         };
         let mut said = Vec::new();
-        let a = admit(100, wait, 4, &load, &|_| {}, &|| false, &mut |l| said.push(l.to_string()));
+        let a = admit(100, wait, 4, &load, &|_| {}, &|| false, &mut |l| {
+            said.push(l.to_string())
+        });
         (a, said)
     }
 
@@ -84,7 +86,15 @@ mod tests {
         let (a, _) = run(&[9.0], 0);
         assert_eq!(a, Admit::Immediate, "wait=0 disables");
         let i = Cell::new(0u64);
-        let a = admit(100, 10, 4, &|| Some(9.0), &|_| i.set(i.get() + 1), &|| i.get() >= 1, &mut |_| {});
+        let a = admit(
+            100,
+            10,
+            4,
+            &|| Some(9.0),
+            &|_| i.set(i.get() + 1),
+            &|| i.get() >= 1,
+            &mut |_| {},
+        );
         assert!(matches!(a, Admit::GaveUp(_, l) if l == 9.0), "{a:?}");
     }
 

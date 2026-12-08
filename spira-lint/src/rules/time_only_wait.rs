@@ -20,7 +20,13 @@ fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
 }
 
 fn is_test_path(path: &str) -> bool {
-    path.split('/').any(|c| c == "tests" || c == "testlib" || c == "perf-checks" || c.starts_with("test-") || c == "target")
+    path.split('/').any(|c| {
+        c == "tests"
+            || c == "testlib"
+            || c == "perf-checks"
+            || c.starts_with("test-")
+            || c == "target"
+    })
 }
 
 type Hit = (usize, &'static str);
@@ -34,7 +40,8 @@ fn words(code: &str) -> impl Iterator<Item = &str> {
 }
 
 fn closes_loop(word: &str) -> bool {
-    word.strip_prefix("done").is_some_and(|r| r.is_empty() || r.starts_with([')', '"', '\'', '|', '&', '<', '>']))
+    word.strip_prefix("done")
+        .is_some_and(|r| r.is_empty() || r.starts_with([')', '"', '\'', '|', '&', '<', '>']))
 }
 
 /// A shell loop cannot run without `do`; a loop keyword without one is another language or prose.
@@ -50,9 +57,12 @@ fn has_do(rest: &str, below: &[&[u8]]) -> bool {
     is_do(&head) || next.is_some_and(|l| is_do(code_of(&l)))
 }
 
-const SLEEP_THEN_PROCEED: &str = "sleep outside any polling loop: the code proceeds on the clock, not on the thing it waits for";
-const COUNTED_SLEEP: &str = "loop of sleeps with no exit on a condition: it waits a fixed time and proceeds";
-const UNCAPPED_POLL: &str = "polling loop with no cap (deadline, attempt count or timeout) in sight";
+const SLEEP_THEN_PROCEED: &str =
+    "sleep outside any polling loop: the code proceeds on the clock, not on the thing it waits for";
+const COUNTED_SLEEP: &str =
+    "loop of sleeps with no exit on a condition: it waits a fixed time and proceeds";
+const UNCAPPED_POLL: &str =
+    "polling loop with no cap (deadline, attempt count or timeout) in sight";
 const EXPIRY: &str = "a gate or stamp that lifts by the clock: name the object it waits on and keep the time only as a cap";
 const MARKER: &str = "waits-on:";
 
@@ -66,10 +76,19 @@ fn shell_hits(src: &[u8]) -> Vec<Hit> {
     static HEAD: OnceLock<Regex> = OnceLock::new();
     let loop_head = re(&HEAD, r"(?:^\s*|[;&|]\s*)(?:while|until|for)\s");
     let sleep = re(&SLEEP, r"(?:^|[;&|({]\s*|\s)sleep\s+[0-9$\x22\x27{]");
-    let tick = re(&TICK, r"^\s*while\s+(?:true\b|:|\[\s*1\s*\]|\[\[\s*1\s*\]\])");
+    let tick = re(
+        &TICK,
+        r"^\s*while\s+(?:true\b|:|\[\s*1\s*\]|\[\[\s*1\s*\]\])",
+    );
     let exit = re(&EXIT, r"\b(?:break|return|exit)\b");
-    let cap = re(&CAP, r"(?i)deadline|timeout|SECONDS|date \+%s|tries|attempt|retr|max|limit|ceiling|waited|elapsed|\b_?w\b|\(\(|-lt\b|-ge\b|-le\b|-gt\b|\bn\b");
-    let exp = re(&EXP, r#"(?:["']|\\n|^)\s*expires[ =:]*["']?\s*(?:\{|\$|%)|(?i:\b(?:drain|gate|hold|pause|stamp)\w*_ttl\b)"#);
+    let cap = re(
+        &CAP,
+        r"(?i)deadline|timeout|SECONDS|date \+%s|tries|attempt|retr|max|limit|ceiling|waited|elapsed|\b_?w\b|\(\(|-lt\b|-ge\b|-le\b|-gt\b|\bn\b",
+    );
+    let exp = re(
+        &EXP,
+        r#"(?:["']|\\n|^)\s*expires[ =:]*["']?\s*(?:\{|\$|%)|(?i:\b(?:drain|gate|hold|pause|stamp)\w*_ttl\b)"#,
+    );
     let heredoc = re(&HEREDOC, r#"<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?"#);
 
     struct Frame {
@@ -87,7 +106,11 @@ fn shell_hits(src: &[u8]) -> Vec<Hit> {
         }
         let text = format!("{}\n{}", f.header, f.body);
         let msg = if f.header.trim_start().starts_with("for") {
-            if exit.is_match(text.as_bytes()) { return } else { COUNTED_SLEEP }
+            if exit.is_match(text.as_bytes()) {
+                return;
+            } else {
+                COUNTED_SLEEP
+            }
         } else if cap.is_match(text.as_bytes()) {
             return;
         } else {
@@ -117,8 +140,17 @@ fn shell_hits(src: &[u8]) -> Vec<Hit> {
         if let Some(c) = heredoc.captures(code.as_bytes()) {
             ending = Some(String::from_utf8_lossy(&c[1]).into_owned());
         }
-        if let Some(m) = loop_head.find(code.as_bytes()).filter(|m| has_do(&code[m.end()..], &lines[i + 1..])) {
-            frames.push(Frame { header: code[m.start()..].trim_start_matches([';', '&', '|', ' ']).to_string(), body: String::new(), sleeps: Vec::new() });
+        if let Some(m) = loop_head
+            .find(code.as_bytes())
+            .filter(|m| has_do(&code[m.end()..], &lines[i + 1..]))
+        {
+            frames.push(Frame {
+                header: code[m.start()..]
+                    .trim_start_matches([';', '&', '|', ' '])
+                    .to_string(),
+                body: String::new(),
+                sleeps: Vec::new(),
+            });
         }
         if exp.is_match(code.as_bytes()) && !marked {
             out.push((n, EXPIRY));
@@ -153,24 +185,51 @@ fn rust_hits(src: &[u8], test_regions: &[(usize, usize)], whole: bool) -> Vec<Hi
     let sleep = re(&SLEEP, r"\bsleep\s*\(");
     let passthrough = re(&PASS, r"^\bsleep\s*\((?:d|dur|duration|ms|secs|s)\s*\)");
     let closure_seam = re(&SEAM, r"\|[^|]*\|\s*(?:std::)?(?:thread::)?$");
-    let line_start = |c: &[u8], at: usize| c[..at].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-    let looph = re(&LOOP, r"\bloop\s*$|^\s*(?:'\w+:\s*)?(?:while|for)\b|\bfn\s+(?:sleep\w*|wait)\b|\(0\.\.|\.(?:any|all|find|take|for_each)\(\|");
-    let exp = re(&EXP, r#"(?:["']|\\n)expires[ =:]*\{|(?i:\b(?:drain|gate|hold|pause|stamp)\w*_ttl\b)"#);
+    let line_start = |c: &[u8], at: usize| {
+        c[..at]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |p| p + 1)
+    };
+    let looph = re(
+        &LOOP,
+        r"\bloop\s*$|^\s*(?:'\w+:\s*)?(?:while|for)\b|\bfn\s+(?:sleep\w*|wait)\b|\(0\.\.|\.(?:any|all|find|take|for_each)\(\|",
+    );
+    let exp = re(
+        &EXP,
+        r#"(?:["']|\\n)expires[ =:]*\{|(?i:\b(?:drain|gate|hold|pause|stamp)\w*_ttl\b)"#,
+    );
     let cl = rust::classify(src);
     let code = cl.code_only();
     let text = cl.without_comments();
     let in_test = |at: usize| whole || test_regions.iter().any(|(a, b)| *a <= at && at < *b);
     let mut out = Vec::new();
     let marked = |at: usize| {
-        let ls = src[..at].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-        let prev = src[..ls.saturating_sub(1)].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-        let end = src[at..].iter().position(|b| *b == b'\n').map_or(src.len(), |p| at + p);
-        src[prev..end].windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+        let ls = src[..at]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |p| p + 1);
+        let prev = src[..ls.saturating_sub(1)]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |p| p + 1);
+        let end = src[at..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(src.len(), |p| at + p);
+        src[prev..end]
+            .windows(MARKER.len())
+            .any(|w| w == MARKER.as_bytes())
     };
 
     for m in sleep.find_iter(&code) {
         let at = m.start();
-        if in_test(at) || marked(at) || code[..at].ends_with(b"fn ") || passthrough.is_match(&code[at..]) || closure_seam.is_match(&code[line_start(&code, at)..at]) {
+        if in_test(at)
+            || marked(at)
+            || code[..at].ends_with(b"fn ")
+            || passthrough.is_match(&code[at..])
+            || closure_seam.is_match(&code[line_start(&code, at)..at])
+        {
             continue;
         }
         let mut depth = 0i32;
@@ -182,7 +241,10 @@ fn rust_hits(src: &[u8], test_regions: &[(usize, usize)], whole: bool) -> Vec<Hi
                 b'}' => depth += 1,
                 b'{' if depth > 0 => depth -= 1,
                 b'{' => {
-                    let from = code[..j].iter().rposition(|b| matches!(b, b';' | b'{' | b'}')).map_or(0, |p| p + 1);
+                    let from = code[..j]
+                        .iter()
+                        .rposition(|b| matches!(b, b';' | b'{' | b'}'))
+                        .map_or(0, |p| p + 1);
                     if looph.is_match(&code[from..j]) {
                         in_loop = true;
                         break;
@@ -228,14 +290,21 @@ fn parse_allow(text: &str) -> Result<BTreeMap<String, (usize, usize)>, LintError
 }
 
 fn all_hits(tree: &Tree, files: &[&Entry]) -> BTreeMap<String, Vec<Hit>> {
-    let shapes: Vec<(&Entry, crate::rust_test::Shape)> =
-        files.iter().filter(|e| e.path.ends_with(".rs")).filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+    let shapes: Vec<(&Entry, crate::rust_test::Shape)> = files
+        .iter()
+        .filter(|e| e.path.ends_with(".rs"))
+        .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+        .collect();
     let whole = whole_test_files(tree, &shapes);
     let mut by: BTreeMap<String, Vec<Hit>> = BTreeMap::new();
     for e in files {
         let Some(src) = tree.content(e) else { continue };
         let hits = if e.path.ends_with(".rs") {
-            let regions = shapes.iter().find(|(x, _)| x.path == e.path).map(|(_, s)| s.regions.clone()).unwrap_or_default();
+            let regions = shapes
+                .iter()
+                .find(|(x, _)| x.path == e.path)
+                .map(|(_, s)| s.regions.clone())
+                .unwrap_or_default();
             rust_hits(src, &regions, whole.contains(&e.path))
         } else {
             shell_hits(src)
@@ -270,15 +339,28 @@ impl Rule for TimeOnlyWait {
             if hits.len() <= allowed {
                 continue;
             }
-            let note = if allowed == 0 { String::new() } else { format!(" ({} allowed, {} found)", allowed, hits.len()) };
+            let note = if allowed == 0 {
+                String::new()
+            } else {
+                format!(" ({} allowed, {} found)", allowed, hits.len())
+            };
             for (line, msg) in hits {
-                out.push(Finding { rule: NAME, path: path.clone(), line: Some(*line), message: format!("{msg}{note}") });
+                out.push(Finding {
+                    rule: NAME,
+                    path: path.clone(),
+                    line: Some(*line),
+                    message: format!("{msg}{note}"),
+                });
             }
         }
         for (path, (n, line)) in &allow {
             let now = by.get(path).map_or(0, Vec::len);
             if now < *n {
-                let fix = if now == 0 { "remove the line".to_string() } else { format!("lower it to {now}") };
+                let fix = if now == 0 {
+                    "remove the line".to_string()
+                } else {
+                    format!("lower it to {now}")
+                };
                 out.push(Finding {
                     rule: NAME,
                     path: path.clone(),
@@ -309,7 +391,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        TimeOnlyWait.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        TimeOnlyWait
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tbfzdja)]
@@ -317,11 +401,29 @@ mod tests {
     fn a_sleep_then_proceed_and_an_expiring_stamp_are_flagged() {
         let t = TempDir::new("tow-fail");
         t.write(ALLOW_FILE, "");
-        t.write("spira/go.sh", "#!/bin/bash\nstart_drain\nsleep 30\nproceed\n");
+        t.write(
+            "spira/go.sh",
+            "#!/bin/bash\nstart_drain\nsleep 30\nproceed\n",
+        );
         t.write("spira/stamp.sh", "#!/bin/bash\nprintf 'now\\nexpires %s\\n' \"$(( $(date +%s) + 1800 ))\" > \"$stamp\"\n");
-        t.write("spira/count.sh", "#!/bin/bash\nfor i in 1 2 3; do\n  sleep 10\ndone\nproceed\n");
-        t.write("a/src/lib.rs", "pub fn f() {\n    std::thread::sleep(std::time::Duration::from_secs(5));\n}\n");
-        let got = run(&t, &["spira/go.sh", "spira/stamp.sh", "spira/count.sh", "a/src/lib.rs"]).unwrap();
+        t.write(
+            "spira/count.sh",
+            "#!/bin/bash\nfor i in 1 2 3; do\n  sleep 10\ndone\nproceed\n",
+        );
+        t.write(
+            "a/src/lib.rs",
+            "pub fn f() {\n    std::thread::sleep(std::time::Duration::from_secs(5));\n}\n",
+        );
+        let got = run(
+            &t,
+            &[
+                "spira/go.sh",
+                "spira/stamp.sh",
+                "spira/count.sh",
+                "a/src/lib.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(
             got,
             vec![
@@ -339,14 +441,23 @@ mod tests {
         let t = TempDir::new("tow-pass");
         t.write(ALLOW_FILE, "");
         t.write("spira/poll.sh", "#!/bin/bash\nfor _i in $(seq 30); do\n  [ -f \"$ready\" ] && break\n  sleep 1\ndone\nuntil [ -f \"$f\" ] || [ \"$SECONDS\" -gt \"$deadline\" ]; do sleep 1; done\n");
-        t.write("spira/tick.sh", "#!/bin/bash\nwhile true; do\n  work\n  sleep 60\ndone\n");
+        t.write(
+            "spira/tick.sh",
+            "#!/bin/bash\nwhile true; do\n  work\n  sleep 60\ndone\n",
+        );
         t.write("spira/marked.sh", "#!/bin/bash\n# waits-on: the tmux pane to repaint; cap 1s\nsleep 1\nsleep 2 # waits-on: socket; cap 2s\n");
         t.write("spira/test-x.sh", "sleep 5\n");
         t.write(
             "a/src/lib.rs",
             "pub fn f(d: Deadline) {\n    loop {\n        if ready() || d.passed() { break; }\n        std::thread::sleep(POLL);\n    }\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { std::thread::sleep(D); }\n}\n",
         );
-        let files = ["spira/poll.sh", "spira/tick.sh", "spira/marked.sh", "spira/test-x.sh", "a/src/lib.rs"];
+        let files = [
+            "spira/poll.sh",
+            "spira/tick.sh",
+            "spira/marked.sh",
+            "spira/test-x.sh",
+            "a/src/lib.rs",
+        ];
         assert_eq!(run(&t, &files).unwrap(), Vec::<String>::new());
     }
 
@@ -355,8 +466,14 @@ mod tests {
     fn an_uncapped_poll_is_flagged() {
         let t = TempDir::new("tow-uncapped");
         t.write(ALLOW_FILE, "");
-        t.write("spira/w.sh", "#!/bin/bash\nwhile kill -0 \"$pid\" 2>/dev/null; do\n  sleep 1\ndone\n");
-        assert_eq!(run(&t, &["spira/w.sh"]).unwrap(), vec![format!("time-only-wait: spira/w.sh:3: {UNCAPPED_POLL}")]);
+        t.write(
+            "spira/w.sh",
+            "#!/bin/bash\nwhile kill -0 \"$pid\" 2>/dev/null; do\n  sleep 1\ndone\n",
+        );
+        assert_eq!(
+            run(&t, &["spira/w.sh"]).unwrap(),
+            vec![format!("time-only-wait: spira/w.sh:3: {UNCAPPED_POLL}")]
+        );
     }
 
     #[test_id(tx29704)]
@@ -373,10 +490,24 @@ mod tests {
                 format!("time-only-wait: spira/glued.sh:3: {SLEEP_THEN_PROCEED}"),
             ]
         );
-        t.write("spira/below.sh", "#!/bin/bash\nwhile [ -f \"$f\" ]\ndo\n  sleep 1\ndone\n");
-        assert_eq!(run(&t, &["spira/below.sh"]).unwrap(), vec![format!("time-only-wait: spira/below.sh:4: {UNCAPPED_POLL}")]);
-        t.write("spira/joined.sh", "#!/bin/bash\nwhile a \\\n  && b \\\n  && c; do\n  sleep 1\ndone\n");
-        assert_eq!(run(&t, &["spira/joined.sh"]).unwrap(), vec![format!("time-only-wait: spira/joined.sh:5: {UNCAPPED_POLL}")]);
+        t.write(
+            "spira/below.sh",
+            "#!/bin/bash\nwhile [ -f \"$f\" ]\ndo\n  sleep 1\ndone\n",
+        );
+        assert_eq!(
+            run(&t, &["spira/below.sh"]).unwrap(),
+            vec![format!("time-only-wait: spira/below.sh:4: {UNCAPPED_POLL}")]
+        );
+        t.write(
+            "spira/joined.sh",
+            "#!/bin/bash\nwhile a \\\n  && b \\\n  && c; do\n  sleep 1\ndone\n",
+        );
+        assert_eq!(
+            run(&t, &["spira/joined.sh"]).unwrap(),
+            vec![format!(
+                "time-only-wait: spira/joined.sh:5: {UNCAPPED_POLL}"
+            )]
+        );
     }
 
     #[test_id(tm0qu7b)]
@@ -385,7 +516,10 @@ mod tests {
         let t = TempDir::new("tow-allow");
         t.write("spira/old.sh", "sleep 3\n");
         t.write("spira/fixed.sh", "true\n");
-        t.write(ALLOW_FILE, "# h\n1 spira/old.sh sp-abc\n1 spira/fixed.sh sp-abc\n");
+        t.write(
+            ALLOW_FILE,
+            "# h\n1 spira/old.sh sp-abc\n1 spira/fixed.sh sp-abc\n",
+        );
         assert_eq!(
             run(&t, &["spira/old.sh", "spira/fixed.sh"]).unwrap(),
             vec!["time-only-wait: spira/fixed.sh: spira-lint/time-only-wait-allow:3 allows 1 for spira/fixed.sh, which now has 0 — remove the line (the list only shrinks)"]

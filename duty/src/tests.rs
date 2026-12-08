@@ -3,7 +3,10 @@ use super::*;
 type Calls = Vec<Vec<String>>;
 
 fn argv(line: &str) -> Vec<String> {
-    line.split('|').filter(|w| !w.is_empty()).map(String::from).collect()
+    line.split('|')
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// Runs the real parse path with a store that answers `reply`, and the calls it was sent.
@@ -19,8 +22,15 @@ fn go(line: &str, reply: (i32, &str)) -> (Done, Calls) {
 fn refused(line: &str) -> String {
     let (done, calls) = go(line, (0, "{}"));
     assert_eq!(done.code, BAD_ARGUMENTS, "{line}: {done:?}");
-    assert!(calls.is_empty(), "{line}: a refused call reached the store: {calls:?}");
-    assert!(!done.err.contains('\n') && done.err.starts_with("duty: "), "{line}: one line: {}", done.err);
+    assert!(
+        calls.is_empty(),
+        "{line}: a refused call reached the store: {calls:?}"
+    );
+    assert!(
+        !done.err.contains('\n') && done.err.starts_with("duty: "),
+        "{line}: one line: {}",
+        done.err
+    );
     done.err
 }
 
@@ -29,15 +39,26 @@ const NEW: &str = r#"{"duty_id":"du-00000007","owner":"concierge","state":"WAITI
 #[test_id(tmj7zyh)]
 #[test]
 fn add_with_no_owner_records_the_concierge_and_prints_the_id_the_store_assigned() {
-    let (done, calls) = go("add|--text|reply to Ryan|--by|2026-12-05T09:00:00-08:00", (0, NEW));
+    let (done, calls) = go(
+        "add|--text|reply to Ryan|--by|2026-12-05T09:00:00-08:00",
+        (0, NEW),
+    );
     assert_eq!((done.code, done.out.as_str()), (OK, "du-00000007"));
-    assert_eq!(calls, [argv("create-duty|--owner|concierge|--deadline|1796490000|--text|reply to Ryan")]);
+    assert_eq!(
+        calls,
+        [argv(
+            "create-duty|--owner|concierge|--deadline|1796490000|--text|reply to Ryan"
+        )]
+    );
 }
 
 #[test_id(tjc02v5)]
 #[test]
 fn add_passes_an_owner_an_item_and_a_condition_through() {
-    let (done, calls) = go("add|--text|x|--by|2026-12-05T17:00:00Z|--owner|dwarf|--item|sp-a|--when|item-state=LANDED", (0, NEW));
+    let (done, calls) = go(
+        "add|--text|x|--by|2026-12-05T17:00:00Z|--owner|dwarf|--item|sp-a|--when|item-state=LANDED",
+        (0, NEW),
+    );
     assert_eq!(done.code, OK, "{done:?}");
     assert_eq!(calls, [argv("create-duty|--owner|dwarf|--deadline|1796490000|--text|x|--item|sp-a|--when|item-state=LANDED")]);
 }
@@ -52,9 +73,18 @@ fn add_without_by_names_the_flag_and_the_instant_it_takes() {
 #[test_id(t2h35g1)]
 #[test]
 fn a_by_that_is_not_an_instant_with_a_zone_is_refused() {
-    for by in ["tomorrow", "2026-12-05", "2026-12-05T09:00:00", "2026-13-05T09:00:00Z", "1796490000"] {
+    for by in [
+        "tomorrow",
+        "2026-12-05",
+        "2026-12-05T09:00:00",
+        "2026-13-05T09:00:00Z",
+        "1796490000",
+    ] {
         let e = refused(&format!("add|--text|x|--by|{by}"));
-        assert!(e.contains("--by") && e.contains("RFC 3339 instant with a zone"), "{by}: {e}");
+        assert!(
+            e.contains("--by") && e.contains("RFC 3339 instant with a zone"),
+            "{by}: {e}"
+        );
     }
 }
 
@@ -62,7 +92,13 @@ fn a_by_that_is_not_an_instant_with_a_zone_is_refused() {
 #[test]
 fn a_when_outside_the_closed_list_names_the_five() {
     let e = refused("add|--text|x|--by|2026-12-05T17:00:00Z|--when|whenever");
-    for c in ["item-state", "item-live", "round-finished", "fleet-idle", "release-active"] {
+    for c in [
+        "item-state",
+        "item-live",
+        "round-finished",
+        "fleet-idle",
+        "release-active",
+    ] {
         assert!(e.contains(c), "{e}");
     }
 }
@@ -70,12 +106,37 @@ fn a_when_outside_the_closed_list_names_the_five() {
 #[test_id(tur88h0)]
 #[test]
 fn a_condition_missing_its_item_or_argument_is_refused() {
-    for (when, item, names) in [("item-live", "", "--item"), ("item-state=LANDED", "", "--item"), ("item-state", "|--item|sp-a", "argument"), ("round-finished", "", "argument"), ("release-active", "", "argument"), ("fleet-idle=now", "", "no argument")] {
-        let e = refused(&format!("add|--text|x|--by|2026-12-05T17:00:00Z|--when|{when}{item}"));
+    for (when, item, names) in [
+        ("item-live", "", "--item"),
+        ("item-state=LANDED", "", "--item"),
+        ("item-state", "|--item|sp-a", "argument"),
+        ("round-finished", "", "argument"),
+        ("release-active", "", "argument"),
+        ("fleet-idle=now", "", "no argument"),
+    ] {
+        let e = refused(&format!(
+            "add|--text|x|--by|2026-12-05T17:00:00Z|--when|{when}{item}"
+        ));
         assert!(e.contains(names), "{when}: {e}");
     }
-    assert_eq!(go("add|--text|x|--by|2026-12-05T17:00:00Z|--when|fleet-idle", (0, NEW)).0.code, OK);
-    assert_eq!(go("add|--text|x|--by|2026-12-05T17:00:00Z|--when|round-finished=spira", (0, NEW)).0.code, OK);
+    assert_eq!(
+        go(
+            "add|--text|x|--by|2026-12-05T17:00:00Z|--when|fleet-idle",
+            (0, NEW)
+        )
+        .0
+        .code,
+        OK
+    );
+    assert_eq!(
+        go(
+            "add|--text|x|--by|2026-12-05T17:00:00Z|--when|round-finished=spira",
+            (0, NEW)
+        )
+        .0
+        .code,
+        OK
+    );
 }
 
 #[test_id(tbdy96t)]
@@ -110,25 +171,46 @@ fn an_unknown_flag_a_missing_value_and_an_unknown_verb_are_refused() {
 #[test_id(t4oamr3)]
 #[test]
 fn an_id_with_no_duty_exits_one_naming_how_to_find_the_ids() {
-    for line in ["show|--id|du-9", "change|--id|du-9|--text|x", "done|--id|du-9|--did|x", "withdraw|--id|du-9|--reason|x"] {
+    for line in [
+        "show|--id|du-9",
+        "change|--id|du-9|--text|x",
+        "done|--id|du-9|--did|x",
+        "withdraw|--id|du-9|--reason|x",
+    ] {
         let (done, _) = go(line, (1, "no duty du-9"));
         assert_eq!(done.code, NO_DUTY, "{line}");
-        assert!(done.err.contains("duty list") && done.err.contains("du-9"), "{}", done.err);
+        assert!(
+            done.err.contains("duty list") && done.err.contains("du-9"),
+            "{}",
+            done.err
+        );
     }
 }
 
 #[test_id(thr1lbl)]
 #[test]
 fn a_closed_duty_is_refused_with_its_state_and_duty_add() {
-    let (done, _) = go("done|--id|du-1|--did|x", (3, "refused: close-duty: duty du-1 is DONE; `duty add` records a new one"));
+    let (done, _) = go(
+        "done|--id|du-1|--did|x",
+        (
+            3,
+            "refused: close-duty: duty du-1 is DONE; `duty add` records a new one",
+        ),
+    );
     assert_eq!(done.code, REFUSED);
-    assert!(done.err.contains("DONE") && done.err.contains("duty add"), "{}", done.err);
+    assert!(
+        done.err.contains("DONE") && done.err.contains("duty add"),
+        "{}",
+        done.err
+    );
 }
 
 #[test_id(te8v5su)]
 #[test]
 fn a_store_that_does_not_answer_exits_four() {
-    let done = run(&argv("show|--id|du-1"), &mut |_: &[String]| Err("spira-lc.service is not running".into()));
+    let done = run(&argv("show|--id|du-1"), &mut |_: &[String]| {
+        Err("spira-lc.service is not running".into())
+    });
     assert_eq!(done.code, NO_ANSWER);
     assert!(done.err.contains("not running"), "{}", done.err);
 }
@@ -137,7 +219,10 @@ fn a_store_that_does_not_answer_exits_four() {
 #[test]
 fn list_forwards_its_filters_and_prints_a_line_per_duty_and_where_the_next_page_starts() {
     let page = r#"{"duties":[{"duty_id":"du-00000001","owner":"concierge","state":"DUE","overdue":true,"condition":"item-live","deadline":1796490000,"item":"sp-a","text":"reply"}],"next":"du-00000001"}"#;
-    let (done, calls) = go("list|--owner|concierge|--item|sp-a|--state|DUE|--overdue|--limit|1|--after|du-0", (0, page));
+    let (done, calls) = go(
+        "list|--owner|concierge|--item|sp-a|--state|DUE|--overdue|--limit|1|--after|du-0",
+        (0, page),
+    );
     assert_eq!(calls, [argv("list-duties|--owner|concierge|--item|sp-a|--state|DUE|--limit|1|--after|du-0|--overdue")]);
     assert_eq!(done.out, "du-00000001\tconcierge\tDUE\toverdue\titem-live\t2026-12-05T17:00:00Z\tsp-a\treply\nmore: --after du-00000001");
     let (json, _) = go("list|--json", (0, page));
@@ -147,9 +232,17 @@ fn list_forwards_its_filters_and_prints_a_line_per_duty_and_where_the_next_page_
 #[test_id(trsrdet)]
 #[test]
 fn change_sends_each_field_it_was_given_and_nothing_else() {
-    let (done, calls) = go("change|--id|du-1|--by|2026-12-05T17:00:00Z|--text|new words", (0, NEW));
+    let (done, calls) = go(
+        "change|--id|du-1|--by|2026-12-05T17:00:00Z|--text|new words",
+        (0, NEW),
+    );
     assert_eq!(done.code, OK, "{done:?}");
-    assert_eq!(calls, [argv("change-duty|du-1|--deadline|1796490000|--text|new words")]);
+    assert_eq!(
+        calls,
+        [argv(
+            "change-duty|du-1|--deadline|1796490000|--text|new words"
+        )]
+    );
 }
 
 #[test_id(t1ud4hu)]
@@ -158,15 +251,28 @@ fn done_and_withdraw_record_their_words() {
     let (_, calls) = go("done|--id|du-1|--did|sent it", (0, NEW));
     assert_eq!(calls, [argv("close-duty|du-1|--exit|done|--text|sent it")]);
     let (_, calls) = go("withdraw|--id|du-1|--reason|moot", (0, NEW));
-    assert_eq!(calls, [argv("close-duty|du-1|--exit|withdrawn|--text|moot")]);
+    assert_eq!(
+        calls,
+        [argv("close-duty|du-1|--exit|withdrawn|--text|moot")]
+    );
 }
 
 #[test_id(t34g7ie)]
 #[test]
 fn help_documents_every_verb_and_the_exit_codes() {
-    let done = run(&argv("-h"), &mut |_: &[String]| panic!("help reaches no store"));
+    let done = run(&argv("-h"), &mut |_: &[String]| {
+        panic!("help reaches no store")
+    });
     assert_eq!(done.code, OK);
-    for w in ["duty add", "duty list", "duty show", "duty change", "duty done", "duty withdraw", "Exit codes"] {
+    for w in [
+        "duty add",
+        "duty list",
+        "duty show",
+        "duty change",
+        "duty done",
+        "duty withdraw",
+        "Exit codes",
+    ] {
         assert!(done.out.contains(w), "{w}");
     }
 }

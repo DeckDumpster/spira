@@ -24,23 +24,45 @@ pub mod trigger_warden;
 pub static TASKS: &[Task] = &[
     Task {
         name: duties::NAME,
-        reads: Reads::Looks { wakes: duties::READS, looks: duties::LOOKS },
+        reads: Reads::Looks {
+            wakes: duties::READS,
+            looks: duties::LOOKS,
+        },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: duties::Duties::boot,
         cadence_ms: |_| 1_000,
-        files: duties::files, units: |_| vec![],
-        forge: &[], topics: &[],
+        files: duties::files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
         period: None,
         effects: duties::EFFECTS,
         runners: &[
             (duties::LOOK, duties::run_look),
-            (duties::MARK_DUE, |e, _, s| duties::mark_due(&crate::tasks::b::lc(e), &s.input)),
-            (duties::MARK_OVERDUE, |e, _, s| duties::mark_overdue(&crate::tasks::b::lc(e), &s.input)),
-            (duties::MAIL, |e, _, s| duties::mail(&s.input, &|subject, body| e.operator_alert(duties::OPERATOR_FROM, subject, body))),
+            (duties::MARK_DUE, |e, _, s| {
+                duties::mark_due(&crate::tasks::b::lc(e), &s.input)
+            }),
+            (duties::MARK_OVERDUE, |e, _, s| {
+                duties::mark_overdue(&crate::tasks::b::lc(e), &s.input)
+            }),
+            (duties::MAIL, |e, _, s| {
+                duties::mail(&s.input, &|subject, body| {
+                    e.operator_alert(duties::OPERATOR_FROM, subject, body)
+                })
+            }),
         ],
         keys: &[duties::KEYS],
-        build: |s| duties::Duties { releases: s.task_config.get("SPIRA_RELEASES").cloned().unwrap_or_default() }.registration(),
+        build: |s| {
+            duties::Duties {
+                releases: s
+                    .task_config
+                    .get("SPIRA_RELEASES")
+                    .cloned()
+                    .unwrap_or_default(),
+            }
+            .registration()
+        },
     },
     Task {
         name: intake_gh::NAME,
@@ -49,8 +71,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_gh::IntakeGh::boot,
         cadence_ms: |_| intake_gh::WAKE_GAP_MS,
-        files: |_| vec![], units: |_| vec![],
-        forge: &[runtime::ForgeKind::Issue], topics: &[],
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[runtime::ForgeKind::Issue],
+        topics: &[],
         period: None,
         effects: intake_gh::EFFECTS,
         runners: &[
@@ -68,33 +92,66 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: intake_gh_closeout::NAME,
-        reads: Reads::Looks { wakes: &["gh-closeout/"], looks: &["deliveries/", "lifecycle/", "locks/lifecycle/", "readiness/"] },
+        reads: Reads::Looks {
+            wakes: &["gh-closeout/"],
+            looks: &[
+                "deliveries/",
+                "lifecycle/",
+                "locks/lifecycle/",
+                "readiness/",
+            ],
+        },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: intake_gh_closeout::IntakeGhCloseout::boot,
         cadence_ms: |s| cadence(s, intake_gh_closeout::CADENCE_KEY),
-        files: intake_gh_closeout::files, units: |_| vec![],
-        forge: &[], topics: &[],
+        files: intake_gh_closeout::files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
         period: None,
         effects: intake_gh_closeout::EFFECTS,
-        runners: &[(intake_gh_closeout::OBSERVE, intake_gh_closeout::run_observe), (intake_gh_closeout::DRAIN, intake_gh_closeout::run_drain)],
+        runners: &[
+            (intake_gh_closeout::OBSERVE, intake_gh_closeout::run_observe),
+            (intake_gh_closeout::DRAIN, intake_gh_closeout::run_drain),
+        ],
         keys: &[intake_gh_closeout::KEYS],
-        build: |s| refuse(intake_gh_closeout::NAME, intake_gh_closeout::IntakeGhCloseout::from_settings(s)).registration(),
+        build: |s| {
+            refuse(
+                intake_gh_closeout::NAME,
+                intake_gh_closeout::IntakeGhCloseout::from_settings(s),
+            )
+            .registration()
+        },
     },
     Task {
         name: incident_file::NAME,
-        reads: Reads::Looks { wakes: &["incidents/"], looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/"] },
+        reads: Reads::Looks {
+            wakes: &["incidents/"],
+            looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/"],
+        },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: incident_file::IncidentFile::boot,
         cadence_ms: |_| incident_file::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        forge: &[], topics: &[],
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
         period: None,
         effects: incident_file::EFFECTS,
-        runners: &[(incident_file::OBSERVE, incident_file::run_observe), (incident_file::RUN, incident_file::run_file)],
+        runners: &[
+            (incident_file::OBSERVE, incident_file::run_observe),
+            (incident_file::RUN, incident_file::run_file),
+        ],
         keys: &[incident_file::KEYS],
-        build: |s| refuse(incident_file::NAME, incident_file::IncidentFile::from_settings(s)).registration(),
+        build: |s| {
+            refuse(
+                incident_file::NAME,
+                incident_file::IncidentFile::from_settings(s),
+            )
+            .registration()
+        },
     },
     Task {
         name: persona_ops::NAME,
@@ -103,8 +160,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: persona_ops::PersonaOps::boot,
         cadence_ms: |s| cadence(s, persona_ops::CADENCE_KEY),
-        files: persona_ops::files, units: |_| vec![],
-        forge: &[], topics: &[],
+        files: persona_ops::files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
         period: None,
         effects: persona_ops::EFFECTS,
         runners: &[
@@ -115,17 +174,24 @@ pub static TASKS: &[Task] = &[
             (persona_ops::CLEANUP, persona_ops::run_cleanup),
         ],
         keys: &[persona_ops::KEYS],
-        build: |s| refuse(persona_ops::NAME, persona_ops::PersonaOps::from_settings(s)).registration(),
+        build: |s| {
+            refuse(persona_ops::NAME, persona_ops::PersonaOps::from_settings(s)).registration()
+        },
     },
     Task {
         name: trigger_groom::NAME,
-        reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["readiness/", "locks/lifecycle/"] },
+        reads: Reads::Looks {
+            wakes: &["planning/", "lifecycle/"],
+            looks: &["readiness/", "locks/lifecycle/"],
+        },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: trigger_groom::TriggerGroom::boot,
         cadence_ms: |s| cadence(s, trigger_groom::CADENCE_KEY),
-        files: trigger_groom::files, units: |_| vec![],
-        forge: &[], topics: &[],
+        files: trigger_groom::files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
         period: None,
         effects: trigger_groom::EFFECTS,
         runners: &[
@@ -133,7 +199,13 @@ pub static TASKS: &[Task] = &[
             (trigger_groom::FILE, trigger_groom::run_file),
         ],
         keys: &[trigger_groom::KEYS],
-        build: |s| refuse(trigger_groom::NAME, trigger_groom::TriggerGroom::from_settings(s)).registration(),
+        build: |s| {
+            refuse(
+                trigger_groom::NAME,
+                trigger_groom::TriggerGroom::from_settings(s),
+            )
+            .registration()
+        },
     },
     Task {
         name: trigger_warden::NAME,
@@ -142,8 +214,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: trigger_warden::TriggerWarden::boot,
         cadence_ms: |s| cadence(s, trigger_warden::CADENCE_KEY),
-        files: trigger_warden::files, units: |_| vec![],
-        forge: &[], topics: &[],
+        files: trigger_warden::files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
         period: None,
         effects: trigger_warden::EFFECTS,
         runners: &[
@@ -151,7 +225,13 @@ pub static TASKS: &[Task] = &[
             (trigger_warden::FILE, trigger_warden::run_file),
         ],
         keys: &[trigger_warden::KEYS],
-        build: |s| refuse(trigger_warden::NAME, trigger_warden::TriggerWarden::from_settings(s)).registration(),
+        build: |s| {
+            refuse(
+                trigger_warden::NAME,
+                trigger_warden::TriggerWarden::from_settings(s),
+            )
+            .registration()
+        },
     },
     Task {
         name: trigger_mimir::NAME,
@@ -160,8 +240,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: trigger_mimir::TriggerMimir::boot,
         cadence_ms: |s| cadence(s, trigger_mimir::CADENCE_KEY),
-        files: trigger_mimir::files, units: |_| vec![],
-        forge: &[], topics: &[],
+        files: trigger_mimir::files,
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
         period: None,
         effects: trigger_mimir::EFFECTS,
         runners: &[
@@ -169,7 +251,13 @@ pub static TASKS: &[Task] = &[
             (trigger_mimir::FILE, trigger_mimir::run_file),
         ],
         keys: &[trigger_mimir::KEYS],
-        build: |s| refuse(trigger_mimir::NAME, trigger_mimir::TriggerMimir::from_settings(s)).registration(),
+        build: |s| {
+            refuse(
+                trigger_mimir::NAME,
+                trigger_mimir::TriggerMimir::from_settings(s),
+            )
+            .registration()
+        },
     },
     Task {
         name: intake_filings::NAME,
@@ -178,10 +266,16 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_filings::IntakeFilings::boot,
         cadence_ms: |s| cadence(s, intake_filings::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
+        files: |_| vec![],
+        units: |_| vec![],
         // remote poll: the outboxes are on other hosts, read over ssh
-        forge: &[], topics: &[],
-        period: Some(Period::new(Duty::Poll, "the outboxes are on other hosts, read over ssh", |s| cadence(s, intake_filings::CADENCE_KEY))),
+        forge: &[],
+        topics: &[],
+        period: Some(Period::new(
+            Duty::Poll,
+            "the outboxes are on other hosts, read over ssh",
+            |s| cadence(s, intake_filings::CADENCE_KEY),
+        )),
         effects: intake_filings::EFFECTS,
         runners: &[
             (intake_filings::OBSERVE, intake_filings::run_observe),
@@ -190,7 +284,13 @@ pub static TASKS: &[Task] = &[
             (intake_filings::ACK, intake_filings::run_ack),
         ],
         keys: &[intake_filings::KEYS],
-        build: |s| refuse(intake_filings::NAME, intake_filings::IntakeFilings::from_settings(s)).registration(),
+        build: |s| {
+            refuse(
+                intake_filings::NAME,
+                intake_filings::IntakeFilings::from_settings(s),
+            )
+            .registration()
+        },
     },
     Task {
         name: intake_kit_bump::NAME,
@@ -199,10 +299,16 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_kit_bump::IntakeKitBump::boot,
         cadence_ms: |s| cadence(s, intake_kit_bump::CADENCE_KEY),
-        files: super::land_ref_files, units: |_| vec![],
+        files: super::land_ref_files,
+        units: |_| vec![],
         // remote poll: the crates index is read over HTTP
-        forge: &[], topics: &[],
-        period: Some(Period::new(Duty::Poll, "the crates index is read over HTTP", |s| cadence(s, intake_kit_bump::CADENCE_KEY))),
+        forge: &[],
+        topics: &[],
+        period: Some(Period::new(
+            Duty::Poll,
+            "the crates index is read over HTTP",
+            |s| cadence(s, intake_kit_bump::CADENCE_KEY),
+        )),
         effects: intake_kit_bump::EFFECTS,
         runners: &[
             (intake_kit_bump::OBSERVE, intake_kit_bump::run_observe),
@@ -210,7 +316,13 @@ pub static TASKS: &[Task] = &[
             (intake_kit_bump::AMEND, intake_kit_bump::run_amend),
         ],
         keys: &[intake_kit_bump::KEYS],
-        build: |s| refuse(intake_kit_bump::NAME, intake_kit_bump::IntakeKitBump::from_settings(s)).registration(),
+        build: |s| {
+            refuse(
+                intake_kit_bump::NAME,
+                intake_kit_bump::IntakeKitBump::from_settings(s),
+            )
+            .registration()
+        },
     },
 ];
 
@@ -247,20 +359,31 @@ pub enum Decision {
 /// Every key in `keys`, each read from the `Settings` the row is built with (`task_config`, as
 /// `Settings::from_lookup` read it), never the process's own config door. The first key the
 /// settings do not hold refuses, naming it; there is no default.
-pub fn pinned(settings: &crate::Settings, keys: &[&str]) -> Result<BTreeMap<String, String>, String> {
-    keys.iter().map(|k| setting(settings, k).map(|v| (k.to_string(), v))).collect()
+pub fn pinned(
+    settings: &crate::Settings,
+    keys: &[&str],
+) -> Result<BTreeMap<String, String>, String> {
+    keys.iter()
+        .map(|k| setting(settings, k).map(|v| (k.to_string(), v)))
+        .collect()
 }
 
 fn setting(settings: &crate::Settings, key: &str) -> Result<String, String> {
-    settings.task_config.get(key).cloned().ok_or_else(|| format!("{key} is not in the settings (no row of tasks::all() declares it) — refusing"))
+    settings.task_config.get(key).cloned().ok_or_else(|| {
+        format!("{key} is not in the settings (no row of tasks::all() declares it) — refusing")
+    })
 }
 
 /// A cadence key in seconds, as milliseconds, read from `settings`. A value that is not a
 /// positive integer refuses, naming the key.
 pub fn cadence_ms(settings: &crate::Settings, key: &str) -> Result<u64, String> {
     let raw = setting(settings, key)?;
-    match raw.trim().parse::<u64>().map_err(|_| format!("{key} must be a positive number of seconds, got {raw:?} — refusing"))? {
-        0 => Err(format!("{key} must be a positive number of seconds — refusing")),
+    match raw.trim().parse::<u64>().map_err(|_| {
+        format!("{key} must be a positive number of seconds, got {raw:?} — refusing")
+    })? {
+        0 => Err(format!(
+            "{key} must be a positive number of seconds — refusing"
+        )),
         s => Ok(s * 1000),
     }
 }
@@ -290,17 +413,38 @@ impl Cycle {
     /// The P1 tick: on `tick`, the observe probe with `input` and the next tick `every_ms` on;
     /// on the probe's answer, `answer(body)`. Anything on another stream, and any other outcome,
     /// is ignored.
-    pub fn handle(&self, every_ms: u64, view: &Projection, ev: &Event, input: impl FnOnce() -> String, answer: impl FnOnce(&str) -> Vec<Command>) -> Vec<Command> {
+    pub fn handle(
+        &self,
+        every_ms: u64,
+        view: &Projection,
+        ev: &Event,
+        input: impl FnOnce() -> String,
+        answer: impl FnOnce(&str) -> Vec<Command>,
+    ) -> Vec<Command> {
         self.handle_due(every_ms, view, ev, input, answer, |_| None)
     }
 
     /// [`Cycle::handle`], and a `Command::Due` at the time `due` gives from the probe's answer.
-    pub fn handle_due(&self, every_ms: u64, view: &Projection, ev: &Event, input: impl FnOnce() -> String, answer: impl FnOnce(&str) -> Vec<Command>, due: impl FnOnce(&str) -> Option<u64>) -> Vec<Command> {
+    pub fn handle_due(
+        &self,
+        every_ms: u64,
+        view: &Projection,
+        ev: &Event,
+        input: impl FnOnce() -> String,
+        answer: impl FnOnce(&str) -> Vec<Command>,
+        due: impl FnOnce(&str) -> Option<u64>,
+    ) -> Vec<Command> {
         let mut out = self.on_cause(view, ev, input, answer);
         if ev.stream.0 == self.stream && ev.kind.tag == self.tick {
-            out.push(Command::Timer { at: ev.at + every_ms, kind: EventKind::new(self.tick, "") });
+            out.push(Command::Timer {
+                at: ev.at + every_ms,
+                kind: EventKind::new(self.tick, ""),
+            });
         }
-        if ev.stream.0 == self.stream && ev.kind.tag == EFFECT_SUCCEEDED && answers_observe(view, ev, self.observe) {
+        if ev.stream.0 == self.stream
+            && ev.kind.tag == EFFECT_SUCCEEDED
+            && answers_observe(view, ev, self.observe)
+        {
             out.extend(due(&ev.kind.body).map(|at| Command::Due { at }));
         }
         out
@@ -308,12 +452,22 @@ impl Cycle {
 
     /// The tick of a task with no period: on `tick`, the observe probe with `input` and no timer;
     /// on the probe's answer, `answer(body)`. The next run comes from a wake or a `Command::Due`.
-    pub fn on_cause(&self, view: &Projection, ev: &Event, input: impl FnOnce() -> String, answer: impl FnOnce(&str) -> Vec<Command>) -> Vec<Command> {
+    pub fn on_cause(
+        &self,
+        view: &Projection,
+        ev: &Event,
+        input: impl FnOnce() -> String,
+        answer: impl FnOnce(&str) -> Vec<Command>,
+    ) -> Vec<Command> {
         if ev.stream.0 != self.stream {
             return vec![];
         }
         if ev.kind.tag == self.tick {
-            return vec![Command::Probe(EffectSpec::probe(self.observe, input(), self.deadline_ms))];
+            return vec![Command::Probe(EffectSpec::probe(
+                self.observe,
+                input(),
+                self.deadline_ms,
+            ))];
         }
         if ev.kind.tag != EFFECT_SUCCEEDED || !answers_observe(view, ev, self.observe) {
             return vec![];
@@ -324,10 +478,18 @@ impl Cycle {
 
 /// The commands for one decision: an Emit of the carry under `tag` only when it changed, then
 /// each act as a journaled effect.
-pub fn commands<C: Serialize + PartialEq>(before: &C, after: &C, tag: EventKindTag, acts: Vec<EffectSpec>) -> Vec<Command> {
+pub fn commands<C: Serialize + PartialEq>(
+    before: &C,
+    after: &C,
+    tag: EventKindTag,
+    acts: Vec<EffectSpec>,
+) -> Vec<Command> {
     let mut out = vec![];
     if before != after {
-        out.push(Command::Emit(EventKind::new(tag, &serde_json::to_string(after).unwrap_or_default())));
+        out.push(Command::Emit(EventKind::new(
+            tag,
+            &serde_json::to_string(after).unwrap_or_default(),
+        )));
     }
     out.extend(acts.into_iter().map(Command::Effect));
     out
@@ -336,8 +498,13 @@ pub fn commands<C: Serialize + PartialEq>(before: &C, after: &C, tag: EventKindT
 /// The row `name` as the service registers it, sweeping and waking, not yet booted.
 #[cfg(test)]
 pub(crate) fn swept(name: &str, s: &crate::Settings) -> runtime::taskrig::TaskRig {
-    let t = TASKS.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} is not a family f row"));
-    runtime::taskrig::TaskRig::new(1, crate::waking(t, s, (t.build)(s))).unwrap().with_sweep()
+    let t = TASKS
+        .iter()
+        .find(|t| t.name == name)
+        .unwrap_or_else(|| panic!("{name} is not a family f row"));
+    runtime::taskrig::TaskRig::new(1, crate::waking(t, s, (t.build)(s)))
+        .unwrap()
+        .with_sweep()
 }
 
 /// `rig` after its row's boot tick.
@@ -362,28 +529,51 @@ mod tests {
     /// A cycle row that asks for a due seven seconds after each answer.
     struct Asker;
 
-    const CYCLE: Cycle = Cycle { stream: "casker", tick: "ctick", observe: "look", deadline_ms: 100 };
+    const CYCLE: Cycle = Cycle {
+        stream: "casker",
+        tick: "ctick",
+        observe: "look",
+        deadline_ms: 100,
+    };
 
     impl Handler for Asker {
         fn interests(&self) -> &[EventKindTag] {
             &["ctick", EFFECT_SUCCEEDED]
         }
         fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-            CYCLE.handle_due(60_000, view, ev, String::new, |_| vec![], |_| Some(ev.at + 7_000))
+            CYCLE.handle_due(
+                60_000,
+                view,
+                ev,
+                String::new,
+                |_| vec![],
+                |_| Some(ev.at + 7_000),
+            )
         }
     }
 
     #[test_id(tkfm49s)]
     #[test]
     fn an_answer_that_asks_for_a_due_gets_it_and_the_tick_runs_at_its_time() {
-        let wake = runtime::Wake { period_ms: Some(60_000), ..Default::default() };
-        let mut r = runtime::taskrig::TaskRig::new(1, Registration::new("casker", Asker).with_wake(wake)).unwrap().with_sweep().double("look", |_| Ok("1".into()));
+        let wake = runtime::Wake {
+            period_ms: Some(60_000),
+            ..Default::default()
+        };
+        let mut r =
+            runtime::taskrig::TaskRig::new(1, Registration::new("casker", Asker).with_wake(wake))
+                .unwrap()
+                .with_sweep()
+                .double("look", |_| Ok("1".into()));
         r.tick("casker", EventKind::new("ctick", "")).unwrap();
         assert_eq!(r.requested().len(), 1);
         r.advance(6_999).unwrap();
         assert_eq!(r.requested().len(), 1, "the due is not early");
         r.advance(1).unwrap();
-        assert_eq!(r.requested().len(), 2, "the answer's due ran the tick at its time");
+        assert_eq!(
+            r.requested().len(),
+            2,
+            "the answer's due ran the tick at its time"
+        );
     }
 
     const MINUTE_MS: u64 = 60_000;
@@ -397,23 +587,41 @@ mod tests {
     }
 
     fn observes(t: &Task, rig: &runtime::taskrig::TaskRig) -> usize {
-        rig.requested().iter().filter(|q| q.name == t.effects[0]).count()
+        rig.requested()
+            .iter()
+            .filter(|q| q.name == t.effects[0])
+            .count()
     }
 
     #[test_id(tk5vi9a)]
     #[test]
     fn an_idle_hour_of_family_f_runs_none_of_its_observes() {
         let s = crate::settings::fixture();
-        let (quiet, polled): (Vec<&Task>, Vec<&Task>) = TASKS.iter().partition(|t| t.period.is_none());
-        assert_eq!(polled.iter().map(|t| t.name).collect::<Vec<_>>(), [intake_filings::NAME, intake_kit_bump::NAME], "only the remote polls keep a period");
+        let (quiet, polled): (Vec<&Task>, Vec<&Task>) =
+            TASKS.iter().partition(|t| t.period.is_none());
+        assert_eq!(
+            polled.iter().map(|t| t.name).collect::<Vec<_>>(),
+            [intake_filings::NAME, intake_kit_bump::NAME],
+            "only the remote polls keep a period"
+        );
         for (rows, ticks) in [(polled, true), (quiet, false)] {
             for t in rows {
                 let mut rig = answering(t, &s);
-                assert!(observes(t, &rig) > 0, "{}: the boot asked for nothing, so the quiet below proves nothing", t.name);
+                assert!(
+                    observes(t, &rig) > 0,
+                    "{}: the boot asked for nothing, so the quiet below proves nothing",
+                    t.name
+                );
                 for _ in 0..61 {
                     rig.advance(MINUTE_MS).unwrap();
                 }
-                assert_eq!(observes(t, &rig) > 1, ticks, "{}: {} observes in an idle hour", t.name, observes(t, &rig));
+                assert_eq!(
+                    observes(t, &rig) > 1,
+                    ticks,
+                    "{}: {} observes in an idle hour",
+                    t.name,
+                    observes(t, &rig)
+                );
             }
         }
     }
@@ -424,7 +632,15 @@ mod tests {
         use runtime::event::{StoreChanged, STORE_STREAM};
         let s = crate::settings::fixture();
         let ops_prompt = s.world.run_dir.join("ops-sweep-prompt.txt");
-        assert!((TASKS.iter().find(|t| t.name == persona_ops::NAME).unwrap().files)(&s).contains(&ops_prompt), "watch.tower's prompt wakes persona.ops");
+        assert!(
+            (TASKS
+                .iter()
+                .find(|t| t.name == persona_ops::NAME)
+                .unwrap()
+                .files)(&s)
+            .contains(&ops_prompt),
+            "watch.tower's prompt wakes persona.ops"
+        );
         let mut causes = 0;
         for t in TASKS.iter().filter(|t| t.period.is_none()) {
             let mut rig = answering(t, &s);
@@ -432,9 +648,24 @@ mod tests {
             for (rev, prefix) in (1..).zip(t.reads.prefixes()) {
                 rig.advance(gap).unwrap();
                 let before = observes(t, &rig);
-                rig.deliver(STORE_STREAM, StoreChanged { rev, keys: vec![format!("{prefix}sp-x")], reload: false, ..Default::default() }.kind()).unwrap();
+                rig.deliver(
+                    STORE_STREAM,
+                    StoreChanged {
+                        rev,
+                        keys: vec![format!("{prefix}sp-x")],
+                        reload: false,
+                        ..Default::default()
+                    }
+                    .kind(),
+                )
+                .unwrap();
                 rig.advance(MINUTE_MS).unwrap();
-                assert_eq!(observes(t, &rig), before + 1, "{}: a change under {prefix} did not wake it once", t.name);
+                assert_eq!(
+                    observes(t, &rig),
+                    before + 1,
+                    "{}: a change under {prefix} did not wake it once",
+                    t.name
+                );
                 causes += 1;
             }
             for file in (t.files)(&s) {
@@ -442,16 +673,30 @@ mod tests {
                 let before = observes(t, &rig);
                 rig.deliver_files(&[&file.to_string_lossy()]).unwrap();
                 rig.advance(MINUTE_MS).unwrap();
-                assert_eq!(observes(t, &rig), before + 1, "{}: a change to {} did not wake it once", t.name, file.display());
+                assert_eq!(
+                    observes(t, &rig),
+                    before + 1,
+                    "{}: a change to {} did not wake it once",
+                    t.name,
+                    file.display()
+                );
                 causes += 1;
             }
             rig.advance(gap).unwrap();
             let before = observes(t, &rig);
             rig.deliver_files(&["nowhere/declared/by/no/row"]).unwrap();
             rig.advance(MINUTE_MS).unwrap();
-            assert_eq!(observes(t, &rig), before, "{}: a file no row declared woke it", t.name);
+            assert_eq!(
+                observes(t, &rig),
+                before,
+                "{}: a file no row declared woke it",
+                t.name
+            );
         }
-        assert!(causes >= TASKS.len(), "the rows declare too few causes ({causes}) for the check above to prove anything");
+        assert!(
+            causes >= TASKS.len(),
+            "the rows declare too few causes ({causes}) for the check above to prove anything"
+        );
     }
 
     /// Every family-F and family-G row builds from the `Settings` it is handed, with no config
@@ -461,15 +706,32 @@ mod tests {
     #[test]
     fn the_helpers_read_the_settings_they_are_given_not_the_process_config() {
         let mut s = crate::settings::fixture();
-        s.task_config.insert(super::super::intake_filings::CADENCE_KEY.into(), "42".into());
-        assert_eq!(super::super::cadence(&s, super::super::intake_filings::CADENCE_KEY), 42_000);
-        assert_eq!(super::super::intake_filings::IntakeFilings::from_settings(&s).map(|t| t.interval_ms), Ok(42_000), "the row pins what the settings hold");
-        for row in super::super::TASKS.iter().chain(super::super::super::g::TASKS) {
+        s.task_config.insert(
+            super::super::intake_filings::CADENCE_KEY.into(),
+            "42".into(),
+        );
+        assert_eq!(
+            super::super::cadence(&s, super::super::intake_filings::CADENCE_KEY),
+            42_000
+        );
+        assert_eq!(
+            super::super::intake_filings::IntakeFilings::from_settings(&s).map(|t| t.interval_ms),
+            Ok(42_000),
+            "the row pins what the settings hold"
+        );
+        for row in super::super::TASKS
+            .iter()
+            .chain(super::super::super::g::TASKS)
+        {
             let _ = (row.build)(&s);
             let _ = (row.cadence_ms)(&s);
         }
-        assert!(super::super::pinned(&s, &["SPIRA_PLANTED_NOT_A_KEY"]).is_err(), "a key the settings lack refuses");
-        s.task_config.insert(super::super::intake_filings::CADENCE_KEY.into(), "0".into());
+        assert!(
+            super::super::pinned(&s, &["SPIRA_PLANTED_NOT_A_KEY"]).is_err(),
+            "a key the settings lack refuses"
+        );
+        s.task_config
+            .insert(super::super::intake_filings::CADENCE_KEY.into(), "0".into());
         assert!(super::super::cadence_ms(&s, super::super::intake_filings::CADENCE_KEY).is_err());
     }
 }

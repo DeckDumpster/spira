@@ -24,13 +24,29 @@ use state_store_sqlite::{Options, SqliteBackend};
 use testkit::TempDir;
 
 fn open(path: &Path) -> SqliteBackend {
-    SqliteBackend::open(path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap()
+    SqliteBackend::open(
+        path,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            ..Options::default()
+        },
+    )
+    .unwrap()
 }
 
 /// A copy being checked (a snapshot, a restore, a backup): opened without the jump, so its
 /// revisions read exactly as written (sp-r3yb7x).
 fn verify(path: &Path) -> SqliteBackend {
-    SqliteBackend::open(path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, jump_on_open: false, day_receipts: false, ..Options::default() }).unwrap()
+    SqliteBackend::open(
+        path,
+        Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            jump_on_open: false,
+            day_receipts: false,
+            ..Options::default()
+        },
+    )
+    .unwrap()
 }
 
 fn req(id: &str) -> Request {
@@ -97,7 +113,10 @@ struct S3Listener {
 impl S3Listener {
     fn start() -> S3Listener {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let me = S3Listener { port: listener.local_addr().unwrap().port(), ..S3Listener::default() };
+        let me = S3Listener {
+            port: listener.local_addr().unwrap().port(),
+            ..S3Listener::default()
+        };
         let shared = me.clone();
         std::thread::spawn(move || {
             for conn in listener.incoming() {
@@ -126,20 +145,42 @@ impl S3Listener {
                 return;
             }
             let mut parts = line.split_whitespace();
-            let (method, target) = (parts.next().unwrap().to_string(), parts.next().unwrap().to_string());
+            let (method, target) = (
+                parts.next().unwrap().to_string(),
+                parts.next().unwrap().to_string(),
+            );
             let mut headers = std::collections::BTreeMap::new();
             loop {
                 let mut h = String::new();
                 r.read_line(&mut h).unwrap();
-                let Some((k, v)) = h.trim_end().split_once(':') else { break };
+                let Some((k, v)) = h.trim_end().split_once(':') else {
+                    break;
+                };
                 headers.insert(k.to_ascii_lowercase(), v.trim().to_string());
             }
-            let mut body = vec![0u8; headers.get("content-length").map_or(0, |n| n.parse().unwrap())];
+            let mut body = vec![
+                0u8;
+                headers
+                    .get("content-length")
+                    .map_or(0, |n| n.parse().unwrap())
+            ];
             r.read_exact(&mut body).unwrap();
-            self.seen.lock().unwrap().push(Seen { method, target, headers, body });
+            self.seen.lock().unwrap().push(Seen {
+                method,
+                target,
+                headers,
+                body,
+            });
             let status = self.script.lock().unwrap().pop_front().unwrap_or(200);
-            let text = if status < 300 { String::new() } else { "<Error><Code>Refused</Code></Error>".to_string() };
-            let reply = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nETag: \"e\"\r\n\r\n{text}", text.len());
+            let text = if status < 300 {
+                String::new()
+            } else {
+                "<Error><Code>Refused</Code></Error>".to_string()
+            };
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nETag: \"e\"\r\n\r\n{text}",
+                text.len()
+            );
             if w.write_all(reply.as_bytes()).is_err() {
                 return;
             }
@@ -152,18 +193,39 @@ impl S3Listener {
 }
 
 fn s3_creds(endpoint: String, secret: &str, token: Option<&str>) -> S3Creds {
-    S3Creds { access_key: "AKTEST".into(), secret_key: secret.into(), session_token: token.map(String::from), region: "us-test-1".into(), endpoint: Some(endpoint), part_bytes: 256 << 20 }
+    S3Creds {
+        access_key: "AKTEST".into(),
+        secret_key: secret.into(),
+        session_token: token.map(String::from),
+        region: "us-test-1".into(),
+        endpoint: Some(endpoint),
+        part_bytes: 256 << 20,
+    }
 }
 
 fn assert_signed_like_s3_wants(req: &Seen) {
     let auth = &req.headers["authorization"];
-    assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKTEST/"), "{auth}");
+    assert!(
+        auth.starts_with("AWS4-HMAC-SHA256 Credential=AKTEST/"),
+        "{auth}"
+    );
     let day = &req.headers["x-amz-date"][..8];
-    assert!(auth.contains(&format!("Credential=AKTEST/{day}/us-test-1/s3/aws4_request")), "{auth}");
-    let sum: String = Sha256::digest(&req.body).iter().map(|b| format!("{b:02x}")).collect();
+    assert!(
+        auth.contains(&format!(
+            "Credential=AKTEST/{day}/us-test-1/s3/aws4_request"
+        )),
+        "{auth}"
+    );
+    let sum: String = Sha256::digest(&req.body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     assert_eq!(req.headers["x-amz-content-sha256"], sum);
     assert_eq!(req.headers["x-amz-server-side-encryption"], "AES256");
-    assert!(auth.contains("x-amz-server-side-encryption"), "signed: {auth}");
+    assert!(
+        auth.contains("x-amz-server-side-encryption"),
+        "signed: {auth}"
+    );
 }
 
 #[test_id(t5txm05)]
@@ -209,19 +271,35 @@ fn the_shipper_puts_every_revision_to_a_put_only_endpoint_and_retries_a_refusal_
     assert!(runs.iter().all(|r| r.method == "PUT"), "only PUTs");
     let urls: Vec<&str> = runs.iter().map(|r| r.target.as_str()).collect();
     let retried = urls[3];
-    assert_eq!(urls[4], retried, "the retry is the refused object, under its own name");
+    assert_eq!(
+        urls[4], retried,
+        "the retry is the refused object, under its own name"
+    );
     assert!(retried.starts_with("/bucket/spira/lc/revlog/"), "{retried}"); // not a path: an HTTP request target
-    assert!(urls.iter().any(|u| u.starts_with("/bucket/spira/lc/snapshot/")), "{urls:?}"); // not a path: an HTTP request target
+    assert!(
+        urls.iter()
+            .any(|u| u.starts_with("/bucket/spira/lc/snapshot/")),
+        "{urls:?}"
+    ); // not a path: an HTTP request target
     for r in &runs {
         assert_signed_like_s3_wants(r);
         assert_eq!(r.headers["x-amz-security-token"], "tok");
-        assert!(r.headers["authorization"].contains("x-amz-security-token"), "signed");
+        assert!(
+            r.headers["authorization"].contains("x-amz-security-token"),
+            "signed"
+        );
         assert!(!r.headers["authorization"].contains("secret"));
     }
     let mut mains = BTreeSet::new();
     for r in &runs {
         if r.target.contains("/revlog/") && r.headers.contains_key("x-amz-content-sha256") {
-            mains.extend(revlog::decode(&r.body).unwrap().entries.iter().map(|e| e.rev.main));
+            mains.extend(
+                revlog::decode(&r.body)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .map(|e| e.rev.main),
+            );
         }
     }
     let head = c.backend().head().unwrap();
@@ -414,8 +492,8 @@ fn a_flipped_byte_in_a_restored_value_fails_the_drill_naming_the_key() {
         std::fs::create_dir_all(&sub).unwrap();
         let (out, base, runs) = restored_copy(&sub, &s);
         tamper(&out, key, &flipped(c.backend(), key));
-        let rep =
-            drill::fold_compare(&verify(&base), &runs, &verify(&out), Exclusions::CONTRACT).unwrap();
+        let rep = drill::fold_compare(&verify(&base), &runs, &verify(&out), Exclusions::CONTRACT)
+            .unwrap();
         assert_eq!(
             rep.mismatches,
             [Mismatch::Value { key: key.into() }],
@@ -459,7 +537,8 @@ fn the_drill_gives_its_verdict_when_one_read_of_the_keyspace_would_pass_max_read
             "the fixture's single full read must exceed the cap"
         );
     }
-    let paged = drill::fold_compare(&capped(&base), &runs, &capped(&out), Exclusions::CONTRACT).unwrap();
+    let paged =
+        drill::fold_compare(&capped(&base), &runs, &capped(&out), Exclusions::CONTRACT).unwrap();
     assert!(paged.passed(), "{}", drill::render(&paged));
     let whole =
         drill::fold_compare(&verify(&base), &runs, &verify(&out), Exclusions::CONTRACT).unwrap();
@@ -468,8 +547,14 @@ fn the_drill_gives_its_verdict_when_one_read_of_the_keyspace_would_pass_max_read
 
     let key = "intents/claim/sp-1";
     tamper(&out, key, &flipped(c.backend(), key));
-    let rep = drill::fold_compare(&capped(&base), &runs, &capped(&out), Exclusions::CONTRACT).unwrap();
-    assert_eq!(rep.mismatches, [Mismatch::Value { key: key.into() }], "{}", drill::render(&rep));
+    let rep =
+        drill::fold_compare(&capped(&base), &runs, &capped(&out), Exclusions::CONTRACT).unwrap();
+    assert_eq!(
+        rep.mismatches,
+        [Mismatch::Value { key: key.into() }],
+        "{}",
+        drill::render(&rep)
+    );
 }
 
 /// A clock that moves `0` ms per reading: a host so slow that every read looks long.
@@ -477,20 +562,27 @@ struct Stalled(u64, std::sync::atomic::AtomicU64);
 
 impl runtime::ports::Clock for Stalled {
     fn now_ms(&self) -> u64 {
-        self.1.fetch_add(self.0, std::sync::atomic::Ordering::SeqCst)
+        self.1
+            .fetch_add(self.0, std::sync::atomic::Ordering::SeqCst)
     }
 }
 
 fn stalled_offline(by: u64) -> impl Fn() -> Options {
     let clock: Arc<dyn runtime::ports::Clock> = Arc::new(Stalled(by, Default::default()));
-    move || Options { clock: clock.clone(), ..Options::offline() }
+    move || Options {
+        clock: clock.clone(),
+        ..Options::offline()
+    }
 }
 
 #[test_id(tf0s9xp)]
 #[test]
 fn the_offline_read_limit_leaves_the_live_one_alone() {
     assert_eq!(Options::default().max_read_ms, 100);
-    assert_eq!(Options::offline().max_read_ms, state_store_sqlite::OFFLINE_MAX_READ_MS);
+    assert_eq!(
+        Options::offline().max_read_ms,
+        state_store_sqlite::OFFLINE_MAX_READ_MS
+    );
     const { assert!(state_store_sqlite::OFFLINE_MAX_READ_MS < i32::MAX as u64) };
 }
 
@@ -500,7 +592,8 @@ fn a_drill_on_a_host_that_stalls_every_reading_still_gives_its_verdict() {
     let dir = TempDir::new("drill-stalled");
     let clock = VirtualClock::new(1_000);
     let (_c, s) = shipped_store(dir.path(), &clock);
-    let (_, plain) = drill::drill(s.dir(), &dir.path().join("plain"), Exclusions::CONTRACT).unwrap();
+    let (_, plain) =
+        drill::drill(s.dir(), &dir.path().join("plain"), Exclusions::CONTRACT).unwrap();
     let (_, rep) = drill::drill_with(
         s.dir(),
         &dir.path().join("stalled"),
@@ -524,7 +617,10 @@ fn a_drill_on_a_host_that_stalls_every_reading_still_gives_its_verdict() {
     )
     .unwrap_err();
     assert!(
-        err.starts_with(&format!("checksum: snapshot {} changed", revlog::snapshot_name(rev))),
+        err.starts_with(&format!(
+            "checksum: snapshot {} changed",
+            revlog::snapshot_name(rev)
+        )),
         "{err}"
     );
 }
@@ -538,18 +634,34 @@ fn a_stalled_drill_still_reports_a_tampered_copy_and_a_missing_run() {
     let key = "intents/claim/sp-1";
     let flipped = flipped(c.backend(), key);
     let hook = stalled_offline(150);
-    let (_, rep) = drill::drill_with(s.dir(), &dir.path().join("scratch"), Exclusions::CONTRACT, &hook).unwrap();
+    let (_, rep) = drill::drill_with(
+        s.dir(),
+        &dir.path().join("scratch"),
+        Exclusions::CONTRACT,
+        &hook,
+    )
+    .unwrap();
     assert!(rep.passed());
     let (_, base, runs) = restored_copy(dir.path(), &s);
     let out = dir.path().join("scratch").join("control.db");
     tamper(&out, key, &flipped);
-    let rep = drill::fold_compare(&verify(&base), &runs, &verify(&out), Exclusions::CONTRACT).unwrap();
+    let rep =
+        drill::fold_compare(&verify(&base), &runs, &verify(&out), Exclusions::CONTRACT).unwrap();
     assert_eq!(rep.mismatches, [Mismatch::Value { key: key.into() }]);
 
-    let mut names: Vec<_> = std::fs::read_dir(s.sent(REVLOG)).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let mut names: Vec<_> = std::fs::read_dir(s.sent(REVLOG))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     names.sort();
     std::fs::remove_file(s.sent(REVLOG).join(&names[0])).unwrap();
-    let err = drill::drill_with(s.dir(), &dir.path().join("gap"), Exclusions::CONTRACT, &hook).unwrap_err();
+    let err = drill::drill_with(
+        s.dir(),
+        &dir.path().join("gap"),
+        Exclusions::CONTRACT,
+        &hook,
+    )
+    .unwrap_err();
     assert!(err.starts_with("restore: gap: revisions "), "{err}");
     assert!(err.contains("; steps: checksum "), "{err}");
 }
@@ -570,15 +682,26 @@ fn a_point_read_that_cannot_finish_fails_the_drill_naming_the_fold_and_the_read(
             Options {
                 clock: Arc::new(slow.clone()),
                 read_probe: (n == 3).then(|| -> Arc<dyn Fn() + Send + Sync> {
-                    Arc::new(move || probe_clock.advance(state_store_sqlite::OFFLINE_MAX_READ_MS + 1))
+                    Arc::new(move || {
+                        probe_clock.advance(state_store_sqlite::OFFLINE_MAX_READ_MS + 1)
+                    })
                 }),
                 ..Options::offline()
             }
         }
     };
-    let err = drill::drill_with(s.dir(), &dir.path().join("scratch"), Exclusions::CONTRACT, &hook).unwrap_err();
+    let err = drill::drill_with(
+        s.dir(),
+        &dir.path().join("scratch"),
+        Exclusions::CONTRACT,
+        &hook,
+    )
+    .unwrap_err();
     assert!(err.starts_with("fold: read of events/"), "{err}");
-    assert!(err.contains("steps: checksum ") && err.contains(", fold "), "{err}");
+    assert!(
+        err.contains("steps: checksum ") && err.contains(", fold "),
+        "{err}"
+    );
 }
 
 #[test_id(tz8n1ub)]
@@ -597,13 +720,21 @@ fn a_scan_page_that_cannot_finish_at_one_key_names_the_page() {
             Options {
                 clock: Arc::new(slow.clone()),
                 read_probe: (n == 2).then(|| -> Arc<dyn Fn() + Send + Sync> {
-                    Arc::new(move || probe_clock.advance(state_store_sqlite::OFFLINE_MAX_READ_MS + 1))
+                    Arc::new(move || {
+                        probe_clock.advance(state_store_sqlite::OFFLINE_MAX_READ_MS + 1)
+                    })
                 }),
                 ..Options::offline()
             }
         }
     };
-    let err = drill::drill_with(s.dir(), &dir.path().join("scratch"), Exclusions::CONTRACT, &hook).unwrap_err();
+    let err = drill::drill_with(
+        s.dir(),
+        &dir.path().join("scratch"),
+        Exclusions::CONTRACT,
+        &hook,
+    )
+    .unwrap_err();
     assert!(err.starts_with("snapshot scan: page of 1 after"), "{err}");
 }
 
@@ -712,7 +843,12 @@ fn a_queued_snapshot_of_five_hundred_requests_commits_in_a_bounded_number_of_tra
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
     for i in 0..500 {
-        put(&c, &format!("b/{i:03}"), Object::new(json!(i)), &format!("seed{i}"));
+        put(
+            &c,
+            &format!("b/{i:03}"),
+            Object::new(json!(i)),
+            &format!("seed{i}"),
+        );
     }
     let mut s = Shipper::open(
         c.backend().clone(),
@@ -721,10 +857,16 @@ fn a_queued_snapshot_of_five_hundred_requests_commits_in_a_bounded_number_of_tra
         Arc::new(clock.clone()),
     )
     .unwrap();
-    let rev = tick(&mut s).snapshot.expect("the first tick finishes the snapshot");
+    let rev = tick(&mut s)
+        .snapshot
+        .expect("the first tick finishes the snapshot");
     let snap = s.sent(SNAPSHOT).join(revlog::snapshot_name(rev));
     let header = std::fs::read(&snap).unwrap();
-    assert_eq!((header[18], header[19]), (1, 1), "the copy stays in rollback mode");
+    assert_eq!(
+        (header[18], header[19]),
+        (1, 1),
+        "the copy stays in rollback mode"
+    );
     let counter = u32::from_be_bytes(header[24..28].try_into().unwrap());
     assert!(counter <= 20, "{counter} transactions for 500 requests");
     let copy = dir.path().join("copy.db");
@@ -739,7 +881,10 @@ fn sha256_of_a_file_longer_than_the_read_buffer_equals_the_digest_of_its_bytes()
     let bytes: Vec<u8> = (0..3_500_000u32).map(|i| (i % 251) as u8).collect();
     let path = dir.path().join("big");
     std::fs::write(&path, &bytes).unwrap();
-    let want: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let want: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     assert_eq!(ship::sha256_file(&RealFs, &path).unwrap(), want);
 }
 
@@ -759,8 +904,8 @@ fn an_audit_record_that_does_not_describe_its_txn_fails_the_drill_naming_it() {
         std::fs::create_dir_all(&sub).unwrap();
         let (out, base, runs) = restored_copy(&sub, &s);
         tamper(&out, &key, &value);
-        let rep =
-            drill::fold_compare(&verify(&base), &runs, &verify(&out), Exclusions::CONTRACT).unwrap();
+        let rep = drill::fold_compare(&verify(&base), &runs, &verify(&out), Exclusions::CONTRACT)
+            .unwrap();
         assert!(
             matches!(rep.mismatches.as_slice(), [Mismatch::Event { main, .. }] if *main == head),
             "{name}: {}",
@@ -868,9 +1013,16 @@ fn an_idle_store_takes_no_second_snapshot_at_the_same_revision_and_another_histo
     });
     let idle = tick(&mut s);
     assert_eq!((idle.snapshot, idle.uploaded.len()), (None, 0), "{idle:?}");
-    assert_eq!(copies.load(std::sync::atomic::Ordering::SeqCst), 0, "a due step at an unchanged revision copies nothing");
+    assert_eq!(
+        copies.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a due step at an unchanged revision copies nothing"
+    );
     let last = std::fs::read_to_string(dir.path().join("lc-ship").join("last-snapshot")).unwrap();
-    assert_eq!(last, "2000", "the step is still recorded for the off-box age check");
+    assert_eq!(
+        last, "2000",
+        "the step is still recorded for the off-box age check"
+    );
     assert_eq!(
         std::fs::read_dir(dir.path().join("off").join(SNAPSHOT))
             .unwrap()
@@ -879,7 +1031,11 @@ fn an_idle_store_takes_no_second_snapshot_at_the_same_revision_and_another_histo
     );
     put(&c, "k", Object::new(json!(2)), "2");
     assert!(tick(&mut s).snapshot.is_some());
-    assert_eq!(copies.load(std::sync::atomic::Ordering::SeqCst), 1, "the counter sees a copy");
+    assert_eq!(
+        copies.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the counter sees a copy"
+    );
 
     let other = open(&dir.path().join("restored.db"));
     let err = Shipper::open(
@@ -948,10 +1104,19 @@ fn commits_made_then_the_store_dropped_without_a_stop_hook_ship_every_revision_w
     let off = dir.path().join("off");
     let mut first = {
         let c = suite::open(open(&path), &clock);
-        let mut s = Shipper::open(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), file_put(&off), Arc::new(clock.clone())).unwrap();
+        let mut s = Shipper::open(
+            c.backend().clone(),
+            ship_cfg(dir.path(), u64::MAX),
+            file_put(&off),
+            Arc::new(clock.clone()),
+        )
+        .unwrap();
         put(&c, "a", Object::new(json!(1)), "1");
         let t = tick(&mut s);
-        assert!(t.snapshot.is_some(), "the first tick takes the snapshot a restore starts from");
+        assert!(
+            t.snapshot.is_some(),
+            "the first tick takes the snapshot a restore starts from"
+        );
         put(&c, "a", Object::new(json!(2)), "2");
         put(&c, "b", Object::new(json!(3)), "3");
         put(&c, "a", Object::new(json!(4)), "4");
@@ -959,7 +1124,13 @@ fn commits_made_then_the_store_dropped_without_a_stop_hook_ship_every_revision_w
     };
     assert!(first > 3);
     let c = suite::open(open(&path), &clock);
-    let mut s = Shipper::open(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), file_put(&off), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open(
+        c.backend().clone(),
+        ship_cfg(dir.path(), u64::MAX),
+        file_put(&off),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     let t = tick(&mut s);
     assert_eq!(t.snapshot, None, "no snapshot out of cadence: {t:?}");
     let head = c.backend().head().unwrap();
@@ -988,20 +1159,33 @@ fn shipped_entries_leave_the_outbox_and_unshipped_ones_stay() {
         creds: Some(s3_creds(s3.endpoint(), "secret", Some("tok"))),
         deadline: Duration::from_secs(10),
     });
-    let mut s = Shipper::open(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), put_to, Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open(
+        c.backend().clone(),
+        ship_cfg(dir.path(), u64::MAX),
+        put_to,
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     let b = c.backend().clone();
     let r1 = put(&c, "a", Object::new(json!(1)), "1");
     let r2 = put(&c, "a", Object::new(json!(2)), "2");
     assert_eq!(b.outbox_mains().unwrap(), [r1, r2]);
     let t = tick(&mut s);
     assert_eq!(t.shipped_through, r2);
-    assert!(b.outbox_mains().unwrap().is_empty(), "everything shipped is gone");
+    assert!(
+        b.outbox_mains().unwrap().is_empty(),
+        "everything shipped is gone"
+    );
     let r3 = put(&c, "a", Object::new(json!(3)), "3");
     let r4 = put(&c, "a", Object::new(json!(4)), "4");
     s3.refuse_next(500);
     let t = tick(&mut s);
     assert!(t.failed.is_some() && t.shipped_through == r2, "{t:?}");
-    assert_eq!(b.outbox_mains().unwrap(), [r3, r4], "the unshipped entries remain");
+    assert_eq!(
+        b.outbox_mains().unwrap(),
+        [r3, r4],
+        "the unshipped entries remain"
+    );
     let t = tick(&mut s);
     assert_eq!(t.shipped_through, r4);
     assert!(b.outbox_mains().unwrap().is_empty());
@@ -1019,13 +1203,28 @@ fn an_outbox_entry_above_the_main_head_at_open_is_removed() {
         put(&c, "a", Object::new(json!(1)), "1");
         c.backend().head().unwrap()
     };
-    let mut o = state_store_sqlite::outbox::Outbox::open(&state_store_sqlite::outbox_dir(&path), head, 1 << 20).unwrap();
-    let ghost = LogEntry { key: "ghost".into(), rev: Rev::new(head + 1, 0), value: Some(b"{}".to_vec()), create_rev: Some(Rev::new(head + 1, 0)), prev: None };
+    let mut o = state_store_sqlite::outbox::Outbox::open(
+        &state_store_sqlite::outbox_dir(&path),
+        head,
+        1 << 20,
+    )
+    .unwrap();
+    let ghost = LogEntry {
+        key: "ghost".into(),
+        rev: Rev::new(head + 1, 0),
+        value: Some(b"{}".to_vec()),
+        create_rev: Some(Rev::new(head + 1, 0)),
+        prev: None,
+    };
     o.append(head + 1, &[ghost]).unwrap();
     assert_eq!(o.mains().unwrap().last(), Some(&(head + 1)));
     drop(o);
     let b = open(&path);
-    assert_eq!(b.outbox_mains().unwrap().last(), Some(&head), "the commit that never happened is gone");
+    assert_eq!(
+        b.outbox_mains().unwrap().last(),
+        Some(&head),
+        "the commit that never happened is gone"
+    );
 }
 
 #[test_id(tts44ah)]
@@ -1037,7 +1236,13 @@ fn a_shipper_whose_outbox_does_not_reach_back_takes_a_snapshot_at_once_and_resum
     let off = dir.path().join("off");
     {
         let c = suite::open(open(&path), &clock);
-        let mut s = Shipper::open(c.backend().clone(), paced_cfg(dir.path(), 15_000), file_put(&off), Arc::new(clock.clone())).unwrap();
+        let mut s = Shipper::open(
+            c.backend().clone(),
+            paced_cfg(dir.path(), 15_000),
+            file_put(&off),
+            Arc::new(clock.clone()),
+        )
+        .unwrap();
         put(&c, "a", Object::new(json!(1)), "1");
         tick(&mut s);
         put(&c, "a", Object::new(json!(2)), "2");
@@ -1045,12 +1250,26 @@ fn a_shipper_whose_outbox_does_not_reach_back_takes_a_snapshot_at_once_and_resum
     }
     std::fs::remove_dir_all(state_store_sqlite::outbox_dir(&path)).unwrap();
     let c = suite::open(open(&path), &clock);
-    let mut s = Shipper::open(c.backend().clone(), paced_cfg(dir.path(), 15_000), file_put(&off), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open(
+        c.backend().clone(),
+        paced_cfg(dir.path(), 15_000),
+        file_put(&off),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     let t = s.tick().unwrap();
     let head = c.backend().head().unwrap();
-    assert_eq!(t.snapshot, Some(head), "the snapshot taken out of cadence: {t:?}");
+    assert_eq!(
+        t.snapshot,
+        Some(head),
+        "the snapshot taken out of cadence: {t:?}"
+    );
     assert_eq!(t.staged, None);
-    assert_eq!(std::fs::read_to_string(s.dir().join("staged")).unwrap(), head.to_string(), "the forced snapshot records staged");
+    assert_eq!(
+        std::fs::read_to_string(s.dir().join("staged")).unwrap(),
+        head.to_string(),
+        "the forced snapshot records staged"
+    );
     put(&c, "c", Object::new(json!(4)), "4");
     let t = tick(&mut s);
     assert_eq!(t.staged.map(|(from, _)| from), Some(head + 1), "{t:?}");
@@ -1073,17 +1292,42 @@ fn reopening_a_store_jumps_its_head_records_the_jump_and_commits_in_normal_mode(
     let first = {
         let c = suite::open(open(&path), &clock);
         assert_eq!(c.backend().synchronous().unwrap(), 1, "NORMAL");
-        put(&c, "lifecycle/sp-1", Object::new(json!({"state": "READY"})), "j1")
+        put(
+            &c,
+            "lifecycle/sp-1",
+            Object::new(json!({"state": "READY"})),
+            "j1",
+        )
     };
     let b = reopened(&path);
     let jumped = first + state_store_sqlite::JUMP;
     assert_eq!(b.head().unwrap(), jumped);
     assert_eq!(b.jumps(0, jumped).unwrap(), vec![(first + 1, jumped)]);
     let c = suite::open(b, &clock);
-    assert_eq!(put(&c, "lifecycle/sp-2", Object::new(json!({"state": "READY"})), "j2"), jumped + 1, "the next commit follows the jump");
+    assert_eq!(
+        put(
+            &c,
+            "lifecycle/sp-2",
+            Object::new(json!({"state": "READY"})),
+            "j2"
+        ),
+        jumped + 1,
+        "the next commit follows the jump"
+    );
     drop(c);
-    let quiet = SqliteBackend::open(&path, Options { jump_on_open: false, ..Options::default() }).unwrap();
-    assert_eq!(quiet.head().unwrap(), jumped + 1, "a verifying open leaves the revisions as they are");
+    let quiet = SqliteBackend::open(
+        &path,
+        Options {
+            jump_on_open: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        quiet.head().unwrap(),
+        jumped + 1,
+        "a verifying open leaves the revisions as they are"
+    );
 }
 
 #[test_id(tp80nvj)]
@@ -1099,9 +1343,19 @@ fn a_jump_at_the_head_with_nothing_after_it_is_shipped() {
     }
     let b = reopened(&path);
     let head = b.head().unwrap();
-    let mut s = Shipper::open(b, ship_cfg(dir.path(), u64::MAX), file_put(&dir.path().join("off")), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open(
+        b,
+        ship_cfg(dir.path(), u64::MAX),
+        file_put(&dir.path().join("off")),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     tick(&mut s);
-    assert_eq!(s.shipped_through().unwrap(), head, "the jump ships, so the lag clears and compaction can follow");
+    assert_eq!(
+        s.shipped_through().unwrap(),
+        head,
+        "the jump ships, so the lag clears and compaction can follow"
+    );
 }
 
 #[test_id(tqfhvfn)]
@@ -1116,14 +1370,32 @@ fn a_restore_across_a_jump_reproduces_the_head_the_contents_and_the_jump() {
         drop((c, s));
     }
     let c = suite::open(reopened(&path), &clock);
-    put(&c, "lifecycle/sp-9", Object::new(json!({"state": "LANDED"})), "after-jump");
-    let mut s = Shipper::open(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), file_put(&dir.path().join("off")), Arc::new(clock.clone())).unwrap();
+    put(
+        &c,
+        "lifecycle/sp-9",
+        Object::new(json!({"state": "LANDED"})),
+        "after-jump",
+    );
+    let mut s = Shipper::open(
+        c.backend().clone(),
+        ship_cfg(dir.path(), u64::MAX),
+        file_put(&dir.path().join("off")),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     tick(&mut s);
     let live = c.backend().clone();
     let head = live.head().unwrap();
     assert_eq!(s.shipped_through().unwrap(), head);
     let (out, _base, _runs) = restored_copy(dir.path(), &s);
-    let r = SqliteBackend::open(&out, Options { jump_on_open: false, ..Options::default() }).unwrap();
+    let r = SqliteBackend::open(
+        &out,
+        Options {
+            jump_on_open: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
     assert_eq!(r.head().unwrap(), head);
     assert_eq!(keys_at(&r, head), keys_at(&live, head));
     assert_eq!(r.jumps(0, head).unwrap(), live.jumps(0, head).unwrap());
@@ -1132,7 +1404,9 @@ fn a_restore_across_a_jump_reproduces_the_head_the_contents_and_the_jump() {
 // ---- sp-x73bzk: the scheduled snapshot runs beside the tick ---------------------------------
 
 /// Holds every snapshot copy until released; `entered` receives one message per copy begun.
-fn hold_copies(snap: &ship::Snapshotter) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+fn hold_copies(
+    snap: &ship::Snapshotter,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = Mutex::new(release_rx);
@@ -1152,7 +1426,12 @@ fn a_tick_stages_runs_and_reports_lag_while_a_scheduled_snapshot_is_held_in_its_
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
     put(&c, "a", Object::new(json!(1)), "1");
-    let mut s = Shipper::open_staging(c.backend().clone(), ship_cfg(dir.path(), 0), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open_staging(
+        c.backend().clone(),
+        ship_cfg(dir.path(), 0),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     let snap = s.snapshotter();
     let (entered, release) = hold_copies(&snap);
     let stepper = std::thread::spawn({
@@ -1168,15 +1447,22 @@ fn a_tick_stages_runs_and_reports_lag_while_a_scheduled_snapshot_is_held_in_its_
         done_tx.send(()).unwrap();
         (s, t)
     });
-    done.recv_timeout(BOUND).expect("the tick returned while the copy was held");
+    done.recv_timeout(BOUND)
+        .expect("the tick returned while the copy was held");
     release.send(()).unwrap();
     let snap_rev = stepper.join().unwrap().expect("the snapshot landed");
     let (s, t) = ticker.join().unwrap();
 
     assert!(t.staged.is_some(), "{t:?}");
     assert!(t.oldest_unshipped_ms.is_some(), "{t:?}");
-    assert!(!ship::names(&RealFs, &s.dir().join("queue").join(REVLOG)).unwrap().is_empty(), "the run waits in queue/");
-    let drained = ship::drain(&RealFs, s.dir(), file_put(&dir.path().join("off")).as_ref()).unwrap();
+    assert!(
+        !ship::names(&RealFs, &s.dir().join("queue").join(REVLOG))
+            .unwrap()
+            .is_empty(),
+        "the run waits in queue/"
+    );
+    let drained =
+        ship::drain(&RealFs, s.dir(), file_put(&dir.path().join("off")).as_ref()).unwrap();
     assert!(drained.failed.is_none(), "{drained:?}");
     let (out, _, _) = restored_copy(dir.path(), &s);
     assert!(snap_rev <= c.backend().head().unwrap());
@@ -1190,13 +1476,27 @@ fn a_due_snapshot_is_taken_once_per_cadence_and_one_at_an_unchanged_revision_is_
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
     put(&c, "a", Object::new(json!(1)), "1");
-    let s = Shipper::open(c.backend().clone(), ship_cfg(dir.path(), 10_000), file_put(&dir.path().join("off")), Arc::new(clock.clone())).unwrap();
+    let s = Shipper::open(
+        c.backend().clone(),
+        ship_cfg(dir.path(), 10_000),
+        file_put(&dir.path().join("off")),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     let snap = s.snapshotter();
     let first = snap.step().unwrap();
     assert!(first.is_some());
-    assert_eq!(snap.step().unwrap(), None, "not due again within the cadence");
+    assert_eq!(
+        snap.step().unwrap(),
+        None,
+        "not due again within the cadence"
+    );
     clock.advance(10_000);
-    assert_eq!(snap.step().unwrap(), None, "due, but the revision is unchanged: dropped");
+    assert_eq!(
+        snap.step().unwrap(),
+        None,
+        "due, but the revision is unchanged: dropped"
+    );
     put(&c, "b", Object::new(json!(2)), "2");
     clock.advance(10_000);
     assert!(snap.step().unwrap().is_some_and(|r| Some(r) > first));
@@ -1211,34 +1511,61 @@ fn a_forced_snapshot_during_a_scheduled_one_waits_and_then_stages_runs_after_its
     let off = dir.path().join("off");
     {
         let c = suite::open(open(&path), &clock);
-        let mut s = Shipper::open(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), file_put(&off), Arc::new(clock.clone())).unwrap();
+        let mut s = Shipper::open(
+            c.backend().clone(),
+            ship_cfg(dir.path(), u64::MAX),
+            file_put(&off),
+            Arc::new(clock.clone()),
+        )
+        .unwrap();
         put(&c, "a", Object::new(json!(1)), "1");
         tick(&mut s);
         put(&c, "a", Object::new(json!(2)), "2");
     }
     std::fs::remove_dir_all(state_store_sqlite::outbox_dir(&path)).unwrap();
     let c = suite::open(open(&path), &clock);
-    let mut s = Shipper::open(c.backend().clone(), ship_cfg(dir.path(), 0), file_put(&off), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open(
+        c.backend().clone(),
+        ship_cfg(dir.path(), 0),
+        file_put(&off),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     let snap = s.snapshotter();
     let (entered, release) = hold_copies(&snap);
     let stepper = std::thread::spawn({
         let snap = snap.clone();
         move || snap.step().unwrap()
     });
-    entered.recv_timeout(BOUND).expect("the scheduled copy began");
+    entered
+        .recv_timeout(BOUND)
+        .expect("the scheduled copy began");
     let (done_tx, done) = std::sync::mpsc::channel();
     let ticker = std::thread::spawn(move || {
         let t = s.tick().unwrap();
         done_tx.send(()).unwrap();
         (s, t)
     });
-    assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "the forced snapshot waits while the scheduled copy is held");
+    assert!(
+        done.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the forced snapshot waits while the scheduled copy is held"
+    );
     release.send(()).unwrap();
-    let rev = stepper.join().unwrap().expect("the scheduled snapshot landed");
-    done.recv_timeout(BOUND).expect("the tick finished after the release");
-    assert!(entered.try_recv().is_err(), "the forced snapshot found its revision taken and copied nothing");
+    let rev = stepper
+        .join()
+        .unwrap()
+        .expect("the scheduled snapshot landed");
+    done.recv_timeout(BOUND)
+        .expect("the tick finished after the release");
+    assert!(
+        entered.try_recv().is_err(),
+        "the forced snapshot found its revision taken and copied nothing"
+    );
     let (mut s, t) = ticker.join().unwrap();
-    assert_eq!(t.snapshot, None, "the forced snapshot was at the scheduled one's revision: dropped");
+    assert_eq!(
+        t.snapshot, None,
+        "the forced snapshot was at the scheduled one's revision: dropped"
+    );
     put(&c, "c", Object::new(json!(3)), "3");
     let t = s.tick().unwrap();
     assert_eq!(t.staged.map(|(from, _)| from), Some(rev + 1), "{t:?}");
@@ -1292,14 +1619,28 @@ fn an_idle_shipper_and_snapshotter_read_no_file_and_still_see_what_another_proce
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
     let fs = Arc::new(CountedReads::default());
-    let mut s = Shipper::open_staging_on(fs.clone(), c.backend().clone(), ship_cfg(dir.path(), 10_000), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open_staging_on(
+        fs.clone(),
+        c.backend().clone(),
+        ship_cfg(dir.path(), 10_000),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     let off = file_put(&dir.path().join("off"));
-    let drain = |s: &Shipper| assert!(ship::drain(&RealFs, s.dir(), off.as_ref()).unwrap().failed.is_none());
+    let drain = |s: &Shipper| {
+        assert!(ship::drain(&RealFs, s.dir(), off.as_ref())
+            .unwrap()
+            .failed
+            .is_none())
+    };
     put(&c, "a", Object::new(json!(1)), "1");
     tick(&mut s);
     drain(&s);
     tick(&mut s);
-    assert!(!std::mem::take(&mut *fs.0.lock().unwrap()).is_empty(), "the matcher can see a read");
+    assert!(
+        !std::mem::take(&mut *fs.0.lock().unwrap()).is_empty(),
+        "the matcher can see a read"
+    );
     for _ in 0..3 {
         clock.advance(10_000);
         tick(&mut s);
@@ -1327,7 +1668,13 @@ fn an_idle_tick_does_not_list_sent_revlog() {
     let dir = TempDir::new("ship-idle-no-relist");
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
-    let mut s = Shipper::open(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), file_put(&dir.path().join("off")), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open(
+        c.backend().clone(),
+        ship_cfg(dir.path(), u64::MAX),
+        file_put(&dir.path().join("off")),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     put(&c, "a", Object::new(json!(1)), "1");
     let first = tick(&mut s);
     sent_revlog_made_a_file(&s);
@@ -1344,7 +1691,12 @@ fn a_staging_tick_after_a_commit_does_not_list_sent_revlog() {
     let dir = TempDir::new("ship-staging-no-relist");
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
-    let mut s = Shipper::open_staging(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open_staging(
+        c.backend().clone(),
+        ship_cfg(dir.path(), u64::MAX),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     put(&c, "a", Object::new(json!(1)), "1");
     let before = tick(&mut s);
     sent_revlog_made_a_file(&s);
@@ -1356,7 +1708,8 @@ fn a_staging_tick_after_a_commit_does_not_list_sent_revlog() {
 
 #[test_id(twjgcp6)]
 #[test]
-fn a_run_in_sent_whose_shipped_mark_was_lost_is_counted_shipped_by_an_open_and_a_reopened_shipper() {
+fn a_run_in_sent_whose_shipped_mark_was_lost_is_counted_shipped_by_an_open_and_a_reopened_shipper()
+{
     let dir = TempDir::new("ship-lost-mark");
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
@@ -1375,7 +1728,8 @@ fn a_run_in_sent_whose_shipped_mark_was_lost_is_counted_shipped_by_an_open_and_a
     }
     let t = tick(&mut s);
     assert_eq!(t.shipped_through, r, "{t:?}");
-    let reopened = Shipper::open_staging(c.backend().clone(), cfg(), Arc::new(clock.clone())).unwrap();
+    let reopened =
+        Shipper::open_staging(c.backend().clone(), cfg(), Arc::new(clock.clone())).unwrap();
     assert_eq!(reopened.shipped_through().unwrap(), r);
 }
 
@@ -1385,9 +1739,20 @@ fn prune_sweeps_sent_revlog_only_when_its_point_moves() {
     let dir = TempDir::new("ship-sweep-once");
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
-    let mut s = Shipper::open(c.backend().clone(), ship_cfg(dir.path(), 0), file_put(&dir.path().join("off")), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open(
+        c.backend().clone(),
+        ship_cfg(dir.path(), 0),
+        file_put(&dir.path().join("off")),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     for i in 0..3 {
-        put(&c, &format!("k{i}"), Object::new(json!(i)), &format!("p{i}"));
+        put(
+            &c,
+            &format!("k{i}"),
+            Object::new(json!(i)),
+            &format!("p{i}"),
+        );
         tick(&mut s);
     }
     tick(&mut s);
@@ -1402,7 +1767,12 @@ fn a_relist_of_sent_revlog_happens_once_per_staged_value() {
     let dir = TempDir::new("ship-relist-once");
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
-    let mut lost = Shipper::open_staging(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), Arc::new(clock.clone())).unwrap();
+    let mut lost = Shipper::open_staging(
+        c.backend().clone(),
+        ship_cfg(dir.path(), u64::MAX),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     put(&c, "late", Object::new(json!(9)), "late");
     let t = lost.tick().unwrap();
     assert!(t.staged.is_some());
@@ -1411,7 +1781,10 @@ fn a_relist_of_sent_revlog_happens_once_per_staged_value() {
         std::fs::remove_file(queued.join(n)).unwrap();
     }
     sent_revlog_made_a_file(&lost);
-    assert!(lost.tick().is_err(), "the first tick at a staged value lists sent/revlog once");
+    assert!(
+        lost.tick().is_err(),
+        "the first tick at a staged value lists sent/revlog once"
+    );
     std::fs::remove_file(lost.sent(REVLOG)).unwrap();
     std::fs::create_dir_all(lost.sent(REVLOG)).unwrap();
     lost.tick().unwrap();
@@ -1420,7 +1793,10 @@ fn a_relist_of_sent_revlog_happens_once_per_staged_value() {
 }
 
 fn paced_cfg(dir: &Path, stage_every_ms: u64) -> ShipConfig {
-    ShipConfig { stage_every_ms, ..ship_cfg(dir, u64::MAX) }
+    ShipConfig {
+        stage_every_ms,
+        ..ship_cfg(dir, u64::MAX)
+    }
 }
 
 #[test_id(toeszp2)]
@@ -1429,10 +1805,20 @@ fn thirty_commits_two_seconds_apart_stage_at_most_six_runs_and_restore_whole() {
     let dir = TempDir::new("ship-paced");
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
-    let mut s = Shipper::open_staging(c.backend().clone(), paced_cfg(dir.path(), 15_000), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open_staging(
+        c.backend().clone(),
+        paced_cfg(dir.path(), 15_000),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     tick(&mut s);
     for i in 0..30 {
-        put(&c, &format!("k{i}"), Object::new(json!(i)), &format!("p{i}"));
+        put(
+            &c,
+            &format!("k{i}"),
+            Object::new(json!(i)),
+            &format!("p{i}"),
+        );
         tick(&mut s);
         clock.advance(2_000);
     }
@@ -1440,7 +1826,8 @@ fn thirty_commits_two_seconds_apart_stage_at_most_six_runs_and_restore_whole() {
     assert!(runs.len() <= 6, "{runs:?}");
     clock.advance(15_000);
     assert!(tick(&mut s).staged.is_some(), "the tail the pace held back");
-    let drained = ship::drain(&RealFs, s.dir(), file_put(&dir.path().join("off")).as_ref()).unwrap();
+    let drained =
+        ship::drain(&RealFs, s.dir(), file_put(&dir.path().join("off")).as_ref()).unwrap();
     assert!(drained.failed.is_none(), "{drained:?}");
     tick(&mut s);
     let (out, _, _) = restored_copy(dir.path(), &s);
@@ -1453,11 +1840,21 @@ fn staging_a_run_leaves_the_staged_mark_alone() {
     let dir = TempDir::new("ship-staged-untouched");
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
-    let mut s = Shipper::open_staging(c.backend().clone(), paced_cfg(dir.path(), 0), Arc::new(clock.clone())).unwrap();
+    let mut s = Shipper::open_staging(
+        c.backend().clone(),
+        paced_cfg(dir.path(), 0),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
     tick(&mut s);
     let mark = s.dir().join("staged");
     ship::write_durably(&RealFs, &mark, b"0").unwrap();
-    let stat = || (std::fs::read(&mark).ok(), std::fs::metadata(&mark).and_then(|m| m.modified()).ok());
+    let stat = || {
+        (
+            std::fs::read(&mark).ok(),
+            std::fs::metadata(&mark).and_then(|m| m.modified()).ok(),
+        )
+    };
     let before = stat();
     put(&c, "a", Object::new(json!(1)), "1");
     assert!(tick(&mut s).staged.is_some());
@@ -1485,7 +1882,11 @@ fn a_reopen_stages_from_the_revision_after_a_run_in_queue_and_after_one_only_in_
     }
     let mut s = Shipper::open_staging(c.backend().clone(), cfg(), Arc::new(clock.clone())).unwrap();
     let r3 = put(&c, "c", Object::new(json!(3)), "3");
-    assert_eq!(tick(&mut s).staged, Some((r2 + 1, r3)), "a run only in sent/");
+    assert_eq!(
+        tick(&mut s).staged,
+        Some((r2 + 1, r3)),
+        "a run only in sent/"
+    );
 }
 
 #[test_id(tpz83rl)]
@@ -1494,16 +1895,28 @@ fn a_paced_shipper_stages_a_full_run_s_successor_without_waiting() {
     let dir = TempDir::new("ship-paced-full");
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
-    let cfg = ShipConfig { max_mains: 2, ..paced_cfg(dir.path(), 60_000) };
+    let cfg = ShipConfig {
+        max_mains: 2,
+        ..paced_cfg(dir.path(), 60_000)
+    };
     let mut s = Shipper::open_staging(c.backend().clone(), cfg, Arc::new(clock.clone())).unwrap();
     tick(&mut s);
     for i in 0..5 {
-        put(&c, &format!("k{i}"), Object::new(json!(i)), &format!("p{i}"));
+        put(
+            &c,
+            &format!("k{i}"),
+            Object::new(json!(i)),
+            &format!("p{i}"),
+        );
     }
     assert!(tick(&mut s).staged.is_some());
     assert!(tick(&mut s).staged.is_some(), "the first run was full");
     assert!(tick(&mut s).staged.is_some(), "the second run was full");
-    assert_eq!(tick(&mut s).staged, None, "the last run was short, and the pace holds");
+    assert_eq!(
+        tick(&mut s).staged,
+        None,
+        "the last run was short, and the pace holds"
+    );
 }
 
 struct Accepts;
@@ -1515,15 +1928,32 @@ impl Put for Accepts {
 }
 
 /// Every commit in `revs` is in a staged or sent run, or still in the outbox.
-fn unaccounted(fs: &runtime::ports::SimFs, ship_dir: &Path, c: &Contract<SqliteBackend>, revs: &[u64]) -> Vec<u64> {
+fn unaccounted(
+    fs: &runtime::ports::SimFs,
+    ship_dir: &Path,
+    c: &Contract<SqliteBackend>,
+    revs: &[u64],
+) -> Vec<u64> {
     let mut runs = Vec::new();
-    for dir in [ship_dir.join("queue").join(REVLOG), ship_dir.join("sent").join(REVLOG)] {
-        runs.extend(ship::names(fs, &dir).unwrap().iter().filter_map(|n| revlog::parse_run_name(n)));
+    for dir in [
+        ship_dir.join("queue").join(REVLOG),
+        ship_dir.join("sent").join(REVLOG),
+    ] {
+        runs.extend(
+            ship::names(fs, &dir)
+                .unwrap()
+                .iter()
+                .filter_map(|n| revlog::parse_run_name(n)),
+        );
     }
     revs.iter()
         .copied()
         .filter(|r| !runs.iter().any(|(from, to)| (from..=to).contains(&r)))
-        .filter(|r| !c.backend().outbox_log(r - 1, 1).is_ok_and(|e| e.first().is_some_and(|e| e.rev.main == *r)))
+        .filter(|r| {
+            !c.backend()
+                .outbox_log(r - 1, 1)
+                .is_ok_and(|e| e.first().is_some_and(|e| e.rev.main == *r))
+        })
         .collect()
 }
 
@@ -1537,29 +1967,59 @@ fn a_shipper_on_the_sim_disk_crashed_at_each_call_in_turn_then_reopened_loses_no
         let clock = VirtualClock::new(1_000);
         let c = suite::open(open(&dir.path().join("live.db")), &clock);
         let fs = runtime::ports::SimFs::new(7, Default::default(), clock.clone());
-        let cfg = ShipConfig { dir: ship_path.to_path_buf(), max_mains: 1_000, snapshot_every_ms: u64::MAX, stage_every_ms: 0 };
+        let cfg = ShipConfig {
+            dir: ship_path.to_path_buf(),
+            max_mains: 1_000,
+            snapshot_every_ms: u64::MAX,
+            stage_every_ms: 0,
+        };
         fs.crash_after(k);
         let mut revs = Vec::new();
         let finished = (|| -> Result<(), String> {
-            let mut s = Shipper::open_on(fs.clone(), c.backend().clone(), cfg.clone(), Arc::new(Accepts), Arc::new(clock.clone()))?;
+            let mut s = Shipper::open_on(
+                fs.clone(),
+                c.backend().clone(),
+                cfg.clone(),
+                Arc::new(Accepts),
+                Arc::new(clock.clone()),
+            )?;
             for i in 0..3 {
-                revs.push(put(&c, &format!("k{i}"), Object::new(json!(i)), &format!("p{i}")));
+                revs.push(put(
+                    &c,
+                    &format!("k{i}"),
+                    Object::new(json!(i)),
+                    &format!("p{i}"),
+                ));
                 s.tick()?;
             }
             Ok(())
         })()
         .is_ok();
         fs.revive();
-        let mut s = Shipper::open_on(fs.clone(), c.backend().clone(), cfg, Arc::new(Accepts), Arc::new(clock.clone())).unwrap();
+        let mut s = Shipper::open_on(
+            fs.clone(),
+            c.backend().clone(),
+            cfg,
+            Arc::new(Accepts),
+            Arc::new(clock.clone()),
+        )
+        .unwrap();
         s.tick().unwrap();
         s.tick().unwrap();
-        assert_eq!(unaccounted(&fs, ship_path, &c, &revs), Vec::<u64>::new(), "crash at call {k}: commits in neither a run nor the outbox");
+        assert_eq!(
+            unaccounted(&fs, ship_path, &c, &revs),
+            Vec::<u64>::new(),
+            "crash at call {k}: commits in neither a run nor the outbox"
+        );
         if finished {
             break;
         }
         crashed_runs += 1;
     }
-    assert!(crashed_runs > 10, "the workload made more calls than that: {crashed_runs}");
+    assert!(
+        crashed_runs > 10,
+        "the workload made more calls than that: {crashed_runs}"
+    );
 }
 
 #[test_id(t54uoba)]
@@ -1568,20 +2028,38 @@ fn a_drain_ships_each_snapshots_sum_ahead_of_the_snapshot_it_checks() {
     let dir = TempDir::new("ship-sum");
     let clock = VirtualClock::new(1_000);
     let c = suite::open(open(&dir.path().join("live.db")), &clock);
-    let mut s = Shipper::open_staging(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), Arc::new(clock.clone())).unwrap();
-    let rev = tick(&mut s).snapshot.expect("the first tick finishes the snapshot");
+    let mut s = Shipper::open_staging(
+        c.backend().clone(),
+        ship_cfg(dir.path(), u64::MAX),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
+    let rev = tick(&mut s)
+        .snapshot
+        .expect("the first tick finishes the snapshot");
     let off = dir.path().join("off");
     let drained = ship::drain(&RealFs, s.dir(), file_put(&off).as_ref()).unwrap();
     let name = revlog::snapshot_name(rev);
-    assert_eq!(drained.uploaded, [format!("sum/{name}"), format!("snapshot/{name}")], "{drained:?}");
+    assert_eq!(
+        drained.uploaded,
+        [format!("sum/{name}"), format!("snapshot/{name}")],
+        "{drained:?}"
+    );
     let shipped = std::fs::read(off.join("snapshot").join(&name)).unwrap();
-    let want: String = Sha256::digest(&shipped).iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(std::fs::read_to_string(off.join("sum").join(&name)).unwrap(), want);
+    let want: String = Sha256::digest(&shipped)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        std::fs::read_to_string(off.join("sum").join(&name)).unwrap(),
+        want
+    );
 }
 
 #[test_id(t9mjgxn)]
 #[test]
-fn a_ship_directory_that_kept_its_sums_apart_drills_at_once_when_it_opens_and_queues_them_for_upload() {
+fn a_ship_directory_that_kept_its_sums_apart_drills_at_once_when_it_opens_and_queues_them_for_upload(
+) {
     let dir = TempDir::new("ship-sum-adopt");
     let clock = VirtualClock::new(1_000);
     let (c, s) = shipped_store(dir.path(), &clock);
@@ -1590,14 +2068,27 @@ fn a_ship_directory_that_kept_its_sums_apart_drills_at_once_when_it_opens_and_qu
     let (ship_dir, off) = (s.dir().to_path_buf(), dir.path().join("off"));
     drop(s);
     std::fs::create_dir_all(ship_dir.join("sums")).unwrap();
-    std::fs::rename(ship_dir.join("sent/sum").join(&name), ship_dir.join("sums").join(&name)).unwrap();
+    std::fs::rename(
+        ship_dir.join("sent/sum").join(&name),
+        ship_dir.join("sums").join(&name),
+    )
+    .unwrap();
     std::fs::remove_file(off.join("sum").join(&name)).unwrap();
-    let mut s = Shipper::open_staging(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), Arc::new(clock.clone())).unwrap();
-    let (_, rep) = drill::drill(s.dir(), &dir.path().join("scratch"), Exclusions::CONTRACT).expect("no drain has run yet");
+    let mut s = Shipper::open_staging(
+        c.backend().clone(),
+        ship_cfg(dir.path(), u64::MAX),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
+    let (_, rep) = drill::drill(s.dir(), &dir.path().join("scratch"), Exclusions::CONTRACT)
+        .expect("no drain has run yet");
     assert!(rep.passed(), "{}", drill::render(&rep));
     s.tick().unwrap();
     let drained = ship::drain(&RealFs, s.dir(), file_put(&off).as_ref()).unwrap();
-    assert!(drained.uploaded.contains(&format!("sum/{name}")), "{drained:?}");
+    assert!(
+        drained.uploaded.contains(&format!("sum/{name}")),
+        "{drained:?}"
+    );
     assert!(off.join("sum").join(&name).is_file());
 }
 
@@ -1611,7 +2102,10 @@ fn restore_from_picks_the_newest_snapshot_in_the_directory_and_names_it() {
     let (rev, _) = drill::newest_snapshot(&off).unwrap();
     let out = dir.path().join("restored.db");
     let r = restore::restore_from(&off, &out, &Options::offline).unwrap();
-    assert_eq!(r.snapshot, off.join(SNAPSHOT).join(revlog::snapshot_name(rev)));
+    assert_eq!(
+        r.snapshot,
+        off.join(SNAPSHOT).join(revlog::snapshot_name(rev))
+    );
     assert_eq!(r.through, c.backend().head().unwrap());
     assert_eq!(live(&verify(&out)), live(c.backend()));
     drop(s);
@@ -1631,10 +2125,16 @@ fn restore_from_refuses_a_snapshot_whose_shipped_sum_differs_naming_both_sums() 
     let at = bytes.len() / 2;
     bytes[at] ^= 1;
     std::fs::write(&snap, &bytes).unwrap();
-    let now: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let now: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let out = dir.path().join("restored.db");
     let err = restore::restore_from(&off, &out, &Options::offline).unwrap_err();
-    assert!(err.contains(&name) && err.contains(&now) && err.contains(&staged), "{err}");
+    assert!(
+        err.contains(&name) && err.contains(&now) && err.contains(&staged),
+        "{err}"
+    );
     assert!(!out.exists(), "nothing is written");
 }
 
@@ -1651,6 +2151,10 @@ fn restore_from_refuses_a_snapshot_with_no_shipped_sum_naming_the_snapshot_and_t
     std::fs::remove_file(&sum).unwrap();
     let out = dir.path().join("restored.db");
     let err = restore::restore_from(&off, &out, &Options::offline).unwrap_err();
-    assert!(err.contains(&format!("snapshot {name} has no sha256")) && err.contains(&sum.display().to_string()), "{err}");
+    assert!(
+        err.contains(&format!("snapshot {name} has no sha256"))
+            && err.contains(&sum.display().to_string()),
+        "{err}"
+    );
     assert!(!out.exists(), "nothing is written");
 }

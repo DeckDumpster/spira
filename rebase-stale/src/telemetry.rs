@@ -6,7 +6,12 @@ pub const COMPONENT: &str = "rebase-stale";
 pub const OPERATIONS: &[&str] = &["rebase-branch", "recut-onto"];
 
 pub fn sink() -> MetricsSink {
-    metrics::sink_for(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), COMPONENT)
+    metrics::sink_for(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        COMPONENT,
+    )
 }
 
 pub fn operation(first_arg: Option<&str>) -> &'static str {
@@ -22,7 +27,13 @@ pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32)
     let code = f();
     metered.end(outcome(op, code));
     if outcome(op, code) == "conflict" {
-        sink.push(&[metrics::Point::Count { name: "spira_rebase_conflicts", value: 1 }], &[]);
+        sink.push(
+            &[metrics::Point::Count {
+                name: "spira_rebase_conflicts",
+                value: 1,
+            }],
+            &[],
+        );
     }
     code
 }
@@ -40,7 +51,6 @@ pub fn outcome(op: &str, code: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test_id(tn3t2xp)]
     #[test]

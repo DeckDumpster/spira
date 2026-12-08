@@ -21,7 +21,12 @@ struct Aligned<T: ?Sized>(T);
 // The loader reads ELF64 headers in place, which wants 8-byte alignment.
 static ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!("../bpf/proc_starts.bpf.o"));
 
-const PROGRAMS: [(&str, &str); 4] = [("on_fork", "sched_process_fork"), ("on_exec", "sched_process_exec"), ("on_exit", "sched_process_exit"), ("on_mkdir", "cgroup_mkdir")];
+const PROGRAMS: [(&str, &str); 4] = [
+    ("on_fork", "sched_process_fork"),
+    ("on_exec", "sched_process_exec"),
+    ("on_exit", "sched_process_exit"),
+    ("on_mkdir", "cgroup_mkdir"),
+];
 
 const START_KEY: usize = 40;
 const COMM: usize = 16;
@@ -42,18 +47,42 @@ struct ElemAttr {
 }
 
 fn elem(cmd: libc::c_int, fd: RawFd, key: *const u8, value: *mut u8) -> io::Result<()> {
-    let mut a = ElemAttr { map_fd: fd as u32, pad: 0, key: key as u64, value: value as u64, flags: 0 };
+    let mut a = ElemAttr {
+        map_fd: fd as u32,
+        pad: 0,
+        key: key as u64,
+        value: value as u64,
+        flags: 0,
+    };
     // SAFETY: `a` is the leading part of union bpf_attr the kernel reads for element commands;
     // key and value point at buffers sized to the map's key and value.
-    let r = unsafe { libc::syscall(libc::SYS_bpf, cmd, &mut a as *mut ElemAttr, std::mem::size_of::<ElemAttr>()) };
-    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_bpf,
+            cmd,
+            &mut a as *mut ElemAttr,
+            std::mem::size_of::<ElemAttr>(),
+        )
+    };
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 fn keys(fd: RawFd, key_size: usize) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let mut next = vec![0u8; key_size];
     let mut prev: Option<Vec<u8>> = None;
-    while elem(BPF_MAP_GET_NEXT_KEY, fd, prev.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()), next.as_mut_ptr()).is_ok() {
+    while elem(
+        BPF_MAP_GET_NEXT_KEY,
+        fd,
+        prev.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+        next.as_mut_ptr(),
+    )
+    .is_ok()
+    {
         out.push(next.clone());
         prev = Some(next.clone());
     }
@@ -62,13 +91,20 @@ fn keys(fd: RawFd, key_size: usize) -> Vec<Vec<u8>> {
 
 fn lookup(fd: RawFd, key: &[u8], value_size: usize, delete: bool) -> Option<Vec<u8>> {
     let mut v = vec![0u8; value_size];
-    let cmd = if delete { BPF_MAP_LOOKUP_AND_DELETE_ELEM } else { BPF_MAP_LOOKUP_ELEM };
+    let cmd = if delete {
+        BPF_MAP_LOOKUP_AND_DELETE_ELEM
+    } else {
+        BPF_MAP_LOOKUP_ELEM
+    };
     elem(cmd, fd, key.as_ptr(), v.as_mut_ptr()).ok().map(|_| v)
 }
 
 /// Empties a map of `u64` counts keyed by cgroup id.
 fn take_counts(fd: RawFd) -> Vec<(u64, u64)> {
-    keys(fd, 8).into_iter().filter_map(|k| lookup(fd, &k, 8, true).map(|v| (u64_at(&k, 0), u64_at(&v, 0)))).collect()
+    keys(fd, 8)
+        .into_iter()
+        .filter_map(|k| lookup(fd, &k, 8, true).map(|v| (u64_at(&k, 0), u64_at(&v, 0))))
+        .collect()
 }
 
 fn u64_at(b: &[u8], at: usize) -> u64 {
@@ -101,29 +137,58 @@ pub struct Kernel {
 impl Kernel {
     /// Loads and attaches every program. Needs CAP_BPF and CAP_PERFMON.
     pub fn load(release_root: String) -> Result<Kernel, String> {
-        let mut ebpf = Ebpf::load(&ALIGNED.0).map_err(|e| format!("cannot load the bpf object: {e}"))?;
+        let mut ebpf =
+            Ebpf::load(&ALIGNED.0).map_err(|e| format!("cannot load the bpf object: {e}"))?;
         let btf = Btf::from_sys_fs().map_err(|e| format!("cannot read the kernel's BTF: {e}"))?;
         for (prog, tracepoint) in PROGRAMS {
-            let p: &mut BtfTracePoint = ebpf.program_mut(prog).ok_or(format!("object has no program {prog}"))?.try_into().map_err(|e| format!("{prog}: {e}"))?;
-            p.load(tracepoint, &btf).map_err(|e| format!("cannot load {prog} on {tracepoint}: {e}"))?;
-            p.attach().map_err(|e| format!("cannot attach {prog} to {tracepoint}: {e}"))?;
+            let p: &mut BtfTracePoint = ebpf
+                .program_mut(prog)
+                .ok_or(format!("object has no program {prog}"))?
+                .try_into()
+                .map_err(|e| format!("{prog}: {e}"))?;
+            p.load(tracepoint, &btf)
+                .map_err(|e| format!("cannot load {prog} on {tracepoint}: {e}"))?;
+            p.attach()
+                .map_err(|e| format!("cannot attach {prog} to {tracepoint}: {e}"))?;
         }
-        let mut take = |name: &str| ebpf.take_map(name).ok_or(format!("object has no map {name}"));
-        let maps = [take("starts")?, take("threads")?, take("names")?, take("dropped")?, take("cost")?, take("pending")?, take("execs")?];
+        let mut take = |name: &str| {
+            ebpf.take_map(name)
+                .ok_or(format!("object has no map {name}"))
+        };
+        let maps = [
+            take("starts")?,
+            take("threads")?,
+            take("names")?,
+            take("dropped")?,
+            take("cost")?,
+            take("pending")?,
+            take("execs")?,
+        ];
         let cpus = aya::util::nr_cpus().map_err(|(what, e)| format!("{what}: {e}"))? as usize;
         // SAFETY: sysconf reads nothing from memory.
         let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
-        Ok(Kernel { _ebpf: ebpf, maps, cpus, release_root, clk_tck, cache: HashMap::new(), walked: false })
+        Ok(Kernel {
+            _ebpf: ebpf,
+            maps,
+            cpus,
+            release_root,
+            clk_tck,
+            cache: HashMap::new(),
+            walked: false,
+        })
     }
 
     fn walk(&mut self, dir: &Path, path: &str) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in entries.flatten() {
             if !e.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
             let child = format!("{path}/{}", e.file_name().to_string_lossy());
-            self.cache.insert(std::os::unix::fs::DirEntryExt::ino(&e), child.clone());
+            self.cache
+                .insert(std::os::unix::fs::DirEntryExt::ino(&e), child.clone());
             self.walk(&e.path(), &child);
         }
     }
@@ -140,7 +205,9 @@ impl Host for Kernel {
     }
 
     fn release(&mut self) -> Option<String> {
-        std::fs::read_link(&self.release_root).ok().map(|p| p.display().to_string())
+        std::fs::read_link(&self.release_root)
+            .ok()
+            .map(|p| p.display().to_string())
     }
 
     fn drain(&mut self) -> Result<Drain, String> {
@@ -149,18 +216,38 @@ impl Host for Kernel {
         let (starts, threads) = (fd_of(&self.maps[0]), fd_of(&self.maps[1]));
         for k in keys(starts, START_KEY) {
             if let Some(v) = lookup(starts, &k, 8, true) {
-                d.starts.push(StartCount { cgroup: u64_at(&k, 0), program: comm(&k[8..8 + COMM]), starter: comm(&k[8 + COMM..8 + 2 * COMM]), n: u64_at(&v, 0) });
+                d.starts.push(StartCount {
+                    cgroup: u64_at(&k, 0),
+                    program: comm(&k[8..8 + COMM]),
+                    starter: comm(&k[8 + COMM..8 + 2 * COMM]),
+                    n: u64_at(&v, 0),
+                });
             }
         }
         d.threads = take_counts(threads);
         d.execs = take_counts(fd_of(&self.maps[6]));
-        d.host_forks = std::fs::read_to_string(format!("{}/stat", system_paths::PROC)).ok().and_then(|t| host_forks(&t));
+        d.host_forks = std::fs::read_to_string(format!("{}/stat", system_paths::PROC))
+            .ok()
+            .and_then(|t| host_forks(&t));
         for (i, slot) in d.dropped.iter_mut().enumerate() {
-            *slot = lookup(fd_of(&self.maps[3]), &(i as u32).to_ne_bytes(), 8, false).map_or(0, |v| u64_at(&v, 0));
+            *slot = lookup(fd_of(&self.maps[3]), &(i as u32).to_ne_bytes(), 8, false)
+                .map_or(0, |v| u64_at(&v, 0));
         }
         for (i, slot) in d.cost.iter_mut().enumerate() {
-            let per_cpu = lookup(fd_of(&self.maps[4]), &(i as u32).to_ne_bytes(), 16 * self.cpus, false).unwrap_or_default();
-            *slot = per_cpu.as_chunks::<16>().0.iter().fold((0, 0), |(ns, runs), c| (ns + u64_at(c, 0), runs + u64_at(c, 8)));
+            let per_cpu = lookup(
+                fd_of(&self.maps[4]),
+                &(i as u32).to_ne_bytes(),
+                16 * self.cpus,
+                false,
+            )
+            .unwrap_or_default();
+            *slot = per_cpu
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .fold((0, 0), |(ns, runs), c| {
+                    (ns + u64_at(c, 0), runs + u64_at(c, 8))
+                });
         }
         Ok(d)
     }
@@ -176,14 +263,22 @@ impl Host for Kernel {
             }
             self.walk(Path::new(system_paths::SYS_FS_CGROUP), "");
         }
-        self.cache.get(&cgroup).cloned().or_else(|| self.named(cgroup))
+        self.cache
+            .get(&cgroup)
+            .cloned()
+            .or_else(|| self.named(cgroup))
     }
 
     fn self_cpu_seconds(&mut self) -> f64 {
-        std::fs::read_to_string(format!("{}/self/stat", system_paths::PROC)).ok().and_then(|t| cpu_seconds(&t, self.clk_tck)).unwrap_or(0.0)
+        std::fs::read_to_string(format!("{}/self/stat", system_paths::PROC))
+            .ok()
+            .and_then(|t| cpu_seconds(&t, self.clk_tck))
+            .unwrap_or(0.0)
     }
 
     fn push(&mut self, series: &[Series]) -> Result<(), String> {
-        crate::sink().try_push_series(series).map_err(|e| e.to_string())
+        crate::sink()
+            .try_push_series(series)
+            .map_err(|e| e.to_string())
     }
 }

@@ -19,8 +19,18 @@ const BUILD_DIR: &str = "debug";
 const AGED: Duration = Duration::from_secs(1_000_000_000);
 
 fn repo_pool(root: &Path, repo: &str) -> PathBuf {
-    let name: String = repo.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'-' { (b as char).to_string() } else { format!("_{b:02x}") }).collect();
-    root.join(POOL).join(if name.is_empty() { "_".into() } else { name })
+    let name: String = repo
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'-' {
+                (b as char).to_string()
+            } else {
+                format!("_{b:02x}")
+            }
+        })
+        .collect();
+    root.join(POOL)
+        .join(if name.is_empty() { "_".into() } else { name })
 }
 
 fn entries(root: &Path, repo: &str) -> Vec<PathBuf> {
@@ -28,7 +38,14 @@ fn entries(root: &Path, repo: &str) -> Vec<PathBuf> {
         .map(|rd| {
             rd.flatten()
                 .filter(|e| !e.file_name().to_string_lossy().contains(".claimed"))
-                .map(|e| (fs::metadata(e.path()).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH), e.path()))
+                .map(|e| {
+                    (
+                        fs::metadata(e.path())
+                            .and_then(|m| m.modified())
+                            .unwrap_or(UNIX_EPOCH),
+                        e.path(),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -49,12 +66,31 @@ pub fn shed(root: &Path) {
 /// Every repository's unclaimed pooled entries except those under `skip`, oldest first.
 fn pooled_oldest_first(root: &Path, skip: Option<&Path>) -> Vec<PathBuf> {
     let mut v: Vec<(SystemTime, PathBuf)> = fs::read_dir(root.join(POOL))
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| Some(p.as_path()) != skip && p.is_dir()).collect::<Vec<_>>())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| Some(p.as_path()) != skip && p.is_dir())
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default()
         .into_iter()
-        .flat_map(|d| fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default())
-        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().contains(".claimed")))
-        .map(|p| (fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH), p))
+        .flat_map(|d| {
+            fs::read_dir(d)
+                .map(|rd| rd.flatten().map(|e| e.path()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(".claimed"))
+        })
+        .map(|p| {
+            (
+                fs::metadata(&p)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(UNIX_EPOCH),
+                p,
+            )
+        })
         .collect();
     v.sort();
     v.into_iter().map(|(_, p)| p).collect()
@@ -62,7 +98,9 @@ fn pooled_oldest_first(root: &Path, skip: Option<&Path>) -> Vec<PathBuf> {
 
 /// Remove the oldest unclaimed pooled entry of any repository; false when there is none.
 pub fn evict_oldest(root: &Path) -> bool {
-    pooled_oldest_first(root, None).first().is_some_and(|p| fs::remove_dir_all(p).is_ok())
+    pooled_oldest_first(root, None)
+        .first()
+        .is_some_and(|p| fs::remove_dir_all(p).is_ok())
 }
 
 /// Move `dest` (a gate tree's finished `debug` directory) into the pool, recorded as built from
@@ -75,13 +113,18 @@ pub fn donate(root: &Path, repo: &str, dest: &Path, commit: &str, tree: &Path) -
     if fs::create_dir_all(&pool).is_err() {
         return false;
     }
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let entry = pool.join(format!("{nanos}-{}", std::process::id()));
     if fs::create_dir(&entry).is_err() || fs::rename(dest, entry.join(BUILD_DIR)).is_err() {
         let _ = fs::remove_dir_all(&entry);
         return false;
     }
-    if fs::write(entry.join(BUILT_FROM), commit).is_err() || fs::write(entry.join(BUILT_AT), tree.as_os_str().as_encoded_bytes()).is_err() {
+    if fs::write(entry.join(BUILT_FROM), commit).is_err()
+        || fs::write(entry.join(BUILT_AT), tree.as_os_str().as_encoded_bytes()).is_err()
+    {
         let _ = fs::remove_dir_all(&entry);
         return false;
     }
@@ -94,9 +137,15 @@ pub fn donate(root: &Path, repo: &str, dest: &Path, commit: &str, tree: &Path) -
 
 /// Order pooled entries `(path, built-from commit)`, given oldest first, by files changed from
 /// that commit to HEAD ascending, ties newest first; an entry with no count comes last.
-pub fn nearest_first(entries: Vec<(PathBuf, String)>, changed: impl Fn(&str) -> Option<usize>) -> Vec<PathBuf> {
-    let mut v: Vec<(Option<usize>, usize, PathBuf)> =
-        entries.into_iter().enumerate().map(|(i, (p, c))| (changed(&c), i, p)).collect();
+pub fn nearest_first(
+    entries: Vec<(PathBuf, String)>,
+    changed: impl Fn(&str) -> Option<usize>,
+) -> Vec<PathBuf> {
+    let mut v: Vec<(Option<usize>, usize, PathBuf)> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, (p, c))| (changed(&c), i, p))
+        .collect();
     v.sort_by_key(|(n, i, _)| (n.is_none(), *n, std::cmp::Reverse(*i)));
     v.into_iter().map(|(_, _, p)| p).collect()
 }
@@ -105,8 +154,19 @@ fn files_changed(tree: &Path, commit: &str) -> Option<usize> {
     if commit.is_empty() {
         return None;
     }
-    let o = Command::new("git").arg("-C").arg(tree).args(["diff", "--name-only", "-z", "--no-renames", commit, "HEAD"]).counted().output().ok()?; // batch-job: git over the gate tree, under the gate's own cap
-    o.status.success().then(|| o.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()).count())
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(tree)
+        .args(["diff", "--name-only", "-z", "--no-renames", commit, "HEAD"])
+        .counted()
+        .output()
+        .ok()?; // batch-job: git over the gate tree, under the gate's own cap
+    o.status.success().then(|| {
+        o.stdout
+            .split(|b| *b == 0)
+            .filter(|r| !r.is_empty())
+            .count()
+    })
 }
 
 /// Fill the empty directory `dest` from the pooled entry built nearest `tree`'s HEAD; the commit it was built from.
@@ -119,16 +179,26 @@ pub fn adopt(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<(Strin
     let pooled = entries(root, repo)
         .into_iter()
         .map(|p| {
-            let commit = fs::read_to_string(p.join(BUILT_FROM)).unwrap_or_default().trim().to_string();
+            let commit = fs::read_to_string(p.join(BUILT_FROM))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             (p, commit)
         })
         .collect();
     for entry in nearest_first(pooled, |c| files_changed(tree, c)) {
-        let claimed = PathBuf::from(format!("{}.claimed-{}", entry.display(), std::process::id()));
+        let claimed = PathBuf::from(format!(
+            "{}.claimed-{}",
+            entry.display(),
+            std::process::id()
+        ));
         if fs::rename(&entry, &claimed).is_err() {
             continue;
         }
-        let commit = fs::read_to_string(claimed.join(BUILT_FROM)).unwrap_or_default().trim().to_string();
+        let commit = fs::read_to_string(claimed.join(BUILT_FROM))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let at = fs::read_to_string(claimed.join(BUILT_AT)).unwrap_or_default();
         let moved = !commit.is_empty()
             && !at.is_empty()
@@ -149,18 +219,32 @@ pub fn adopt(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<(Strin
 /// Reads rustc's `env-dep:` lines in `deps/*.d`. Returns the units removed.
 pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
     let tree = built_in.to_string_lossy().into_owned();
-    let home = built_in.file_name().map(|n| format!("/{}/", n.to_string_lossy()));
-    let Ok(rd) = fs::read_dir(dir.join("deps")) else { return 0 };
+    let home = built_in
+        .file_name()
+        .map(|n| format!("/{}/", n.to_string_lossy()));
+    let Ok(rd) = fs::read_dir(dir.join("deps")) else {
+        return 0;
+    };
     let mut hashes = std::collections::BTreeSet::new();
     for e in rd.flatten() {
         let path = e.path();
         if path.extension().is_none_or(|x| x != "d") {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else { continue };
-        let bound = text.lines().filter(|l| l.starts_with("# env-dep:")).any(|l| l.contains(&tree) || home.as_deref().is_some_and(|h| l.contains(h)));
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let bound = text
+            .lines()
+            .filter(|l| l.starts_with("# env-dep:"))
+            .any(|l| l.contains(&tree) || home.as_deref().is_some_and(|h| l.contains(h)));
         if bound {
-            if let Some(h) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('-')).map(|(_, h)| h.to_string()) {
+            if let Some(h) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.rsplit_once('-'))
+                .map(|(_, h)| h.to_string())
+            {
                 hashes.insert(h);
             }
         }
@@ -168,7 +252,9 @@ pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
     for h in &hashes {
         let suffix = format!("-{h}");
         for sub in ["deps", ".fingerprint", "build"] {
-            let Ok(rd) = fs::read_dir(dir.join(sub)) else { continue };
+            let Ok(rd) = fs::read_dir(dir.join(sub)) else {
+                continue;
+            };
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let stem = name.split('.').next().unwrap_or(&name);
@@ -190,21 +276,49 @@ pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
 /// neither a file nor gone cannot be proven newer, so it is an error. Returns `(aged, made newer)`.
 pub fn normalize(tree: &Path, built_from: &str) -> Result<(usize, usize), String> {
     let git = |args: &[&str]| -> Result<Vec<u8>, String> {
-        let o = Command::new("git").arg("-C").arg(tree).args(args).counted().output() // batch-job: git over the gate tree, under the gate's own cap
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(tree)
+            .args(args)
+            .counted()
+            .output() // batch-job: git over the gate tree, under the gate's own cap
             .map_err(|e| format!("git: {e}"))?;
-        if o.status.success() { Ok(o.stdout) } else { Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim())) }
+        if o.status.success() {
+            Ok(o.stdout)
+        } else {
+            Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&o.stderr).trim()
+            ))
+        }
     };
-    let changed = git(&["diff", "--name-only", "-z", "--no-renames", built_from, "HEAD"])?;
+    let changed = git(&[
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        built_from,
+        "HEAD",
+    ])?;
     let changed: std::collections::HashSet<&[u8]> = changed.split(|b| *b == 0).collect();
     let tracked = git(&["ls-files", "-z"])?;
     let old = UNIX_EPOCH + AGED;
     let mut aged = 0;
     let ancestors = |rel: &[u8]| -> Vec<PathBuf> {
         use std::os::unix::ffi::OsStrExt;
-        Path::new(std::ffi::OsStr::from_bytes(rel)).ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()).map(Path::to_path_buf).collect()
+        Path::new(std::ffi::OsStr::from_bytes(rel))
+            .ancestors()
+            .skip(1)
+            .filter(|a| !a.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .collect()
     };
-    let changed_dirs: std::collections::HashSet<PathBuf> =
-        changed.iter().filter(|r| !r.is_empty()).flat_map(|r| ancestors(r)).collect();
+    let changed_dirs: std::collections::HashSet<PathBuf> = changed
+        .iter()
+        .filter(|r| !r.is_empty())
+        .flat_map(|r| ancestors(r))
+        .collect();
     let mut dirs = std::collections::BTreeSet::new();
     let now = SystemTime::now();
     let mut newer = 0;
@@ -214,29 +328,58 @@ pub fn normalize(tree: &Path, built_from: &str) -> Result<(usize, usize), String
         match fs::symlink_metadata(&p) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Ok(m) if m.is_file() => {}
-            _ => return Err(format!("{}: changed since {built_from} and not a regular file", p.display())),
+            _ => {
+                return Err(format!(
+                    "{}: changed since {built_from} and not a regular file",
+                    p.display()
+                ))
+            }
         }
-        let f = fs::File::options().read(true).open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        f.set_modified(now).map_err(|e| format!("{}: {e}", p.display()))?;
+        let f = fs::File::options()
+            .read(true)
+            .open(&p)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        f.set_modified(now)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
         newer += 1;
     }
-    for rel in tracked.split(|b| *b == 0).filter(|r| !r.is_empty() && !changed.contains(r)) {
+    for rel in tracked
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty() && !changed.contains(r))
+    {
         use std::os::unix::ffi::OsStrExt;
         let p = tree.join(std::ffi::OsStr::from_bytes(rel));
         match fs::symlink_metadata(&p) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Ok(m) if m.is_file() => {}
-            _ => return Err(format!("{}: changed since {built_from} and not a regular file", p.display())),
+            _ => {
+                return Err(format!(
+                    "{}: changed since {built_from} and not a regular file",
+                    p.display()
+                ))
+            }
         }
-        let f = fs::File::options().read(true).open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        f.set_modified(old).map_err(|e| format!("{}: {e}", p.display()))?;
+        let f = fs::File::options()
+            .read(true)
+            .open(&p)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        f.set_modified(old)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
         aged += 1;
-        dirs.extend(ancestors(rel).into_iter().filter(|d| !changed_dirs.contains(d)));
+        dirs.extend(
+            ancestors(rel)
+                .into_iter()
+                .filter(|d| !changed_dirs.contains(d)),
+        );
     }
     for d in dirs {
         let p = tree.join(&d);
-        let f = fs::File::options().read(true).open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        f.set_modified(old).map_err(|e| format!("{}: {e}", p.display()))?;
+        let f = fs::File::options()
+            .read(true)
+            .open(&p)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        f.set_modified(old)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
     }
     Ok((aged, newer))
 }
@@ -258,23 +401,34 @@ pub fn warm_start(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<(
     let (commit, built_in) = adopt(root, repo, dest, tree)?;
     match normalize(tree, &commit) {
         Ok((n, newer)) => {
-            let bound = if built_in == tree { 0 } else { purge_path_bound_units(dest, &built_in) };
+            let bound = if built_in == tree {
+                0
+            } else {
+                purge_path_bound_units(dest, &built_in)
+            };
             let line = format!("{WARM_FROM}{commit} ({n} unchanged files aged, {bound} units rebuilt for their baked-in path, {newer} changed files made newer)");
             Some((Adopted::From(commit), line))
         }
         Err(e) => {
             let _ = fs::remove_dir_all(dest);
             let _ = fs::create_dir_all(dest);
-            Some((Adopted::Discarded, format!("gate: warm build directory from {commit} discarded, {COLD_OPEN}{e})")))
+            Some((
+                Adopted::Discarded,
+                format!("gate: warm build directory from {commit} discarded, {COLD_OPEN}{e})"),
+            ))
         }
     }
 }
 
 /// Entries the previous release left directly under the pool, before it was per repository.
 fn remove_unscoped(root: &Path) {
-    let Ok(rd) = fs::read_dir(root.join(POOL)) else { return };
+    let Ok(rd) = fs::read_dir(root.join(POOL)) else {
+        return;
+    };
     for e in rd.flatten() {
-        if e.path().join(BUILT_FROM).exists() || e.file_name().to_string_lossy().contains(".claimed") {
+        if e.path().join(BUILT_FROM).exists()
+            || e.file_name().to_string_lossy().contains(".claimed")
+        {
             let _ = fs::remove_dir_all(e.path());
         }
     }
@@ -304,20 +458,40 @@ pub fn bound(root: &Path, repo: &str, cap_bytes: u64) -> String {
         shed(root);
     }
     let after = size(root);
-    let emptied = if before > 0 && after == 0 { ", emptied (over the cap)" } else { "" };
-    format!("gate: warm build directory {} MiB before trimming, {} MiB after (cap {} MiB){emptied}", before >> 20, after >> 20, cap_bytes >> 20)
+    let emptied = if before > 0 && after == 0 {
+        ", emptied (over the cap)"
+    } else {
+        ""
+    };
+    format!(
+        "gate: warm build directory {} MiB before trimming, {} MiB after (cap {} MiB){emptied}",
+        before >> 20,
+        after >> 20,
+        cap_bytes >> 20
+    )
 }
 
 /// The gate's side of donation, for a finished `tree` whose `target/debug` links to the tmpfs;
 /// the pool is then held under `cap_mib`. The line for the gate's log when something was donated.
 pub fn donate_tree(tree: &Path, repo: &str, cap_mib: u64) -> Option<String> {
     let dest = fs::read_link(tree.join("target").join(BUILD_DIR)).ok()?;
-    let root = dest.parent().and_then(Path::parent).filter(|_| !crate::target::is_warm(&dest) && !crate::target::is_pooled(&dest))?;
-    let out = Command::new("git").arg("-C").arg(tree).args(["rev-parse", "HEAD"]).counted().output(); // batch-job: local rev-parse in the gate tree
-    let commit = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let root = dest
+        .parent()
+        .and_then(Path::parent)
+        .filter(|_| !crate::target::is_warm(&dest) && !crate::target::is_pooled(&dest))?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(tree)
+        .args(["rev-parse", "HEAD"])
+        .counted()
+        .output(); // batch-job: local rev-parse in the gate tree
+    let commit = out
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
     donate(root, repo, &dest, &commit, tree).then(|| bound(root, repo, cap_mib << 20))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -325,8 +499,17 @@ mod tests {
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let o = Command::new("git")
-            .arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
-        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
     fn mtime(p: &Path) -> SystemTime {
@@ -352,7 +535,10 @@ mod tests {
         let claimed = PathBuf::from(format!("{}.claimed-1", ea.display()));
         fs::rename(&ea, &claimed).unwrap();
         assert!(evict_oldest(root));
-        assert!(!eb.exists() && claimed.is_dir(), "the claimed entry is never evicted");
+        assert!(
+            !eb.exists() && claimed.is_dir(),
+            "the claimed entry is never evicted"
+        );
         assert!(!evict_oldest(root));
     }
 
@@ -361,15 +547,26 @@ mod tests {
     fn a_donated_build_directory_is_adopted_by_the_next_empty_one_and_only_once() {
         let t = testkit::TempDir::new("gate-warm-adopt");
         let root = t.path();
-        let (a, b, c) = (root.join("tree-a/debug"), root.join("tree-b/debug"), root.join("tree-c/debug"));
+        let (a, b, c) = (
+            root.join("tree-a/debug"),
+            root.join("tree-b/debug"),
+            root.join("tree-c/debug"),
+        );
         built(&a);
         assert!(donate(root, "r", &a, "abc123", Path::new("t")));
         assert!(!a.exists());
         fs::create_dir_all(&b).unwrap();
-        assert_eq!(adopt(root, "r", &b, Path::new("t")), Some(("abc123".to_string(), PathBuf::from("t"))));
+        assert_eq!(
+            adopt(root, "r", &b, Path::new("t")),
+            Some(("abc123".to_string(), PathBuf::from("t")))
+        );
         assert!(b.join("deps/libx.rlib").is_file());
         fs::create_dir_all(&c).unwrap();
-        assert_eq!(adopt(root, "r", &c, Path::new("t")), None, "the entry was taken");
+        assert_eq!(
+            adopt(root, "r", &c, Path::new("t")),
+            None,
+            "the entry was taken"
+        );
     }
 
     #[test_id(tr6ov39)]
@@ -381,7 +578,15 @@ mod tests {
             "near" | "near2" => Some(3),
             _ => None,
         };
-        let got = nearest_first(vec![e("unknown", "?"), e("near", "near"), e("near2", "near2"), e("far", "far")], count);
+        let got = nearest_first(
+            vec![
+                e("unknown", "?"),
+                e("near", "near"),
+                e("near2", "near2"),
+                e("far", "far"),
+            ],
+            count,
+        );
         assert_eq!(got, ["near2", "near", "far", "unknown"].map(PathBuf::from));
     }
 
@@ -390,13 +595,20 @@ mod tests {
     fn a_directory_donated_under_one_repository_is_adopted_only_under_that_one() {
         let t = testkit::TempDir::new("gate-warm-repos");
         let root = t.path();
-        let (d, b, a) = (root.join("t/debug"), root.join("b/debug"), root.join("a/debug"));
+        let (d, b, a) = (
+            root.join("t/debug"),
+            root.join("b/debug"),
+            root.join("a/debug"),
+        );
         built(&d);
         assert!(donate(root, "a", &d, "c1", Path::new("t")));
         fs::create_dir_all(&b).unwrap();
         assert_eq!(adopt(root, "b", &b, Path::new("t")), None);
         fs::create_dir_all(&a).unwrap();
-        assert_eq!(adopt(root, "a", &a, Path::new("t")), Some(("c1".to_string(), PathBuf::from("t"))));
+        assert_eq!(
+            adopt(root, "a", &a, Path::new("t")),
+            Some(("c1".to_string(), PathBuf::from("t")))
+        );
     }
 
     #[test_id(teom45d)]
@@ -413,9 +625,16 @@ mod tests {
         fill(&old.join(BUILD_DIR), 1);
         fs::write(old.join(BUILT_FROM), "c").unwrap();
         bound(root, "b", 3 << 20);
-        assert!(!old.exists(), "an entry directly under the pool is the previous layout");
+        assert!(
+            !old.exists(),
+            "an entry directly under the pool is the previous layout"
+        );
         assert!(size(root) <= 3 << 20, "the cap held across repositories");
-        assert_eq!(entries(root, "b").len(), 1, "the donating repository's entry is the one kept");
+        assert_eq!(
+            entries(root, "b").len(),
+            1,
+            "the donating repository's entry is the one kept"
+        );
         assert!(entries(root, "a").is_empty());
     }
 
@@ -423,7 +642,10 @@ mod tests {
     #[test]
     fn repository_names_that_could_alias_or_escape_get_pools_of_their_own() {
         let root = Path::new("r");
-        let pools: std::collections::HashSet<PathBuf> = ["a/b", "a_b", "..", ".", "", "a"].iter().map(|n| repo_pool(root, n)).collect();
+        let pools: std::collections::HashSet<PathBuf> = ["a/b", "a_b", "..", ".", "", "a"]
+            .iter()
+            .map(|n| repo_pool(root, n))
+            .collect();
         assert_eq!(pools.len(), 6);
         assert!(pools.iter().all(|p| p.parent() == Some(&root.join(POOL))));
     }
@@ -443,7 +665,10 @@ mod tests {
         fs::rename(&entry, &claimed).unwrap();
         bound(root, "b", 3 << 20);
         assert!(claimed.is_dir());
-        assert!(entries(root, "a").is_empty(), "the unclaimed entry made way");
+        assert!(
+            entries(root, "a").is_empty(),
+            "the unclaimed entry made way"
+        );
     }
 
     #[test_id(t3rdtrd)]
@@ -497,7 +722,10 @@ mod tests {
             built(&d);
             assert!(donate(root, "r", &d, &format!("c{i}"), Path::new("t")));
             let e = entries(root, "r").pop().unwrap();
-            fs::File::open(&e).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1000 + i as u64)).unwrap();
+            fs::File::open(&e)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1000 + i as u64))
+                .unwrap();
         }
         assert_eq!(entries(root, "r").len(), KEEP);
     }
@@ -538,7 +766,18 @@ mod tests {
     }
 
     fn newest_in(dir: &Path) -> SystemTime {
-        fs::read_dir(dir).unwrap().flatten().map(|e| if e.path().is_dir() { newest_in(&e.path()) } else { mtime(&e.path()) }).max().unwrap_or(UNIX_EPOCH)
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                if e.path().is_dir() {
+                    newest_in(&e.path())
+                } else {
+                    mtime(&e.path())
+                }
+            })
+            .max()
+            .unwrap_or(UNIX_EPOCH)
     }
 
     fn adopt_donor_built_at(t: &Path, tree: &Path, a: &str) -> PathBuf {
@@ -546,7 +785,10 @@ mod tests {
         let donor = root.join("donor/debug");
         built(&donor);
         let donor_built = SystemTime::now() - Duration::from_secs(60);
-        fs::File::open(donor.join("deps/libx.rlib")).unwrap().set_modified(donor_built).unwrap();
+        fs::File::open(donor.join("deps/libx.rlib"))
+            .unwrap()
+            .set_modified(donor_built)
+            .unwrap();
         assert!(donate(&root, "r", &donor, a, tree));
         let dest = root.join("dest/debug");
         fs::create_dir_all(&dest).unwrap();
@@ -560,8 +802,13 @@ mod tests {
     #[test]
     fn a_changed_file_older_than_the_donors_build_is_made_newer_than_every_adopted_output() {
         let t = testkit::TempDir::new("gate-warm-changed-old");
-        let (tree, a) = two_commits(t.path(), |tree| fs::write(tree.join("crate/src/rule.rs"), "2").unwrap());
-        fs::File::open(tree.join("crate/src/rule.rs")).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(5000)).unwrap();
+        let (tree, a) = two_commits(t.path(), |tree| {
+            fs::write(tree.join("crate/src/rule.rs"), "2").unwrap()
+        });
+        fs::File::open(tree.join("crate/src/rule.rs"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(5000))
+            .unwrap();
         let dest = adopt_donor_built_at(t.path(), &tree, &a);
         assert!(mtime(&tree.join("crate/src/rule.rs")) > newest_in(&dest));
         assert!(mtime(&tree.join("crate/src/same.rs")) == UNIX_EPOCH + AGED);
@@ -571,8 +818,13 @@ mod tests {
     #[test]
     fn a_file_added_since_the_donors_commit_is_made_newer_than_every_adopted_output() {
         let t = testkit::TempDir::new("gate-warm-added-old");
-        let (tree, a) = two_commits(t.path(), |tree| fs::write(tree.join("crate/src/new.rs"), "1").unwrap());
-        fs::File::open(tree.join("crate/src/new.rs")).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(5000)).unwrap();
+        let (tree, a) = two_commits(t.path(), |tree| {
+            fs::write(tree.join("crate/src/new.rs"), "1").unwrap()
+        });
+        fs::File::open(tree.join("crate/src/new.rs"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(5000))
+            .unwrap();
         let dest = adopt_donor_built_at(t.path(), &tree, &a);
         assert!(mtime(&tree.join("crate/src/new.rs")) > newest_in(&dest));
     }
@@ -581,7 +833,9 @@ mod tests {
     #[test]
     fn a_changed_symlink_cannot_be_proven_newer_so_the_adopted_directory_is_discarded() {
         let t = testkit::TempDir::new("gate-warm-changed-link");
-        let (tree, a) = two_commits(t.path(), |tree| std::os::unix::fs::symlink("same.rs", tree.join("crate/src/link.rs")).unwrap());
+        let (tree, a) = two_commits(t.path(), |tree| {
+            std::os::unix::fs::symlink("same.rs", tree.join("crate/src/link.rs")).unwrap()
+        });
         let err = normalize(&tree, &a).unwrap_err();
         assert!(err.contains("not a regular file"), "{err}");
     }
@@ -608,7 +862,10 @@ mod tests {
         assert!(donate(root, "r", &far, &commits[0], &tree));
         let dest = root.join("dest/debug");
         fs::create_dir_all(&dest).unwrap();
-        assert_eq!(adopt(root, "r", &dest, &tree).map(|a| a.0), Some(commits[1].clone()));
+        assert_eq!(
+            adopt(root, "r", &dest, &tree).map(|a| a.0),
+            Some(commits[1].clone())
+        );
     }
 
     #[test_id(thog2k3)]
@@ -628,8 +885,14 @@ mod tests {
         git(tree, &["add", "."]);
         git(tree, &["commit", "-qm", "add"]);
         normalize(tree, &base).unwrap();
-        assert!(mtime(&tree.join("crate/rules")) == UNIX_EPOCH + AGED, "a rerun-if-changed directory must look as old as its files");
-        assert!(mtime(&tree.join("crate/src")) != UNIX_EPOCH + AGED, "a directory that gained a file changed");
+        assert!(
+            mtime(&tree.join("crate/rules")) == UNIX_EPOCH + AGED,
+            "a rerun-if-changed directory must look as old as its files"
+        );
+        assert!(
+            mtime(&tree.join("crate/src")) != UNIX_EPOCH + AGED,
+            "a directory that gained a file changed"
+        );
     }
 
     #[test_id(t0detp5)]
@@ -645,7 +908,13 @@ mod tests {
         git(&tree, &["commit", "-qm", "base"]);
         let (a, b) = (root.join("a/debug"), root.join("b/debug"));
         built(&a);
-        donate(&root, "r", &a, "0123456789012345678901234567890123456789", Path::new("t"));
+        donate(
+            &root,
+            "r",
+            &a,
+            "0123456789012345678901234567890123456789",
+            Path::new("t"),
+        );
         fs::create_dir_all(&b).unwrap();
         let (adopted, line) = warm_start(&root, "r", &b, &tree).unwrap();
         assert_eq!(adopted, Adopted::Discarded, "{line}");
@@ -658,21 +927,43 @@ mod tests {
     fn only_units_whose_compile_read_the_donors_path_are_purged() {
         let t = testkit::TempDir::new("gate-warm-purge");
         let d = t.path().join("debug");
-        for (unit, env) in [("bound-aaaa", "CARGO_MANIFEST_DIR=/w/.gate.h.a/bound"), ("plain-bbbb", "CARGO_PKG_NAME=plain"), ("out-cccc", "OUT_DIR=/root/.gate.h.a/debug/build/out")] {
+        for (unit, env) in [
+            ("bound-aaaa", "CARGO_MANIFEST_DIR=/w/.gate.h.a/bound"),
+            ("plain-bbbb", "CARGO_PKG_NAME=plain"),
+            ("out-cccc", "OUT_DIR=/root/.gate.h.a/debug/build/out"),
+        ] {
             fs::create_dir_all(d.join(".fingerprint").join(unit)).unwrap();
             fs::create_dir_all(d.join("deps")).unwrap();
             let h = unit.rsplit('-').next().unwrap();
-            fs::write(d.join(format!("deps/{}.d", unit)), format!("deps/x: src/lib.rs\n\n# env-dep:{env}\n")).unwrap();
-            fs::write(d.join(format!("deps/lib{}-{h}.rlib", unit.split('-').next().unwrap())), "x").unwrap();
+            fs::write(
+                d.join(format!("deps/{}.d", unit)),
+                format!("deps/x: src/lib.rs\n\n# env-dep:{env}\n"),
+            )
+            .unwrap();
+            fs::write(
+                d.join(format!(
+                    "deps/lib{}-{h}.rlib",
+                    unit.split('-').next().unwrap()
+                )),
+                "x",
+            )
+            .unwrap();
         }
         assert_eq!(purge_path_bound_units(&d, Path::new("w/.gate.h.a")), 2);
-        assert!(!d.join(".fingerprint/bound-aaaa").exists() && !d.join("deps/libbound-aaaa.rlib").exists());
-        assert!(d.join(".fingerprint/plain-bbbb").is_dir() && d.join("deps/libplain-bbbb.rlib").is_file());
+        assert!(
+            !d.join(".fingerprint/bound-aaaa").exists()
+                && !d.join("deps/libbound-aaaa.rlib").exists()
+        );
+        assert!(
+            d.join(".fingerprint/plain-bbbb").is_dir()
+                && d.join("deps/libplain-bbbb.rlib").is_file()
+        );
     }
 
     #[test_id(t6rm0qf)]
     #[test]
-    fn a_directory_adopted_at_another_path_ages_unchanged_sources_and_drops_only_units_bound_to_the_donors_path() {
+    fn a_directory_adopted_at_another_path_ages_unchanged_sources_and_drops_only_units_bound_to_the_donors_path(
+    ) {
         // Real git, though a unit test: warm_start itself diffs the tree through it.
         let t = testkit::TempDir::new("gate-warm-adopted-elsewhere");
         let root = t.path().join("root");
@@ -688,11 +979,21 @@ mod tests {
         git(&tree, &["commit", "-qam", "change"]);
         let donor_built_by = |slot: &str, at: &Path| {
             let d = root.join(slot).join("debug");
-            for (unit, env) in [("bound-aaaa", format!("CARGO_MANIFEST_DIR={}/pin", at.display())), ("plain-bbbb", "CARGO_PKG_NAME=plain".into())] {
+            for (unit, env) in [
+                (
+                    "bound-aaaa",
+                    format!("CARGO_MANIFEST_DIR={}/pin", at.display()),
+                ),
+                ("plain-bbbb", "CARGO_PKG_NAME=plain".into()),
+            ] {
                 let (name, hash) = unit.split_once('-').unwrap();
                 fs::create_dir_all(d.join(".fingerprint").join(unit)).unwrap();
                 fs::create_dir_all(d.join("deps")).unwrap();
-                fs::write(d.join(format!("deps/{unit}.d")), format!("deps/x: src/lib.rs\n\n# env-dep:{env}\n")).unwrap();
+                fs::write(
+                    d.join(format!("deps/{unit}.d")),
+                    format!("deps/x: src/lib.rs\n\n# env-dep:{env}\n"),
+                )
+                .unwrap();
                 fs::write(d.join(format!("deps/lib{name}-{hash}.rlib")), "x").unwrap();
             }
             assert!(donate(&root, "r", &d, &base, at));
@@ -705,20 +1006,46 @@ mod tests {
             assert!(line.starts_with(WARM_FROM), "{line}");
             (d, line)
         };
-        let holds = |d: &Path, unit: &str, lib: &str| (d.join(".fingerprint").join(unit).exists(), d.join("deps").join(lib).exists());
+        let holds = |d: &Path, unit: &str, lib: &str| {
+            (
+                d.join(".fingerprint").join(unit).exists(),
+                d.join("deps").join(lib).exists(),
+            )
+        };
 
         donor_built_by("tree-a", &t.path().join("donor-tree"));
         let (b, line) = adopted_into("tree-b");
-        assert!(line.contains("1 unchanged files aged, 1 units rebuilt"), "{line}");
-        assert_eq!(holds(&b, "bound-aaaa", "libbound-aaaa.rlib"), (false, false), "{line}");
-        assert_eq!(holds(&b, "plain-bbbb", "libplain-bbbb.rlib"), (true, true), "{line}");
-        assert!(mtime(&tree.join("unchanged.rs")) == UNIX_EPOCH + AGED, "an unchanged source must be aged");
-        assert!(mtime(&tree.join("changed.rs")) != UNIX_EPOCH + AGED, "a changed source must stay new");
+        assert!(
+            line.contains("1 unchanged files aged, 1 units rebuilt"),
+            "{line}"
+        );
+        assert_eq!(
+            holds(&b, "bound-aaaa", "libbound-aaaa.rlib"),
+            (false, false),
+            "{line}"
+        );
+        assert_eq!(
+            holds(&b, "plain-bbbb", "libplain-bbbb.rlib"),
+            (true, true),
+            "{line}"
+        );
+        assert!(
+            mtime(&tree.join("unchanged.rs")) == UNIX_EPOCH + AGED,
+            "an unchanged source must be aged"
+        );
+        assert!(
+            mtime(&tree.join("changed.rs")) != UNIX_EPOCH + AGED,
+            "a changed source must stay new"
+        );
 
         donor_built_by("tree-c", &tree);
         let (d, line) = adopted_into("tree-d");
         assert!(line.contains("0 units rebuilt"), "{line}");
-        assert_eq!(holds(&d, "bound-aaaa", "libbound-aaaa.rlib"), (true, true), "{line}");
+        assert_eq!(
+            holds(&d, "bound-aaaa", "libbound-aaaa.rlib"),
+            (true, true),
+            "{line}"
+        );
     }
 
     fn fill(dir: &Path, mib: usize) {
@@ -728,7 +1055,8 @@ mod tests {
 
     #[test_id(tf06slv)]
     #[test]
-    fn a_pool_over_the_cap_loses_its_older_entries_first_and_is_emptied_when_the_newest_alone_is_over() {
+    fn a_pool_over_the_cap_loses_its_older_entries_first_and_is_emptied_when_the_newest_alone_is_over(
+    ) {
         let t = testkit::TempDir::new("gate-warm-bound");
         let root = t.path();
         for i in 0..2 {
@@ -736,7 +1064,10 @@ mod tests {
             fill(&d, 2);
             assert!(donate(root, "r", &d, &format!("c{i}"), Path::new("t")));
             let e = entries(root, "r").pop().unwrap();
-            fs::File::open(&e).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1000 + i as u64)).unwrap();
+            fs::File::open(&e)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1000 + i as u64))
+                .unwrap();
         }
         let newest = entries(root, "r").pop().unwrap();
         let line = bound(root, "r", 3 << 20);
@@ -759,7 +1090,8 @@ mod tests {
         let old = SystemTime::now() - Duration::from_secs(3 * 86_400);
         let f = fs::File::options().write(true).open(&stale).unwrap();
         f.set_modified(old).unwrap();
-        f.set_times(fs::FileTimes::new().set_accessed(old).set_modified(old)).unwrap();
+        f.set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
+            .unwrap();
         assert!(donate(root, "r", &d, "c", Path::new("t")));
         bound(root, "r", 1 << 30);
         let kept = entries(root, "r").pop().unwrap().join("debug/deps");
@@ -793,9 +1125,18 @@ mod tests {
     #[test_id(t52wqvc)]
     #[test]
     fn a_workspace_crates_features_do_not_depend_on_which_dependents_a_gate_selects() {
-        let manifest = spira_config::resolve::checkout_root_for_process().unwrap().join("Cargo.toml");
+        let manifest = spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("Cargo.toml");
         let o = Command::new("cargo") // batch-job: reads the workspace manifest, no build
-            .args(["metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path"])
+            .args([
+                "metadata",
+                "--format-version",
+                "1",
+                "--no-deps",
+                "--offline",
+                "--manifest-path",
+            ])
             .arg(&manifest)
             .output()
             .unwrap();
@@ -805,8 +1146,17 @@ mod tests {
         let names: Vec<&str> = pkgs.iter().map(|p| p["name"].as_str().unwrap()).collect();
         let mut asked: Vec<String> = pkgs
             .iter()
-            .flat_map(|p| p["dependencies"].as_array().unwrap().iter().map(move |d| (p["name"].as_str().unwrap(), d)))
-            .filter(|(_, d)| names.contains(&d["name"].as_str().unwrap()) && !d["features"].as_array().unwrap().is_empty())
+            .flat_map(|p| {
+                p["dependencies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(move |d| (p["name"].as_str().unwrap(), d))
+            })
+            .filter(|(_, d)| {
+                names.contains(&d["name"].as_str().unwrap())
+                    && !d["features"].as_array().unwrap().is_empty()
+            })
             .map(|(from, d)| format!("{from} -> {}", d["name"].as_str().unwrap()))
             .collect();
         asked.sort();

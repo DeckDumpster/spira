@@ -21,13 +21,26 @@ fn a_nested_member_and_a_root_input_reach_the_hash_from_a_real_tree() {
     };
     git(repo, &["init", "-q"]);
     let members = [
-        Member { name: "nested".into(), dir: "libs/nested".into(), ..Default::default() },
-        Member { name: "other".into(), dir: "other".into(), ..Default::default() },
+        Member {
+            name: "nested".into(),
+            dir: "libs/nested".into(),
+            ..Default::default()
+        },
+        Member {
+            name: "other".into(),
+            dir: "other".into(),
+            ..Default::default()
+        },
     ];
     let hashes = || {
         git(repo, &["add", "-A"]);
         let tree = git(repo, &["write-tree"]);
-        input_hashes(&members, &Real::new(repo.to_path_buf()).input_trees(repo, tree.trim()).unwrap())
+        input_hashes(
+            &members,
+            &Real::new(repo.to_path_buf())
+                .input_trees(repo, tree.trim())
+                .unwrap(),
+        )
     };
     write("libs/nested/src/lib.rs", "one");
     write("other/lib.rs", "one");

@@ -77,7 +77,11 @@ impl Lease {
         if !self.held || self.pull_in_flight() {
             return None;
         }
-        let kept_from = if self.kept_at > 0 { self.kept_at } else { self.since };
+        let kept_from = if self.kept_at > 0 {
+            self.kept_at
+        } else {
+            self.since
+        };
         if self.pulled {
             Some("its results were pulled")
         } else if kept_from + HELD_BOUND_SECS < t {
@@ -89,7 +93,9 @@ impl Lease {
 
     pub fn stale(&self) -> bool {
         self.owner.is_some_and(|o| !o.alive())
-            || (self.owner.is_none() && !self.held && now().saturating_sub(self.since) > OWNERLESS_GRACE_SECS)
+            || (self.owner.is_none()
+                && !self.held
+                && now().saturating_sub(self.since) > OWNERLESS_GRACE_SECS)
     }
 }
 
@@ -178,8 +184,17 @@ mod tests {
         };
         let v: serde_json::Value = serde_json::to_value(&m).unwrap();
         for k in [
-            "tree_sha", "tree_sha_found", "commit_sha", "vm", "acquire", "vcpus", "maxpar",
-            "batch_wall_secs", "build_wall_secs", "suite_wall_secs_sum", "provider",
+            "tree_sha",
+            "tree_sha_found",
+            "commit_sha",
+            "vm",
+            "acquire",
+            "vcpus",
+            "maxpar",
+            "batch_wall_secs",
+            "build_wall_secs",
+            "suite_wall_secs_sum",
+            "provider",
         ] {
             assert!(v.get(k).is_some(), "manifest lacks {k}");
         }

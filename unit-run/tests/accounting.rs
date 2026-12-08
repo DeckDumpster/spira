@@ -5,7 +5,13 @@ use testkit::TempDir;
 use unit_run::*;
 
 fn shipped(name: &str) -> String {
-    std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("systemd").join(name)).unwrap_or_default()
+    std::fs::read_to_string(
+        spira_config::resolve::checkout_root_for_process()
+            .unwrap()
+            .join("systemd")
+            .join(name),
+    )
+    .unwrap_or_default()
 }
 
 #[test_id(t0eftw1)]
@@ -13,7 +19,10 @@ fn shipped(name: &str) -> String {
 fn io_accounting_dropin_is_written_once() {
     let d = TempDir::new("unit-run-acct");
     assert!(ensure_io_accounting(d.path()).unwrap());
-    assert_eq!(std::fs::read_to_string(accounting_dropin_path(d.path())).unwrap(), ACCOUNTING_DROPIN);
+    assert_eq!(
+        std::fs::read_to_string(accounting_dropin_path(d.path())).unwrap(),
+        ACCOUNTING_DROPIN
+    );
     assert!(!ensure_io_accounting(d.path()).unwrap());
 }
 
@@ -33,15 +42,27 @@ fn io_controller_presence_is_read_from_the_controllers_file() {
 #[test]
 fn the_listener_unit_turns_accounting_on() {
     let u = shipped("spira-unit-run-dbus.service");
-    assert!(u.lines().any(|l| l.starts_with("ExecStart=") && l.ends_with("unit-run watch")), "positive control: the reader parses the unit");
-    assert!(u.lines().any(|l| l.starts_with("ExecStartPre=") && l.ends_with("unit-run ensure-accounting")));
+    assert!(
+        u.lines()
+            .any(|l| l.starts_with("ExecStart=") && l.ends_with("unit-run watch")),
+        "positive control: the reader parses the unit"
+    );
+    assert!(u
+        .lines()
+        .any(|l| l.starts_with("ExecStartPre=") && l.ends_with("unit-run ensure-accounting")));
 }
 
 #[test_id(tjnpjfy)]
 #[test]
 fn the_journal_follower_unit_is_not_shipped() {
-    assert!(shipped("spira-unit-run-dbus.service").contains("[Service]"), "positive control: shipped() finds a unit");
-    assert!(!spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/spira-unit-run.service").exists());
+    assert!(
+        shipped("spira-unit-run-dbus.service").contains("[Service]"),
+        "positive control: shipped() finds a unit"
+    );
+    assert!(!spira_config::resolve::checkout_root_for_process()
+        .unwrap()
+        .join("systemd/spira-unit-run.service")
+        .exists());
 }
 
 #[test_id(tweum6b)]
@@ -60,9 +81,15 @@ fn a_record_carries_the_fields_its_consumers_read() {
         io_read_bytes: Some(7),
         io_write_bytes: None,
     };
-    let f: std::collections::BTreeMap<String, serde_json::Value> = record_fields(&r, Some("a.timer"), "inst-x").into_iter().collect();
+    let f: std::collections::BTreeMap<String, serde_json::Value> =
+        record_fields(&r, Some("a.timer"), "inst-x")
+            .into_iter()
+            .collect();
     assert_eq!(f["duration_ms"], 2000);
     assert_eq!(f["kind"], "timer-triggered");
     assert_eq!(f["io_read_bytes"], 7);
-    assert!(!f.contains_key("cpu_usec"), "an absent fact is left out, not nulled");
+    assert!(
+        !f.contains_key("cpu_usec"),
+        "an absent fact is left out, not nulled"
+    );
 }

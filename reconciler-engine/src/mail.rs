@@ -47,17 +47,30 @@ pub fn send_under(env: &Env, bd: &dyn Bd, m: &Message) -> Result<(), String> {
         requested_by: "",
     };
     let result = mail::cmds::send(bd, env, &args, m.body.to_string());
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     if let Some(a) = mail::cmds::attempt_of_send(&args, m.body, &result, now) {
         if let Err(e) = a.write(&env.run_dir, &tsd::default_host()) {
             eprintln!("mail: send attempt not recorded: {e}");
         }
     }
-    result.map(|_| ()).map_err(|e| format!("mail send {}: {e}", m.mailbox))
+    result
+        .map(|_| ())
+        .map_err(|e| format!("mail send {}: {e}", m.mailbox))
 }
 
 pub fn note_concierge(subject: &str, body: &str) -> Result<(), String> {
-    send(&Message { mailbox: "concierge", from: FROM, subject, kind: "note", default: None, class: None, bead: None, body })
+    send(&Message {
+        mailbox: "concierge",
+        from: FROM,
+        subject,
+        kind: "note",
+        default: None,
+        class: None,
+        bead: None,
+        body,
+    })
 }
 
 #[cfg(test)]
@@ -73,7 +86,9 @@ mod tests {
             BdOut::fail(1, format!("no store in this test: {args:?}"))
         }
         fn close(&self, id: &str, _reason: &str) -> Result<(), spira_store::lc_call::LcError> {
-            Err(spira_store::lc_call::LcError::Fault(format!("no store in this test: close {id}")))
+            Err(spira_store::lc_call::LcError::Fault(format!(
+                "no store in this test: close {id}"
+            )))
         }
         fn ensure_ask(&self, id: &str, _work: &str, _subject: &str) -> Result<(), String> {
             Err(format!("no store in this test: ask {id}"))
@@ -114,20 +129,43 @@ mod tests {
     fn a_note_is_delivered_into_the_mailbox_without_a_mail_program() {
         let t = testkit::TempDir::new("engine-mail-note");
         let e = env(t.path());
-        let m = Message { mailbox: "concierge", from: FROM, subject: "RECONCILER: gap", kind: "note", default: None, class: None, bead: None, body: "## Note\nthe evidence\n" };
+        let m = Message {
+            mailbox: "concierge",
+            from: FROM,
+            subject: "RECONCILER: gap",
+            kind: "note",
+            default: None,
+            class: None,
+            bead: None,
+            body: "## Note\nthe evidence\n",
+        };
         send_under(&e, &NoStore, &m).unwrap();
         let new = t.path().join("mail/concierge/new");
         let files: Vec<_> = std::fs::read_dir(&new).unwrap().flatten().collect();
         assert_eq!(files.len(), 1);
         let text = std::fs::read_to_string(files[0].path()).unwrap();
-        assert!(text.contains("Subject: RECONCILER: gap") && text.contains("the evidence") && text.contains(FROM), "{text}");
+        assert!(
+            text.contains("Subject: RECONCILER: gap")
+                && text.contains("the evidence")
+                && text.contains(FROM),
+            "{text}"
+        );
     }
 
     #[test_id(t2vtsqk)]
     #[test]
     fn a_refused_message_names_the_mailbox() {
         let t = testkit::TempDir::new("engine-mail-refused");
-        let m = Message { mailbox: "--subject", from: FROM, subject: "s", kind: "note", default: None, class: None, bead: None, body: "b" };
+        let m = Message {
+            mailbox: "--subject",
+            from: FROM,
+            subject: "s",
+            kind: "note",
+            default: None,
+            class: None,
+            bead: None,
+            body: "b",
+        };
         let err = send_under(&env(t.path()), &NoStore, &m).unwrap_err();
         assert!(err.starts_with("mail send --subject: "), "{err}");
     }

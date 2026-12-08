@@ -14,7 +14,10 @@ pub const TICK: EventKindTag = "claim-count.tick";
 pub const STATE: EventKindTag = "claim-count.state";
 pub const OBSERVE: &str = "claim-count.observe";
 pub const NAME: &str = "claim-count";
-const ROW_PARTS: &[Part] = &[Part::Map { name: "published", drop: &[] }];
+const ROW_PARTS: &[Part] = &[Part::Map {
+    name: "published",
+    drop: &[],
+}];
 const OBSERVE_DEADLINE_MS: u64 = 30_000;
 /// How many session ends a row keeps (`lifecycle::bead::SESSION_ENDS_KEPT`).
 const ENDS_KEPT: u32 = 8;
@@ -45,20 +48,48 @@ pub struct Carry {
 }
 
 fn end_text(e: &serde_json::Value) -> String {
-    let text = |k: &str| e[k].as_str().map(str::to_string).or_else(|| e[k].as_u64().map(|n| n.to_string()));
-    format!("#{} {} -> {}", text("claim").unwrap_or_else(|| "?".into()), text("left").unwrap_or_else(|| "?".into()), text("back").unwrap_or_else(|| "-".into()))
+    let text = |k: &str| {
+        e[k].as_str()
+            .map(str::to_string)
+            .or_else(|| e[k].as_u64().map(|n| n.to_string()))
+    };
+    format!(
+        "#{} {} -> {}",
+        text("claim").unwrap_or_else(|| "?".into()),
+        text("left").unwrap_or_else(|| "?".into()),
+        text("back").unwrap_or_else(|| "-".into())
+    )
 }
 
 fn line(c: &Claims) -> String {
     let ends: Vec<String> = c.ends.iter().map(end_text).collect();
-    let cut = if c.n.saturating_sub(1) > ENDS_KEPT { " (newest 8 kept)" } else { "" };
-    format!("CLAIMS {}: claimed by a builder {} times and not landed; earlier sessions: {}{cut}", c.id, c.n, ends.join("; "))
+    let cut = if c.n.saturating_sub(1) > ENDS_KEPT {
+        " (newest 8 kept)"
+    } else {
+        ""
+    };
+    format!(
+        "CLAIMS {}: claimed by a builder {} times and not landed; earlier sessions: {}{cut}",
+        c.id,
+        c.n,
+        ends.join("; ")
+    )
 }
 
 /// The pass's topics: every live item with at least `every` claims holds its line.
-pub fn topics(published: &Published, snap: &Snapshot, every: u32, now_ms: u64) -> (Published, Option<Change>) {
+pub fn topics(
+    published: &Published,
+    snap: &Snapshot,
+    every: u32,
+    now_ms: u64,
+) -> (Published, Option<Change>) {
     let over = snap.rows.iter().filter(|r| r.n >= every.max(1));
-    watch_topics::settle(NAME, published, over.map(|r| (r.id.clone(), line(r))).collect(), now_ms)
+    watch_topics::settle(
+        NAME,
+        published,
+        over.map(|r| (r.id.clone(), line(r))).collect(),
+        now_ms,
+    )
 }
 
 impl ClaimCount {
@@ -69,7 +100,6 @@ impl ClaimCount {
     pub fn boot() -> (&'static str, &'static str, EventKind) {
         ("claim-count/boot", STREAM, EventKind::new(TICK, ""))
     }
-
 }
 
 impl Handler for ClaimCount {
@@ -82,18 +112,30 @@ impl Handler for ClaimCount {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            let held = watch_topics::carried(NAME, &carried::<Carry>(view, &ev.stream, STATE).published);
+            let held =
+                watch_topics::carried(NAME, &carried::<Carry>(view, &ev.stream, STATE).published);
             return vec![
                 Command::Probe(EffectSpec::probe(OBSERVE, held, OBSERVE_DEADLINE_MS)),
-                Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
+                Command::Timer {
+                    at: ev.at + self.interval_ms,
+                    kind: EventKind::new(TICK, ""),
+                },
             ];
         }
         if ev.kind.tag == EFFECT_TIMED_OUT {
             let carry: Carry = carried(view, &ev.stream, STATE);
-            return watch_topics::again(view, ev, &carry.published).map(Command::Effect).into_iter().collect();
+            return watch_topics::again(view, ev, &carry.published)
+                .map(Command::Effect)
+                .into_iter()
+                .collect();
         }
         let observed = ev.cause.as_ref().is_some_and(|cause| {
-            view.events(&ev.stream).iter().rev().find(|e| &e.id == cause && e.kind.tag == EFFECT_REQUESTED).and_then(|e| serde_json::from_str::<serde_json::Value>(&e.kind.body).ok()).is_some_and(|b| b["spec"]["name"] == OBSERVE)
+            view.events(&ev.stream)
+                .iter()
+                .rev()
+                .find(|e| &e.id == cause && e.kind.tag == EFFECT_REQUESTED)
+                .and_then(|e| serde_json::from_str::<serde_json::Value>(&e.kind.body).ok())
+                .is_some_and(|b| b["spec"]["name"] == OBSERVE)
         });
         if !observed {
             return vec![];
@@ -107,7 +149,10 @@ impl Handler for ClaimCount {
         ctx.event().set("claim_count.live", snap.rows.len() as u64);
         let mut cmds = vec![];
         if next != carry {
-            cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
+            cmds.push(Command::Emit(EventKind::new(
+                STATE,
+                &serde_json::to_string(&next).unwrap_or_default(),
+            )));
         }
         cmds.extend(change.map(|c| Command::Effect(watch_topics::effect(&c, ev.at))));
         cmds
@@ -119,29 +164,58 @@ mod tests {
     use super::*;
 
     fn row(id: &str, n: u32) -> Claims {
-        Claims { id: id.into(), n, ends: vec![] }
+        Claims {
+            id: id.into(),
+            n,
+            ends: vec![],
+        }
     }
 
     fn snap(rows: &[(&str, u32)]) -> Snapshot {
-        Snapshot { rows: rows.iter().map(|(i, n)| row(i, *n)).collect() }
+        Snapshot {
+            rows: rows.iter().map(|(i, n)| row(i, *n)).collect(),
+        }
     }
 
     fn set_and_clear(change: &Option<Change>) -> (Vec<&str>, Vec<&str>) {
-        change.as_ref().map_or_else(Default::default, |c| (c.set.keys().map(String::as_str).collect(), c.clear.iter().map(String::as_str).collect()))
+        change.as_ref().map_or_else(Default::default, |c| {
+            (
+                c.set.keys().map(String::as_str).collect(),
+                c.clear.iter().map(String::as_str).collect(),
+            )
+        })
     }
 
     #[test_id(txumcad)]
     #[test]
-    fn a_topic_is_set_when_an_item_reaches_the_count_left_alone_while_unchanged_and_cleared_when_it_leaves() {
-        let (p, change) = topics(&Published::new(), &snap(&[("a", 4), ("under", 3)]), 4, 10_000);
+    fn a_topic_is_set_when_an_item_reaches_the_count_left_alone_while_unchanged_and_cleared_when_it_leaves(
+    ) {
+        let (p, change) = topics(
+            &Published::new(),
+            &snap(&[("a", 4), ("under", 3)]),
+            4,
+            10_000,
+        );
         assert_eq!(set_and_clear(&change), (vec!["a"], vec![]), "appear");
-        assert_eq!((change.unwrap().prefix.as_str(), p["a"].level.as_str(), p["a"].since, p["a"].at), ("watch/claim-count", "P2", 10, 10));
+        assert_eq!(
+            (
+                change.unwrap().prefix.as_str(),
+                p["a"].level.as_str(),
+                p["a"].since,
+                p["a"].at
+            ),
+            ("watch/claim-count", "P2", 10, 10)
+        );
         let (held, change) = topics(&p, &snap(&[("a", 4), ("under", 3)]), 4, 70_000);
         assert_eq!((change, &held), (None, &p), "hold");
         let (p, change) = topics(&held, &snap(&[("a", 5)]), 4, 130_000);
         assert_eq!(set_and_clear(&change), (vec!["a"], vec![]), "change");
         assert!(p["a"].text.contains("5 times"), "{p:?}");
-        assert_eq!((p["a"].since, p["a"].at), (10, 130), "since survives a change of text");
+        assert_eq!(
+            (p["a"].since, p["a"].at),
+            (10, 130),
+            "since survives a change of text"
+        );
         let (p, change) = topics(&p, &snap(&[("under", 3)]), 4, 190_000);
         assert_eq!(set_and_clear(&change), (vec![], vec!["a"]), "clear");
         assert!(p.is_empty());

@@ -25,10 +25,20 @@ pub struct Reporter {
 
 impl Reporter {
     pub fn stdout(mailbox: Option<PathBuf>) -> Reporter {
-        Reporter { capture: None, mailbox, moved: Cell::new(0), branches: Cell::new(0) }
+        Reporter {
+            capture: None,
+            mailbox,
+            moved: Cell::new(0),
+            branches: Cell::new(0),
+        }
     }
     pub fn capture(mailbox: Option<PathBuf>) -> Reporter {
-        Reporter { capture: Some(RefCell::new(Vec::new())), mailbox, moved: Cell::new(0), branches: Cell::new(0) }
+        Reporter {
+            capture: Some(RefCell::new(Vec::new())),
+            mailbox,
+            moved: Cell::new(0),
+            branches: Cell::new(0),
+        }
     }
 
     pub fn moved(&self) -> u64 {
@@ -77,11 +87,17 @@ impl Reporter {
 
     /// Tests: everything logged so far.
     pub fn lines(&self) -> Vec<String> {
-        self.capture.as_ref().map(|c| c.borrow().clone()).unwrap_or_default()
+        self.capture
+            .as_ref()
+            .map(|c| c.borrow().clone())
+            .unwrap_or_default()
     }
 }
 
 /// The signal path's view of the counters (the pass's own stack is not reachable there).
 pub fn global_counts() -> (u64, u64) {
-    (BRANCHES.load(Ordering::SeqCst), MOVED.load(Ordering::SeqCst))
+    (
+        BRANCHES.load(Ordering::SeqCst),
+        MOVED.load(Ordering::SeqCst),
+    )
 }

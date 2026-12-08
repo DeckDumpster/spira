@@ -45,17 +45,23 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
             "--topic" => &mut topic,
             "--class" => &mut class,
             "--json" => return Err("there is no --json: the payload goes on stdin".to_string()),
-            other if other.starts_with('-') => return Err(format!("unknown argument {other:?}; see -h")),
+            other if other.starts_with('-') => {
+                return Err(format!("unknown argument {other:?}; see -h"))
+            }
             bare => {
                 let meant = match (&name, &topic) {
                     (None, _) => "should it follow --as?",
                     (Some(_), None) => "should it follow --topic?",
                     _ => "the payload goes on stdin",
                 };
-                return Err(format!("unexpected bare argument {bare:?}: arguments are named; {meant}"));
+                return Err(format!(
+                    "unexpected bare argument {bare:?}: arguments are named; {meant}"
+                ));
             }
         };
-        let value = words.next().ok_or_else(|| format!("{word} needs a value"))?;
+        let value = words
+            .next()
+            .ok_or_else(|| format!("{word} needs a value"))?;
         if slot.replace(value.clone()).is_some() {
             return Err(format!("{word} was given twice"));
         }
@@ -63,7 +69,9 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
     Ok(Parsed::Publish(Args {
         name: name.ok_or("--as <name> is required")?,
         topic: topic.ok_or("--topic <topic> is required")?,
-        class: class.ok_or("--class <state|chatter> is required")?.parse()?,
+        class: class
+            .ok_or("--class <state|chatter> is required")?
+            .parse()?,
     }))
 }
 
@@ -79,9 +87,15 @@ mod tests {
     #[test]
     fn a_bare_positional_is_refused_naming_the_flag_it_should_have_been() {
         let first = of(&["queue"]).unwrap_err();
-        assert!(first.contains("\"queue\"") && first.contains("--as"), "{first}");
+        assert!(
+            first.contains("\"queue\"") && first.contains("--as"),
+            "{first}"
+        );
         let second = of(&["--as", "queue", "release/active"]).unwrap_err();
-        assert!(second.contains("\"release/active\"") && second.contains("--topic"), "{second}");
+        assert!(
+            second.contains("\"release/active\"") && second.contains("--topic"),
+            "{second}"
+        );
         let third = of(&["--as", "q", "--topic", "release/active", "{}"]).unwrap_err();
         assert!(third.contains("stdin"), "{third}");
     }
@@ -91,12 +105,28 @@ mod tests {
     fn the_required_arguments_are_named_when_missing_and_parsed_when_given() {
         assert!(of(&["--topic", "t"]).unwrap_err().contains("--as"));
         assert!(of(&["--as", "q"]).unwrap_err().contains("--topic"));
-        assert!(of(&["--as", "q", "--topic", "release/active"]).unwrap_err().contains("--class"));
+        assert!(of(&["--as", "q", "--topic", "release/active"])
+            .unwrap_err()
+            .contains("--class"));
         assert!(of(&["--as"]).unwrap_err().contains("--as needs a value"));
-        assert!(of(&["--as", "a", "--as", "b"]).unwrap_err().contains("twice"));
+        assert!(of(&["--as", "a", "--as", "b"])
+            .unwrap_err()
+            .contains("twice"));
         let got = of(&["--as", "q", "--topic", "release/active", "--class", "state"]).unwrap();
-        assert_eq!(got, Parsed::Publish(Args { name: "q".into(), topic: "release/active".into(), class: Class::State }));
+        assert_eq!(
+            got,
+            Parsed::Publish(Args {
+                name: "q".into(),
+                topic: "release/active".into(),
+                class: Class::State
+            })
+        );
         assert_eq!(of(&["-h"]).unwrap(), Parsed::Help);
-        assert!(HELP.contains("--as") && HELP.contains("--topic") && HELP.contains("--class") && HELP.contains("exit codes"));
+        assert!(
+            HELP.contains("--as")
+                && HELP.contains("--topic")
+                && HELP.contains("--class")
+                && HELP.contains("exit codes")
+        );
     }
 }

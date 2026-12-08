@@ -69,7 +69,11 @@ fn run_sort_rows(args: &[String]) -> ExitCode {
                 Default::default()
             }
         };
-    let (ranked, warning) = queue::ops::helpers::sort_rows(&queue::ops::helpers::parse_rows(&rows_text), &prio_json, &express);
+    let (ranked, warning) = queue::ops::helpers::sort_rows(
+        &queue::ops::helpers::parse_rows(&rows_text),
+        &prio_json,
+        &express,
+    );
     if let Some(w) = warning {
         eprintln!("{w}");
     }

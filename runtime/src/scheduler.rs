@@ -17,7 +17,12 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(seed: u64) -> Self {
-        Scheduler { rng: SeededRng::new(seed), heap: BinaryHeap::new(), rows: Default::default(), seen: Default::default() }
+        Scheduler {
+            rng: SeededRng::new(seed),
+            heap: BinaryHeap::new(),
+            rows: Default::default(),
+            seen: Default::default(),
+        }
     }
 
     /// A row id already inserted is ignored: a replay re-issues the same `Schedule`.
@@ -99,7 +104,10 @@ mod tests {
             s.insert(row(&format!("r{i}"), 100));
         }
         s.insert(row("early", 50));
-        s.pop_due(&VirtualClock::new(100)).into_iter().map(|r| r.id).collect()
+        s.pop_due(&VirtualClock::new(100))
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
     }
 
     #[test_id(tdoh5xo)]
@@ -108,7 +116,10 @@ mod tests {
         let a = order(1);
         assert_eq!(a[0], "early");
         assert_eq!(a, order(1));
-        assert!((2..40).any(|s| order(s) != a), "ties must depend on the seed");
+        assert!(
+            (2..40).any(|s| order(s) != a),
+            "ties must depend on the seed"
+        );
     }
 
     #[test_id(ts2mxq8)]

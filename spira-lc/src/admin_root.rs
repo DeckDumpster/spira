@@ -22,9 +22,15 @@ fn close(open: &dyn Dolt, password: &str, closed: impl Fn() -> bool) -> Result<S
         return Err("the server has no root account".to_string());
     }
     for host in &hosts {
-        open.execute(&format!("ALTER USER 'root'@'{host}' IDENTIFIED BY '{password}'")).map_err(|e| e.replace(password, "<redacted>"))?;
+        open.execute(&format!(
+            "ALTER USER 'root'@'{host}' IDENTIFIED BY '{password}'"
+        ))
+        .map_err(|e| e.replace(password, "<redacted>"))?;
     }
-    Ok(format!("root now requires the admin credential on {}", hosts.join(", ")))
+    Ok(format!(
+        "root now requires the admin credential on {}",
+        hosts.join(", ")
+    ))
 }
 
 pub fn run(_args: &[String]) -> (i32, String) {
@@ -49,10 +55,24 @@ pub fn run(_args: &[String]) -> (i32, String) {
     if !literal_safe(&password) {
         return (REFUSED, format!("admin-close-root: the secret in {file} has a character that cannot sit in a SQL string"));
     }
-    let closed = || Conn::administrator(&settings.host, settings.port, "root", password.clone()).query("SELECT 1").is_ok();
+    let closed = || {
+        Conn::administrator(&settings.host, settings.port, "root", password.clone())
+            .query("SELECT 1")
+            .is_ok()
+    };
     let open = Conn::administrator(&settings.host, settings.port, "root", String::new());
     match close(&open, &password, closed) {
-        Ok(msg) => (0, format!("admin-close-root: {msg}{}", if made { format!("; wrote {file}") } else { String::new() })),
+        Ok(msg) => (
+            0,
+            format!(
+                "admin-close-root: {msg}{}",
+                if made {
+                    format!("; wrote {file}")
+                } else {
+                    String::new()
+                }
+            ),
+        ),
         Err(e) => cannot(e),
     }
 }
@@ -81,18 +101,36 @@ mod tests {
     #[test_id(t68k83u)]
     #[test]
     fn a_passwordless_root_gets_the_password_on_every_host_it_is_defined_for() {
-        let s = Server { hosts: vec!["localhost", "%"], seen: RefCell::new(vec![]) };
+        let s = Server {
+            hosts: vec!["localhost", "%"],
+            seen: RefCell::new(vec![]),
+        };
         close(&s, "s3cret", || false).unwrap();
-        assert_eq!(*s.seen.borrow(), ["ALTER USER 'root'@'localhost' IDENTIFIED BY 's3cret'", "ALTER USER 'root'@'%' IDENTIFIED BY 's3cret'"]);
+        assert_eq!(
+            *s.seen.borrow(),
+            [
+                "ALTER USER 'root'@'localhost' IDENTIFIED BY 's3cret'",
+                "ALTER USER 'root'@'%' IDENTIFIED BY 's3cret'"
+            ]
+        );
     }
 
     #[test_id(tkuay7g)]
     #[test]
-    fn a_root_that_already_logs_in_with_the_password_changes_nothing_and_a_server_without_root_is_refused() {
-        let s = Server { hosts: vec!["localhost"], seen: RefCell::new(vec![]) };
-        assert!(close(&s, "pw", || true).unwrap().contains("nothing changed"));
+    fn a_root_that_already_logs_in_with_the_password_changes_nothing_and_a_server_without_root_is_refused(
+    ) {
+        let s = Server {
+            hosts: vec!["localhost"],
+            seen: RefCell::new(vec![]),
+        };
+        assert!(close(&s, "pw", || true)
+            .unwrap()
+            .contains("nothing changed"));
         assert!(s.seen.borrow().is_empty());
-        let bare = Server { hosts: vec![], seen: RefCell::new(vec![]) };
+        let bare = Server {
+            hosts: vec![],
+            seen: RefCell::new(vec![]),
+        };
         assert!(close(&bare, "pw", || false).is_err());
     }
 }

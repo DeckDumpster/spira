@@ -14,6 +14,15 @@ pub struct KeyState {
 
 impl Default for KeyState {
     fn default() -> KeyState {
-        KeyState { state: "clear".to_string(), seen: 0, unseen: 0, since: 0, first: 0, flaps: 0, bead: String::new(), refreshed: 0 }
+        KeyState {
+            state: "clear".to_string(),
+            seen: 0,
+            unseen: 0,
+            since: 0,
+            first: 0,
+            flaps: 0,
+            bead: String::new(),
+            refreshed: 0,
+        }
     }
 }

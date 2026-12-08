@@ -8,7 +8,9 @@ use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
-use opentelemetry_proto::tonic::common::v1::{any_value::Value, AnyValue, ArrayValue, InstrumentationScope, KeyValue};
+use opentelemetry_proto::tonic::common::v1::{
+    any_value::Value, AnyValue, ArrayValue, InstrumentationScope, KeyValue,
+};
 use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs, SeverityNumber};
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use prost::Message;
@@ -57,7 +59,9 @@ fn any(v: Value) -> AnyValue {
 }
 
 fn array<T>(items: &[T], f: impl Fn(&T) -> Value) -> Value {
-    Value::ArrayValue(ArrayValue { values: items.iter().map(|i| any(f(i))).collect() })
+    Value::ArrayValue(ArrayValue {
+        values: items.iter().map(|i| any(f(i))).collect(),
+    })
 }
 
 impl Attr {
@@ -89,12 +93,19 @@ struct Cap {
 
 impl LogSink {
     pub fn new(dir: impl Into<PathBuf>, service: &str) -> LogSink {
-        LogSink { dir: dir.into(), service: service.to_string(), cap: None }
+        LogSink {
+            dir: dir.into(),
+            service: service.to_string(),
+            cap: None,
+        }
     }
 
     /// Rotates the live file once it holds `bytes`, and keeps at most `keep` files of this service in all.
     pub fn capped(mut self, bytes: u64, keep: usize) -> LogSink {
-        self.cap = Some(Cap { bytes, keep: keep.max(1) });
+        self.cap = Some(Cap {
+            bytes,
+            keep: keep.max(1),
+        });
         self
     }
 
@@ -118,7 +129,11 @@ impl LogSink {
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let (day, n) = name.strip_prefix(&prefix)?.split_once(".jsonl")?;
-                Some((std::cmp::Reverse(day.to_string()), n.trim_start_matches('.').parse::<usize>().unwrap_or(0), e.path()))
+                Some((
+                    std::cmp::Reverse(day.to_string()),
+                    n.trim_start_matches('.').parse::<usize>().unwrap_or(0),
+                    e.path(),
+                ))
             })
             .collect();
         files.sort();
@@ -134,22 +149,39 @@ impl LogSink {
     }
 
     /// As `queue`, and `then` runs on the writer thread after each record is written.
-    pub fn queue_then(self, cap: usize, then: impl Fn(&str, &[(String, Attr)]) + Send + 'static) -> LogQueue {
+    pub fn queue_then(
+        self,
+        cap: usize,
+        then: impl Fn(&str, &[(String, Attr)]) + Send + 'static,
+    ) -> LogQueue {
         let (tx, rx) = sync_channel::<Queued>(cap);
-        let spawned = std::thread::Builder::new().name("otel-log-writer".into()).spawn(move || {
-            while let Ok(Queued { body, mut attrs, write }) = rx.recv() {
-                if write {
-                    let lost = queue_dropped() + dropped();
-                    attrs.push(("telemetry.dropped".into(), Attr::Int(i64::try_from(lost).unwrap_or(i64::MAX))));
-                    self.emit(&body, &attrs);
+        let spawned = std::thread::Builder::new()
+            .name("otel-log-writer".into())
+            .spawn(move || {
+                while let Ok(Queued {
+                    body,
+                    mut attrs,
+                    write,
+                }) = rx.recv()
+                {
+                    if write {
+                        let lost = queue_dropped() + dropped();
+                        attrs.push((
+                            "telemetry.dropped".into(),
+                            Attr::Int(i64::try_from(lost).unwrap_or(i64::MAX)),
+                        ));
+                        self.emit(&body, &attrs);
+                    }
+                    then(&body, &attrs);
                 }
-                then(&body, &attrs);
-            }
-        });
+            });
         if spawned.is_err() {
             QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
         }
-        LogQueue { tx, writer: spawned.ok() }
+        LogQueue {
+            tx,
+            writer: spawned.ok(),
+        }
     }
 
     /// Appends one record; a failure is counted, never returned.
@@ -159,20 +191,44 @@ impl LogSink {
         }
     }
 
-    pub fn write(&self, body: &str, attrs: &[(String, Attr)], now: SystemTime) -> std::io::Result<()> {
-        let mut line = serde_json::to_vec(&self.request(body, attrs, now)).map_err(std::io::Error::other)?;
+    pub fn write(
+        &self,
+        body: &str,
+        attrs: &[(String, Attr)],
+        now: SystemTime,
+    ) -> std::io::Result<()> {
+        let mut line =
+            serde_json::to_vec(&self.request(body, attrs, now)).map_err(std::io::Error::other)?;
         line.push(b'\n');
         fs::create_dir_all(&self.dir)?;
-        let path = self.dir.join(format!("{}.logs.{}.jsonl", self.service, crate::utc_date(now)));
+        let path = self.dir.join(format!(
+            "{}.logs.{}.jsonl",
+            self.service,
+            crate::utc_date(now)
+        ));
         if let Some(cap) = self.cap {
             self.rotate(&path, cap)?;
         }
         ports::Fs::append(&ports::RealFs, &path, &line)
     }
 
-    pub fn request(&self, body: &str, attrs: &[(String, Attr)], now: SystemTime) -> ExportLogsServiceRequest {
-        let t = now.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_nanos() as u64;
-        let attributes = attrs.iter().map(|(k, v)| KeyValue { key: k.clone(), value: Some(any(v.value())) }).collect();
+    pub fn request(
+        &self,
+        body: &str,
+        attrs: &[(String, Attr)],
+        now: SystemTime,
+    ) -> ExportLogsServiceRequest {
+        let t = now
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos() as u64;
+        let attributes = attrs
+            .iter()
+            .map(|(k, v)| KeyValue {
+                key: k.clone(),
+                value: Some(any(v.value())),
+            })
+            .collect();
         export(&self.service, vec![record(body, attributes, t)])
     }
 }
@@ -192,8 +248,18 @@ pub(crate) fn record(body: &str, attributes: Vec<KeyValue>, time_unix_nano: u64)
 pub(crate) fn export(service: &str, log_records: Vec<LogRecord>) -> ExportLogsServiceRequest {
     ExportLogsServiceRequest {
         resource_logs: vec![ResourceLogs {
-            resource: Some(Resource { attributes: vec![crate::kv_str("service.name", service)], ..Default::default() }),
-            scope_logs: vec![ScopeLogs { scope: Some(InstrumentationScope { name: "spira-otel".into(), ..Default::default() }), log_records, ..Default::default() }],
+            resource: Some(Resource {
+                attributes: vec![crate::kv_str("service.name", service)],
+                ..Default::default()
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: Some(InstrumentationScope {
+                    name: "spira-otel".into(),
+                    ..Default::default()
+                }),
+                log_records,
+                ..Default::default()
+            }],
             ..Default::default()
         }],
     }
@@ -230,8 +296,13 @@ impl LogQueue {
     }
 
     fn send(&self, body: &str, attrs: &[(String, Attr)], write: bool) {
-        let record = Queued { body: body.into(), attrs: attrs.to_vec(), write };
-        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.tx.try_send(record) {
+        let record = Queued {
+            body: body.into(),
+            attrs: attrs.to_vec(),
+            write,
+        };
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.tx.try_send(record)
+        {
             QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -250,17 +321,34 @@ impl LogPush {
     pub fn new(endpoint: &str, service: &str, deadline: Duration, cap: usize) -> LogPush {
         let addr = crate::vlogs::host_port(endpoint.trim());
         let queue = (!addr.is_empty()).then(|| {
-            let bounds = Bounds { items: Some(cap), bytes: None, batch: Some(BATCH), tick: None };
+            let bounds = Bounds {
+                items: Some(cap),
+                bytes: None,
+                batch: Some(BATCH),
+                tick: None,
+            };
             Push::new("otel-log-push", bounds, Some(&PUSH_LOST), move |records| {
-                merged(records).is_none_or(|request| crate::metrics::post(&addr, crate::LOGS_PATH, &request.encode_to_vec(), deadline).is_ok())
+                merged(records).is_none_or(|request| {
+                    crate::metrics::post(
+                        &addr,
+                        crate::LOGS_PATH,
+                        &request.encode_to_vec(),
+                        deadline,
+                    )
+                    .is_ok()
+                })
             })
         });
-        LogPush { queue, service: service.to_string() }
+        LogPush {
+            queue,
+            service: service.to_string(),
+        }
     }
 
     pub fn emit(&self, body: &str, attrs: &[(String, Attr)]) {
         let Some(queue) = &self.queue else { return };
-        let request = LogSink::new(PathBuf::new(), &self.service).request(body, attrs, SystemTime::now());
+        let request =
+            LogSink::new(PathBuf::new(), &self.service).request(body, attrs, SystemTime::now());
         let len = request.encoded_len();
         queue.emit(request, len);
     }
@@ -275,8 +363,16 @@ impl LogPush {
 /// One request carrying the records of every request given, in order.
 fn merged(requests: Vec<ExportLogsServiceRequest>) -> Option<ExportLogsServiceRequest> {
     requests.into_iter().reduce(|mut batch, next| {
-        let records = next.resource_logs.into_iter().flat_map(|r| r.scope_logs).flat_map(|s| s.log_records);
-        if let Some(scope) = batch.resource_logs.first_mut().and_then(|r| r.scope_logs.first_mut()) {
+        let records = next
+            .resource_logs
+            .into_iter()
+            .flat_map(|r| r.scope_logs)
+            .flat_map(|s| s.log_records);
+        if let Some(scope) = batch
+            .resource_logs
+            .first_mut()
+            .and_then(|r| r.scope_logs.first_mut())
+        {
             scope.log_records.extend(records);
         }
         batch
@@ -287,12 +383,23 @@ fn merged(requests: Vec<ExportLogsServiceRequest>) -> Option<ExportLogsServiceRe
 pub fn read_all(dir: &std::path::Path, service: &str) -> Vec<Vec<(String, serde_json::Value)>> {
     let prefix = format!("{service}.logs.");
     let mut out = vec![];
-    let Ok(entries) = fs::read_dir(dir) else { return out };
-    let mut names: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix))).collect();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    let mut names: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+        })
+        .collect();
     names.sort();
     for p in names {
         for line in fs::read_to_string(p).unwrap_or_default().lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
             for rl in v["resourceLogs"].as_array().into_iter().flatten() {
                 for sl in rl["scopeLogs"].as_array().into_iter().flatten() {
                     for r in sl["logRecords"].as_array().into_iter().flatten() {
@@ -301,7 +408,12 @@ pub fn read_all(dir: &std::path::Path, service: &str) -> Vec<Vec<(String, serde_
                                 .as_array()
                                 .into_iter()
                                 .flatten()
-                                .map(|a| (a["key"].as_str().unwrap_or_default().to_string(), a["value"].clone()))
+                                .map(|a| {
+                                    (
+                                        a["key"].as_str().unwrap_or_default().to_string(),
+                                        a["value"].clone(),
+                                    )
+                                })
                                 .collect(),
                         );
                     }
@@ -320,10 +432,17 @@ mod tests {
     #[test]
     fn every_file_tailing_receiver_polls_every_ten_seconds() {
         let paths = crate::test_yaml::paths(include_str!("../../spira/metrics/collector.yaml"));
-        let tailing: Vec<&str> = paths.iter().filter_map(|(k, _)| k.strip_prefix("receivers.")).filter(|r| r.starts_with("otlpjsonfile") && !r.contains('.')).collect();
+        let tailing: Vec<&str> = paths
+            .iter()
+            .filter_map(|(k, _)| k.strip_prefix("receivers."))
+            .filter(|r| r.starts_with("otlpjsonfile") && !r.contains('.'))
+            .collect();
         assert_eq!(tailing.len(), 1, "{tailing:?}");
         for name in tailing {
-            assert!(paths.contains(&(format!("receivers.{name}.poll_interval"), "10s".to_string())), "{name}");
+            assert!(
+                paths.contains(&(format!("receivers.{name}.poll_interval"), "10s".to_string())),
+                "{name}"
+            );
         }
     }
 
@@ -332,18 +451,39 @@ mod tests {
     fn a_record_carries_every_attribute_it_was_given_with_its_type() {
         let d = testkit::TempDir::new("otel-logs");
         let s = LogSink::new(d.path(), "svc");
-        s.write("dispatch", &[("a.b".into(), Attr::Int(3)), ("c".into(), Attr::Strs(vec!["x".into()])), ("e".into(), Attr::Bool(true))], SystemTime::now()).unwrap();
+        s.write(
+            "dispatch",
+            &[
+                ("a.b".into(), Attr::Int(3)),
+                ("c".into(), Attr::Strs(vec!["x".into()])),
+                ("e".into(), Attr::Bool(true)),
+            ],
+            SystemTime::now(),
+        )
+        .unwrap();
         let r = read_all(d.path(), "svc");
         assert_eq!(r.len(), 1);
-        let get = |k: &str| r[0].iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
+        let get = |k: &str| {
+            r[0].iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap()
+        };
         assert_eq!(get("a.b")["intValue"], "3");
         assert_eq!(get("c")["arrayValue"]["values"][0]["stringValue"], "x");
         assert_eq!(get("e")["boolValue"], true);
-        assert!(read_all(d.path(), "other").is_empty(), "positive control: another service reads nothing");
+        assert!(
+            read_all(d.path(), "other").is_empty(),
+            "positive control: another service reads nothing"
+        );
     }
 
     fn files(d: &std::path::Path) -> Vec<String> {
-        let mut v: Vec<String> = fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let mut v: Vec<String> = fs::read_dir(d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         v.sort();
         v
     }
@@ -356,14 +496,27 @@ mod tests {
         let now = SystemTime::now();
         let line = s.request("x", &[], now);
         let one = serde_json::to_vec(&line).unwrap().len() as u64 + 1;
-        assert!(one < 600 && one * 2 >= 600 - one, "a record is a fraction of the cap");
+        assert!(
+            one < 600 && one * 2 >= 600 - one,
+            "a record is a fraction of the cap"
+        );
         for _ in 0..40 {
             s.write("x", &[], now).unwrap();
         }
         let day = crate::utc_date(now);
-        assert_eq!(files(d.path()), vec![format!("svc.logs.{day}.jsonl"), format!("svc.logs.{day}.jsonl.1"), format!("svc.logs.{day}.jsonl.2")]);
+        assert_eq!(
+            files(d.path()),
+            vec![
+                format!("svc.logs.{day}.jsonl"),
+                format!("svc.logs.{day}.jsonl.1"),
+                format!("svc.logs.{day}.jsonl.2")
+            ]
+        );
         for f in files(d.path()) {
-            assert!(fs::metadata(d.path().join(f)).unwrap().len() < 600 + one, "no file passes the cap by more than a record");
+            assert!(
+                fs::metadata(d.path().join(f)).unwrap().len() < 600 + one,
+                "no file passes the cap by more than a record"
+            );
         }
     }
 
@@ -371,12 +524,27 @@ mod tests {
     #[test]
     fn a_new_days_file_pushes_the_oldest_files_out_of_the_keep_count() {
         let d = testkit::TempDir::new("otel-logs-days");
-        for f in ["svc.logs.2000-01-01.jsonl", "svc.logs.2000-01-01.jsonl.1", "svc.logs.1999-12-31.jsonl", "other.logs.1999-01-01.jsonl"] {
+        for f in [
+            "svc.logs.2000-01-01.jsonl",
+            "svc.logs.2000-01-01.jsonl.1",
+            "svc.logs.1999-12-31.jsonl",
+            "other.logs.1999-01-01.jsonl",
+        ] {
             fs::write(d.path().join(f), "x\n").unwrap();
         }
-        LogSink::new(d.path(), "svc").capped(1 << 20, 2).write("x", &[], SystemTime::now()).unwrap();
+        LogSink::new(d.path(), "svc")
+            .capped(1 << 20, 2)
+            .write("x", &[], SystemTime::now())
+            .unwrap();
         let day = crate::utc_date(SystemTime::now());
-        assert_eq!(files(d.path()), vec!["other.logs.1999-01-01.jsonl".to_string(), "svc.logs.2000-01-01.jsonl".to_string(), format!("svc.logs.{day}.jsonl")]);
+        assert_eq!(
+            files(d.path()),
+            vec![
+                "other.logs.1999-01-01.jsonl".to_string(),
+                "svc.logs.2000-01-01.jsonl".to_string(),
+                format!("svc.logs.{day}.jsonl")
+            ]
+        );
     }
 
     #[test_id(to5rmyy)]
@@ -394,7 +562,13 @@ mod tests {
     const CAP: Duration = Duration::from_secs(30);
 
     fn attrs_of(n: i64) -> Vec<(String, Attr)> {
-        vec![("n".into(), Attr::Int(n)), ("s".into(), Attr::Str(format!("v{n}"))), ("f".into(), Attr::Float(1.5)), ("b".into(), Attr::Bool(true)), ("e".into(), Attr::Str(String::new()))]
+        vec![
+            ("n".into(), Attr::Int(n)),
+            ("s".into(), Attr::Str(format!("v{n}"))),
+            ("f".into(), Attr::Float(1.5)),
+            ("b".into(), Attr::Bool(true)),
+            ("e".into(), Attr::Str(String::new())),
+        ]
     }
 
     #[test_id(t8o9ige)]
@@ -421,8 +595,15 @@ mod tests {
         // A request deadline past the test's own: an `emit` that waited on it would never return.
         let patient = LogPush::new(silent.addr(), "svc", Duration::from_secs(3600), 16);
         patient.emit("ev", &attrs_of(1));
-        assert!(silent.wait_until(|p| !p.is_empty(), CAP), "positive control: the request is on the wire");
-        assert_eq!(patient.close(Duration::from_millis(10)), 1, "close is bounded too, and what it left is lost");
+        assert!(
+            silent.wait_until(|p| !p.is_empty(), CAP),
+            "positive control: the request is on the wire"
+        );
+        assert_eq!(
+            patient.close(Duration::from_millis(10)),
+            1,
+            "close is bounded too, and what it left is lost"
+        );
         let failed = push_failed();
         let hurried = LogPush::new(silent.addr(), "svc", Duration::from_millis(20), 16);
         hurried.emit("ev", &attrs_of(2));
@@ -434,13 +615,22 @@ mod tests {
     #[test]
     fn a_full_queue_drops_and_counts() {
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let sink = LogPush::new(&silent.local_addr().unwrap().to_string(), "svc", Duration::from_millis(100), 1);
+        let sink = LogPush::new(
+            &silent.local_addr().unwrap().to_string(),
+            "svc",
+            Duration::from_millis(100),
+            1,
+        );
         let before = queue_dropped();
         for n in 0..2000 {
             sink.emit("ev", &attrs_of(n));
         }
         assert!(queue_dropped() > before);
-        assert_eq!(sink.close(Duration::from_secs(5)), 2000, "every record was lost, none twice");
+        assert_eq!(
+            sink.close(Duration::from_secs(5)),
+            2000,
+            "every record was lost, none twice"
+        );
     }
 
     #[test_id(t1sae8v)]

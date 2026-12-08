@@ -18,7 +18,9 @@ pub struct ProcWalk {
 
 impl Default for ProcWalk {
     fn default() -> Self {
-        ProcWalk { checked: Cell::new(None) }
+        ProcWalk {
+            checked: Cell::new(None),
+        }
     }
 }
 
@@ -77,7 +79,12 @@ impl Rule for ProcWalk {
                 if allow.iter().any(|(_, p)| p == &e.path) {
                     continue;
                 }
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         for (line, p) in &allow {
@@ -117,19 +124,37 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ProcWalk::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        ProcWalk::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tabg5eb)]
     #[test]
     fn a_planted_proc_walk_or_shared_table_use_is_caught() {
         let t = TempDir::new("pw");
-        t.write("a/src/a.rs", "let r = std::fs::read_dir(system_paths::PROC);\n");
+        t.write(
+            "a/src/a.rs",
+            "let r = std::fs::read_dir(system_paths::PROC);\n",
+        );
         t.write("b/src/b.rs", "let r = fs::read_dir(\"/proc\");\n");
         t.write("c/src/c.rs", "let r = read_dir(proc_root);\n");
         t.write("d/src/d.rs", "let r = read_dir(&self.proc_root);\n");
-        t.write("e/src/e.rs", "let t = spira_config::procs::table(WINDOW);\n");
-        let got = run(&t, &["a/src/a.rs", "b/src/b.rs", "c/src/c.rs", "d/src/d.rs", "e/src/e.rs"]).unwrap();
+        t.write(
+            "e/src/e.rs",
+            "let t = spira_config::procs::table(WINDOW);\n",
+        );
+        let got = run(
+            &t,
+            &[
+                "a/src/a.rs",
+                "b/src/b.rs",
+                "c/src/c.rs",
+                "d/src/d.rs",
+                "e/src/e.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 5, "{got:?}");
     }
 
@@ -137,10 +162,16 @@ mod tests {
     #[test]
     fn comments_unrelated_roots_and_listed_files_are_silent() {
         let t = TempDir::new("pw-ok");
-        t.write("a/src/a.rs", "// walks /proc: read_dir(\"/proc\")\nlet r = read_dir(&run_dir);\n");
+        t.write(
+            "a/src/a.rs",
+            "// walks /proc: read_dir(\"/proc\")\nlet r = read_dir(&run_dir);\n",
+        );
         t.write("b/src/old.rs", "let r = read_dir(proc_root);\n");
         t.write(ALLOW_FILE, "b/src/old.rs\n");
-        assert_eq!(run(&t, &["a/src/a.rs", "b/src/old.rs", ALLOW_FILE]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["a/src/a.rs", "b/src/old.rs", ALLOW_FILE]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tunuuw6)]

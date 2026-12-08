@@ -62,10 +62,14 @@ pub fn lent_bins(
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .ok_or_else(|| "the release in force names no release".to_string())?;
     if w.git.rev_parse(path, &rel).is_none() {
-        return Err(format!("the release in force ({rel}) is not a commit of this repository"));
+        return Err(format!(
+            "the release in force ({rel}) is not a commit of this repository"
+        ));
     }
     if !w.git.is_ancestor(path, &rel, head) {
-        return Err(format!("the release in force ({rel}) is not an ancestor of {head}"));
+        return Err(format!(
+            "the release in force ({rel}) is not an ancestor of {head}"
+        ));
     }
     if !super::simple::diff_is_text_only(w, s, path, &rel, head) {
         return Err(format!(
@@ -119,7 +123,10 @@ pub fn tree_bins(
     }
     for name in names {
         let bin = releases.join(&name).join("bin");
-        if w.git.rev_parse(path, &format!("{name}^{{tree}}")).as_deref() == Some(tree.as_str())
+        if w.git
+            .rev_parse(path, &format!("{name}^{{tree}}"))
+            .as_deref()
+            == Some(tree.as_str())
             && super::simple::is_executable(&bin.join("release"))
         {
             return Ok(Some(bin));
@@ -131,7 +138,9 @@ pub fn tree_bins(
 /// True when landing `repo` publishes a release: it is the harness and a release is in force.
 pub fn ships_release(s: &crate::ports::Settings, repo: &str) -> bool {
     repo == s.home_repo
-        && s.releases.as_deref().is_some_and(super::deploy::release_in_force)
+        && s.releases
+            .as_deref()
+            .is_some_and(super::deploy::release_in_force)
 }
 
 /// Where tree certificates are kept, as the gate resolves it.
@@ -204,7 +213,12 @@ pub struct UngatedOverride {
 }
 
 /// Whether an ungated landing of `head` would be admitted, without landing anything.
-pub fn ungated_admitted(w: &World, repo: &Path, head: &str, o: &UngatedOverride) -> Result<(), String> {
+pub fn ungated_admitted(
+    w: &World,
+    repo: &Path,
+    head: &str,
+    o: &UngatedOverride,
+) -> Result<(), String> {
     break_glass(w, repo, head, o.reason.clone(), Some(o)).map(|_| ())
 }
 
@@ -215,14 +229,20 @@ fn break_glass(
     reason: String,
     given: Option<&UngatedOverride>,
 ) -> Result<BreakGlass, String> {
-    let by = given.map_or_else(|| w.var("SPIRA_LAND_UNGATED_BY").unwrap_or_default(), |o| o.by.clone());
+    let by = given.map_or_else(
+        || w.var("SPIRA_LAND_UNGATED_BY").unwrap_or_default(),
+        |o| o.by.clone(),
+    );
     let reverting = given.is_some_and(|o| o.reverts.is_some());
     if by != "concierge" && by != "operator" && !(reverting && by == "batcher") {
         return Err(format!(
             "SPIRA_LAND_UNGATED_BY must be concierge or operator (got {by:?})"
         ));
     }
-    let spec = given.map_or_else(|| w.var("SPIRA_LAND_UNGATED_EVIDENCE").unwrap_or_default(), |o| o.evidence.clone());
+    let spec = given.map_or_else(
+        || w.var("SPIRA_LAND_UNGATED_EVIDENCE").unwrap_or_default(),
+        |o| o.evidence.clone(),
+    );
     if spec.is_empty() {
         return Err("SPIRA_LAND_UNGATED_EVIDENCE=<rev in the head's history> is required".into());
     }
@@ -326,13 +346,26 @@ fn release_note(outcome: Option<&super::deploy::Outcome>) -> String {
 }
 
 /// A gated landing whose release did not fault is a record; only an ungated or faulted one is an alert.
-fn send_landing_mail(w: &World, m: LandingMail, head: &str, outcome: Option<&super::deploy::Outcome>) {
+fn send_landing_mail(
+    w: &World,
+    m: LandingMail,
+    head: &str,
+    outcome: Option<&super::deploy::Outcome>,
+) {
     let faulted = matches!(outcome, Some(super::deploy::Outcome::Fault(_)));
     if !m.ungated && !faulted {
-        super::landing_log(&m.run, &format!("{} release={}", m.record, release_note(outcome)));
+        super::landing_log(
+            &m.run,
+            &format!("{} release={}", m.record, release_note(outcome)),
+        );
         return;
     }
-    w.lib.notify(&m.mailbox, &m.repo, &m.subject, &format!("{}{}", m.body, deploy_note(head, outcome)));
+    w.lib.notify(
+        &m.mailbox,
+        &m.repo,
+        &m.subject,
+        &format!("{}{}", m.body, deploy_note(head, outcome)),
+    );
 }
 
 impl PendingActivation {
@@ -482,7 +515,11 @@ pub fn land_local_deferring(
             return rc(FAIL);
         }
     }
-    let ms = if reverts.is_some() { Vec::new() } else { land_members(&members_text, &head) };
+    let ms = if reverts.is_some() {
+        Vec::new()
+    } else {
+        land_members(&members_text, &head)
+    };
     for m in &ms {
         if idents(
             w,
@@ -561,9 +598,7 @@ pub fn land_local_deferring(
         Some(wt) => match round_bins(w, &path, &head, wt) {
             Ok(b) => Some(b),
             Err(why) => {
-                w.err(format!(
-                    "queue land-local: {why}; refused, nothing changed"
-                ));
+                w.err(format!("queue land-local: {why}; refused, nothing changed"));
                 return rc(FAIL);
             }
         },
@@ -582,9 +617,7 @@ pub fn land_local_deferring(
         match deploy_plan(w, &c.s, &path, &base, &head, releases, bins) {
             Ok(p) => Some(p),
             Err(why) => {
-                w.err(format!(
-                    "queue land-local: {why}; refused, nothing changed"
-                ));
+                w.err(format!("queue land-local: {why}; refused, nothing changed"));
                 return rc(FAIL);
             }
         }
@@ -649,7 +682,11 @@ pub fn land_local_deferring(
         w.out(format!("queue land-local: {} landed at {head}", m.id));
     }
     let landed_ids: Vec<String> = ms.iter().map(|m| m.id.clone()).collect();
-    match if landed_ids.is_empty() { Ok(Vec::new()) } else { w.scripts.clear_landed(&landed_ids) } {
+    match if landed_ids.is_empty() {
+        Ok(Vec::new())
+    } else {
+        w.scripts.clear_landed(&landed_ids)
+    } {
         Ok(ids) if ids.is_empty() => {}
         Ok(ids) => w.out(format!(
             "queue land-local: landing cleared registry row(s) {}",
@@ -699,8 +736,15 @@ pub fn land_local_deferring(
             let _ = fs::remove_file(pin);
         }
     }
-    let listed = if ms.is_empty() { "-".to_string() } else { ms.iter().map(Member::render).collect::<Vec<_>>().join(",") };
-    let reverts_field = reverts.as_ref().map(|r| format!(" reverts={r}")).unwrap_or_default();
+    let listed = if ms.is_empty() {
+        "-".to_string()
+    } else {
+        ms.iter().map(Member::render).collect::<Vec<_>>().join(",")
+    };
+    let reverts_field = reverts
+        .as_ref()
+        .map(|r| format!(" reverts={r}"))
+        .unwrap_or_default();
     let mail = LandingMail {
         mailbox: c.s.mailbox.clone(),
         repo: name.clone(),
@@ -737,9 +781,17 @@ pub fn land_local_deferring(
 
 /// Runs the boundary sync from a tree at the landed head: the handed worktree when it is at that
 /// tree, else a scratch worktree. The registered path's working tree is never read.
-fn sync_boundary_from_landed_tree(w: &World, run: &Path, repo: &Path, head: &str, worktree: Option<&Path>) {
+fn sync_boundary_from_landed_tree(
+    w: &World,
+    run: &Path,
+    repo: &Path,
+    head: &str,
+    worktree: Option<&Path>,
+) {
     let fail = |why: String| {
-        w.err(format!("queue land-local: boundary.sh sync failed ({why}); run `spira/boundary.sh sync`"));
+        w.err(format!(
+            "queue land-local: boundary.sh sync failed ({why}); run `spira/boundary.sh sync`"
+        ));
     };
     let landed_tree = w.git.rev_parse(repo, &format!("{head}^{{tree}}"));
     if let Some(wt) = worktree {
@@ -747,14 +799,18 @@ fn sync_boundary_from_landed_tree(w: &World, run: &Path, repo: &Path, head: &str
             return sync_in(w, wt, fail);
         }
     }
-    let wt = run.join("worktree").join(format!(".boundary-sync-{}", w.env.pid()));
+    let wt = run
+        .join("worktree")
+        .join(format!(".boundary-sync-{}", w.env.pid()));
     w.git.worktree_prune(repo);
     w.git.worktree_remove(repo, &wt);
     if let Some(p) = wt.parent() {
         let _ = fs::create_dir_all(p);
     }
     if !w.git.worktree_add_detached(repo, &wt, head) {
-        return fail(format!("cannot check out {head} to read its spira/boundary.sh"));
+        return fail(format!(
+            "cannot check out {head} to read its spira/boundary.sh"
+        ));
     }
     sync_in(w, &wt, fail);
     w.git.worktree_remove(repo, &wt);
@@ -810,19 +866,28 @@ pub fn settle_landed_row(
     if !matches!(row.state.as_str(), "SUBMITTED" | "CERTIFIED") {
         return Err(format!("is {}, not SUBMITTED or CERTIFIED", row.state));
     }
-    let tip = row.tip.filter(|t| !t.is_empty()).ok_or("has no recorded tip")?;
+    let tip = row
+        .tip
+        .filter(|t| !t.is_empty())
+        .ok_or("has no recorded tip")?;
     if let Some(given) = evidence_tip.filter(|g| *g != tip) {
-        return Err(format!("--evidence-tip {given} is not its recorded tip {tip}"));
+        return Err(format!(
+            "--evidence-tip {given} is not its recorded tip {tip}"
+        ));
     }
-    let base_sha = w.git.rev_parse(path, base).ok_or_else(|| format!("cannot resolve {base}"))?;
+    let base_sha = w
+        .git
+        .rev_parse(path, base)
+        .ok_or_else(|| format!("cannot resolve {base}"))?;
     if !w.git.is_ancestor(path, &tip, &base_sha) {
-        return Err(format!("its tip {tip} is not an ancestor of {base} ({base_sha})"));
+        return Err(format!(
+            "its tip {tip} is not an ancestor of {base} ({base_sha})"
+        ));
     }
     let (state, version) = w.lc.bead_state(id).ok_or("no lifecycle row")?;
     let proof = format!("settle-landed:{tip} ancestor-of:{base}@{base_sha}");
     let kind = serde_json::json!({"ContentOnBase": {"proof": proof}}).to_string();
-    w.lc
-        .bead_event(id, &state, version.trim(), by, &kind)
+    w.lc.bead_event(id, &state, version.trim(), by, &kind)
         .map_err(|(rc, e)| format!("spira-lc refused (rc={rc}): {e}"))?;
     Ok(tip)
 }
@@ -838,7 +903,10 @@ pub fn lc_deliver(
     ungated: Option<&BreakGlass>,
 ) -> bool {
     let fail = |why: String| {
-        w.err(format!("queue land-local: spira-lc: {}: {why} — landed on the ref but not LANDED on spira-lc", m.id));
+        w.err(format!(
+            "queue land-local: spira-lc: {}: {why} — landed on the ref but not LANDED on spira-lc",
+            m.id
+        ));
         false
     };
     if !w.git.is_ancestor(path, &m.tip, head) {
@@ -872,7 +940,9 @@ pub fn lc_deliver(
         v += 1;
     }
     if state != "IN_DELIVERY" {
-        return fail(format!("in state {state}, not SUBMITTED, CERTIFIED or IN_DELIVERY"));
+        return fail(format!(
+            "in state {state}, not SUBMITTED, CERTIFIED or IN_DELIVERY"
+        ));
     }
     let kind = format!(
         "{{\"Delivered\":{{\"merge_sha\":\"{}\",\"proof\":\"ancestry\"}}}}",
@@ -902,8 +972,14 @@ fn deploy_plan(
             let tree_res = tree_bins(w, s, &s.home_repo, repo, head);
             let lent = match &tree_res {
                 Ok(Some(dir)) => {
-                    let tree = w.git.rev_parse(repo, &format!("{head}^{{tree}}")).unwrap_or_default();
-                    Ok(Some((dir.clone(), format!("{head}'s tree {tree} is release {{rel}}'s"))))
+                    let tree = w
+                        .git
+                        .rev_parse(repo, &format!("{head}^{{tree}}"))
+                        .unwrap_or_default();
+                    Ok(Some((
+                        dir.clone(),
+                        format!("{head}'s tree {tree} is release {{rel}}'s"),
+                    )))
                 }
                 _ => lent_bins(w, s, &s.home_repo, repo, head)
                     .map(|o| o.map(|d| (d, format!("{head} is text-only from release {{rel}}")))),
@@ -924,7 +1000,10 @@ fn deploy_plan(
                 }
                 Ok(None) => return Err(format!("no binaries to ship for {}", s.home_repo)),
                 Err(why) => {
-                    let tree_why = tree_res.err().map(|e| format!(", or a head whose tree is a release's ({e})")).unwrap_or_default();
+                    let tree_why = tree_res
+                        .err()
+                        .map(|e| format!(", or a head whose tree is a release's ({e})"))
+                        .unwrap_or_default();
                     return Err(format!(
                         "--worktree <round worktree> is required to land {} (its release ships the round's own tested build, law-deploy-the-tested-artifacts){tree_why}, or a head whose diff from the release in force is text only: {why}",
                         s.home_repo
@@ -995,9 +1074,7 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
     // Re-activate the previous round's release (§8 D13): it was published when that round
     // landed, so it is verified and activated as it stands — never rebuilt.
     let Some(releases) = c.s.releases.clone() else {
-        w.err(
-            "queue rollback-local: SPIRA_RELEASES does not resolve — no release to roll back to",
-        );
+        w.err("queue rollback-local: SPIRA_RELEASES does not resolve — no release to roll back to");
         return FAIL;
     };
     if !super::deploy::release_in_force(&releases) {
@@ -1019,7 +1096,9 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
     if let Err(why) = super::deploy::verify(w, &plan, &prev)
         .and_then(|()| super::deploy::activate(w, &plan, &prev))
     {
-        w.err(format!("queue rollback-local: {why} — could not re-activate release {prev}; nothing changed"));
+        w.err(format!(
+            "queue rollback-local: {why} — could not re-activate release {prev}; nothing changed"
+        ));
         return FAIL;
     }
     let base_ref = format!("refs/heads/{base}");

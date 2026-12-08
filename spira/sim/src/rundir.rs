@@ -8,7 +8,13 @@ pub const MARKER: &str = ".sim-world";
 /// The run directory's log of effects.
 pub const EXEC_LOG: &str = "exec.log";
 
-pub const PRODUCTION_LOCATORS: &[&str] = &["SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_SOCKET", "SPIRA_RUN", "SPIRA_DB", "SPIRA_TOML"];
+pub const PRODUCTION_LOCATORS: &[&str] = &[
+    "SPIRA_LC_PASSWORD_FILE",
+    "SPIRA_LC_SOCKET",
+    "SPIRA_RUN",
+    "SPIRA_DB",
+    "SPIRA_TOML",
+];
 
 pub fn refuse_production(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     let seen: Vec<&str> = PRODUCTION_LOCATORS
@@ -70,13 +76,19 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("x.toml"), "").unwrap();
         assert_eq!(scenario_path(h.path(), "x"), dir.join("x.toml"));
-        assert_eq!(scenario_path(h.path(), "a/b.toml"), PathBuf::from("a/b.toml"));
+        assert_eq!(
+            scenario_path(h.path(), "a/b.toml"),
+            PathBuf::from("a/b.toml")
+        );
     }
 
     #[test_id(tvkdivf)]
     #[test]
     fn a_run_is_refused_beside_a_production_locator_naming_each_one() {
-        let e = refuse_production(&|k| matches!(k, "SPIRA_TOML" | "SPIRA_LC_SOCKET").then(|| "x".to_string())).unwrap_err();
+        let e = refuse_production(&|k| {
+            matches!(k, "SPIRA_TOML" | "SPIRA_LC_SOCKET").then(|| "x".to_string())
+        })
+        .unwrap_err();
         assert!(e.contains("env -u SPIRA_LC_SOCKET -u SPIRA_TOML"), "{e}");
         assert_eq!(refuse_production(&|_| Some(String::new())), Ok(()));
     }

@@ -16,8 +16,12 @@ const DENY_FILE: &str = "spira/inventory-deny";
 const OWN_SOURCE: &str = "spira-lint/src/rules/inventory.rs";
 
 /// The structural patterns, before the operator's own `inventory-deny` additions.
-pub const PATTERNS: &[&str] =
-    &[r"[/]home/[a-z][a-z0-9_.-]*/", r"[/]Users/[A-Za-z][A-Za-z0-9_.-]*/", r"[/]workspaces/", r"\(per [A-Z][a-z]+, [0-9]{4}-[0-9]{2}-[0-9]{2}"];
+pub const PATTERNS: &[&str] = &[
+    r"[/]home/[a-z][a-z0-9_.-]*/",
+    r"[/]Users/[A-Za-z][A-Za-z0-9_.-]*/",
+    r"[/]workspaces/",
+    r"\(per [A-Z][a-z]+, [0-9]{4}-[0-9]{2}-[0-9]{2}",
+];
 
 const EMAIL_PATTERN: &str = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}";
 
@@ -98,7 +102,9 @@ fn decode_one(c: &[u8], i: usize) -> Option<(char, usize)> {
         b'u' if c.get(i + 2) == Some(&b'{') => {
             let close = c[i + 3..].iter().take(7).position(|&b| b == b'}')?;
             let v = hex_value(&c[i + 3..i + 3 + close])?;
-            (close <= 6).then(|| char::from_u32(v).map(|ch| (ch, close + 4))).flatten()
+            (close <= 6)
+                .then(|| char::from_u32(v).map(|ch| (ch, close + 4)))
+                .flatten()
         }
         b'u' => char::from_u32(hex_value(c.get(i + 2..i + 6)?)?).map(|ch| (ch, 6)),
         b'U' => char::from_u32(hex_value(c.get(i + 2..i + 10)?)?).map(|ch| (ch, 10)),
@@ -112,7 +118,11 @@ fn decode_escapes(content: &[u8]) -> Option<(Vec<u8>, Vec<usize>)> {
     if !content.contains(&b'\\') {
         return None;
     }
-    let (mut out, mut offs, mut any) = (Vec::with_capacity(content.len()), Vec::with_capacity(content.len()), false);
+    let (mut out, mut offs, mut any) = (
+        Vec::with_capacity(content.len()),
+        Vec::with_capacity(content.len()),
+        false,
+    );
     let mut i = 0;
     while i < content.len() {
         if content[i] == b'\\' {
@@ -139,7 +149,8 @@ fn decode_escapes(content: &[u8]) -> Option<(Vec<u8>, Vec<usize>)> {
 pub fn scan(content: &[u8], pat: &Regex) -> Vec<String> {
     let mut hits: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
     let spans = |text: &[u8]| -> Vec<(usize, usize)> {
-        let mut v: Vec<(usize, usize)> = pat.find_iter(text).map(|m| (m.start(), m.end())).collect();
+        let mut v: Vec<(usize, usize)> =
+            pat.find_iter(text).map(|m| (m.start(), m.end())).collect();
         for m in email_re().find_iter(text) {
             if !email_exempt_re().is_match(m.as_bytes()) {
                 v.push((m.start(), m.end()));
@@ -163,7 +174,9 @@ pub fn scan(content: &[u8], pat: &Regex) -> Vec<String> {
             }
         }
     }
-    hits.into_iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
+    hits.into_iter()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .collect()
 }
 
 impl Rule for Inventory {
@@ -184,19 +197,29 @@ impl Rule for Inventory {
         // A malformed deny-list entry must refuse, not silently disable every pattern check:
         // the bash fence's `grep -E` on a bad regex errored to stderr but the pipeline still
         // read as "no hits", an undetected false-negative wide open.
-        let pat = pattern_re(&deny)
-            .map_err(|reason| LintError::BadAllow { file: DENY_FILE.to_string(), line: 0, reason })?;
+        let pat = pattern_re(&deny).map_err(|reason| LintError::BadAllow {
+            file: DENY_FILE.to_string(),
+            line: 0,
+            reason,
+        })?;
         let mut out = Vec::new();
         for e in files {
             if is_own(&e.path) || is_vendored(&e.path) {
                 continue;
             }
-            let Some(content) = tree.content(e) else { continue };
+            let Some(content) = tree.content(e) else {
+                continue;
+            };
             let hits = scan(content, &pat);
             if hits.is_empty() {
                 continue;
             }
-            out.push(Finding { rule: NAME, path: e.path.clone(), line: None, message: hits.join(", ") });
+            out.push(Finding {
+                rule: NAME,
+                path: e.path.clone(),
+                line: None,
+                message: hits.join(", "),
+            });
         }
         Ok(out)
     }
@@ -211,15 +234,12 @@ Writing a token with a string escape (`\\u002f`, `\\x2f`, `\\/`) does not pass t
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(Inventory),
-    ]
+    vec![Box::new(Inventory)]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test_id(tjq06g7)]
     #[test]
@@ -239,8 +259,14 @@ mod tests {
     #[test_id(tck88qg)]
     #[test]
     fn an_escaped_home_path_in_a_toml_line_is_refused_and_names_the_escape() {
-        let hits = scan(br#"metrics_podman_root = "\u002fhome/alice/spira/x""#, &re());
-        assert_eq!(hits, vec![format!("{}home/alice/ (written \\u002fhome/alice/)", "/")]);
+        let hits = scan(
+            br#"metrics_podman_root = "\u002fhome/alice/spira/x""#,
+            &re(),
+        );
+        assert_eq!(
+            hits,
+            vec![format!("{}home/alice/ (written \\u002fhome/alice/)", "/")]
+        );
     }
 
     #[test_id(tm7388s)]
@@ -257,7 +283,15 @@ mod tests {
         ];
         for (line, pat, decoded) in rows {
             let hits = scan(line, pat);
-            assert!(hits.len() == 1 && hits[0].starts_with(&format!("{}{decoded} (written ", if decoded.starts_with("home") { "/" } else { "" })), "{}: {hits:?}", String::from_utf8_lossy(line));
+            assert!(
+                hits.len() == 1
+                    && hits[0].starts_with(&format!(
+                        "{}{decoded} (written ",
+                        if decoded.starts_with("home") { "/" } else { "" }
+                    )),
+                "{}: {hits:?}",
+                String::from_utf8_lossy(line)
+            );
         }
     }
 
@@ -279,12 +313,23 @@ mod tests {
     #[test]
     fn the_gate_fence_refuses_an_escaped_path_in_a_config_delta() {
         let t = crate::testutil::TempDir::new("inv-esc");
-        t.write("spira/config-delta.d/x.toml", "metrics_podman_root = \"\\u002fhome/alice/spira/x\"\n");
-        let tree = Tree::from_paths(t.path(), ["spira/config-delta.d/x.toml"], std::iter::empty::<&str>());
+        t.write(
+            "spira/config-delta.d/x.toml",
+            "metrics_podman_root = \"\\u002fhome/alice/spira/x\"\n",
+        );
+        let tree = Tree::from_paths(
+            t.path(),
+            ["spira/config-delta.d/x.toml"],
+            std::iter::empty::<&str>(),
+        );
         let found = Inventory.check(&tree).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "spira/config-delta.d/x.toml");
-        assert!(found[0].message.contains("\\u002fhome/alice/"), "{}", found[0].message);
+        assert!(
+            found[0].message.contains("\\u002fhome/alice/"),
+            "{}",
+            found[0].message
+        );
     }
 
     #[test_id(texe1ne)]

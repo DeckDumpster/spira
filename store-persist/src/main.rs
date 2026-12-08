@@ -16,7 +16,10 @@ struct RealClock;
 
 impl Clock for RealClock {
     fn now_ms(&self) -> u64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
     }
     fn sleep(&self, secs: u64) {
         std::thread::sleep(std::time::Duration::from_secs(secs));
@@ -30,8 +33,18 @@ impl RealDolt {
         let mut cmd = Command::new("dolt");
         match conn {
             Conn::Server { port, secret } => {
-                cmd.env("DOLT_CLI_PASSWORD", secret)
-                    .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-tls", "-u", "__dolt_local_user__", "--use-db", db, "sql"]);
+                cmd.env("DOLT_CLI_PASSWORD", secret).args([
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    &port.to_string(),
+                    "--no-tls",
+                    "-u",
+                    "__dolt_local_user__",
+                    "--use-db",
+                    db,
+                    "sql",
+                ]);
             }
             Conn::Offline => {
                 cmd.current_dir(data.join(db)).arg("sql");
@@ -43,7 +56,9 @@ impl RealDolt {
     /// SQL goes on stdin; the server's local-user secret in the environment, never argv.
     fn sql(&self, mut cmd: Command, sql: &str) -> Result<String, String> {
         cmd.envs(spira_config::release_env::child_path_env_for_process()?);
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("cannot run dolt: {e}"))?;
         child
             .stdin
@@ -51,9 +66,15 @@ impl RealDolt {
             .ok_or("dolt has no stdin")?
             .write_all(sql.as_bytes())
             .map_err(|e| format!("cannot write to dolt: {e}"))?;
-        let out = child.wait_with_output().map_err(|e| format!("dolt did not finish: {e}"))?;
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("dolt did not finish: {e}"))?;
         if !out.status.success() {
-            return Err(format!("dolt exited {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "dolt exited {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -82,15 +103,21 @@ impl Dolt for RealDolt {
         let cmd = Self::command(conn, data, db);
         let url = format!("file://{}", dest.display());
         if url.contains('\'') {
-            return Err(format!("{} cannot be quoted as a backup URL", dest.display()));
+            return Err(format!(
+                "{} cannot be quoted as a backup URL",
+                dest.display()
+            ));
         }
-        self.sql(cmd, &format!("CALL DOLT_BACKUP('sync-url', '{url}');\n")).map(|_| ())
+        self.sql(cmd, &format!("CALL DOLT_BACKUP('sync-url', '{url}');\n"))
+            .map(|_| ())
     }
 
     fn gc(&self, conn: &Conn, data: &Path, db: &str, full: bool) -> Result<(), String> {
         if full {
             // batch-job: a full gc rewrites the whole live store
-            return self.sql(Self::command(conn, data, db), "CALL DOLT_GC('--full');\n").map(|_| ());
+            return self
+                .sql(Self::command(conn, data, db), "CALL DOLT_GC('--full');\n")
+                .map(|_| ());
         }
         let lc = spira_config::release_env::tool("spira-lc")?;
         // batch-job: a gc rewrites the whole live store
@@ -102,25 +129,64 @@ impl Dolt for RealDolt {
         if out.status.success() {
             return Ok(());
         }
-        let said = [out.stderr, out.stdout].iter().map(|b| String::from_utf8_lossy(b).trim().to_string()).find(|s| !s.is_empty()).unwrap_or_default();
-        Err(format!("spira-lc admin-store-gc exited {}: {said}", out.status))
+        let said = [out.stderr, out.stdout]
+            .iter()
+            .map(|b| String::from_utf8_lossy(b).trim().to_string())
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        Err(format!(
+            "spira-lc admin-store-gc exited {}: {said}",
+            out.status
+        ))
     }
 
     fn history_len(&self, conn: &Conn, data: &Path, db: &str) -> Result<u64, String> {
-        history::len(&Session { dolt: self, conn, data, db })
+        history::len(&Session {
+            dolt: self,
+            conn,
+            data,
+            db,
+        })
     }
 
-    fn squash_history(&self, conn: &Conn, data: &Path, db: &str, keep: u64) -> Result<String, String> {
+    fn squash_history(
+        &self,
+        conn: &Conn,
+        data: &Path,
+        db: &str,
+        keep: u64,
+    ) -> Result<String, String> {
         // batch-job: a rebase replays every commit it squashes, about 30 ms each
-        history::squash(&Session { dolt: self, conn, data, db }, keep)
+        history::squash(
+            &Session {
+                dolt: self,
+                conn,
+                data,
+                db,
+            },
+            keep,
+        )
     }
 
     fn graft_history(&self, conn: &Conn, data: &Path, db: &str, tip: &str) -> Result<(), String> {
-        history::graft(&Session { dolt: self, conn, data, db }, tip)
+        history::graft(
+            &Session {
+                dolt: self,
+                conn,
+                data,
+                db,
+            },
+            tip,
+        )
     }
 
     fn abandon_history(&self, conn: &Conn, data: &Path, db: &str) -> Result<(), String> {
-        history::abandon(&Session { dolt: self, conn, data, db })
+        history::abandon(&Session {
+            dolt: self,
+            conn,
+            data,
+            db,
+        })
     }
 
     fn verify(&self, db_dir: &Path) -> Result<String, String> {
@@ -128,11 +194,17 @@ impl Dolt for RealDolt {
         let mut cmd = Command::new("dolt");
         cmd.current_dir(db_dir).args(["sql", "-r", "csv"]);
         let out = self.sql(cmd, "SELECT dolt_hashof_db() AS h;\n")?;
-        out.lines().nth(1).map(str::to_string).filter(|h| !h.is_empty()).ok_or_else(|| format!("no hash from {}", db_dir.display()))
+        out.lines()
+            .nth(1)
+            .map(str::to_string)
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| format!("no hash from {}", db_dir.display()))
     }
 
     fn alive(&self, pid: u32) -> bool {
-        std::fs::read_to_string(format!("{}/{pid}/comm", system_paths::PROC)).map(|c| c.trim() == "dolt").unwrap_or(false)
+        std::fs::read_to_string(format!("{}/{pid}/comm", system_paths::PROC))
+            .map(|c| c.trim() == "dolt")
+            .unwrap_or(false)
     }
 }
 
@@ -146,7 +218,12 @@ fn config() -> Result<Config, String> {
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let sink = spira_otel::metrics::MetricsSink::for_component(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-store-persist");
+    let sink = spira_otel::metrics::MetricsSink::for_component(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "spira-store-persist",
+    );
     let operation = argv.first().map_or("none", String::as_str).to_string();
     let metered = spira_otel::metrics::Run::on(sink.clone(), "store-persist", &operation);
     ExitCode::from(metered.finish(i32::from(run(&argv, &sink))) as u8)

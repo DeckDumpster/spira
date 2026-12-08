@@ -50,8 +50,16 @@ impl Passed {
 
 fn utc(ms: u64) -> String {
     let in_day = ms % dated::DAY_MS;
-    let (h, min, sec, milli) = (in_day / 3_600_000, in_day / 60_000 % 60, in_day / 1_000 % 60, in_day % 1_000);
-    format!("{}T{h:02}:{min:02}:{sec:02}.{milli:03}Z", dated::date_of(dated::day_of(ms)))
+    let (h, min, sec, milli) = (
+        in_day / 3_600_000,
+        in_day / 60_000 % 60,
+        in_day / 1_000 % 60,
+        in_day % 1_000,
+    );
+    format!(
+        "{}T{h:02}:{min:02}:{sec:02}.{milli:03}Z",
+        dated::date_of(dated::day_of(ms))
+    )
 }
 
 struct StepNote {
@@ -77,7 +85,12 @@ enum Drain {
 }
 
 impl Drain {
-    const ALL: [Drain; 4] = [Drain::Receipts, Drain::Events, Drain::Versions, Drain::Pages];
+    const ALL: [Drain; 4] = [
+        Drain::Receipts,
+        Drain::Events,
+        Drain::Versions,
+        Drain::Pages,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -194,13 +207,25 @@ impl Drains {
         if let Some(probe) = &self.probe {
             probe();
         }
-        Drain::ALL.into_iter().fold(false, |worked, drain| self.run_drain(drain, w, now, drain.most()).worked | worked)
+        Drain::ALL.into_iter().fold(false, |worked, drain| {
+            self.run_drain(drain, w, now, drain.most()).worked | worked
+        })
     }
 
     /// One step of every drain, the writer taken and let go for each. With `yields`, the running
     /// statement is ended, and the rest are left, once a commit waits for the writer.
-    fn pass(self: &Arc<Self>, writer: &WriterLock, wall: &dyn Clock, yields: bool, pace: &mut Pace) -> Passed {
-        let mut passed = Passed { yields, gave_up: false, steps: Vec::new() };
+    fn pass(
+        self: &Arc<Self>,
+        writer: &WriterLock,
+        wall: &dyn Clock,
+        yields: bool,
+        pace: &mut Pace,
+    ) -> Passed {
+        let mut passed = Passed {
+            yields,
+            gave_up: false,
+            steps: Vec::new(),
+        };
         for (i, drain) in Drain::ALL.into_iter().enumerate() {
             let mut w = writer.lock();
             let began = self.clock.now_ms();
@@ -219,7 +244,12 @@ impl Drains {
             let admitted = self.commits_admitted.load(Ordering::SeqCst);
             drop(w);
             pace.learn(drain, held_ms, took.worked, cut);
-            passed.steps.push(StepNote { drain, held_ms, rows: took.rows, cut });
+            passed.steps.push(StepNote {
+                drain,
+                held_ms,
+                rows: took.rows,
+                cut,
+            });
             if cut == Some(Cut::Wanted) {
                 passed.gave_up = true;
                 break;
@@ -230,7 +260,15 @@ impl Drains {
     }
 
     /// One drain of at most `batch`, its statements ended as [`Cut`] says.
-    fn step(self: &Arc<Self>, drain: Drain, w: &mut Writer, now: u64, batch: usize, began: u64, yields: bool) -> (Took, Option<Cut>) {
+    fn step(
+        self: &Arc<Self>,
+        drain: Drain,
+        w: &mut Writer,
+        now: u64,
+        batch: usize,
+        began: u64,
+        yields: bool,
+    ) -> (Took, Option<Cut>) {
         let me = self.clone();
         let ended = Arc::new(Mutex::new(None));
         let why = ended.clone();
@@ -242,7 +280,9 @@ impl Drains {
                 }
                 let cut = if yields && me.wanted() {
                     Some(Cut::Wanted)
-                } else if batch > 1 && me.clock.now_ms().saturating_sub(began) >= STEP_BUDGET.as_millis() as u64 {
+                } else if batch > 1
+                    && me.clock.now_ms().saturating_sub(began) >= STEP_BUDGET.as_millis() as u64
+                {
                     Some(Cut::OutOfTime)
                 } else {
                     None
@@ -292,7 +332,10 @@ impl Drains {
     /// `None` once `cap` passes without one.
     #[cfg(test)]
     fn await_pass(&self, after: u64, cap: Duration) -> Option<u64> {
-        let (s, _) = self.wake_passed.wait_timeout_while(lock(&self.state), cap, |s| s.passes <= after).unwrap_or_else(|p| p.into_inner());
+        let (s, _) = self
+            .wake_passed
+            .wait_timeout_while(lock(&self.state), cap, |s| s.passes <= after)
+            .unwrap_or_else(|p| p.into_inner());
         (s.passes > after).then_some(s.passes)
     }
 
@@ -302,7 +345,12 @@ impl Drains {
     }
 
     /// Runs on the drain thread until [`Drains::stop`]: one pass for the commits since the last.
-    pub(crate) fn run(self: Arc<Self>, writer: Arc<WriterLock>, wall: Arc<dyn Clock>, path: PathBuf) {
+    pub(crate) fn run(
+        self: Arc<Self>,
+        writer: Arc<WriterLock>,
+        wall: Arc<dyn Clock>,
+        path: PathBuf,
+    ) {
         let mut in_a_row = 0;
         let mut pace = Pace::default();
         loop {
@@ -336,14 +384,19 @@ impl Drains {
     /// day old: a key-range delete that writes no log entry and does not move the head. A
     /// failure is retried by the next commit.
     fn drain_receipts(&self, w: &mut Writer, now: u64, batch: usize) -> Took {
-        let due = self.receipts_from_at.saturating_add(state_store::REQUEST_TTL_SECS * 1_000);
+        let due = self
+            .receipts_from_at
+            .saturating_add(state_store::REQUEST_TTL_SECS * 1_000);
         if !self.day_receipts || now < due || self.receipts_drained.load(Ordering::SeqCst) {
             return Took::default();
         }
         let lo = state_store::REQUESTS_PREFIX.as_bytes();
         let hi = successor(lo);
         let drained = (|| {
-            let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+            let tx = w
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db)?;
             let n = i64::try_from(batch).unwrap_or(i64::MAX);
             let latest = exec(
                 &tx,
@@ -362,7 +415,10 @@ impl Drains {
         if matches!(drained, Ok((true, _))) {
             self.receipts_drained.store(true, Ordering::SeqCst);
         }
-        Took { worked: true, rows: drained.map_or(0, |(_, rows)| rows as u64) }
+        Took {
+            worked: true,
+            rows: drained.map_or(0, |(_, rows)| rows as u64),
+        }
     }
 
     /// Deletes up to `batch` rows of the legacy `versions` table, which nothing
@@ -372,16 +428,26 @@ impl Drains {
             return Took::default();
         }
         let drained = (|| {
-            let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+            let tx = w
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db)?;
             let n = i64::try_from(batch).unwrap_or(i64::MAX);
-            let gone = exec(&tx, "DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions LIMIT ?1)", params![n])?;
+            let gone = exec(
+                &tx,
+                "DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions LIMIT ?1)",
+                params![n],
+            )?;
             tx.commit().map_err(db)?;
             Ok::<(bool, usize), Error>((gone < batch, gone))
         })();
         if matches!(drained, Ok((true, _))) {
             self.versions_drained.store(true, Ordering::SeqCst);
         }
-        Took { worked: true, rows: drained.map_or(0, |(_, rows)| rows as u64) }
+        Took {
+            worked: true,
+            rows: drained.map_or(0, |(_, rows)| rows as u64),
+        }
     }
 
     /// Returns up to `batch` free pages to the filesystem; a no-op on a file
@@ -392,13 +458,17 @@ impl Drains {
         }
         let mut took = Took::default();
         let _ = (|| {
-            let free_pages = |conn: &Connection| conn.pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0));
+            let free_pages = |conn: &Connection| {
+                conn.pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0))
+            };
             let free = free_pages(&w.conn)?;
             if free == 0 {
                 return Ok(());
             }
             took.worked = true;
-            let mut stmt = w.conn.prepare(&format!("PRAGMA incremental_vacuum({batch})"))?;
+            let mut stmt = w
+                .conn
+                .prepare(&format!("PRAGMA incremental_vacuum({batch})"))?;
             let mut rows = stmt.query([])?;
             while rows.next()?.is_some() {}
             took.rows = u64::try_from(free - free_pages(&w.conn)?).unwrap_or(0);
@@ -411,7 +481,10 @@ impl Drains {
     /// older than the retention window: no log entry, the head unmoved. A failure is retried by
     /// the next commit.
     fn drain_events(&self, w: &mut Writer, now: u64, batch: usize) -> Took {
-        if !self.day_receipts || self.events_drained.load(Ordering::SeqCst) || now < self.events_due.load(Ordering::SeqCst) {
+        if !self.day_receipts
+            || self.events_drained.load(Ordering::SeqCst)
+            || now < self.events_due.load(Ordering::SeqCst)
+        {
             return Took::default();
         }
         let rows_before = self.rows.load(Ordering::Relaxed);
@@ -422,7 +495,10 @@ impl Drains {
             return Took::default();
         };
         let outcome = (|| {
-            let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+            let tx = w
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db)?;
             let page = event_page(&tx, lo, &hi, batch)?;
             self.rows.fetch_add(page.len() as u64, Ordering::Relaxed);
             if page.is_empty() {
@@ -431,7 +507,10 @@ impl Drains {
             let unstamped_age = match page.iter().find_map(|(_, v)| recorded_at(v)) {
                 Some(at) => Some(at),
                 None if page.len() < batch => None,
-                None if lock(&self.events_stamped).as_ref().is_some_and(|(k, _)| page[page.len() - 1].0 < *k) => {
+                None if lock(&self.events_stamped)
+                    .as_ref()
+                    .is_some_and(|(k, _)| page[page.len() - 1].0 < *k) =>
+                {
                     lock(&self.events_stamped).as_ref().map(|(_, at)| *at)
                 }
                 None => {
@@ -474,7 +553,11 @@ impl Drains {
                 last = Some(k);
             }
             if let Some(last) = last {
-                deleted += exec(&tx, "DELETE FROM latest WHERE key >= ?1 AND key <= ?2", params![lo, last])?;
+                deleted += exec(
+                    &tx,
+                    "DELETE FROM latest WHERE key >= ?1 AND key <= ?2",
+                    params![lo, last],
+                )?;
                 // A key may hold many legacy versions; what is left here `drain_versions` takes.
                 deleted += exec(
                     &tx,
@@ -497,11 +580,16 @@ impl Drains {
         let outcome_ok = outcome.is_ok();
         match outcome {
             Ok(Events::Empty) => self.events_drained.store(true, Ordering::SeqCst),
-            Ok(Events::Waiting(due)) => self.events_due.store(due.max(now.saturating_add(1)), Ordering::SeqCst),
+            Ok(Events::Waiting(due)) => self
+                .events_due
+                .store(due.max(now.saturating_add(1)), Ordering::SeqCst),
             Ok(Events::More) | Err(_) => {}
         }
         let worked = self.rows.load(Ordering::Relaxed) > rows_before;
-        Took { worked, rows: if outcome_ok { deleted as u64 } else { 0 } }
+        Took {
+            worked,
+            rows: if outcome_ok { deleted as u64 } else { 0 },
+        }
     }
 }
 
@@ -529,7 +617,12 @@ mod tests {
     }
 
     fn open_served(path: &Path, probe: DrainProbe) -> SqliteBackend {
-        let opts = Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, drain_on_own_thread: true, drain_probe: Some(probe), ..Options::default() };
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            drain_on_own_thread: true,
+            drain_probe: Some(probe),
+            ..Options::default()
+        };
         SqliteBackend::open(path, opts).unwrap()
     }
 
@@ -553,7 +646,10 @@ mod tests {
 
     #[allow(clippy::disallowed_methods)]
     fn legacy_rows(path: &Path) -> i64 {
-        Connection::open(path).unwrap().query_row("SELECT count(*) FROM versions", [], |r| r.get(0)).unwrap()
+        Connection::open(path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM versions", [], |r| r.get(0))
+            .unwrap()
     }
 
     fn committing(b: &SqliteBackend, key: &'static str) -> mpsc::Receiver<Result<u64>> {
@@ -562,7 +658,12 @@ mod tests {
         std::thread::spawn(move || {
             let out = loop {
                 let head = b.head().unwrap();
-                let write = Write::Put { key: key.into(), value: b"1".to_vec(), create_rev: Rev::new(head + 1, 0), prev: None };
+                let write = Write::Put {
+                    key: key.into(),
+                    value: b"1".to_vec(),
+                    create_rev: Rev::new(head + 1, 0),
+                    prev: None,
+                };
                 match b.commit(head, &[write]) {
                     Err(Error::Stale { .. }) => continue,
                     out => break out,
@@ -579,7 +680,10 @@ mod tests {
         let dir = testkit::TempDir::new("sqlite-drain-named");
         let b = SqliteBackend::open(
             &dir.path().join("s.db"),
-            Options { drain_on_own_thread: true, ..Options::default() },
+            Options {
+                drain_on_own_thread: true,
+                ..Options::default()
+            },
         )
         .unwrap();
         let names: Vec<String> = std::fs::read_dir(format!("{}/task", system_paths::PROC_SELF))
@@ -587,7 +691,10 @@ mod tests {
             .filter_map(|e| std::fs::read_to_string(e.unwrap().path().join("comm")).ok())
             .map(|n| n.trim().to_string())
             .collect();
-        assert!(names.iter().any(|n| n == "sqlite-drain"), "threads: {names:?}");
+        assert!(
+            names.iter().any(|n| n == "sqlite-drain"),
+            "threads: {names:?}"
+        );
         drop(b);
     }
 
@@ -603,7 +710,8 @@ mod tests {
         stalled.recv_timeout(CAP).expect("the drain started");
         let out = answered.recv_timeout(CAP);
         release.send(()).unwrap();
-        out.expect("the commit answered with its drain still stalled").unwrap();
+        out.expect("the commit answered with its drain still stalled")
+            .unwrap();
     }
 
     #[test_id(t7nt54f)]
@@ -616,20 +724,37 @@ mod tests {
         let (probe, stalled, release) = stalling_at(2);
         let b = open_served(&path, probe);
         let first = committing(&b, "live/1");
-        stalled.recv_timeout(CAP).expect("a drain statement is running");
+        stalled
+            .recv_timeout(CAP)
+            .expect("a drain statement is running");
         let second = committing(&b, "live/2");
         while b.commits_waiting() == 0 {
-            assert!(second.try_recv().is_err(), "the second commit got past a drain that holds the writer");
+            assert!(
+                second.try_recv().is_err(),
+                "the second commit got past a drain that holds the writer"
+            );
             std::thread::yield_now();
         }
         release.send(()).unwrap();
         first.recv_timeout(CAP).unwrap().unwrap();
         second.recv_timeout(CAP).unwrap().unwrap();
         // The commit can answer before the drain thread counts the pass it gave up.
-        b.0.drains.await_pass(0, CAP).expect("the yielding pass ends");
-        assert_eq!(b.drains_yielded(), 1, "the running statement was ended for the commit");
-        b.0.drains.await_pass(1, CAP).expect("the second commit owes a pass");
-        assert_eq!(legacy_rows(&path), 0, "a later pass redoes what the ended statement rolled back");
+        b.0.drains
+            .await_pass(0, CAP)
+            .expect("the yielding pass ends");
+        assert_eq!(
+            b.drains_yielded(),
+            1,
+            "the running statement was ended for the commit"
+        );
+        b.0.drains
+            .await_pass(1, CAP)
+            .expect("the second commit owes a pass");
+        assert_eq!(
+            legacy_rows(&path),
+            0,
+            "a later pass redoes what the ended statement rolled back"
+        );
     }
 
     #[test_id(ti418hm)]
@@ -641,29 +766,53 @@ mod tests {
         let b = open_served(&path, Arc::new(|| {}));
         b.0.drains.commits_waiting.fetch_add(1, Ordering::SeqCst);
         for pass in 0..u64::from(MAX_YIELDS_IN_A_ROW) {
-            committing(&b, "live/yielding").recv_timeout(CAP).unwrap().unwrap();
+            committing(&b, "live/yielding")
+                .recv_timeout(CAP)
+                .unwrap()
+                .unwrap();
             b.0.drains.await_pass(pass, CAP).unwrap();
         }
-        assert_eq!((legacy_rows(&path), b.drains_yielded()), (FIRST_BATCH as i64, u64::from(MAX_YIELDS_IN_A_ROW)));
-        committing(&b, "live/kept").recv_timeout(CAP).unwrap().unwrap();
-        b.0.drains.await_pass(u64::from(MAX_YIELDS_IN_A_ROW), CAP).unwrap();
+        assert_eq!(
+            (legacy_rows(&path), b.drains_yielded()),
+            (FIRST_BATCH as i64, u64::from(MAX_YIELDS_IN_A_ROW))
+        );
+        committing(&b, "live/kept")
+            .recv_timeout(CAP)
+            .unwrap()
+            .unwrap();
+        b.0.drains
+            .await_pass(u64::from(MAX_YIELDS_IN_A_ROW), CAP)
+            .unwrap();
         assert_eq!(legacy_rows(&path), 0);
     }
 
     #[test_id(t1nb2k6)]
     #[test]
     fn a_slow_pass_line_names_its_time_each_drains_time_and_rows_and_whether_it_could_yield() {
-        let step = |drain, held_ms, rows, cut| StepNote { drain, held_ms, rows, cut };
+        let step = |drain, held_ms, rows, cut| StepNote {
+            drain,
+            held_ms,
+            rows,
+            cut,
+        };
         let passed = Passed {
             yields: false,
             gave_up: false,
-            steps: vec![step(Drain::Receipts, 12, 500, None), step(Drain::Events, 480, 0, Some(Cut::OutOfTime)), step(Drain::Versions, 8, 31, None)],
+            steps: vec![
+                step(Drain::Receipts, 12, 500, None),
+                step(Drain::Events, 480, 0, Some(Cut::OutOfTime)),
+                step(Drain::Versions, 8, 31, None),
+            ],
         };
         assert_eq!(
             passed.slow_line(Path::new("s.db"), 1_700_000_000_042).as_deref(),
             Some("2023-11-14T22:13:20.042Z sqlite-drain: s.db: a drain pass held the writer 500 ms, at most 480 ms at once; could yield: no; receipts 12 ms 500 rows, events 480 ms 0 rows (cut: out of time), versions 8 ms 31 rows")
         );
-        let quick = Passed { yields: true, gave_up: false, steps: vec![step(Drain::Receipts, 499, 1, None)] };
+        let quick = Passed {
+            yields: true,
+            gave_up: false,
+            steps: vec![step(Drain::Receipts, 499, 1, None)],
+        };
         assert_eq!(quick.slow_line(Path::new("s.db"), 0), None);
     }
 
@@ -676,9 +825,23 @@ mod tests {
             pace.learn(Drain::Versions, held_ms, true, cut);
             pace.0[Drain::Versions as usize]
         };
-        let slow = [after(100, Some(Cut::OutOfTime)), after(101, None), after(5, Some(Cut::Wanted)), after(60, None)];
+        let slow = [
+            after(100, Some(Cut::OutOfTime)),
+            after(101, None),
+            after(5, Some(Cut::Wanted)),
+            after(60, None),
+        ];
         assert_eq!(slow, [125, 31, 31, 31]);
-        assert_eq!([after(5, None), after(5, None), after(5, None), after(5, None), after(5, None)], [62, 124, 248, 496, 500]);
+        assert_eq!(
+            [
+                after(5, None),
+                after(5, None),
+                after(5, None),
+                after(5, None),
+                after(5, None)
+            ],
+            [62, 124, 248, 496, 500]
+        );
     }
 
     /// A look's cost where one row is deleted from every index: ten or more looks to the row.
@@ -719,18 +882,31 @@ mod tests {
     fn owed_work(path: &Path) -> [i64; 4] {
         let conn = Connection::open(path).unwrap();
         let count = |sql: String| conn.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap();
-        let under = |prefix: &str| count(format!("SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE '{prefix}%'"));
-        [under(state_store::REQUESTS_PREFIX), under(EVENTS.prefix), count("SELECT count(*) FROM versions".into()), count("PRAGMA freelist_count".into())]
+        let under = |prefix: &str| {
+            count(format!(
+                "SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE '{prefix}%'"
+            ))
+        };
+        [
+            under(state_store::REQUESTS_PREFIX),
+            under(EVENTS.prefix),
+            count("SELECT count(*) FROM versions".into()),
+            count("PRAGMA freelist_count".into()),
+        ]
     }
 
     #[test_id(twfwowo)]
     #[test]
-    fn every_drain_advances_on_a_slow_disk_in_holds_short_of_the_deadline_and_says_what_each_step_did() {
+    fn every_drain_advances_on_a_slow_disk_in_holds_short_of_the_deadline_and_says_what_each_step_did(
+    ) {
         let dir = testkit::TempDir::new("sqlite-drain-every-slow");
         let path = dir.path().join("s.db");
         store_owing_every_drain(&path);
         let before = owed_work(&path);
-        assert!(before.iter().all(|n| *n > 0), "every drain has work: {before:?}");
+        assert!(
+            before.iter().all(|n| *n > 0),
+            "every drain has work: {before:?}"
+        );
         let clock = runtime::ports::VirtualClock::new(0);
         let disk = clock.clone();
         let opts = Options {
@@ -745,21 +921,51 @@ mod tests {
         };
         let b = SqliteBackend::open(&path, opts).unwrap();
         let (wall, mut pace) = (long_after(), Pace::default());
-        let passes: Vec<Passed> = (0..24).map(|_| b.0.drains.pass(&b.0.writer, &wall, false, &mut pace)).collect();
+        let passes: Vec<Passed> = (0..24)
+            .map(|_| b.0.drains.pass(&b.0.writer, &wall, false, &mut pace))
+            .collect();
         drop(b);
-        let held: Vec<u64> = passes.iter().flat_map(|p| p.steps.iter().map(|s| s.held_ms)).collect();
-        assert!(held.iter().all(|ms| u128::from(*ms) < REQUEST_DEADLINE.as_millis()), "{held:?}");
+        let held: Vec<u64> = passes
+            .iter()
+            .flat_map(|p| p.steps.iter().map(|s| s.held_ms))
+            .collect();
+        assert!(
+            held.iter()
+                .all(|ms| u128::from(*ms) < REQUEST_DEADLINE.as_millis()),
+            "{held:?}"
+        );
         let left = owed_work(&path);
         for (drain, (before, left)) in Drain::ALL.into_iter().zip(before.into_iter().zip(left)) {
             assert!(left < before, "{}: {left} of {before} left", drain.name());
-            let reported: u64 = passes.iter().flat_map(|p| &p.steps).filter(|s| s.drain as usize == drain as usize).map(|s| s.rows).sum();
+            let reported: u64 = passes
+                .iter()
+                .flat_map(|p| &p.steps)
+                .filter(|s| s.drain as usize == drain as usize)
+                .map(|s| s.rows)
+                .sum();
             assert!(reported > 0, "{}: no row was reported", drain.name());
         }
         let first = &passes[0].steps[0];
-        assert_eq!((first.cut, first.rows), (Some(Cut::OutOfTime), 0), "a step that rolled back took nothing");
-        assert!(u128::from(first.held_ms) >= STEP_BUDGET.as_millis(), "{}", first.held_ms);
-        let lines: Vec<String> = passes.iter().filter_map(|p| p.slow_line(&path, 0)).collect();
-        assert!(lines.iter().any(|l| l.contains("could yield: no") && l.contains("receipts") && l.contains(" 1 rows")), "{lines:?}");
+        assert_eq!(
+            (first.cut, first.rows),
+            (Some(Cut::OutOfTime), 0),
+            "a step that rolled back took nothing"
+        );
+        assert!(
+            u128::from(first.held_ms) >= STEP_BUDGET.as_millis(),
+            "{}",
+            first.held_ms
+        );
+        let lines: Vec<String> = passes
+            .iter()
+            .filter_map(|p| p.slow_line(&path, 0))
+            .collect();
+        assert!(
+            lines.iter().any(|l| l.contains("could yield: no")
+                && l.contains("receipts")
+                && l.contains(" 1 rows")),
+            "{lines:?}"
+        );
     }
 
     /// An empty events range with many rows keyed after it. Raw SQL: as above.
@@ -798,11 +1004,25 @@ mod tests {
         let mut pace = Pace::default();
         // Enough passes for a step that keeps running long to shrink to one row, which no time cut ends.
         let wall = runtime::ports::WallClock;
-        let passes: Vec<Passed> = (0..4).map(|_| b.0.drains.pass(&b.0.writer, &wall, false, &mut pace)).collect();
-        let events: Vec<(u64, Option<Cut>)> =
-            passes.iter().flat_map(|p| &p.steps).filter(|s| s.drain as usize == Drain::Events as usize).map(|s| (s.held_ms, s.cut)).collect();
-        assert!(events.iter().all(|(ms, cut)| u128::from(*ms) < STEP_BUDGET.as_millis() && cut.is_none()), "{events:?}");
-        assert!(b.0.drains.events_drained.load(Ordering::SeqCst), "the empty range was not found empty");
+        let passes: Vec<Passed> = (0..4)
+            .map(|_| b.0.drains.pass(&b.0.writer, &wall, false, &mut pace))
+            .collect();
+        let events: Vec<(u64, Option<Cut>)> = passes
+            .iter()
+            .flat_map(|p| &p.steps)
+            .filter(|s| s.drain as usize == Drain::Events as usize)
+            .map(|s| (s.held_ms, s.cut))
+            .collect();
+        assert!(
+            events
+                .iter()
+                .all(|(ms, cut)| u128::from(*ms) < STEP_BUDGET.as_millis() && cut.is_none()),
+            "{events:?}"
+        );
+        assert!(
+            b.0.drains.events_drained.load(Ordering::SeqCst),
+            "the empty range was not found empty"
+        );
     }
 
     #[test_id(tdnwagm)]
@@ -839,10 +1059,17 @@ mod tests {
             let b = b.clone();
             std::thread::Builder::new()
                 .name("test-drain".into())
-                .spawn(move || drop(b.0.drains.pass(&b.0.writer, &long_after(), false, &mut Pace::default())))
+                .spawn(move || {
+                    drop(
+                        b.0.drains
+                            .pass(&b.0.writer, &long_after(), false, &mut Pace::default()),
+                    )
+                })
                 .unwrap()
         };
-        stalled.recv_timeout(CAP).expect("the first step is running");
+        stalled
+            .recv_timeout(CAP)
+            .expect("the first step is running");
         let answered = committing(&b, "live/queued");
         while b.commits_waiting() == 0 {
             std::thread::yield_now();
@@ -851,7 +1078,11 @@ mod tests {
         answered.recv_timeout(CAP).unwrap().unwrap();
         pass.join().unwrap();
         let at_commit = seen.try_recv().expect("the commit ran");
-        assert_eq!(at_commit[1..], before[1..], "a step after the first ran before the queued commit got the writer");
+        assert_eq!(
+            at_commit[1..],
+            before[1..],
+            "a step after the first ran before the queued commit got the writer"
+        );
     }
 
     #[test_id(tztjatu)]
@@ -871,10 +1102,25 @@ mod tests {
                 EVENTS.prefix
             ))
             .unwrap();
-        let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &path,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let now = long_after().now_ms();
-        let step = |drain, batch| b.0.drains.run_drain(drain, &mut b.0.writer.lock(), now, batch).rows;
-        assert_eq!(step(Drain::Events, 8), 8 + 8, "8 events and 8 of their 40 versions");
+        let step = |drain, batch| {
+            b.0.drains
+                .run_drain(drain, &mut b.0.writer.lock(), now, batch)
+                .rows
+        };
+        assert_eq!(
+            step(Drain::Events, 8),
+            8 + 8,
+            "8 events and 8 of their 40 versions"
+        );
         assert_eq!(owed_work(&path)[2], 32);
         assert_eq!(step(Drain::Versions, 100), 32);
         assert_eq!(owed_work(&path)[2], 0);
@@ -888,14 +1134,27 @@ mod tests {
         let clock = runtime::ports::VirtualClock::new(0);
         let disk = clock.clone();
         // The pass's first look comes before any statement runs: time passes, nothing is ended.
-        let opts = Options { drain_probe: Some(Arc::new(move || {
+        let opts = Options {
+            drain_probe: Some(Arc::new(move || {
                 disk.advance(SLOW_LOOK_MS);
-            })), clock: Arc::new(clock), ..Options::default() };
+            })),
+            clock: Arc::new(clock),
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&path, opts).unwrap();
         let mut pace = Pace::default();
-        let passed = b.0.drains.pass(&b.0.writer, &runtime::ports::WallClock, false, &mut pace);
-        assert_eq!((passed.steps[0].cut, passed.steps[0].held_ms), (None, SLOW_LOOK_MS));
-        assert!(pace.0[Drain::Receipts as usize] < FIRST_BATCH, "{:?}", pace.0);
+        let passed =
+            b.0.drains
+                .pass(&b.0.writer, &runtime::ports::WallClock, false, &mut pace);
+        assert_eq!(
+            (passed.steps[0].cut, passed.steps[0].held_ms),
+            (None, SLOW_LOOK_MS)
+        );
+        assert!(
+            pace.0[Drain::Receipts as usize] < FIRST_BATCH,
+            "{:?}",
+            pace.0
+        );
     }
 
     #[test_id(t00cpda)]
@@ -924,8 +1183,16 @@ mod tests {
         let b = SqliteBackend::open(&path, opts).unwrap();
         committing(&b, "live/1").recv_timeout(CAP).unwrap().unwrap();
         let line = lines.recv_timeout(CAP).expect("the slow pass was reported");
-        assert!(line.starts_with("2023-11-14T22:13:20.042Z sqlite-drain: "), "{line}");
-        assert!(line.contains("could yield: yes") && line.contains("receipts ") && line.contains("versions "), "{line}");
+        assert!(
+            line.starts_with("2023-11-14T22:13:20.042Z sqlite-drain: "),
+            "{line}"
+        );
+        assert!(
+            line.contains("could yield: yes")
+                && line.contains("receipts ")
+                && line.contains("versions "),
+            "{line}"
+        );
     }
 
     /// What one look at a running drain costs on the slow disk these tests simulate.
@@ -935,7 +1202,11 @@ mod tests {
 
     /// Every hold the drain thread took across `passes` passes of a store on a slow disk, with
     /// the legacy rows left. With `commit_always_waiting`, only the no-yield passes drain.
-    fn drain_holds_on_a_slow_disk(name: &str, commit_always_waiting: bool, passes: u64) -> (Vec<Duration>, i64) {
+    fn drain_holds_on_a_slow_disk(
+        name: &str,
+        commit_always_waiting: bool,
+        passes: u64,
+    ) -> (Vec<Duration>, i64) {
         let _turn = crate::writer::stamping_tests();
         let dir = testkit::TempDir::new(name);
         let path = dir.path().join("s.db");
@@ -969,8 +1240,13 @@ mod tests {
             b.0.drains.commits_waiting.fetch_add(1, Ordering::SeqCst);
         }
         for pass in 0..passes {
-            committing(&b, "live/slow").recv_timeout(CAP).unwrap().unwrap();
-            b.0.drains.await_pass(pass, CAP).expect("the commit owes a pass");
+            committing(&b, "live/slow")
+                .recv_timeout(CAP)
+                .unwrap()
+                .unwrap();
+            b.0.drains
+                .await_pass(pass, CAP)
+                .expect("the commit owes a pass");
         }
         let left = legacy_rows(&path);
         drop(b);
@@ -1010,7 +1286,10 @@ mod tests {
             let _ = lock(&seen_tx).send(phases::writer_holder().map(|h| h.verb));
             stall();
         });
-        let holds = WriterHoldReport { over: Duration::ZERO, report: Arc::new(move |h| drop(lock(&ended_tx).send(h.verb.clone()))) };
+        let holds = WriterHoldReport {
+            over: Duration::ZERO,
+            report: Arc::new(move |h| drop(lock(&ended_tx).send(h.verb.clone()))),
+        };
         let opts = Options {
             max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
             drain_on_own_thread: true,
@@ -1028,7 +1307,9 @@ mod tests {
         answered.recv_timeout(CAP).unwrap().unwrap();
         let mut missing = vec!["sqlite-drain", "sqlite-checkpoint"];
         while !missing.is_empty() {
-            let verb = ended.recv_timeout(CAP).unwrap_or_else(|_| panic!("no hold ended under {missing:?}"));
+            let verb = ended
+                .recv_timeout(CAP)
+                .unwrap_or_else(|_| panic!("no hold ended under {missing:?}"));
             missing.retain(|m| *m != verb);
         }
     }
@@ -1037,22 +1318,43 @@ mod tests {
     #[test]
     fn a_wal_restart_queued_behind_a_held_writer_leaves_reads_answering_and_then_restarts() {
         let dir = testkit::TempDir::new("sqlite-restart-writer-held");
-        let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         committing(&b, "live/1").recv_timeout(CAP).unwrap().unwrap();
         let writer = b.0.writer.lock();
         let other = b.clone();
         let restart = std::thread::spawn(move || other.restart_wal_now(WAL_LINE_BYTES));
         while b.0.checkpointer.queued.load(Ordering::SeqCst) == 0 {
-            assert!(!restart.is_finished(), "the restart ended without ever queueing for the writer");
+            assert!(
+                !restart.is_finished(),
+                "the restart ended without ever queueing for the writer"
+            );
             std::thread::yield_now();
         }
         let (done, answered) = mpsc::channel();
         let reader = b.clone();
-        std::thread::spawn(move || done.send(reader.get("live/1", reader.head().unwrap()).map(|v| v.is_some())));
+        std::thread::spawn(move || {
+            done.send(
+                reader
+                    .get("live/1", reader.head().unwrap())
+                    .map(|v| v.is_some()),
+            )
+        });
         let read = answered.recv_timeout(CAP);
         drop(writer);
         let (pass, _) = restart.join().unwrap().unwrap();
-        assert!(read.expect("a read answers while the restart waits for the writer").unwrap());
-        assert!(!pass.busy, "the restart ran once the writer was free: {pass:?}");
+        assert!(read
+            .expect("a read answers while the restart waits for the writer")
+            .unwrap());
+        assert!(
+            !pass.busy,
+            "the restart ran once the writer was free: {pass:?}"
+        );
     }
 }

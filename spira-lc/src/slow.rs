@@ -40,7 +40,12 @@ pub(crate) type Counts = (u64, u64, u64, u64);
 /// (verb, caller, task): what a request is counted under.
 pub(crate) type Key = (String, String, String);
 
-static COUNTERS: Mutex<Counters> = Mutex::new(Counters { verbs: BTreeMap::new(), tasks: BTreeMap::new(), reads: BTreeMap::new(), gate_max: BTreeMap::new() });
+static COUNTERS: Mutex<Counters> = Mutex::new(Counters {
+    verbs: BTreeMap::new(),
+    tasks: BTreeMap::new(),
+    reads: BTreeMap::new(),
+    gate_max: BTreeMap::new(),
+});
 
 /// Child processes started by lc-serve requests, by verb, caller and task; expected 0.
 pub const CHILDREN: &str = "spira_lc_children";
@@ -58,18 +63,39 @@ pub const GATE_WAIT_MAX_SECONDS: &str = "spira_lc_gate_wait_max_seconds";
 
 static PROCESS_CHILDREN: AtomicU64 = AtomicU64::new(0);
 
-fn children_started_series(started: u64, pushed: u64, at: std::time::SystemTime) -> spira_otel::metrics::Series {
-    spira_otel::metrics::Series { name: CHILDREN_STARTED.into(), value: started.saturating_sub(pushed) as f64, labels: Vec::new(), at }
+fn children_started_series(
+    started: u64,
+    pushed: u64,
+    at: std::time::SystemTime,
+) -> spira_otel::metrics::Series {
+    spira_otel::metrics::Series {
+        name: CHILDREN_STARTED.into(),
+        value: started.saturating_sub(pushed) as f64,
+        labels: Vec::new(),
+        at,
+    }
 }
 
 /// Pushes how many child processes started since the last push, 0 included, so an idle server
 /// is told apart from a missing one; `pushed` advances only when the push succeeds.
 pub fn push_children_started(sink: &spira_otel::metrics::MetricsSink, pushed: &mut u64) {
-    push_children_count(PROCESS_CHILDREN.load(Ordering::Relaxed), pushed, |series| sink.try_push_series(series));
+    push_children_count(PROCESS_CHILDREN.load(Ordering::Relaxed), pushed, |series| {
+        sink.try_push_series(series)
+    });
 }
 
-fn push_children_count(started: u64, pushed: &mut u64, push: impl Fn(&[spira_otel::metrics::Series]) -> std::io::Result<()>) {
-    if push(&[children_started_series(started, *pushed, std::time::SystemTime::now())]).is_ok() {
+fn push_children_count(
+    started: u64,
+    pushed: &mut u64,
+    push: impl Fn(&[spira_otel::metrics::Series]) -> std::io::Result<()>,
+) {
+    if push(&[children_started_series(
+        started,
+        *pushed,
+        std::time::SystemTime::now(),
+    )])
+    .is_ok()
+    {
         *pushed = started;
     }
 }
@@ -79,7 +105,12 @@ pub const SPANS_DROPPED: &str = "spira_otel_spans_dropped_total";
 
 /// Pushes the cumulative dropped-span count, 0 included.
 pub fn push_spans_dropped(sink: &spira_otel::metrics::MetricsSink) {
-    let series = spira_otel::metrics::Series { name: SPANS_DROPPED.into(), value: spira_otel::dropped() as f64, labels: vec![("service".to_string(), "spira-lc".to_string())], at: std::time::SystemTime::now() };
+    let series = spira_otel::metrics::Series {
+        name: SPANS_DROPPED.into(),
+        value: spira_otel::dropped() as f64,
+        labels: vec![("service".to_string(), "spira-lc".to_string())],
+        at: std::time::SystemTime::now(),
+    };
     let _ = sink.try_push_series(&[series]);
 }
 
@@ -96,13 +127,29 @@ pub fn set_caller(caller: &str) {
 }
 
 fn clean(s: &str) -> String {
-    let s: String = s.chars().map(|c| if c.is_whitespace() || c.is_control() { '_' } else { c }).take(32).collect();
-    if s.is_empty() { "-".to_string() } else { s }
+    let s: String = s
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(32)
+        .collect();
+    if s.is_empty() {
+        "-".to_string()
+    } else {
+        s
+    }
 }
 
 const CLIENT: &str = "spira-lc";
 const INTERPRETERS: [&str; 6] = ["bash", "sh", "dash", "python3", "python", "env"];
-const WRAPPERS: [&str; 9] = ["timeout", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "flock", "chrt"];
+const WRAPPERS: [&str; 9] = [
+    "timeout", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "flock", "chrt",
+];
 const MAX_ANCESTORS: usize = 8;
 
 /// A process that only launches another: a known wrapper program, or an interpreter run with
@@ -110,8 +157,14 @@ const MAX_ANCESTORS: usize = 8;
 fn is_wrapper(cmdline: &[u8]) -> bool {
     let text = String::from_utf8_lossy(cmdline);
     let mut args = text.split('\0').filter(|a| !a.is_empty());
-    let Some(prog) = args.next().map(basename) else { return false };
-    WRAPPERS.contains(&prog) || (INTERPRETERS.contains(&prog) && args.any(|a| a == "-c" || (a.starts_with('-') && !a.starts_with("--") && a.contains('c'))))
+    let Some(prog) = args.next().map(basename) else {
+        return false;
+    };
+    WRAPPERS.contains(&prog)
+        || (INTERPRETERS.contains(&prog)
+            && args.any(|a| {
+                a == "-c" || (a.starts_with('-') && !a.starts_with("--") && a.contains('c'))
+            }))
 }
 
 fn basename(s: &str) -> &str {
@@ -120,7 +173,11 @@ fn basename(s: &str) -> &str {
 
 /// `SPIRA_CALLER` from a NUL-separated environment block.
 fn env_caller(environ: &[u8]) -> Option<String> {
-    environ.split(|b| *b == 0).find_map(|kv| kv.strip_prefix(b"SPIRA_CALLER=")).map(|v| String::from_utf8_lossy(v).into_owned()).filter(|v| !v.is_empty())
+    environ
+        .split(|b| *b == 0)
+        .find_map(|kv| kv.strip_prefix(b"SPIRA_CALLER="))
+        .map(|v| String::from_utf8_lossy(v).into_owned())
+        .filter(|v| !v.is_empty())
 }
 
 /// `<program>/<subcommand>` from a NUL-separated cmdline; an interpreter names its script.
@@ -142,17 +199,26 @@ fn cmdline_caller(cmdline: &[u8]) -> Option<String> {
 
 fn parent_pid(pid: i32) -> Option<i32> {
     let stat = crate::disk::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
 }
 
 /// Who a served request is for. The peer is almost always the `spira-lc` client, which names
 /// nobody, so its `SPIRA_CALLER` or else its parent process stands in; any other peer is itself.
 pub fn caller_of_pid(pid: i32) -> String {
-    let comm = crate::disk::read_to_string(format!("{}/{pid}/comm", system_paths::PROC)).map(|c| c.trim().to_string()).unwrap_or_default();
+    let comm = crate::disk::read_to_string(format!("{}/{pid}/comm", system_paths::PROC))
+        .map(|c| c.trim().to_string())
+        .unwrap_or_default();
     if comm != CLIENT {
         return clean(&comm);
     }
-    let named = crate::disk::read(format!("{}/{pid}/environ", system_paths::PROC)).ok().and_then(|e| env_caller(&e));
+    let named = crate::disk::read(format!("{}/{pid}/environ", system_paths::PROC))
+        .ok()
+        .and_then(|e| env_caller(&e));
     let parent = || {
         let mut at = parent_pid(pid)?;
         for _ in 0..MAX_ANCESTORS {
@@ -188,10 +254,17 @@ pub fn gate_waited(verb: &str, waited: Duration) {
 }
 
 fn take_gate_wait_series(at: std::time::SystemTime) -> Vec<spira_otel::metrics::Series> {
-    let Ok(mut c) = COUNTERS.lock() else { return Vec::new() };
+    let Ok(mut c) = COUNTERS.lock() else {
+        return Vec::new();
+    };
     std::mem::take(&mut c.gate_max)
         .into_iter()
-        .map(|(verb, longest)| spira_otel::metrics::Series { name: GATE_WAIT_MAX_SECONDS.into(), value: longest.as_secs_f64(), labels: vec![("verb".to_string(), verb)], at })
+        .map(|(verb, longest)| spira_otel::metrics::Series {
+            name: GATE_WAIT_MAX_SECONDS.into(),
+            value: longest.as_secs_f64(),
+            labels: vec![("verb".to_string(), verb)],
+            at,
+        })
         .collect()
 }
 
@@ -218,7 +291,15 @@ pub struct Ending<'a> {
     pub waited: Option<Duration>,
 }
 
-pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, took: Duration, children: u64, ending: Ending) {
+pub fn request_done(
+    verb: &str,
+    method: &str,
+    caller: &str,
+    task: Option<&str>,
+    took: Duration,
+    children: u64,
+    ending: Ending,
+) {
     let (verb, caller, task) = (clean(verb), clean(caller), clean(task.unwrap_or("")));
     let over = limits().is_some_and(|l| l.is_over(method, took.as_millis() as u64));
     PROCESS_CHILDREN.fetch_add(children, Ordering::Relaxed);
@@ -226,7 +307,10 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
         let v = c.verbs.entry(verb.clone()).or_default();
         v.0 += 1;
         v.1 += took.as_millis() as u64;
-        let t = c.tasks.entry((verb.clone(), caller.clone(), task)).or_default();
+        let t = c
+            .tasks
+            .entry((verb.clone(), caller.clone(), task))
+            .or_default();
         t.0 += 1;
         t.1 += took.as_millis() as u64;
         t.2 += u64::from(over);
@@ -239,7 +323,10 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
         Some(sub) => format!("{verb}:{}", clean(sub)),
         None => logged_of(&verb, method),
     };
-    let waited = ending.waited.map(|w| format!("\twaited_ms={}", w.as_millis())).unwrap_or_default();
+    let waited = ending
+        .waited
+        .map(|w| format!("\twaited_ms={}", w.as_millis()))
+        .unwrap_or_default();
     if ending.cut {
         let logged = match ending.open {
             Some(open) => format!("{logged}@{open}"),
@@ -247,12 +334,20 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
         };
         let held_by = match ending.holder {
             _ if ending.open != Some(Phase::WriterWait.name()) => String::new(),
-            Some(h) => format!("\theld_by={}\theld_by_caller={}\theld_ms={}", clean(&h.verb), clean(&h.caller), h.held.as_millis()),
+            Some(h) => format!(
+                "\theld_by={}\theld_by_caller={}\theld_ms={}",
+                clean(&h.verb),
+                clean(&h.caller),
+                h.held.as_millis()
+            ),
             None => "\theld_by=-".to_string(),
         };
         // The threshold does not apply: the time starts after the deadline's own clock does, so a cut can read under it.
         let cut = line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT);
-        write_line(&format!("{}{held_by}{waited}\n", cut.trim_end_matches('\n')));
+        write_line(&format!(
+            "{}{held_by}{waited}\n",
+            cut.trim_end_matches('\n')
+        ));
     } else {
         append_with(took, &logged, &caller, "REQUEST", &waited);
     }
@@ -281,10 +376,19 @@ impl Limits {
 
 pub fn answer_limits_from(read: impl Fn(&str) -> Result<String, String>) -> Result<Limits, String> {
     let ms = read(ANSWER_KEY).map_err(|e| format!("spira.lc_answer_ms: {e}"))?;
-    let answer_ms = spira_config::process::parse_declared::<u32>(ANSWER_KEY, &ms).map_err(|e| format!("spira.lc_answer_ms: {e}"))?;
+    let answer_ms = spira_config::process::parse_declared::<u32>(ANSWER_KEY, &ms)
+        .map_err(|e| format!("spira.lc_answer_ms: {e}"))?;
     let waiting = read(WAITING_KEY).map_err(|e| format!("spira.lc_waiting_verbs: {e}"))?;
-    let waiting = waiting.split(',').map(str::trim).filter(|v| !v.is_empty()).map(str::to_string).collect();
-    Ok(Limits { answer_ms: u64::from(answer_ms), waiting })
+    let waiting = waiting
+        .split(',')
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .collect();
+    Ok(Limits {
+        answer_ms: u64::from(answer_ms),
+        waiting,
+    })
 }
 
 #[cfg(not(test))]
@@ -319,7 +423,10 @@ pub struct Latency {
     red: BTreeSet<Pair>,
 }
 
-static LATENCY: Mutex<Latency> = Mutex::new(Latency { samples: BTreeMap::new(), red: BTreeSet::new() });
+static LATENCY: Mutex<Latency> = Mutex::new(Latency {
+    samples: BTreeMap::new(),
+    red: BTreeSet::new(),
+});
 
 /// The name a request's counts and slow-log lines are filed under: its first word, except where
 /// that would hide which read was slow.
@@ -334,7 +441,11 @@ pub fn measured_of<'a>(verb: &'a str, method: &'a str) -> &'a str {
 /// The verb a request's slow-log lines carry, which for `work` is finer than the one it is
 /// counted under: the lane verb is not a metric label.
 pub fn logged_of(counted: &str, method: &str) -> String {
-    clean(if method.starts_with("work:") { method } else { counted })
+    clean(if method.starts_with("work:") {
+        method
+    } else {
+        counted
+    })
 }
 
 /// The method a request is measured under: the verb, and for `work` the lane verb after the
@@ -342,7 +453,10 @@ pub fn logged_of(counted: &str, method: &str) -> String {
 pub fn method_of(argv: &[String]) -> String {
     match argv.first().map(String::as_str) {
         Some("work") => format!("work:{}", argv.get(2).map(String::as_str).unwrap_or("-")),
-        Some("ops-view") => match argv.get(1).and_then(|a| crate::ops::VIEWS.iter().find(|v| **v == a.as_str())) {
+        Some("ops-view") => match argv
+            .get(1)
+            .and_then(|a| crate::ops::VIEWS.iter().find(|v| **v == a.as_str()))
+        {
             Some(view) => format!("ops-view:{view}"),
             None => "ops-view".to_string(),
         },
@@ -354,26 +468,51 @@ pub fn method_of(argv: &[String]) -> String {
 /// Brokered batch jobs run a harness tool; they are bounded by their own deadline, not the
 /// store-call ceiling.
 fn is_batch_method(method: &str) -> bool {
-    method.strip_prefix("work:").is_some_and(|v| crate::work::brokers_tool(v) && !crate::work::exec_verb(v) && !crate::work::held_to_latency_limit(v))
+    method.strip_prefix("work:").is_some_and(|v| {
+        crate::work::brokers_tool(v)
+            && !crate::work::exec_verb(v)
+            && !crate::work::held_to_latency_limit(v)
+    })
 }
 
 pub fn sample(method: &str, caller: &str, took: Duration) {
     let Some(limits) = limits() else { return };
     if let Ok(mut l) = LATENCY.lock() {
-        l.record(&limits, method, caller, std::time::Instant::now(), took.as_millis() as u64);
+        l.record(
+            &limits,
+            method,
+            caller,
+            std::time::Instant::now(),
+            took.as_millis() as u64,
+        );
     }
 }
 
 /// One line per (method, caller) that went over the answer limit or came back under it.
 pub fn latency_transitions(now: std::time::Instant) -> Vec<String> {
-    let Some(limits) = limits() else { return Vec::new() };
-    LATENCY.lock().map(|mut l| l.transitions(&limits, now, crate::db::now_epoch())).unwrap_or_default()
+    let Some(limits) = limits() else {
+        return Vec::new();
+    };
+    LATENCY
+        .lock()
+        .map(|mut l| l.transitions(&limits, now, crate::db::now_epoch()))
+        .unwrap_or_default()
 }
 
 impl Latency {
-    fn record(&mut self, limits: &Limits, method: &str, caller: &str, now: std::time::Instant, ms: u64) {
+    fn record(
+        &mut self,
+        limits: &Limits,
+        method: &str,
+        caller: &str,
+        now: std::time::Instant,
+        ms: u64,
+    ) {
         if !is_batch_method(method) && !limits.waits(method) {
-            self.samples.entry((clean(method), clean(caller))).or_default().push_back((now, ms));
+            self.samples
+                .entry((clean(method), clean(caller)))
+                .or_default()
+                .push_back((now, ms));
         }
     }
 
@@ -383,7 +522,10 @@ impl Latency {
         keys.extend(self.red.iter().cloned());
         for key in keys {
             let window = self.samples.entry(key.clone()).or_default();
-            while window.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > LATENCY_WINDOW) {
+            while window
+                .front()
+                .is_some_and(|(t, _)| now.saturating_duration_since(*t) > LATENCY_WINDOW)
+            {
                 window.pop_front();
             }
             let mut ms: Vec<u64> = window.iter().map(|(_, m)| *m).collect();
@@ -401,7 +543,9 @@ impl Latency {
                     ms[ms.len() - 1]
                 ));
             } else if over == 0 && self.red.remove(&key) {
-                out.push(format!("{epoch}\tLC-LATENCY\tCLEAR\t{method}\t{caller}\tlimit={limit}ms"));
+                out.push(format!(
+                    "{epoch}\tLC-LATENCY\tCLEAR\t{method}\t{caller}\tlimit={limit}ms"
+                ));
             }
             if ms.is_empty() {
                 self.samples.remove(&key);
@@ -412,9 +556,14 @@ impl Latency {
 }
 
 pub fn stats_json() -> String {
-    let Ok(c) = COUNTERS.lock() else { return "{}".to_string() };
-    let verbs: serde_json::Map<String, serde_json::Value> =
-        c.verbs.iter().map(|(v, (n, ms))| (v.clone(), serde_json::json!({"count": n, "total_ms": ms}))).collect();
+    let Ok(c) = COUNTERS.lock() else {
+        return "{}".to_string();
+    };
+    let verbs: serde_json::Map<String, serde_json::Value> = c
+        .verbs
+        .iter()
+        .map(|(v, (n, ms))| (v.clone(), serde_json::json!({"count": n, "total_ms": ms})))
+        .collect();
     let callers: Vec<serde_json::Value> =
         c.tasks.iter().map(|((v, who, task), (n, ms, _, _))| serde_json::json!({"verb": v, "caller": who, "task": task, "count": n, "total_ms": ms})).collect();
     serde_json::json!({"verbs": verbs, "callers": callers}).to_string()
@@ -422,17 +571,33 @@ pub fn stats_json() -> String {
 
 /// The counts that moved since `pushed`, as one request series and one store-time series per
 /// moved key, both holding the delta.
-fn series_since(c: &Counters, pushed: &BTreeMap<Key, Counts>, at: std::time::SystemTime) -> Vec<spira_otel::metrics::Series> {
+fn series_since(
+    c: &Counters,
+    pushed: &BTreeMap<Key, Counts>,
+    at: std::time::SystemTime,
+) -> Vec<spira_otel::metrics::Series> {
     let mut out = Vec::new();
     for (key, &(n, ms, over, kids)) in &c.tasks {
         let (pn, pms, pover, pkids) = pushed.get(key).copied().unwrap_or_default();
         if n == pn {
             continue;
         }
-        let labels = vec![("verb".to_string(), key.0.clone()), ("caller".to_string(), key.1.clone()), ("task".to_string(), key.2.clone())];
-        let series = |name: &str, value: f64| spira_otel::metrics::Series { name: name.into(), value, labels: labels.clone(), at };
+        let labels = vec![
+            ("verb".to_string(), key.0.clone()),
+            ("caller".to_string(), key.1.clone()),
+            ("task".to_string(), key.2.clone()),
+        ];
+        let series = |name: &str, value: f64| spira_otel::metrics::Series {
+            name: name.into(),
+            value,
+            labels: labels.clone(),
+            at,
+        };
         out.push(series("spira_lc_requests", (n - pn) as f64));
-        out.push(series("spira_lc_request_seconds", (ms - pms) as f64 / 1000.0));
+        out.push(series(
+            "spira_lc_request_seconds",
+            (ms - pms) as f64 / 1000.0,
+        ));
         if over > pover {
             out.push(series("spira_lc_requests_over", (over - pover) as f64));
         }
@@ -443,11 +608,20 @@ fn series_since(c: &Counters, pushed: &BTreeMap<Key, Counts>, at: std::time::Sys
     out
 }
 
-fn read_series_since(c: &Counters, pushed: &BTreeMap<String, ReadCounts>, at: std::time::SystemTime) -> Vec<spira_otel::metrics::Series> {
+fn read_series_since(
+    c: &Counters,
+    pushed: &BTreeMap<String, ReadCounts>,
+    at: std::time::SystemTime,
+) -> Vec<spira_otel::metrics::Series> {
     let mut out = Vec::new();
     for (verb, &(ended, overran, by_reset)) in &c.reads {
         let (pe, po, pr) = pushed.get(verb).copied().unwrap_or_default();
-        let series = |name: &str, value: u64| spira_otel::metrics::Series { name: name.into(), value: value as f64, labels: vec![("verb".to_string(), verb.clone())], at };
+        let series = |name: &str, value: u64| spira_otel::metrics::Series {
+            name: name.into(),
+            value: value as f64,
+            labels: vec![("verb".to_string(), verb.clone())],
+            at,
+        };
         if ended > pe {
             out.push(series(READS_ENDED, ended - pe));
         }
@@ -462,9 +636,15 @@ fn read_series_since(c: &Counters, pushed: &BTreeMap<String, ReadCounts>, at: st
 }
 
 /// Pushes the read-limit counts by verb; `pushed` advances only when the push succeeds.
-pub fn push_reads(sink: &spira_otel::metrics::MetricsSink, pushed: &mut BTreeMap<String, ReadCounts>) {
+pub fn push_reads(
+    sink: &spira_otel::metrics::MetricsSink,
+    pushed: &mut BTreeMap<String, ReadCounts>,
+) {
     let Ok(c) = COUNTERS.lock() else { return };
-    let (series, now) = (read_series_since(&c, pushed, std::time::SystemTime::now()), c.reads.clone());
+    let (series, now) = (
+        read_series_since(&c, pushed, std::time::SystemTime::now()),
+        c.reads.clone(),
+    );
     drop(c);
     if !series.is_empty() && sink.try_push_series(&series).is_ok() {
         *pushed = now;
@@ -475,7 +655,10 @@ pub fn push_reads(sink: &spira_otel::metrics::MetricsSink, pushed: &mut BTreeMap
 /// counters are not locked during the post.
 pub fn push_counts(sink: &spira_otel::metrics::MetricsSink, pushed: &mut BTreeMap<Key, Counts>) {
     let Ok(c) = COUNTERS.lock() else { return };
-    let (series, now) = (series_since(&c, pushed, std::time::SystemTime::now()), c.tasks.clone());
+    let (series, now) = (
+        series_since(&c, pushed, std::time::SystemTime::now()),
+        c.tasks.clone(),
+    );
     drop(c);
     if !series.is_empty() && sink.try_push_series(&series).is_ok() {
         *pushed = now;
@@ -512,21 +695,34 @@ pub fn hold_gauges(series: Vec<spira_otel::metrics::Series>) {
 
 #[cfg(test)]
 pub fn held() -> Vec<spira_otel::metrics::Series> {
-    held_map().lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
+    held_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .cloned()
+        .collect()
 }
 
 /// Pushes every held gauge in one request, and forgets each one pushed: a sample re-sent with its
 /// old timestamp makes VictoriaMetrics reset its rollup result cache. The map is not locked during the post.
 pub fn push_held(sink: &spira_otel::metrics::MetricsSink) {
     let map = held_map();
-    let series: Vec<_> = map.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    let series: Vec<_> = map
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .cloned()
+        .collect();
     if series.is_empty() || sink.try_push_series(&series).is_err() {
         return;
     }
     let mut held = map.lock().unwrap_or_else(|e| e.into_inner());
     for sent in series {
         let key = (sent.name, sent.labels);
-        if held.get(&key).is_some_and(|now| now.at == sent.at && now.value.to_bits() == sent.value.to_bits()) {
+        if held
+            .get(&key)
+            .is_some_and(|now| now.at == sent.at && now.value.to_bits() == sent.value.to_bits())
+        {
             held.remove(&key);
         }
     }
@@ -535,38 +731,80 @@ pub fn push_held(sink: &spira_otel::metrics::MetricsSink) {
 /// Resident bytes from a `/proc/<pid>/status` text: its `VmRSS` line, which the kernel reports
 /// in kB, so no page size is assumed.
 fn rss_bytes_of(status: &str) -> Option<u64> {
-    let kb = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+    let kb = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
     Some(kb * 1024)
 }
 
 /// Anonymous resident bytes from a `/proc/<pid>/status` text: its `RssAnon` line (kB).
 fn rss_anon_bytes_of(status: &str) -> Option<u64> {
-    let kb = status.lines().find_map(|l| l.strip_prefix("RssAnon:"))?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+    let kb = status
+        .lines()
+        .find_map(|l| l.strip_prefix("RssAnon:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
     Some(kb * 1024)
 }
 
 /// One log line: this process's RssAnon at `at`, or nothing where `/proc` does not say.
 pub fn rss_anon_line(at: &str) -> Option<String> {
-    let bytes = crate::disk::read_to_string(format!("{}/status", system_paths::PROC_SELF)).ok().as_deref().and_then(rss_anon_bytes_of)?;
-    Some(format!("spira-lc serve: rss-anon {at} {} MB", bytes / (1024 * 1024)))
+    let bytes = crate::disk::read_to_string(format!("{}/status", system_paths::PROC_SELF))
+        .ok()
+        .as_deref()
+        .and_then(rss_anon_bytes_of)?;
+    Some(format!(
+        "spira-lc serve: rss-anon {at} {} MB",
+        bytes / (1024 * 1024)
+    ))
 }
 
-static VERBS_SEEN: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+static VERBS_SEEN: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
 
 /// True the first time this process is asked about `verb`.
 pub fn first_of_verb(verb: &str) -> bool {
-    VERBS_SEEN.lock().map(|mut seen| seen.insert(verb.to_string())).unwrap_or(false)
+    VERBS_SEEN
+        .lock()
+        .map(|mut seen| seen.insert(verb.to_string()))
+        .unwrap_or(false)
 }
 
 /// Pushes this process's resident memory as the gauge `spira_lc_rss_bytes`.
 pub fn push_rss(sink: &spira_otel::metrics::MetricsSink) {
-    let Some(bytes) = crate::disk::read_to_string(format!("{}/status", system_paths::PROC_SELF)).ok().as_deref().and_then(rss_bytes_of) else { return };
-    sink.push(&[spira_otel::metrics::Point::Gauge { name: "spira_lc_rss_bytes", value: bytes as f64 }], &[]);
+    let Some(bytes) = crate::disk::read_to_string(format!("{}/status", system_paths::PROC_SELF))
+        .ok()
+        .as_deref()
+        .and_then(rss_bytes_of)
+    else {
+        return;
+    };
+    sink.push(
+        &[spira_otel::metrics::Point::Gauge {
+            name: "spira_lc_rss_bytes",
+            value: bytes as f64,
+        }],
+        &[],
+    );
 }
 
 /// Pushes the start-up total, once, as the gauge `spira_lc_ready_ms`.
 pub fn push_ready(sink: &spira_otel::metrics::MetricsSink, ready_ms: u64) {
-    sink.push(&[spira_otel::metrics::Point::Gauge { name: "spira_lc_ready_ms", value: ready_ms as f64 }], &[]);
+    sink.push(
+        &[spira_otel::metrics::Point::Gauge {
+            name: "spira_lc_ready_ms",
+            value: ready_ms as f64,
+        }],
+        &[],
+    );
 }
 
 pub fn set_verb(verb: &str) {
@@ -586,7 +824,10 @@ pub mod threads {
 }
 
 /// Runs `body` on a new thread whose store calls are logged under `verb` and caller `lc-serve`.
-pub fn spawn_background(verb: &'static str, body: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+pub fn spawn_background(
+    verb: &'static str,
+    body: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let _holder = state_store::phases::holder_scoped(verb, SERVER_CALLER);
         set_verb(verb);
@@ -598,7 +839,10 @@ pub fn spawn_background(verb: &'static str, body: impl FnOnce() + Send + 'static
 /// The slow-query threshold from the declared `SPIRA_SLOW_QUERY_MS`; a missing or unparsable key is an `Err`, never a default.
 pub(crate) fn threshold_from(declared: Result<String, String>) -> Result<Duration, String> {
     let v = declared?;
-    v.trim().parse::<u64>().map(Duration::from_millis).map_err(|_| format!("SPIRA_SLOW_QUERY_MS is not a whole number of milliseconds: {v:?}"))
+    v.trim()
+        .parse::<u64>()
+        .map(Duration::from_millis)
+        .map_err(|_| format!("SPIRA_SLOW_QUERY_MS is not a whole number of milliseconds: {v:?}"))
 }
 
 #[cfg(test)]
@@ -614,12 +858,18 @@ fn threshold() -> Result<Duration, String> {
 }
 
 fn log_path() -> Option<std::path::PathBuf> {
-    if let Some(p) = std::env::var("SPIRA_SLOW_QUERY_LOG").ok().filter(|p| !p.is_empty()) {
+    if let Some(p) = std::env::var("SPIRA_SLOW_QUERY_LOG")
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
         return Some(p.into());
     }
     // SPIRA_RUN is declared config (spira/conf.d): the one source is $SPIRA_TOML (per Ryan
     // 2026-10-05), never this process's own environment.
-    spira_config::process::cfg("SPIRA_RUN").ok().filter(|r| !r.is_empty()).map(|r| std::path::Path::new(&r).join("slow-queries.log"))
+    spira_config::process::cfg("SPIRA_RUN")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .map(|r| std::path::Path::new(&r).join("slow-queries.log"))
 }
 
 /// SQL with every literal replaced by `?`, whitespace collapsed, and value lists folded, so
@@ -639,8 +889,13 @@ pub fn shape(sql: &str) -> String {
                 }
                 out.push('?');
             }
-            d if d.is_ascii_digit() && !out.ends_with(|p: char| p.is_alphanumeric() || p == '_') => {
-                while chars.peek().is_some_and(|n| n.is_ascii_digit() || *n == '.') {
+            d if d.is_ascii_digit()
+                && !out.ends_with(|p: char| p.is_alphanumeric() || p == '_') =>
+            {
+                while chars
+                    .peek()
+                    .is_some_and(|n| n.is_ascii_digit() || *n == '.')
+                {
                     chars.next();
                 }
                 out.push('?');
@@ -667,16 +922,26 @@ fn cap_keeping_tail(folded: &str) -> String {
     if folded.chars().count() <= SHAPE_CAP {
         return folded.to_string();
     }
-    let Some(from) = folded.find(" FROM ") else { return folded.chars().take(SHAPE_CAP).collect() };
+    let Some(from) = folded.find(" FROM ") else {
+        return folded.chars().take(SHAPE_CAP).collect();
+    };
     let tail = &folded[from + 1..];
     let room = SHAPE_CAP.saturating_sub(tail.chars().count() + 2);
     let head: String = folded[..from].chars().take(room).collect();
-    let joined = if head.is_empty() { tail.to_string() } else { format!("{head}… {tail}") };
+    let joined = if head.is_empty() {
+        tail.to_string()
+    } else {
+        format!("{head}… {tail}")
+    };
     joined.chars().take(SHAPE_CAP).collect()
 }
 
 pub fn line(epoch: i64, verb: &str, caller: &str, took: Duration, sql: &str) -> String {
-    format!("{epoch}\t{verb}\t{caller}\t{}\t{}\n", took.as_millis(), shape(sql))
+    format!(
+        "{epoch}\t{verb}\t{caller}\t{}\t{}\n",
+        took.as_millis(),
+        shape(sql)
+    )
 }
 
 pub fn record(took: Duration, sql: &str) {
@@ -684,9 +949,17 @@ pub fn record(took: Duration, sql: &str) {
     if limits().is_some_and(|l| l.waits(&verb)) {
         return;
     }
-    let verb = if verb.is_empty() { "-".to_string() } else { verb };
+    let verb = if verb.is_empty() {
+        "-".to_string()
+    } else {
+        verb
+    };
     let caller = CALLER.with(|c| c.borrow().clone());
-    let caller = if caller.is_empty() { "-".to_string() } else { caller };
+    let caller = if caller.is_empty() {
+        "-".to_string()
+    } else {
+        caller
+    };
     append(took, &verb, &caller, sql);
 }
 
@@ -725,22 +998,38 @@ pub const WAL_OVER_LINE: &str = "WAL-OVER-LINE";
 
 /// Logs a hold of the store's writer; the store calls this only for one past its threshold.
 pub fn writer_hold(hold: &WriterHold) {
-    write_line(&line(crate::db::now_epoch(), &clean(&hold.verb), &clean(&hold.caller), hold.held, WRITER_HOLD));
+    write_line(&line(
+        crate::db::now_epoch(),
+        &clean(&hold.verb),
+        &clean(&hold.caller),
+        hold.held,
+        WRITER_HOLD,
+    ));
 }
 
 /// One line per request is too many for a WAL that stays over its line.
 const WAL_OVER_LINE_EVERY_S: i64 = 60;
-static WAL_OVER_LINE_LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+static WAL_OVER_LINE_LAST: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(i64::MIN);
 
 /// Pages the slow-query log for what the WAL did to this request: a read ended by a restart
 /// past the line, or the WAL standing past it. Written whatever the request's own time was.
 pub fn wal_pages(verb: &str, caller: &str, took: Duration, reset_ended: u64, over_line: bool) {
     let (verb, caller) = (clean(verb), clean(caller));
     if reset_ended > 0 {
-        write_line(&line(crate::db::now_epoch(), &verb, &caller, took, WAL_RESET_ENDED));
+        write_line(&line(
+            crate::db::now_epoch(),
+            &verb,
+            &caller,
+            took,
+            WAL_RESET_ENDED,
+        ));
     }
     let now = crate::db::now_epoch();
-    if over_line && now.saturating_sub(WAL_OVER_LINE_LAST.load(std::sync::atomic::Ordering::SeqCst)) >= WAL_OVER_LINE_EVERY_S {
+    if over_line
+        && now.saturating_sub(WAL_OVER_LINE_LAST.load(std::sync::atomic::Ordering::SeqCst))
+            >= WAL_OVER_LINE_EVERY_S
+    {
         WAL_OVER_LINE_LAST.store(now, std::sync::atomic::Ordering::SeqCst);
         write_line(&line(now, &verb, &caller, took, WAL_OVER_LINE));
     }
@@ -752,10 +1041,20 @@ mod tests {
     use spira_test_id::test_id;
 
     fn limits(waiting: &[&str]) -> Limits {
-        Limits { answer_ms: 100, waiting: waiting.iter().map(|w| w.to_string()).collect() }
+        Limits {
+            answer_ms: 100,
+            waiting: waiting.iter().map(|w| w.to_string()).collect(),
+        }
     }
 
-    fn feed(l: &mut Latency, lim: &Limits, method: &str, caller: &str, at: std::time::Instant, ms: &[u64]) {
+    fn feed(
+        l: &mut Latency,
+        lim: &Limits,
+        method: &str,
+        caller: &str,
+        at: std::time::Instant,
+        ms: &[u64],
+    ) {
         for m in ms {
             l.record(lim, method, caller, at, *m);
         }
@@ -779,24 +1078,38 @@ mod tests {
     #[test_id(t0xj0zz)]
     #[test]
     fn one_call_over_the_limit_raises_one_red_for_its_own_pair() {
-        let (lim, t0, mut l) = (limits(&["watch"]), std::time::Instant::now(), Latency::default());
+        let (lim, t0, mut l) = (
+            limits(&["watch"]),
+            std::time::Instant::now(),
+            Latency::default(),
+        );
         let mut sift = vec![30u64; 20];
         sift.push(150);
         feed(&mut l, &lim, "claimable", "sift", t0, &sift);
         feed(&mut l, &lim, "claimable", "queue", t0, &[30; 20]);
         assert_eq!(l.transitions(&lim, t0, 7), ["7\tLC-LATENCY\tRED\tclaimable\tsift\tover=1/21\tp50=30ms\tp95=30ms\tmax=150ms\tlimit=100ms"]);
-        assert!(l.transitions(&lim, t0, 8).is_empty(), "a pair stays red without repeating");
+        assert!(
+            l.transitions(&lim, t0, 8).is_empty(),
+            "a pair stays red without repeating"
+        );
     }
 
     #[test_id(t4skdoo)]
     #[test]
     fn a_red_pair_clears_once_the_window_holds_no_call_over_the_limit() {
-        let (lim, t0, mut l) = (limits(&["watch"]), std::time::Instant::now(), Latency::default());
+        let (lim, t0, mut l) = (
+            limits(&["watch"]),
+            std::time::Instant::now(),
+            Latency::default(),
+        );
         feed(&mut l, &lim, "claimable", "sift", t0, &[30, 150]);
         assert_eq!(l.transitions(&lim, t0, 1).len(), 1);
         let later = t0 + LATENCY_WINDOW + Duration::from_secs(1);
         feed(&mut l, &lim, "claimable", "sift", later, &[30; 3]);
-        assert_eq!(l.transitions(&lim, later, 9), ["9\tLC-LATENCY\tCLEAR\tclaimable\tsift\tlimit=100ms"]);
+        assert_eq!(
+            l.transitions(&lim, later, 9),
+            ["9\tLC-LATENCY\tCLEAR\tclaimable\tsift\tlimit=100ms"]
+        );
         assert!(l.transitions(&lim, later, 10).is_empty());
     }
 
@@ -814,13 +1127,21 @@ mod tests {
     #[test_id(tc6usev)]
     #[test]
     fn the_waiting_verbs_exempt_come_from_the_configuration() {
-        let (lim, t0, mut l) = (limits(&["watch", "foo-poll"]), std::time::Instant::now(), Latency::default());
+        let (lim, t0, mut l) = (
+            limits(&["watch", "foo-poll"]),
+            std::time::Instant::now(),
+            Latency::default(),
+        );
         feed(&mut l, &lim, "foo-poll", "x", t0, &[3000; 20]);
         feed(&mut l, &lim, "watch", "x", t0, &[3000; 20]);
         assert!(l.transitions(&lim, t0, 1).is_empty());
         let lim = limits(&["watch"]);
         feed(&mut l, &lim, "foo-poll", "x", t0, &[3000; 20]);
-        assert_eq!(l.transitions(&lim, t0, 2).len(), 1, "a verb the list does not name is held to the limit");
+        assert_eq!(
+            l.transitions(&lim, t0, 2).len(),
+            1,
+            "a verb the list does not name is held to the limit"
+        );
     }
 
     #[test_id(txkct29)]
@@ -831,7 +1152,11 @@ mod tests {
         feed(&mut l, &lim, "work:search", "x", t0, &[40000; 20]);
         assert!(l.transitions(&lim, t0, 1).is_empty());
         feed(&mut l, &lim, "work:submit", "x", t0, &[4000]);
-        assert_eq!(l.transitions(&lim, t0, 2).len(), 1, "a verb recorded for the scheduler is a store write, held to the limit");
+        assert_eq!(
+            l.transitions(&lim, t0, 2).len(),
+            1,
+            "a verb recorded for the scheduler is a store write, held to the limit"
+        );
     }
 
     #[test_id(tcw2d9p)]
@@ -850,27 +1175,81 @@ mod tests {
     #[test_id(tubxbzw)]
     #[test]
     fn a_slow_open_items_is_held_to_the_limit_and_named_in_its_own_log_lines() {
-        let argv: Vec<String> = ["work", "-", "open-items", "--repo", "spira"].map(String::from).to_vec();
+        let argv: Vec<String> = ["work", "-", "open-items", "--repo", "spira"]
+            .map(String::from)
+            .to_vec();
         let method = method_of(&argv);
-        assert!(limits(&[]).is_over(&method, 150), "not exempted as a batch job");
+        assert!(
+            limits(&[]).is_over(&method, 150),
+            "not exempted as a batch job"
+        );
         assert_eq!(measured_of("work", &method), "work:open-items");
-        assert_eq!(measured_of("work", "work:list"), "work", "counted under work");
-        assert_eq!(logged_of(measured_of("work", "work:list"), "work:list"), "work:list", "logged under its lane verb");
+        assert_eq!(
+            measured_of("work", "work:list"),
+            "work",
+            "counted under work"
+        );
+        assert_eq!(
+            logged_of(measured_of("work", "work:list"), "work:list"),
+            "work:list",
+            "logged under its lane verb"
+        );
         assert_eq!(logged_of("content", "content"), "content");
-        assert_eq!(logged_of("work", "work:a\tb\nc"), "work:a_b_c", "the lane word is the client's and must not break the line");
+        assert_eq!(
+            logged_of("work", "work:a\tb\nc"),
+            "work:a_b_c",
+            "the lane word is the client's and must not break the line"
+        );
     }
 
     #[test_id(tlpkksv)]
     #[test]
     fn calls_over_the_limit_are_counted_by_verb_and_caller() {
-        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(150), 0, Ending::default());
-        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(20), 0, Ending::default());
-        request_done("over-probe-wait", "watch", "over-probe-caller", None, Duration::from_millis(5000), 0, Ending::default());
+        request_done(
+            "over-probe",
+            "over-probe",
+            "over-probe-caller",
+            None,
+            Duration::from_millis(150),
+            0,
+            Ending::default(),
+        );
+        request_done(
+            "over-probe",
+            "over-probe",
+            "over-probe-caller",
+            None,
+            Duration::from_millis(20),
+            0,
+            Ending::default(),
+        );
+        request_done(
+            "over-probe-wait",
+            "watch",
+            "over-probe-caller",
+            None,
+            Duration::from_millis(5000),
+            0,
+            Ending::default(),
+        );
         let c = COUNTERS.lock().unwrap();
         let got = series_since(&c, &BTreeMap::new(), std::time::SystemTime::now());
-        let over = |verb: &str| got.iter().find(|s| s.name == "spira_lc_requests_over" && s.labels.contains(&("verb".into(), verb.into())) && s.labels.contains(&("caller".into(), "over-probe-caller".into()))).map(|s| s.value);
+        let over = |verb: &str| {
+            got.iter()
+                .find(|s| {
+                    s.name == "spira_lc_requests_over"
+                        && s.labels.contains(&("verb".into(), verb.into()))
+                        && s.labels
+                            .contains(&("caller".into(), "over-probe-caller".into()))
+                })
+                .map(|s| s.value)
+        };
         assert_eq!(over("over-probe"), Some(1.0));
-        assert_eq!(over("over-probe-wait"), None, "a waiting verb is never over");
+        assert_eq!(
+            over("over-probe-wait"),
+            None,
+            "a waiting verb is never over"
+        );
     }
 
     #[test_id(toqkeuh)]
@@ -880,14 +1259,48 @@ mod tests {
             ANSWER_KEY => Ok("250".to_string()),
             _ => Ok("watch, foo-poll".to_string()),
         };
-        assert_eq!(answer_limits_from(ok).unwrap(), Limits { answer_ms: 250, waiting: vec!["watch".into(), "foo-poll".into()] });
-        let e = answer_limits_from(|k| Err(format!("{k} is not a registered config key"))).unwrap_err();
+        assert_eq!(
+            answer_limits_from(ok).unwrap(),
+            Limits {
+                answer_ms: 250,
+                waiting: vec!["watch".into(), "foo-poll".into()]
+            }
+        );
+        let e =
+            answer_limits_from(|k| Err(format!("{k} is not a registered config key"))).unwrap_err();
         assert!(e.contains("SPIRA_LC_ANSWER_MS"), "{e}");
-        let e = answer_limits_from(|k| if k == ANSWER_KEY { Ok("fast".into()) } else { Ok(String::new()) }).unwrap_err();
+        let e = answer_limits_from(|k| {
+            if k == ANSWER_KEY {
+                Ok("fast".into())
+            } else {
+                Ok(String::new())
+            }
+        })
+        .unwrap_err();
         assert!(e.contains("SPIRA_LC_ANSWER_MS"), "{e}");
-        let e = answer_limits_from(|k| if k == ANSWER_KEY { Ok("100".into()) } else { Err("unset".into()) }).unwrap_err();
-        assert!(e.contains("SPIRA_LC_WAITING_VERBS") || e.contains("lc_waiting_verbs"), "{e}");
-        assert!(answer_limits_from(|k| Ok(if k == ANSWER_KEY { "100".into() } else { String::new() })).unwrap().waiting.is_empty(), "an empty list exempts nothing");
+        let e = answer_limits_from(|k| {
+            if k == ANSWER_KEY {
+                Ok("100".into())
+            } else {
+                Err("unset".into())
+            }
+        })
+        .unwrap_err();
+        assert!(
+            e.contains("SPIRA_LC_WAITING_VERBS") || e.contains("lc_waiting_verbs"),
+            "{e}"
+        );
+        assert!(
+            answer_limits_from(|k| Ok(if k == ANSWER_KEY {
+                "100".into()
+            } else {
+                String::new()
+            }))
+            .unwrap()
+            .waiting
+            .is_empty(),
+            "an empty list exempts nothing"
+        );
     }
 
     #[test_id(t0c1xjn)]
@@ -898,13 +1311,20 @@ mod tests {
         assert_eq!(a(&["work", "sp-x", "groom", "sweep"]), "work:groom");
         assert_eq!(a(&["ops-view", "ops_live"]), "ops-view:ops_live");
         assert_eq!(a(&["ops-view", "ops_dwell"]), "ops-view:ops_dwell");
-        assert_eq!(a(&["ops-view", "not-a-view"]), "ops-view", "an unknown argument is no new label");
+        assert_eq!(
+            a(&["ops-view", "not-a-view"]),
+            "ops-view",
+            "an unknown argument is no new label"
+        );
     }
 
     #[test_id(tg0jzvd)]
     #[test]
     fn spira_caller_is_read_from_the_environment_block() {
-        assert_eq!(env_caller(b"A=1\0SPIRA_CALLER=batcher\0B=2\0").as_deref(), Some("batcher"));
+        assert_eq!(
+            env_caller(b"A=1\0SPIRA_CALLER=batcher\0B=2\0").as_deref(),
+            Some("batcher")
+        );
         assert_eq!(env_caller(b"A=1\0SPIRA_CALLER=\0"), None);
         assert_eq!(env_caller(b"XSPIRA_CALLER=y\0"), None);
     }
@@ -912,9 +1332,18 @@ mod tests {
     #[test_id(tro6n8g)]
     #[test]
     fn a_parent_is_named_by_program_and_subcommand() {
-        assert_eq!(cmdline_caller(b"cockpit-collect\0core\0--x\0").as_deref(), Some("cockpit-collect/core"));
-        assert_eq!(cmdline_caller(b"usr/bin/batcher\0sifts\0").as_deref(), Some("batcher/sifts"));
-        assert_eq!(cmdline_caller(b"bin/bash\0-e\0/x/bead-sweep.sh\0watch\0").as_deref(), Some("bead-sweep.sh/watch"));
+        assert_eq!(
+            cmdline_caller(b"cockpit-collect\0core\0--x\0").as_deref(),
+            Some("cockpit-collect/core")
+        );
+        assert_eq!(
+            cmdline_caller(b"usr/bin/batcher\0sifts\0").as_deref(),
+            Some("batcher/sifts")
+        );
+        assert_eq!(
+            cmdline_caller(b"bin/bash\0-e\0/x/bead-sweep.sh\0watch\0").as_deref(),
+            Some("bead-sweep.sh/watch")
+        );
         assert_eq!(cmdline_caller(b"queue\0").as_deref(), Some("queue"));
         assert_eq!(cmdline_caller(b""), None);
     }
@@ -922,10 +1351,20 @@ mod tests {
     #[test_id(tr0wbd9)]
     #[test]
     fn wrappers_are_recognised_and_programs_are_not() {
-        for w in [&b"timeout\x0030\0spira-lc\0show\0"[..], b"usr/bin/env\0X=1\0y\0", b"nice\0-n\x0010\0z\0", b"bash\0-c\0. lib; f\0"] {
+        for w in [
+            &b"timeout\x0030\0spira-lc\0show\0"[..],
+            b"usr/bin/env\0X=1\0y\0",
+            b"nice\0-n\x0010\0z\0",
+            b"bash\0-c\0. lib; f\0",
+        ] {
             assert!(is_wrapper(w), "{:?}", String::from_utf8_lossy(w));
         }
-        for p in [&b"gate-worker\0run\0"[..], b"bash\0-e\0/x/bead-sweep.sh\0watch\0", b"batcher\0sifts\0", b""] {
+        for p in [
+            &b"gate-worker\0run\0"[..],
+            b"bash\0-e\0/x/bead-sweep.sh\0watch\0",
+            b"batcher\0sifts\0",
+            b"",
+        ] {
             assert!(!is_wrapper(p), "{:?}", String::from_utf8_lossy(p));
         }
     }
@@ -933,7 +1372,8 @@ mod tests {
     #[test_id(t6bj1dz)]
     #[test]
     fn shape_drops_values_and_folds_lists() {
-        let a = shape("SELECT * FROM bead WHERE id = 'sp-1' AND version = 12 AND s IN ('a','b', 'c')");
+        let a =
+            shape("SELECT * FROM bead WHERE id = 'sp-1' AND version = 12 AND s IN ('a','b', 'c')");
         let b = shape("SELECT  *\nFROM bead WHERE id = 'x\\'y' AND version = 7 AND s IN ('z')");
         assert_eq!(a, b);
         assert!(!a.contains("sp-1") && !a.contains("12"));
@@ -943,7 +1383,10 @@ mod tests {
     #[test_id(tekp1ee)]
     #[test]
     fn a_long_shape_keeps_its_where_and_gives_up_the_select_list() {
-        let list = crate::content_sql::List { labels_any: vec!["x".into()], ..Default::default() };
+        let list = crate::content_sql::List {
+            labels_any: vec!["x".into()],
+            ..Default::default()
+        };
         let got = shape(&list.issues_sql("`d`"));
         assert!(got.contains("WHERE") && got.contains("labels"), "{got}");
         assert!(got.chars().count() <= 300, "{got}");
@@ -956,17 +1399,27 @@ mod tests {
         assert_eq!(shape(&no_from).chars().count(), 300);
         let long_tail = format!("SELECT a FROM t WHERE {}", "x = y AND ".repeat(60));
         let got = shape(&long_tail);
-        assert!(got.starts_with("FROM t WHERE") && got.chars().count() == 300, "{got}");
+        assert!(
+            got.starts_with("FROM t WHERE") && got.chars().count() == 300,
+            "{got}"
+        );
     }
 
     #[test_id(thy1ayi)]
     #[test]
     fn a_threshold_the_config_does_not_declare_is_refused_by_name() {
-        let missing = "SPIRA_SLOW_QUERY_MS is not a registered config key (spira/conf.d) — refusing".to_string();
+        let missing =
+            "SPIRA_SLOW_QUERY_MS is not a registered config key (spira/conf.d) — refusing"
+                .to_string();
         let e = threshold_from(Err(missing)).unwrap_err();
         assert!(e.contains("SPIRA_SLOW_QUERY_MS"), "{e}");
-        assert_eq!(threshold_from(Ok("250".into())).unwrap(), Duration::from_millis(250));
-        assert!(threshold_from(Ok("fast".into())).unwrap_err().contains("SPIRA_SLOW_QUERY_MS"));
+        assert_eq!(
+            threshold_from(Ok("250".into())).unwrap(),
+            Duration::from_millis(250)
+        );
+        assert!(threshold_from(Ok("fast".into()))
+            .unwrap_err()
+            .contains("SPIRA_SLOW_QUERY_MS"));
     }
 
     #[test_id(tkzthj3)]
@@ -986,11 +1439,22 @@ mod tests {
         set_caller("spira-lc");
         record(Duration::from_millis(500), "SELECT 1");
         assert!(!log.exists());
-        record(Duration::from_millis(1500), "SELECT * FROM bead WHERE id = 'a'");
+        record(
+            Duration::from_millis(1500),
+            "SELECT * FROM bead WHERE id = 'a'",
+        );
         let got = std::fs::read_to_string(&log).unwrap();
         assert_eq!(got.lines().count(), 1);
         let f: Vec<&str> = got.trim_end().split('\t').collect();
-        assert_eq!((f[1], f[2], f[3], f[4]), ("list", "spira-lc", "1500", "SELECT * FROM bead WHERE id = ?"));
+        assert_eq!(
+            (f[1], f[2], f[3], f[4]),
+            (
+                "list",
+                "spira-lc",
+                "1500",
+                "SELECT * FROM bead WHERE id = ?"
+            )
+        );
     }
 
     #[test_id(ty2mxt0)]
@@ -1016,12 +1480,37 @@ mod tests {
         let d = testkit::TempDir::new("slow-bg");
         let log = d.join("s.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
-        for verb in [threads::PLAN_MIRROR, threads::CONTENT_COMMITTER, threads::SETTLE, threads::SWEEP, threads::WRITER_GRANTS] {
-            spawn_background(verb, || record(Duration::from_millis(5000), "SELECT 1")).join().unwrap();
+        for verb in [
+            threads::PLAN_MIRROR,
+            threads::CONTENT_COMMITTER,
+            threads::SETTLE,
+            threads::SWEEP,
+            threads::WRITER_GRANTS,
+        ] {
+            spawn_background(verb, || record(Duration::from_millis(5000), "SELECT 1"))
+                .join()
+                .unwrap();
         }
         let got = std::fs::read_to_string(&log).unwrap();
-        let fields: Vec<(String, String)> = got.lines().map(|l| (l.split('\t').nth(1).unwrap().to_string(), l.split('\t').nth(2).unwrap().to_string())).collect();
-        let want: Vec<(String, String)> = ["plan-mirror", "content-committer", "settle", "sweep", "writer-grants"].iter().map(|v| (v.to_string(), "lc-serve".to_string())).collect();
+        let fields: Vec<(String, String)> = got
+            .lines()
+            .map(|l| {
+                (
+                    l.split('\t').nth(1).unwrap().to_string(),
+                    l.split('\t').nth(2).unwrap().to_string(),
+                )
+            })
+            .collect();
+        let want: Vec<(String, String)> = [
+            "plan-mirror",
+            "content-committer",
+            "settle",
+            "sweep",
+            "writer-grants",
+        ]
+        .iter()
+        .map(|v| (v.to_string(), "lc-serve".to_string()))
+        .collect();
         assert_eq!(fields, want, "{got}");
     }
 
@@ -1032,19 +1521,83 @@ mod tests {
         let log = d.join("s.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
         THRESHOLD_MS.with(|t| t.set(0));
-        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(40), 0, Ending::default());
-        request_done("other-verb", "other-verb", "other", None, Duration::from_millis(7), 0, Ending::default());
-        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(60), 0, Ending::default());
-        request_done("work", "work:read", "probe\tcaller", None, Duration::from_millis(9000), 0, Ending::default());
-        let got: String = std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.contains("\tprobe-verb\t")).map(|l| format!("{l}\n")).collect();
+        request_done(
+            "probe-verb",
+            "probe-verb",
+            "probe\tcaller",
+            None,
+            Duration::from_millis(40),
+            0,
+            Ending::default(),
+        );
+        request_done(
+            "other-verb",
+            "other-verb",
+            "other",
+            None,
+            Duration::from_millis(7),
+            0,
+            Ending::default(),
+        );
+        request_done(
+            "probe-verb",
+            "probe-verb",
+            "probe\tcaller",
+            None,
+            Duration::from_millis(60),
+            0,
+            Ending::default(),
+        );
+        request_done(
+            "work",
+            "work:read",
+            "probe\tcaller",
+            None,
+            Duration::from_millis(9000),
+            0,
+            Ending::default(),
+        );
+        let got: String = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("\tprobe-verb\t"))
+            .map(|l| format!("{l}\n"))
+            .collect();
         assert_eq!(got.lines().count(), 2, "{got}");
         let all = std::fs::read_to_string(&log).unwrap();
-        let from_work = |l: &str| l.split('\t').nth(1).is_some_and(|v| v == "work" || v.starts_with("work:"));
-        assert!(!all.lines().any(from_work), "a brokered batch tool's runtime is not store latency: {all}");
-        assert!(got.lines().all(|l| l.split('\t').collect::<Vec<_>>()[1..] == ["probe-verb", "probe_caller", l.split('\t').nth(3).unwrap(), "REQUEST"][..]), "{got}");
+        let from_work = |l: &str| {
+            l.split('\t')
+                .nth(1)
+                .is_some_and(|v| v == "work" || v.starts_with("work:"))
+        };
+        assert!(
+            !all.lines().any(from_work),
+            "a brokered batch tool's runtime is not store latency: {all}"
+        );
+        assert!(
+            got.lines().all(|l| l.split('\t').collect::<Vec<_>>()[1..]
+                == [
+                    "probe-verb",
+                    "probe_caller",
+                    l.split('\t').nth(3).unwrap(),
+                    "REQUEST"
+                ][..]),
+            "{got}"
+        );
         let s: serde_json::Value = serde_json::from_str(&stats_json()).unwrap();
-        assert_eq!(s["verbs"]["probe-verb"], serde_json::json!({"count": 2, "total_ms": 100}));
-        assert!(s["callers"].as_array().unwrap().iter().any(|c| c["verb"] == "probe-verb" && c["caller"] == "probe_caller" && c["task"] == "-" && c["count"] == 2 && c["total_ms"] == 100));
+        assert_eq!(
+            s["verbs"]["probe-verb"],
+            serde_json::json!({"count": 2, "total_ms": 100})
+        );
+        assert!(s["callers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["verb"] == "probe-verb"
+                && c["caller"] == "probe_caller"
+                && c["task"] == "-"
+                && c["count"] == 2
+                && c["total_ms"] == 100));
     }
 
     #[test_id(toxf2sm)]
@@ -1055,15 +1608,31 @@ mod tests {
         let idle = ("w".to_string(), "who".to_string(), "-".to_string());
         c.tasks.insert(key.clone(), (3, 1500, 0, 0));
         c.tasks.insert(idle.clone(), (2, 40, 0, 0));
-        let sink = spira_otel::metrics::MetricsSink::new(None, "spira-lc", Duration::from_millis(1));
+        let sink =
+            spira_otel::metrics::MetricsSink::new(None, "spira-lc", Duration::from_millis(1));
         let at = std::time::SystemTime::now();
         let mut pushed = BTreeMap::new();
         pushed.insert(idle.clone(), (2, 40, 0, 0));
         let got = series_since(&c, &pushed, at);
         let flat: Vec<(String, f64)> = got.iter().map(|s| (s.name.clone(), s.value)).collect();
-        assert_eq!(flat, [("spira_lc_requests".to_string(), 3.0), ("spira_lc_request_seconds".to_string(), 1.5)], "the unmoved key yields nothing");
+        assert_eq!(
+            flat,
+            [
+                ("spira_lc_requests".to_string(), 3.0),
+                ("spira_lc_request_seconds".to_string(), 1.5)
+            ],
+            "the unmoved key yields nothing"
+        );
         let encoded = format!("{:?}", sink.encode_series(&got));
-        for l in ["verb", "caller", "task", "asks", "who", "spira_lc_requests", "spira_lc_request_seconds"] {
+        for l in [
+            "verb",
+            "caller",
+            "task",
+            "asks",
+            "who",
+            "spira_lc_requests",
+            "spira_lc_request_seconds",
+        ] {
             assert!(encoded.contains(l), "{l} missing from {encoded}");
         }
         pushed.insert(key.clone(), (3, 1500, 0, 0));
@@ -1076,18 +1645,52 @@ mod tests {
     #[test_id(t3o0b28)]
     #[test]
     fn children_started_are_pushed_by_verb_caller_and_task_as_the_delta() {
-        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 2, Ending::default());
-        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 1, Ending::default());
+        request_done(
+            "kid-verb",
+            "kid-verb",
+            "kid-caller",
+            None,
+            Duration::from_millis(1),
+            2,
+            Ending::default(),
+        );
+        request_done(
+            "kid-verb",
+            "kid-verb",
+            "kid-caller",
+            None,
+            Duration::from_millis(1),
+            1,
+            Ending::default(),
+        );
         let at = std::time::SystemTime::now();
         let c = COUNTERS.lock().unwrap();
-        let mine = |series: Vec<spira_otel::metrics::Series>| series.into_iter().filter(|s| s.labels.contains(&("verb".to_string(), "kid-verb".to_string()))).collect::<Vec<_>>();
+        let mine = |series: Vec<spira_otel::metrics::Series>| {
+            series
+                .into_iter()
+                .filter(|s| {
+                    s.labels
+                        .contains(&("verb".to_string(), "kid-verb".to_string()))
+                })
+                .collect::<Vec<_>>()
+        };
         let got = mine(series_since(&c, &BTreeMap::new(), at));
         let kids: Vec<_> = got.iter().filter(|s| s.name == CHILDREN).collect();
         assert_eq!(kids.len(), 1, "{got:?}");
         assert_eq!(kids[0].value, 3.0);
-        assert!(kids[0].labels.contains(&("caller".to_string(), "kid-caller".to_string())) && kids[0].labels.contains(&("task".to_string(), "-".to_string())));
+        assert!(
+            kids[0]
+                .labels
+                .contains(&("caller".to_string(), "kid-caller".to_string()))
+                && kids[0]
+                    .labels
+                    .contains(&("task".to_string(), "-".to_string()))
+        );
         let pushed = c.tasks.clone();
-        assert!(mine(series_since(&c, &pushed, at)).is_empty(), "nothing moved, nothing pushed");
+        assert!(
+            mine(series_since(&c, &pushed, at)).is_empty(),
+            "nothing moved, nothing pushed"
+        );
     }
 
     #[test_id(t7kq2md)]
@@ -1095,7 +1698,10 @@ mod tests {
     fn an_interval_with_no_child_started_pushes_a_zero() {
         let s = children_started_series(7, 7, std::time::SystemTime::now());
         assert_eq!((s.name.as_str(), s.value), (CHILDREN_STARTED, 0.0));
-        assert_eq!(children_started_series(10, 7, std::time::SystemTime::now()).value, 3.0);
+        assert_eq!(
+            children_started_series(10, 7, std::time::SystemTime::now()).value,
+            3.0
+        );
     }
 
     #[test_id(tn3c8vb)]
@@ -1119,7 +1725,15 @@ mod tests {
     #[test]
     fn a_child_a_request_started_moves_the_whole_process_count() {
         let before = PROCESS_CHILDREN.load(Ordering::Relaxed);
-        request_done("whole-verb", "whole-verb", "whole-caller", None, Duration::from_millis(1), 4, Ending::default());
+        request_done(
+            "whole-verb",
+            "whole-verb",
+            "whole-caller",
+            None,
+            Duration::from_millis(1),
+            4,
+            Ending::default(),
+        );
         assert!(PROCESS_CHILDREN.load(Ordering::Relaxed) >= before + 4);
     }
 
@@ -1134,12 +1748,22 @@ mod tests {
         }
         c.reads.entry("show".to_string()).or_default().1 += 4;
         let got = read_series_since(&c, &BTreeMap::new(), std::time::SystemTime::now());
-        let total = |name: &str, verb: &str| got.iter().filter(|s| s.name == name && s.labels == [("verb".to_string(), verb.to_string())]).map(|s| s.value).sum::<f64>();
+        let total = |name: &str, verb: &str| {
+            got.iter()
+                .filter(|s| s.name == name && s.labels == [("verb".to_string(), verb.to_string())])
+                .map(|s| s.value)
+                .sum::<f64>()
+        };
         assert_eq!(total(READS_ENDED, "list"), 3.0);
         assert_eq!(total(READS_OVERRAN, "show"), 4.0);
         assert_eq!(total(READS_OVERRAN, "list"), 0.0);
         let pushed = BTreeMap::from([("list".to_string(), (3, 0, 0))]);
-        assert!(read_series_since(&c, &pushed, std::time::SystemTime::now()).iter().all(|s| s.labels[0].1 != "list"), "only the delta");
+        assert!(
+            read_series_since(&c, &pushed, std::time::SystemTime::now())
+                .iter()
+                .all(|s| s.labels[0].1 != "list"),
+            "only the delta"
+        );
     }
 
     #[test_id(tpjupr9)]
@@ -1149,10 +1773,21 @@ mod tests {
         gate_waited("list", Duration::from_millis(70));
         gate_waited("list", Duration::from_millis(30));
         let got = take_gate_wait_series(std::time::SystemTime::now());
-        let list: Vec<_> = got.iter().filter(|s| s.name == GATE_WAIT_MAX_SECONDS && s.labels == [("verb".to_string(), "list".to_string())]).collect();
+        let list: Vec<_> = got
+            .iter()
+            .filter(|s| {
+                s.name == GATE_WAIT_MAX_SECONDS
+                    && s.labels == [("verb".to_string(), "list".to_string())]
+            })
+            .collect();
         assert_eq!(list.len(), 1);
         assert!((list[0].value - 0.07).abs() < 1e-9, "{}", list[0].value);
-        assert!(take_gate_wait_series(std::time::SystemTime::now()).iter().all(|s| s.labels[0].1 != "list"), "taken once");
+        assert!(
+            take_gate_wait_series(std::time::SystemTime::now())
+                .iter()
+                .all(|s| s.labels[0].1 != "list"),
+            "taken once"
+        );
     }
 
     struct SignalClock {
@@ -1168,7 +1803,10 @@ mod tests {
             let now = self.inner.now_ms();
             // the restart's first reading precedes its gate; its second is taken with the gate held
             if *self.restart_thread.lock().unwrap() == Some(std::thread::current().id())
-                && self.restart_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+                && self
+                    .restart_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    == 1
             {
                 if let Some(tx) = self.started.lock().unwrap().take() {
                     let _ = tx.send(());
@@ -1183,7 +1821,8 @@ mod tests {
 
     #[test_id(t7r5s2e)]
     #[test]
-    fn a_read_the_forced_wal_restart_held_past_its_limit_is_counted_by_reset_and_one_ended_at_the_limit_is_not() {
+    fn a_read_the_forced_wal_restart_held_past_its_limit_is_counted_by_reset_and_one_ended_at_the_limit_is_not(
+    ) {
         use state_store::Backend;
         use state_store_sqlite::{Options, SqliteBackend};
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1195,8 +1834,17 @@ mod tests {
         let (release_tx, release_rx) = channel::<()>();
         let (started_tx, started_rx) = channel::<()>();
         let (proceed_tx, proceed_rx) = channel::<()>();
-        let clock = Arc::new(SignalClock { inner: runtime::ports::VirtualClock::new(0), restart_thread: Mutex::new(None), started: Mutex::new(Some(started_tx)), proceed: Mutex::new(Some(proceed_rx)), restart_calls: Default::default() });
-        let (armed, slow) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let clock = Arc::new(SignalClock {
+            inner: runtime::ports::VirtualClock::new(0),
+            restart_thread: Mutex::new(None),
+            started: Mutex::new(Some(started_tx)),
+            proceed: Mutex::new(Some(proceed_rx)),
+            restart_calls: Default::default(),
+        });
+        let (armed, slow) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
         let probe = {
             let (armed, slow, clock) = (armed.clone(), slow.clone(), clock.clone());
             let (held_tx, release_rx) = (Mutex::new(held_tx), Mutex::new(release_rx));
@@ -1209,10 +1857,27 @@ mod tests {
                 }
             }) as Arc<dyn Fn() + Send + Sync>
         };
-        let opts = Options { max_read_ms: 100, readers: 3, clock: clock.clone(), checkpoint_every: u64::MAX, wal_line_bytes: u64::MAX, read_probe: Some(probe), ..Options::default() };
+        let opts = Options {
+            max_read_ms: 100,
+            readers: 3,
+            clock: clock.clone(),
+            checkpoint_every: u64::MAX,
+            wal_line_bytes: u64::MAX,
+            read_probe: Some(probe),
+            ..Options::default()
+        };
         let b = SqliteBackend::open(&dir.path().join("s.db"), opts).unwrap();
         let head = b.head().unwrap();
-        b.commit(head, &[state_store::Write::Put { key: "k".into(), value: vec![7u8; 4096], create_rev: state_store::Rev::new(head + 1, 0), prev: None }]).unwrap();
+        b.commit(
+            head,
+            &[state_store::Write::Put {
+                key: "k".into(),
+                value: vec![7u8; 4096],
+                create_rev: state_store::Rev::new(head + 1, 0),
+                prev: None,
+            }],
+        )
+        .unwrap();
         let head = b.head().unwrap();
 
         armed.store(true, Ordering::SeqCst);
@@ -1240,13 +1905,19 @@ mod tests {
         };
         let (held_rec, held_read) = read(b.clone());
         while held_rec.snapshot().open != Some("gate_wait") {
-            assert!(!held_read.is_finished(), "the held read passed the gate before the forced restart held it");
+            assert!(
+                !held_read.is_finished(),
+                "the held read passed the gate before the forced restart held it"
+            );
             std::thread::yield_now();
         }
         proceed_tx.send(()).unwrap();
         clock.inner.advance(200);
         let (pass, forced) = restart.join().unwrap().unwrap();
-        assert!(pass.busy && forced, "the restart must be a forced one that gave up: {pass:?} {forced}");
+        assert!(
+            pass.busy && forced,
+            "the restart must be a forced one that gave up: {pass:?} {forced}"
+        );
         release_tx.send(()).unwrap();
         assert!(held_read.join().unwrap().is_err());
         let _ = holder.join().unwrap();
@@ -1259,8 +1930,17 @@ mod tests {
             let s = rec.snapshot();
             reads_done(verb, s.reads_ended, s.reads_overran, s.reads_ended_by_reset);
         }
-        let got = read_series_since(&COUNTERS.lock().unwrap(), &BTreeMap::new(), std::time::SystemTime::now());
-        let total = |name: &str, verb: &str| got.iter().filter(|s| s.name == name && s.labels == [("verb".to_string(), verb.to_string())]).map(|s| s.value).sum::<f64>();
+        let got = read_series_since(
+            &COUNTERS.lock().unwrap(),
+            &BTreeMap::new(),
+            std::time::SystemTime::now(),
+        );
+        let total = |name: &str, verb: &str| {
+            got.iter()
+                .filter(|s| s.name == name && s.labels == [("verb".to_string(), verb.to_string())])
+                .map(|s| s.value)
+                .sum::<f64>()
+        };
         assert_eq!(total(READS_ENDED_BY_RESET, "reset-probe"), 1.0);
         assert_eq!(total(READS_ENDED_BY_RESET, "limit-probe"), 0.0);
         assert_eq!(total(READS_ENDED, "limit-probe"), 1.0);
@@ -1273,11 +1953,23 @@ mod tests {
         let log = d.join("slow.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
         wal_pages("quiet", "c", Duration::from_millis(3), 0, false);
-        assert!(!log.exists(), "a request the WAL did not touch writes nothing");
-        wal_pages("reset-probe", "caller x", Duration::from_millis(40), 1, false);
+        assert!(
+            !log.exists(),
+            "a request the WAL did not touch writes nothing"
+        );
+        wal_pages(
+            "reset-probe",
+            "caller x",
+            Duration::from_millis(40),
+            1,
+            false,
+        );
         let got = std::fs::read_to_string(&log).unwrap();
         let f: Vec<&str> = got.trim_end().split('\t').collect();
-        assert_eq!((f[1], f[2], f[3], f[4]), ("reset-probe", "caller_x", "40", WAL_RESET_ENDED));
+        assert_eq!(
+            (f[1], f[2], f[3], f[4]),
+            ("reset-probe", "caller_x", "40", WAL_RESET_ENDED)
+        );
     }
 
     #[test_id(t2z8p5q)]
@@ -1291,7 +1983,11 @@ mod tests {
         wal_pages("over-probe", "c", Duration::from_millis(1), 0, true);
         let got = std::fs::read_to_string(&log).unwrap();
         assert_eq!(got.lines().count(), 1, "{got}");
-        assert!(got.trim_end().ends_with(&format!("over-probe\tc\t1\t{WAL_OVER_LINE}")), "{got}");
+        assert!(
+            got.trim_end()
+                .ends_with(&format!("over-probe\tc\t1\t{WAL_OVER_LINE}")),
+            "{got}"
+        );
     }
 
     #[test_id(t4kpgzc)]
@@ -1305,22 +2001,42 @@ mod tests {
     #[test_id(towqmdb)]
     #[test]
     fn resident_memory_is_read_from_the_vmrss_line_in_kb() {
-        assert_eq!(rss_bytes_of("Name:\tspira-lc\nVmRSS:\t  2048 kB\nThreads:\t4\n"), Some(2048 * 1024));
+        assert_eq!(
+            rss_bytes_of("Name:\tspira-lc\nVmRSS:\t  2048 kB\nThreads:\t4\n"),
+            Some(2048 * 1024)
+        );
         assert_eq!(rss_bytes_of("Name:\tx\n"), None);
         let own = std::fs::read_to_string(format!("{}/status", system_paths::PROC_SELF)).unwrap();
-        assert!(rss_bytes_of(&own).is_some_and(|b| b > 0), "this process's own status names its resident size");
+        assert!(
+            rss_bytes_of(&own).is_some_and(|b| b > 0),
+            "this process's own status names its resident size"
+        );
     }
 
     #[test_id(t4lq1md)]
     #[test]
     fn a_failed_push_keeps_the_delta_for_the_next_period() {
-        request_done("push-probe", "push-probe", "who", Some("t"), Duration::from_millis(3), 0, Ending::default());
-        let unreachable = spira_otel::metrics::MetricsSink::new(None, "spira-lc", Duration::from_millis(1));
+        request_done(
+            "push-probe",
+            "push-probe",
+            "who",
+            Some("t"),
+            Duration::from_millis(3),
+            0,
+            Ending::default(),
+        );
+        let unreachable =
+            spira_otel::metrics::MetricsSink::new(None, "spira-lc", Duration::from_millis(1));
         let mut pushed = BTreeMap::new();
         push_counts(&unreachable, &mut pushed);
-        assert!(!pushed.keys().any(|k| k.0 == "push-probe"), "a failed push advances nothing");
+        assert!(
+            !pushed.keys().any(|k| k.0 == "push-probe"),
+            "a failed push advances nothing"
+        );
         let c = COUNTERS.lock().unwrap();
-        assert!(series_since(&c, &pushed, std::time::SystemTime::now()).iter().any(|s| s.labels.contains(&("verb".into(), "push-probe".into()))));
+        assert!(series_since(&c, &pushed, std::time::SystemTime::now())
+            .iter()
+            .any(|s| s.labels.contains(&("verb".into(), "push-probe".into()))));
     }
 
     #[test_id(t5s0h5b)]
@@ -1336,22 +2052,52 @@ mod tests {
     fn a_background_thread_holds_the_writer_under_its_own_verb() {
         let label = std::sync::Arc::new(Mutex::new(None));
         let seen = label.clone();
-        spawn_background(threads::SETTLE, move || *seen.lock().unwrap() = Some(state_store::phases::holder())).join().unwrap();
-        assert_eq!(label.lock().unwrap().take(), Some((threads::SETTLE.to_string(), SERVER_CALLER.to_string())));
+        spawn_background(threads::SETTLE, move || {
+            *seen.lock().unwrap() = Some(state_store::phases::holder())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            label.lock().unwrap().take(),
+            Some((threads::SETTLE.to_string(), SERVER_CALLER.to_string()))
+        );
     }
 
     fn cut_line(open: Option<&str>, holder: Option<WriterHold>) -> Vec<String> {
         let dir = testkit::TempDir::new("slow-cut-holder");
         let log = dir.join("slow.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
-        let ending = Ending { subcommand: Some("turn"), cut: true, open, holder, waited: None };
-        request_done("journal", "journal", "spira-runtime", None, Duration::from_millis(1000), 0, ending);
+        let ending = Ending {
+            subcommand: Some("turn"),
+            cut: true,
+            open,
+            holder,
+            waited: None,
+        };
+        request_done(
+            "journal",
+            "journal",
+            "spira-runtime",
+            None,
+            Duration::from_millis(1000),
+            0,
+            ending,
+        );
         let text = std::fs::read_to_string(&log).unwrap();
-        text.strip_suffix('\n').expect("one ended line").split('\t').skip(1).map(str::to_string).collect()
+        text.strip_suffix('\n')
+            .expect("one ended line")
+            .split('\t')
+            .skip(1)
+            .map(str::to_string)
+            .collect()
     }
 
     fn a_drain_hold() -> WriterHold {
-        WriterHold { verb: "sqlite-drain".into(), caller: String::new(), held: Duration::from_millis(8123) }
+        WriterHold {
+            verb: "sqlite-drain".into(),
+            caller: String::new(),
+            held: Duration::from_millis(8123),
+        }
     }
 
     #[test_id(tgwnsmt)]
@@ -1359,44 +2105,98 @@ mod tests {
     fn a_cut_waiting_for_the_writer_names_its_holder() {
         assert_eq!(
             cut_line(Some("writer_wait"), Some(a_drain_hold())),
-            ["journal:turn@writer_wait", "spira-runtime", "1000", "REQUEST-CUT", "held_by=sqlite-drain", "held_by_caller=-", "held_ms=8123"]
+            [
+                "journal:turn@writer_wait",
+                "spira-runtime",
+                "1000",
+                "REQUEST-CUT",
+                "held_by=sqlite-drain",
+                "held_by_caller=-",
+                "held_ms=8123"
+            ]
         );
     }
 
     #[test_id(tum360s)]
     #[test]
     fn a_cut_waiting_for_a_writer_nobody_held_says_so() {
-        assert_eq!(cut_line(Some("writer_wait"), None), ["journal:turn@writer_wait", "spira-runtime", "1000", "REQUEST-CUT", "held_by=-"]);
+        assert_eq!(
+            cut_line(Some("writer_wait"), None),
+            [
+                "journal:turn@writer_wait",
+                "spira-runtime",
+                "1000",
+                "REQUEST-CUT",
+                "held_by=-"
+            ]
+        );
     }
 
     #[test_id(tqb1e83)]
     #[test]
     fn a_cut_in_another_phase_names_no_holder() {
-        assert_eq!(cut_line(Some("commit"), Some(a_drain_hold())), ["journal:turn@commit", "spira-runtime", "1000", "REQUEST-CUT"]);
-        assert_eq!(cut_line(None, None), ["journal:turn", "spira-runtime", "1000", "REQUEST-CUT"]);
+        assert_eq!(
+            cut_line(Some("commit"), Some(a_drain_hold())),
+            [
+                "journal:turn@commit",
+                "spira-runtime",
+                "1000",
+                "REQUEST-CUT"
+            ]
+        );
+        assert_eq!(
+            cut_line(None, None),
+            ["journal:turn", "spira-runtime", "1000", "REQUEST-CUT"]
+        );
     }
 
     fn sink_to(collector: &spira_otel::fixture::Collector) -> spira_otel::metrics::MetricsSink {
-        spira_otel::metrics::MetricsSink::new(Some(collector.addr()), "test", Duration::from_secs(2))
+        spira_otel::metrics::MetricsSink::new(
+            Some(collector.addr()),
+            "test",
+            Duration::from_secs(2),
+        )
     }
 
     fn gauge(name: &str, value: f64) -> spira_otel::metrics::Series {
-        spira_otel::metrics::Series { name: name.into(), value, labels: vec![], at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1) }
+        spira_otel::metrics::Series {
+            name: name.into(),
+            value,
+            labels: vec![],
+            at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+        }
     }
 
     #[test_id(t1sjve3)]
     #[test]
     fn a_refused_push_keeps_every_series_held_for_the_next() {
         hold_gauges(vec![gauge("retry_a", 1.0), gauge("retry_b", 2.0)]);
-        push_held(&spira_otel::metrics::MetricsSink::new(None, "test", Duration::from_secs(2)));
+        push_held(&spira_otel::metrics::MetricsSink::new(
+            None,
+            "test",
+            Duration::from_secs(2),
+        ));
         let names: Vec<_> = held().into_iter().map(|s| s.name).collect();
         for want in ["retry_a", "retry_b"] {
-            assert!(names.iter().any(|n| n == want), "{want} is not held: {names:?}");
+            assert!(
+                names.iter().any(|n| n == want),
+                "{want} is not held: {names:?}"
+            );
         }
         let collector = spira_otel::fixture::Collector::start();
         push_held(&sink_to(&collector));
-        let body = String::from_utf8_lossy(&collector.posts().first().expect("the held series are posted").body).into_owned();
-        assert!(body.contains("retry_a") && body.contains("retry_b"), "{body:?}");
+        let body = String::from_utf8_lossy(
+            &collector
+                .posts()
+                .first()
+                .expect("the held series are posted")
+                .body,
+        )
+        .into_owned();
+        assert!(
+            body.contains("retry_a") && body.contains("retry_b"),
+            "{body:?}"
+        );
     }
 
     #[test_id(tjx0tn5)]
@@ -1404,7 +2204,9 @@ mod tests {
     fn a_value_held_while_its_predecessor_is_posted_stays_held() {
         hold_gauges(vec![gauge("replaced", 1.0), gauge("unchanged", 1.0)]);
         let map = held_map();
-        let collector = spira_otel::fixture::Collector::start_then(move |_| hold_in(map, vec![gauge("replaced", 2.0)]));
+        let collector = spira_otel::fixture::Collector::start_then(move |_| {
+            hold_in(map, vec![gauge("replaced", 2.0)])
+        });
         push_held(&sink_to(&collector));
         let left: Vec<_> = held().into_iter().map(|s| (s.name, s.value)).collect();
         assert_eq!(left, [("replaced".to_string(), 2.0)]);

@@ -58,11 +58,54 @@ pub enum R {
 
 impl R {
     pub const ALL: &'static [R] = &[
-        R::UnknownVerb, R::ReservedFlag, R::NotBound, R::ForeignBead, R::ForFlag, R::TwoBodies, R::BodyRead, R::NoBinding, R::IdPrefix, R::SocketUnreachable, R::StoreNotRunning, R::SubmitNoTip,
-        R::SubmitTipArg, R::StatuteUsage, R::StatuteStdin, R::StatuteConfig, R::StatuteConfigUnset, R::StatuteRegistry, R::StatuteReport,
-        R::StatuteNoteNotRecorded, R::CratesGit, R::CratesCargo, R::CratesSelect, R::HelpUsage, R::HelpUnknown, R::LawUsage, R::LawNotFound,
-        R::ReviewArgs, R::ReviewShow, R::ReviewGit, R::ReviewConfig, R::ReviewAgentUnset, R::ReviewTimedOut, R::ReviewFailed,
-        R::ChecksUsage, R::ChecksGit, R::ChecksConfig, R::ChecksBuild, R::TestWorkspace, R::TestWorktree, R::TestGit, R::TestCargo, R::TestSelect, R::TestDeadline, R::TestRunner, R::SubmitScratch, R::SubmitReads, R::SubmitBrief,
+        R::UnknownVerb,
+        R::ReservedFlag,
+        R::NotBound,
+        R::ForeignBead,
+        R::ForFlag,
+        R::TwoBodies,
+        R::BodyRead,
+        R::NoBinding,
+        R::IdPrefix,
+        R::SocketUnreachable,
+        R::StoreNotRunning,
+        R::SubmitNoTip,
+        R::SubmitTipArg,
+        R::StatuteUsage,
+        R::StatuteStdin,
+        R::StatuteConfig,
+        R::StatuteConfigUnset,
+        R::StatuteRegistry,
+        R::StatuteReport,
+        R::StatuteNoteNotRecorded,
+        R::CratesGit,
+        R::CratesCargo,
+        R::CratesSelect,
+        R::HelpUsage,
+        R::HelpUnknown,
+        R::LawUsage,
+        R::LawNotFound,
+        R::ReviewArgs,
+        R::ReviewShow,
+        R::ReviewGit,
+        R::ReviewConfig,
+        R::ReviewAgentUnset,
+        R::ReviewTimedOut,
+        R::ReviewFailed,
+        R::ChecksUsage,
+        R::ChecksGit,
+        R::ChecksConfig,
+        R::ChecksBuild,
+        R::TestWorkspace,
+        R::TestWorktree,
+        R::TestGit,
+        R::TestCargo,
+        R::TestSelect,
+        R::TestDeadline,
+        R::TestRunner,
+        R::SubmitScratch,
+        R::SubmitReads,
+        R::SubmitBrief,
     ];
 }
 
@@ -85,7 +128,16 @@ pub enum Group {
 }
 
 impl Group {
-    pub const FLOW: &'static [Group] = &[Group::Read, Group::Ask, Group::Followups, Group::Law, Group::Verify, Group::Review, Group::Submit, Group::Lane];
+    pub const FLOW: &'static [Group] = &[
+        Group::Read,
+        Group::Ask,
+        Group::Followups,
+        Group::Law,
+        Group::Verify,
+        Group::Review,
+        Group::Submit,
+        Group::Lane,
+    ];
 
     fn title(self) -> &'static str {
         match self {
@@ -119,7 +171,12 @@ pub struct Entry {
     pub refusals: &'static [Refusal],
 }
 
-const fn lane(verb: &'static str, does: &'static str, when: &'static str, args: &'static [&'static str]) -> Entry {
+const fn lane(
+    verb: &'static str,
+    does: &'static str,
+    when: &'static str,
+    args: &'static [&'static str],
+) -> Entry {
     Entry {
         verb,
         group: Group::Lane,
@@ -451,13 +508,17 @@ pub fn entry(verb: &str) -> Option<&'static Entry> {
 }
 
 fn find(id: R) -> Option<(&'static Entry, &'static Refusal)> {
-    std::iter::once(&GENERAL).chain(ENTRIES.iter()).find_map(|e| e.refusals.iter().find(|r| r.id == id).map(|r| (e, r)))
+    std::iter::once(&GENERAL)
+        .chain(ENTRIES.iter())
+        .find_map(|e| e.refusals.iter().find(|r| r.id == id).map(|r| (e, r)))
 }
 
 fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     let mut s = template.to_string();
     for (k, v) in vars {
-        s = s.replace(&format!("{{{k}}}"), v).replace(&format!("{{{k}:?}}"), &format!("{v:?}"));
+        s = s
+            .replace(&format!("{{{k}}}"), v)
+            .replace(&format!("{{{k}:?}}"), &format!("{v:?}"));
     }
     s
 }
@@ -507,8 +568,13 @@ pub fn render_entry(e: &Entry) -> String {
 }
 
 pub fn help(verb: &str) -> Result<String, String> {
-    let e = entry(verb).or(if verb == "(any verb)" { Some(&GENERAL) } else { None });
-    e.map(render_entry).ok_or_else(|| refusal(R::HelpUnknown, "help", &[("verb", verb)]))
+    let e = entry(verb).or(if verb == "(any verb)" {
+        Some(&GENERAL)
+    } else {
+        None
+    });
+    e.map(render_entry)
+        .ok_or_else(|| refusal(R::HelpUnknown, "help", &[("verb", verb)]))
 }
 
 /// The verb's entry when its arguments ask for help; the client prints it and does nothing else.
@@ -552,14 +618,22 @@ mod tests {
     fn the_file_entry_names_both_forms_with_the_repo() {
         let e = ENTRIES.iter().find(|e| e.verb == "file").unwrap();
         let args = e.args.join(" ");
-        assert!(args.contains("--for <persona> --repo <name>") && args.contains("--kind <kind>"), "{args}");
+        assert!(
+            args.contains("--for <persona> --repo <name>") && args.contains("--kind <kind>"),
+            "{args}"
+        );
     }
 
     #[test_id(t5ltr8x)]
     #[test]
     fn no_entry_is_listed_twice() {
         for e in ENTRIES {
-            assert_eq!(ENTRIES.iter().filter(|x| x.verb == e.verb).count(), 1, "{}", e.verb);
+            assert_eq!(
+                ENTRIES.iter().filter(|x| x.verb == e.verb).count(),
+                1,
+                "{}",
+                e.verb
+            );
         }
     }
 
@@ -568,10 +642,19 @@ mod tests {
     fn the_broker_serves_the_verbs_the_client_names() {
         let src = include_str!("../../spira-lc/src/work.rs");
         let list = |name: &str| -> Vec<String> {
-            let at = src.find(&format!("{name}: &[&str] = &[")).unwrap_or_else(|| panic!("{name} not found"));
+            let at = src
+                .find(&format!("{name}: &[&str] = &["))
+                .unwrap_or_else(|| panic!("{name} not found"));
             let body = &src[at..];
-            let body = &body[body.find('[').map(|i| body[i + 1..].find('[').map(|j| i + 1 + j).unwrap_or(0)).unwrap()..];
-            body[1..body.find(']').unwrap()].split(',').map(|t| t.trim().trim_matches('"').to_string()).filter(|t| !t.is_empty()).collect()
+            let body = &body[body
+                .find('[')
+                .map(|i| body[i + 1..].find('[').map(|j| i + 1 + j).unwrap_or(0))
+                .unwrap()..];
+            body[1..body.find(']').unwrap()]
+                .split(',')
+                .map(|t| t.trim().trim_matches('"').to_string())
+                .filter(|t| !t.is_empty())
+                .collect()
         };
         assert_eq!(list("BOUND_VERBS"), BOUND_VERBS);
         assert_eq!(list("LANE_VERBS"), LANE_VERBS);
@@ -593,8 +676,12 @@ mod tests {
         for verb in crate::VERBS.iter().chain(crate::LOCAL_VERBS) {
             for flag in ["--help", "-h"] {
                 for args in [argv(&[flag]), argv(&["x", flag])] {
-                    let text = help_requested(verb, &args).unwrap_or_else(|| panic!("work {verb} {args:?}: no help for {flag}"));
-                    assert!(text.starts_with(&format!("### work {verb}\n")), "{verb} {flag}: {text}");
+                    let text = help_requested(verb, &args)
+                        .unwrap_or_else(|| panic!("work {verb} {args:?}: no help for {flag}"));
+                    assert!(
+                        text.starts_with(&format!("### work {verb}\n")),
+                        "{verb} {flag}: {text}"
+                    );
                     assert_eq!(text, help(verb).unwrap(), "{verb} {flag}");
                 }
             }

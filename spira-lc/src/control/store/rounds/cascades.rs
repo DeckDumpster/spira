@@ -35,7 +35,8 @@ pub struct Orphans {
     pub repos: std::collections::BTreeMap<String, String>,
 }
 
-const NEVER_BEGAN_CHECKED: &str = "no PR, run, pass, phase, ejected member or live leg unit or round-vm process";
+const NEVER_BEGAN_CHECKED: &str =
+    "no PR, run, pass, phase, ejected member or live leg unit or round-vm process";
 
 const FINISHED: [BatchState; 3] = [
     BatchState::Landed,
@@ -59,8 +60,18 @@ fn last_pass_red_cause(rec: &BatchRecord) -> Option<String> {
         .rev()
         .find(|p| matches!(p["verdict"].as_str(), Some("red" | "green")))
         .filter(|p| p["verdict"] == "red" && p["ejects"] == 0)?;
-    let suites: Vec<&str> = p["red_suites"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).collect();
-    Some(format!("round {} pass {}: {}", rec.row.batch_id, p["n"], suites.join(",")))
+    let suites: Vec<&str> = p["red_suites"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str())
+        .collect();
+    Some(format!(
+        "round {} pass {}: {}",
+        rec.row.batch_id,
+        p["n"],
+        suites.join(",")
+    ))
 }
 
 fn pairs(members: &[Member]) -> Vec<(String, String)> {
@@ -108,7 +119,11 @@ impl<B: Backend> Store<B> {
     ) -> Result<()> {
         let bead_kind = match &kind {
             DeliveryEventKind::Returned { reason } => BeadEventKind::Returned { reason: *reason },
-            DeliveryEventKind::Requeued { tip } => BeadEventKind::Requeued { tip: tip.clone(), red: red.is_some(), cause: red.map(str::to_string) },
+            DeliveryEventKind::Requeued { tip } => BeadEventKind::Requeued {
+                tip: tip.clone(),
+                red: red.is_some(),
+                cause: red.map(str::to_string),
+            },
             other => {
                 return Err(state_store::Error::Backend(format!(
                     "{id}: {other:?} is not an exit a round's cascade takes"
@@ -188,9 +203,22 @@ impl<B: Backend> Store<B> {
     /// The SUBMITTED and CERTIFIED rows whose stacks name `prereq` at `tip`, and the rows
     /// stacked on those after them, each sent to REWORK as `BaseWithdrawn`. Nothing to plan is
     /// a `Done` with no steps.
-    pub fn plan_base_withdrawn(&self, prereq: &str, tip: &str, actor: &str, at: i64) -> Result<Planned> {
+    pub fn plan_base_withdrawn(
+        &self,
+        prereq: &str,
+        tip: &str,
+        actor: &str,
+        at: i64,
+    ) -> Result<Planned> {
         let rev = self.contract().head()?;
-        let waiting = self.records_page(rev, Some(&[BeadState::Submitted, BeadState::Certified]), None, None, None, |_| true)?;
+        let waiting = self.records_page(
+            rev,
+            Some(&[BeadState::Submitted, BeadState::Certified]),
+            None,
+            None,
+            None,
+            |_| true,
+        )?;
         let mut c = Cascade::new();
         let mut gone = vec![(prereq.to_string(), tip.to_string())];
         while let Some((id, tip)) = gone.pop() {
@@ -198,13 +226,26 @@ impl<B: Backend> Store<B> {
                 if dep.stack.get(&id) != Some(&tip) {
                     continue;
                 }
-                let kind = BeadEventKind::BaseWithdrawn { prereq: id.clone(), tip: tip.clone() };
-                if self.bead_step(&mut c, &dep.bead_id, kind, actor, at)?.is_ok() {
+                let kind = BeadEventKind::BaseWithdrawn {
+                    prereq: id.clone(),
+                    tip: tip.clone(),
+                };
+                if self
+                    .bead_step(&mut c, &dep.bead_id, kind, actor, at)?
+                    .is_ok()
+                {
                     gone.extend(dep.tip.iter().map(|t| (dep.bead_id.clone(), t.clone())));
                 }
             }
         }
-        Ok(if c.steps() == 0 { Planned::Ran(Ran::Done { rev, applied: vec![] }) } else { Planned::Cascade(c) })
+        Ok(if c.steps() == 0 {
+            Planned::Ran(Ran::Done {
+                rev,
+                applied: vec![],
+            })
+        } else {
+            Planned::Cascade(c)
+        })
     }
 
     /// The red the round `id` was delivered in reported at `tip`, if its last pass was red and
@@ -216,7 +257,11 @@ impl<B: Backend> Store<B> {
         let Some((_, rec)) = self.batch(&round)? else {
             return Ok(None);
         };
-        let held = rec.value.members.iter().any(|m| m.bead_id == id && m.tip == tip);
+        let held = rec
+            .value
+            .members
+            .iter()
+            .any(|m| m.bead_id == id && m.tip == tip);
         Ok(held.then(|| last_pass_red_cause(&rec.value)).flatten())
     }
 
@@ -235,7 +280,13 @@ impl<B: Backend> Store<B> {
         if let Err(early) = self.round_step(&mut c, &key, &rec, ev, at, req)? {
             return Ok(early);
         }
-        let uncharged = matches!(ev.kind, BatchEventKind::Abandon { uncharged: true, .. });
+        let uncharged = matches!(
+            ev.kind,
+            BatchEventKind::Abandon {
+                uncharged: true,
+                ..
+            }
+        );
         let red = last_pass_red_cause(&rec).filter(|_| !uncharged);
         for m in &rec.members {
             let kind = self.release_kind(&m.bead_id, m.tip.clone())?;

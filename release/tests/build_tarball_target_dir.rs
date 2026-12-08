@@ -14,7 +14,19 @@ fn fixture(dir: &testkit::TempDir) -> PathBuf {
     std::fs::write(ws.join("Cargo.toml"), "[package]\nname = \"fx\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"spira-config\"\npath = \"src/main.rs\"\n").unwrap();
     std::fs::write(ws.join("src/main.rs"), "fn main() {}\n").unwrap();
     let git = |args: &[&str]| {
-        let st = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]).args(args).current_dir(&ws).status().unwrap();
+        let st = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&ws)
+            .status()
+            .unwrap();
         assert!(st.success(), "git {args:?}");
     };
     git(&["init", "-q"]);
@@ -29,9 +41,18 @@ fn stub(dir: &Path) {
 }
 
 fn package(ws: &Path, out: &Path, target_dir: Option<&Path>) -> Output {
-    let script = testkit::manifest_dir().parent().unwrap().join("spira/build-tarball.sh");
+    let script = testkit::manifest_dir()
+        .parent()
+        .unwrap()
+        .join("spira/build-tarball.sh");
     let mut c = Command::new("bash");
-    c.arg(script).args(["build", "--workspace"]).arg(ws).arg("--output").arg(out).args(["--repo-name", "t"]).current_dir(ws);
+    c.arg(script)
+        .args(["build", "--workspace"])
+        .arg(ws)
+        .arg("--output")
+        .arg(out)
+        .args(["--repo-name", "t"])
+        .current_dir(ws);
     match target_dir {
         Some(d) => c.env("CARGO_TARGET_DIR", d),
         None => c.env_remove("CARGO_TARGET_DIR"),
@@ -53,12 +74,27 @@ fn a_workspace_built_into_a_separate_target_dir_is_packaged_from_it() {
     let out = dir.join("out");
     let o = package(&ws, &out, Some(&elsewhere));
     assert!(o.status.success(), "{}", stderr(&o));
-    let tarball = String::from_utf8_lossy(&o.stdout).lines().last().unwrap().trim().to_string();
+    let tarball = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .last()
+        .unwrap()
+        .trim()
+        .to_string();
     let ex = dir.join("ex");
     std::fs::create_dir_all(&ex).unwrap();
-    let tar = Command::new("tar").args(["-xzf", &tarball, "-C"]).arg(&ex).output().unwrap();
+    let tar = Command::new("tar")
+        .args(["-xzf", &tarball, "-C"])
+        .arg(&ex)
+        .output()
+        .unwrap();
     assert!(tar.status.success(), "{}", stderr(&tar));
-    let bin = std::fs::read_dir(&ex).unwrap().next().unwrap().unwrap().path().join("bin/spira-config");
+    let bin = std::fs::read_dir(&ex)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("bin/spira-config");
     assert_eq!(std::fs::read_to_string(bin).unwrap(), "#!/bin/sh\nexit 0\n");
 }
 

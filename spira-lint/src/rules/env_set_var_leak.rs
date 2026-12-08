@@ -39,8 +39,10 @@ impl Rule for EnvSetVarLeak {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         static CALL: OnceLock<Regex> = OnceLock::new();
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
 
         // Whole-file test code: by path, by inner #![cfg(test)], and by module fixpoint.
         let whole = whole_test_files(tree, &shapes);
@@ -104,9 +106,7 @@ spira-lint/env-set-var-leak-allow, which only shrinks."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(EnvSetVarLeak),
-    ]
+    vec![Box::new(EnvSetVarLeak)]
 }
 
 #[cfg(test)]
@@ -116,7 +116,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        EnvSetVarLeak.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        EnvSetVarLeak
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     const SET: &str = concat!("set", "_var");
@@ -131,11 +133,29 @@ mod tests {
     fn a_planted_env_edit_in_test_code_is_caught_wherever_test_code_lives() {
         let t = TempDir::new("envleak-fail");
         t.write(ALLOW_FILE, "# shrink-only\n");
-        t.write("a/src/lib.rs", &format!("pub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {}}}\n", leaking()));
+        t.write(
+            "a/src/lib.rs",
+            &format!(
+                "pub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {}}}\n",
+                leaking()
+            ),
+        );
         t.write("b/tests/it.rs", &leaking());
-        t.write("c/src/main.rs", "fn main() {}\n#[cfg(test)]\nmod testutil;\n");
+        t.write(
+            "c/src/main.rs",
+            "fn main() {}\n#[cfg(test)]\nmod testutil;\n",
+        );
         t.write("c/src/testutil.rs", &leaking());
-        let got = run(&t, &["a/src/lib.rs", "b/tests/it.rs", "c/src/main.rs", "c/src/testutil.rs"]).unwrap();
+        let got = run(
+            &t,
+            &[
+                "a/src/lib.rs",
+                "b/tests/it.rs",
+                "c/src/main.rs",
+                "c/src/testutil.rs",
+            ],
+        )
+        .unwrap();
         let lines: Vec<(String, String)> = got
             .iter()
             .map(|g| {
@@ -147,9 +167,21 @@ mod tests {
         let paths: Vec<&str> = lines.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(
             paths,
-            vec!["a/src/lib.rs:6", "a/src/lib.rs:7", "b/tests/it.rs:2", "b/tests/it.rs:3", "c/src/testutil.rs:2", "c/src/testutil.rs:3"]
+            vec![
+                "a/src/lib.rs:6",
+                "a/src/lib.rs:7",
+                "b/tests/it.rs:2",
+                "b/tests/it.rs:3",
+                "c/src/testutil.rs:2",
+                "c/src/testutil.rs:3"
+            ]
         );
-        assert!(lines.iter().all(|(_, m)| m.starts_with("set_var/remove_var in test code")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|(_, m)| m.starts_with("set_var/remove_var in test code")),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tzkclzr)]
@@ -164,7 +196,10 @@ mod tests {
             ),
         );
         t.write("testkit/src/lib.rs", &leaking());
-        assert_eq!(run(&t, &["a/src/lib.rs", "testkit/src/lib.rs"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["a/src/lib.rs", "testkit/src/lib.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(t7shr24)]
@@ -185,6 +220,9 @@ mod tests {
     fn no_rust_files_is_a_refusal() {
         let t = TempDir::new("envleak-empty");
         t.write("a.sh", "x\n");
-        assert_eq!(run(&t, &["a.sh", "testkit/src/lib.rs"]), Err(LintError::EmptyScope));
+        assert_eq!(
+            run(&t, &["a.sh", "testkit/src/lib.rs"]),
+            Err(LintError::EmptyScope)
+        );
     }
 }

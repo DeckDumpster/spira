@@ -6,7 +6,9 @@ use std::path::Path;
 /// repository uses. A name it does not hold is refused, never defaulted to the home checkout.
 pub fn registered_root(name: &str) -> Result<std::path::PathBuf, String> {
     if name.is_empty() {
-        return Err("no repository is named: an empty name would resolve to the home checkout".to_string());
+        return Err(
+            "no repository is named: an empty name would resolve to the home checkout".to_string(),
+        );
     }
     let home = spira_config::resolve::locate_home_for_process()?;
     let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), Path::new(&home));
@@ -14,11 +16,16 @@ pub fn registered_root(name: &str) -> Result<std::path::PathBuf, String> {
         return Ok(root.into());
     }
     let key = "SPIRA_REPO_MAP".to_string();
-    let declared = match spira_config::process::fresh(std::slice::from_ref(&key)).ok().and_then(|mut v| v.remove(&key)) {
+    let declared = match spira_config::process::fresh(std::slice::from_ref(&key))
+        .ok()
+        .and_then(|mut v| v.remove(&key))
+    {
         Some(map) if !map.is_empty() => format!("the repo map {map} (spira.repo_map)"),
         _ => format!("[repo.{name}] in spira.toml"),
     };
-    Err(format!("no repository {name:?} is registered: repositories are declared in {declared}"))
+    Err(format!(
+        "no repository {name:?} is registered: repositories are declared in {declared}"
+    ))
 }
 
 #[cfg(test)]
@@ -32,7 +39,13 @@ mod tests {
     fn registry_world(tag: &str) -> (testkit::TempDir, std::path::PathBuf, testkit::EnvGuard) {
         let dir = scratch(tag);
         let map = spira_config::process::fixture_repo_map(&dir, &["spira", "dumpstar"]);
-        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_REPO_MAP", &map.display().to_string()), ("SPIRA_HOME_REPO", "spira")]);
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[
+                ("SPIRA_REPO_MAP", &map.display().to_string()),
+                ("SPIRA_HOME_REPO", "spira"),
+            ],
+        );
         let guard = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
         (dir, map, guard)
     }
@@ -71,7 +84,10 @@ mod tests {
     #[test]
     fn registered_root_refusal_names_the_toml_table_when_no_map_is_declared() {
         let dir = scratch("root-nomap");
-        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_REPO_MAP", ""), ("SPIRA_HOME_REPO", "spira")]);
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[("SPIRA_REPO_MAP", ""), ("SPIRA_HOME_REPO", "spira")],
+        );
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
         let e = registered_root("nosuch").unwrap_err();
         assert!(e.contains("[repo.nosuch] in spira.toml"), "{e}");

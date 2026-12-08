@@ -47,7 +47,9 @@ impl Running for Sockets {
         let began = std::time::Instant::now();
         loop {
             if began.elapsed() > RECORD_READ {
-                return Err(format!("`spira-lc topics` was still paging after {RECORD_READ:?}"));
+                return Err(format!(
+                    "`spira-lc topics` was still paging after {RECORD_READ:?}"
+                ));
             }
             let mut argv = vec!["topics"];
             if let Some(a) = after.as_deref() {

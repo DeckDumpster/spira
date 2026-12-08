@@ -28,10 +28,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use lifecycle::bead::{BeadEventKind, BeadState};
 use lifecycle::reason::GateRedReason;
-use runtime::units::{self, Exit, ScopeSpec, StartSpec, UnitSpec, UNIT_RUN_SCOPE, UnitHandle, UnitState, Units, UNIT_START};
+use runtime::units::{
+    self, Exit, ScopeSpec, StartSpec, UnitHandle, UnitSpec, UnitState, Units, UNIT_RUN_SCOPE,
+    UNIT_START,
+};
 use sim::doubles::Doubles;
-use spira_runtime::tasks::a::gate_worker::{self as gw, Carry, Filing, Job, Leg, SlotJob, Snapshot, State};
 use spira_runtime::tasks::a::batcher_local as bl;
+use spira_runtime::tasks::a::gate_worker::{
+    self as gw, Carry, Filing, Job, Leg, SlotJob, Snapshot, State,
+};
 use spira_sim::loopworld::{self, Bead, Run, Script, World, MIN, REPO};
 
 const GATE_MS: u64 = 90_000;
@@ -83,37 +88,82 @@ fn landing_pass(w: &World, s: &Shared) {
     let now = w.now();
     let mut lc = w.lc();
     let mut g = gate(s);
-    let submitted: Vec<(String, String)> = lc.rows.values().filter(|r| r.state == BeadState::Submitted).map(|r| (r.bead_id.clone(), r.tip.clone().unwrap_or_default())).collect();
-    let held: Vec<String> = lc.round.as_ref().map(|(_, m)| m.iter().map(|(i, _)| i.clone()).collect()).unwrap_or_default();
+    let submitted: Vec<(String, String)> = lc
+        .rows
+        .values()
+        .filter(|r| r.state == BeadState::Submitted)
+        .map(|r| (r.bead_id.clone(), r.tip.clone().unwrap_or_default()))
+        .collect();
+    let held: Vec<String> = lc
+        .round
+        .as_ref()
+        .map(|(_, m)| m.iter().map(|(i, _)| i.clone()).collect())
+        .unwrap_or_default();
     for (id, tip) in submitted {
-        let job = Job { repo: REPO.into(), branch: branch(&id), tip: tip.clone(), bead: id.clone(), fix: false, express: false, priority: 2, enqueued_ms: now };
+        let job = Job {
+            repo: REPO.into(),
+            branch: branch(&id),
+            tip: tip.clone(),
+            bead: id.clone(),
+            fix: false,
+            express: false,
+            priority: 2,
+            enqueued_ms: now,
+        };
         if held.contains(&id) {
             g.inbox.retain(|j| j.key() != job.key());
-            let cancelled = g.done.iter().position(|(j, v, why)| j.key() == job.key() && v == "NO_VERDICT" && why.as_deref() == Some("cancelled"));
+            let cancelled = g.done.iter().position(|(j, v, why)| {
+                j.key() == job.key() && v == "NO_VERDICT" && why.as_deref() == Some("cancelled")
+            });
             if let Some(at) = cancelled {
                 g.done.remove(at);
             }
-            let running: Vec<(usize, Job)> = g.claimed.iter().flat_map(|(slot, js)| js.iter().filter(|j| j.key() == job.key()).map(|j| (*slot, j.clone()))).collect();
+            let running: Vec<(usize, Job)> = g
+                .claimed
+                .iter()
+                .flat_map(|(slot, js)| {
+                    js.iter()
+                        .filter(|j| j.key() == job.key())
+                        .map(|j| (*slot, j.clone()))
+                })
+                .collect();
             for (slot, j) in running {
                 let key = leg_key(slot, "gate", &j);
                 if let Ok(h) = UnitHandle::of(gw::NAME, &key) {
                     let _ = w.units.stop(&h);
                 }
-                g.legs.insert(key, (75, "gate: VERDICT=NO_VERDICT reason=cancelled".into()));
+                g.legs.insert(
+                    key,
+                    (75, "gate: VERDICT=NO_VERDICT reason=cancelled".into()),
+                );
             }
             continue;
         }
         if let Some(at) = g.done.iter().position(|(j, ..)| j.key() == job.key()) {
             let (_, verdict, _) = g.done.remove(at);
             let kind = match verdict.as_str() {
-                "PASS" => BeadEventKind::GatePass { tip, gate_key: format!("gate:{id}") },
-                "FAIL" => BeadEventKind::GateRed { tip, reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None },
+                "PASS" => BeadEventKind::GatePass {
+                    tip,
+                    gate_key: format!("gate:{id}"),
+                },
+                "FAIL" => BeadEventKind::GateRed {
+                    tip,
+                    reason: GateRedReason::SuitesFailed,
+                    step: None,
+                    message: None,
+                    deny: None,
+                },
                 _ => BeadEventKind::GateInfra { tip },
             };
             let _ = lc.apply(now, &id, "landing-pass", kind);
             let after = lc.rows[&id].state;
             g.judged.push((id, verdict, after));
-        } else if !g.inbox.iter().chain(g.claimed.values().flatten()).any(|j| j.key() == job.key()) {
+        } else if !g
+            .inbox
+            .iter()
+            .chain(g.claimed.values().flatten())
+            .any(|j| j.key() == job.key())
+        {
             g.inbox.push(job);
         }
     }
@@ -126,27 +176,52 @@ fn observe(w: &World, s: &Shared, input: &str) -> Result<String, String> {
     let carry: Carry = serde_json::from_str(input).unwrap_or_default();
     let g = gate(s);
     let claimed = g.claimed.values().map(Vec::len).sum::<usize>() as u32;
-    let mut snap = Snapshot { inbox: g.inbox.clone(), claimed: g.claimed.clone(), free_slots: ADMISSION.saturating_sub(claimed), gate_timeout: 300, lock_wait: 600, run_dir: "sim/run".into(), now_ms: w.now(), ..Snapshot::default() };
+    let mut snap = Snapshot {
+        inbox: g.inbox.clone(),
+        claimed: g.claimed.clone(),
+        free_slots: ADMISSION.saturating_sub(claimed),
+        gate_timeout: 300,
+        lock_wait: 600,
+        run_dir: "sim/run".into(),
+        now_ms: w.now(),
+        ..Snapshot::default()
+    };
     for jobs in g.claimed.values() {
         for j in jobs {
             *snap.running_by_repo.entry(j.repo.clone()).or_default() += 1;
         }
     }
     for (i, slot) in carry.slots.iter().enumerate() {
-        let (Some(job), true) = (&slot.job, slot.leg_started) else { continue };
+        let (Some(job), true) = (&slot.job, slot.leg_started) else {
+            continue;
+        };
         let leg = match slot.state {
             State::Gating => "gate",
             _ => continue,
         };
         let key = leg_key(i, leg, job);
-        let facts = w.units.facts(&UnitHandle::of(gw::NAME, &key).map_err(|e| e.0)?).map_err(|e| e.0)?;
-        let running = matches!(facts.state, UnitState::Activating | UnitState::Active | UnitState::Deactivating);
+        let facts = w
+            .units
+            .facts(&UnitHandle::of(gw::NAME, &key).map_err(|e| e.0)?)
+            .map_err(|e| e.0)?;
+        let running = matches!(
+            facts.state,
+            UnitState::Activating | UnitState::Active | UnitState::Deactivating
+        );
         let (rc, out) = match (running, g.legs.get(&key)) {
             (false, Some((rc, out))) => (Some(*rc), out.clone()),
             _ => (None, String::new()),
         };
         let run = (!running && leg == "gate").then(|| gw::classify(rc.unwrap_or(137), &out));
-        snap.legs.insert(i, Leg { running, rc, verdict: run.as_ref().map(|r| r.verdict.clone()), reason: run.and_then(|r| r.reason) });
+        snap.legs.insert(
+            i,
+            Leg {
+                running,
+                rc,
+                verdict: run.as_ref().map(|r| r.verdict.clone()),
+                reason: run.and_then(|r| r.reason),
+            },
+        );
     }
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
@@ -157,11 +232,21 @@ fn unit_start(w: &World, s: &Shared, input: &str) -> Result<String, String> {
     let start: StartSpec = parse(UNIT_START, input)?;
     if start.unit.task == gw::NAME {
         let mut g = gate(s);
-        let bead = start.unit.env.iter().find(|(k, _)| k == "SPIRA_GATE_BEAD").map(|(_, v)| v.clone()).ok_or("a gate leg carries SPIRA_GATE_BEAD")?;
+        let bead = start
+            .unit
+            .env
+            .iter()
+            .find(|(k, _)| k == "SPIRA_GATE_BEAD")
+            .map(|(_, v)| v.clone())
+            .ok_or("a gate leg carries SPIRA_GATE_BEAD")?;
         let n = g.runs.get(&bead).copied().unwrap_or(0);
         g.runs.insert(bead.clone(), n + 1);
         let answers = g.answers.get(&bead).cloned().unwrap_or_default();
-        let (rc, out) = answers.get(n).or(answers.last()).cloned().unwrap_or((PASS.0, PASS.1.into()));
+        let (rc, out) = answers
+            .get(n)
+            .or(answers.last())
+            .cloned()
+            .unwrap_or((PASS.0, PASS.1.into()));
         g.legs.insert(start.unit.key.clone(), (rc, out));
         w.units.script(gw::NAME, GATE_MS, Exit::Code(rc));
     }
@@ -170,13 +255,21 @@ fn unit_start(w: &World, s: &Shared, input: &str) -> Result<String, String> {
 
 fn tip(w: &World, input: &str) -> Result<String, String> {
     let sj: SlotJob = parse(gw::TIP, input)?;
-    Ok(w.lc().submitted.get(&sj.job.bead).and_then(|t| t.last().cloned()).unwrap_or_default())
+    Ok(w.lc()
+        .submitted
+        .get(&sj.job.bead)
+        .and_then(|t| t.last().cloned())
+        .unwrap_or_default())
 }
 
 fn claim(s: &Shared, input: &str) -> Result<String, String> {
     let sj: SlotJob = parse(gw::CLAIM, input)?;
     let mut g = gate(s);
-    let at = g.inbox.iter().position(|j| j.key() == sj.job.key()).ok_or_else(|| format!("{} is no longer queued — refused", sj.job.key()))?;
+    let at = g
+        .inbox
+        .iter()
+        .position(|j| j.key() == sj.job.key())
+        .ok_or_else(|| format!("{} is no longer queued — refused", sj.job.key()))?;
     let job = g.inbox.remove(at);
     g.claimed.entry(sj.slot).or_default().push(job);
     Ok(format!("slot {} claimed {}", sj.slot, sj.job.key()))
@@ -184,7 +277,10 @@ fn claim(s: &Shared, input: &str) -> Result<String, String> {
 
 fn unclaim(g: &mut Gate, slot: usize, job: &Job) -> Result<Job, String> {
     let held = g.claimed.entry(slot).or_default();
-    let at = held.iter().position(|j| j.key() == job.key()).ok_or_else(|| format!("slot {slot} does not hold {} — refused", job.key()))?;
+    let at = held
+        .iter()
+        .position(|j| j.key() == job.key())
+        .ok_or_else(|| format!("slot {slot} does not hold {} — refused", job.key()))?;
     Ok(held.remove(at))
 }
 
@@ -194,7 +290,11 @@ fn discard(s: &Shared, input: &str) -> Result<String, String> {
 }
 
 fn verdict_of(g: &Gate, f: &Filing) -> gw::GateRun {
-    let out = g.legs.get(&leg_key(f.slot, "gate", &f.job)).map(|(_, o)| o.clone()).unwrap_or_default();
+    let out = g
+        .legs
+        .get(&leg_key(f.slot, "gate", &f.job))
+        .map(|(_, o)| o.clone())
+        .unwrap_or_default();
     gw::classify(f.rc.unwrap_or(137), &out)
 }
 
@@ -211,13 +311,17 @@ fn complete(s: &Shared, input: &str) -> Result<String, String> {
     let mut g = gate(s);
     let job = unclaim(&mut g, f.slot, &f.job)?;
     let run = verdict_of(&g, &f);
-    g.filed.push((job.bead.clone(), run.verdict.clone(), run.reason.clone()));
+    g.filed
+        .push((job.bead.clone(), run.verdict.clone(), run.reason.clone()));
     g.done.push((job, run.verdict.clone(), run.reason));
     Ok(format!("{} → {}", f.job.key(), run.verdict))
 }
 
 fn recover(s: &Shared, input: &str) -> Result<String, String> {
-    let slot: usize = input.trim().parse().map_err(|_| format!("bad slot {input:?}"))?;
+    let slot: usize = input
+        .trim()
+        .parse()
+        .map_err(|_| format!("bad slot {input:?}"))?;
     let mut g = gate(s);
     let back = g.claimed.remove(&slot).unwrap_or_default();
     g.inbox.extend(back);
@@ -243,20 +347,49 @@ fn run(seed: u64, script: Script, answers: &[(&str, &[(i32, &str)])]) -> (Run, S
     run_with_doubles(seed, script, answers, |d, _| d)
 }
 
-fn run_with_doubles(seed: u64, script: Script, answers: &[(&str, &[(i32, &str)])], more: impl FnOnce(Doubles, &Arc<World>) -> Doubles) -> (Run, Shared) {
+fn run_with_doubles(
+    seed: u64,
+    script: Script,
+    answers: &[(&str, &[(i32, &str)])],
+    more: impl FnOnce(Doubles, &Arc<World>) -> Doubles,
+) -> (Run, Shared) {
     let s: Shared = Arc::default();
-    gate(&s).answers = answers.iter().map(|(b, a)| (b.to_string(), a.iter().map(|(rc, o)| (*rc, o.to_string())).collect())).collect();
-    let r = loopworld::run_with(seed, script, |d, w| more(doubles(d, w, &s), w)).unwrap_or_else(|e| panic!("the loop ran: {e}"));
+    gate(&s).answers = answers
+        .iter()
+        .map(|(b, a)| {
+            (
+                b.to_string(),
+                a.iter().map(|(rc, o)| (*rc, o.to_string())).collect(),
+            )
+        })
+        .collect();
+    let r = loopworld::run_with(seed, script, |d, w| more(doubles(d, w, &s), w))
+        .unwrap_or_else(|e| panic!("the loop ran: {e}"));
     (r, s)
 }
 
 fn assert_no_process(r: &Run) {
-    assert_eq!(r.spawned, 0, "no process is spawned: every effect is a double");
-    assert!(r.unanswered().is_empty(), "every effect asked for had a double: {:?}", r.unanswered());
+    assert_eq!(
+        r.spawned, 0,
+        "no process is spawned: every effect is a double"
+    );
+    assert!(
+        r.unanswered().is_empty(),
+        "every effect asked for had a double: {:?}",
+        r.unanswered()
+    );
 }
 
 fn dump(r: &Run, g: &Gate) -> String {
-    format!("filed {:?}\njudged {:?}\nretained {:?}\ninbox {:?}\nclaimed {:?}\n{}", g.filed, g.judged, g.retained, g.inbox, g.claimed, r.dump())
+    format!(
+        "filed {:?}\njudged {:?}\nretained {:?}\ninbox {:?}\nclaimed {:?}\n{}",
+        g.filed,
+        g.judged,
+        g.retained,
+        g.inbox,
+        g.claimed,
+        r.dump()
+    )
 }
 
 /// Replaces `gate-verdict-red` (sp-g7jnp9, the stub gate's verdict kinds; split out by
@@ -268,17 +401,88 @@ fn dump(r: &Run, g: &Gate) -> String {
 #[test_id(t78kss2)]
 #[test]
 fn gate_verdict_red_a_failed_gate_returns_the_bead_and_its_reworked_tip_passes_and_lands() {
-    let script = Script { beads: vec![Bead::new("sp-gv01", 30_000)], max_concurrent: 1, stopped_until: 40 * MIN, until: 55 * MIN, ..Script::default() };
-    let (r, s) = run(41, script, &[("sp-gv01", &[(1, "gate: VERDICT=FAIL reason=suite-red suite=sim-planted.sh"), PASS])]);
+    let script = Script {
+        beads: vec![Bead::new("sp-gv01", 30_000)],
+        max_concurrent: 1,
+        stopped_until: 40 * MIN,
+        until: 55 * MIN,
+        ..Script::default()
+    };
+    let (r, s) = run(
+        41,
+        script,
+        &[(
+            "sp-gv01",
+            &[
+                (
+                    1,
+                    "gate: VERDICT=FAIL reason=suite-red suite=sim-planted.sh",
+                ),
+                PASS,
+            ],
+        )],
+    );
     let g = gate(&s);
     println!("gate-verdict-red: wall {:?}", r.wall);
     let tips = &r.submitted["sp-gv01"];
-    assert_eq!(tips.len(), 2, "submitted, returned, reworked and submitted again: {}", dump(&r, &g));
-    assert_eq!(g.filed, [("sp-gv01".to_string(), "FAIL".to_string(), Some("suite-red".to_string())), ("sp-gv01".to_string(), "PASS".to_string(), None)], "{}", dump(&r, &g));
-    assert_eq!(g.judged, [("sp-gv01".to_string(), "FAIL".to_string(), BeadState::Rework), ("sp-gv01".to_string(), "PASS".to_string(), BeadState::Certified)], "the red gate returned it, the pass certified it: {}", dump(&r, &g));
-    assert_eq!(g.retained, [("sp-gv01".to_string(), "FAIL".to_string())], "the failed gate's output is kept, the pass's is not");
-    assert_eq!(r.lifecycle_of("sp-gv01"), ["READY", "WORKING", "SUBMITTED", "REWORK", "WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY", "LANDED"], "{}", dump(&r, &g));
-    assert_eq!(r.lands, [vec![("sp-gv01".to_string(), tips[1].clone())]], "the reworked tip is what landed");
+    assert_eq!(
+        tips.len(),
+        2,
+        "submitted, returned, reworked and submitted again: {}",
+        dump(&r, &g)
+    );
+    assert_eq!(
+        g.filed,
+        [
+            (
+                "sp-gv01".to_string(),
+                "FAIL".to_string(),
+                Some("suite-red".to_string())
+            ),
+            ("sp-gv01".to_string(), "PASS".to_string(), None)
+        ],
+        "{}",
+        dump(&r, &g)
+    );
+    assert_eq!(
+        g.judged,
+        [
+            ("sp-gv01".to_string(), "FAIL".to_string(), BeadState::Rework),
+            (
+                "sp-gv01".to_string(),
+                "PASS".to_string(),
+                BeadState::Certified
+            )
+        ],
+        "the red gate returned it, the pass certified it: {}",
+        dump(&r, &g)
+    );
+    assert_eq!(
+        g.retained,
+        [("sp-gv01".to_string(), "FAIL".to_string())],
+        "the failed gate's output is kept, the pass's is not"
+    );
+    assert_eq!(
+        r.lifecycle_of("sp-gv01"),
+        [
+            "READY",
+            "WORKING",
+            "SUBMITTED",
+            "REWORK",
+            "WORKING",
+            "SUBMITTED",
+            "CERTIFIED",
+            "IN_DELIVERY",
+            "LANDED"
+        ],
+        "{}",
+        dump(&r, &g)
+    );
+    assert_eq!(
+        r.lands,
+        [vec![("sp-gv01".to_string(), tips[1].clone())]],
+        "the reworked tip is what landed"
+    );
     assert!(r.refused.is_empty(), "{:?}", r.refused);
     assert_no_process(&r);
 }
@@ -291,22 +495,89 @@ fn gate_verdict_red_a_failed_gate_returns_the_bead_and_its_reworked_tip_passes_a
 /// `infra_then_pass_landed`).
 #[test_id(tlgxnjg)]
 #[test]
-fn gate_verdict_silent_a_gate_without_a_verdict_leaves_the_bead_submitted_and_the_next_pass_lands_it() {
-    let script = Script { beads: vec![Bead::new("sp-gv02", 30_000), Bead::new("sp-gv03", 30_000)], max_concurrent: 2, stopped_until: 25 * MIN, until: 40 * MIN, ..Script::default() };
-    let answers: &[(&str, &[(i32, &str)])] = &[("sp-gv02", &[(75, "gate: VERDICT=NO_VERDICT reason=timeout"), PASS]), ("sp-gv03", &[(75, "gate: VERDICT=NO_VERDICT reason=harness-fault"), PASS])];
+fn gate_verdict_silent_a_gate_without_a_verdict_leaves_the_bead_submitted_and_the_next_pass_lands_it(
+) {
+    let script = Script {
+        beads: vec![Bead::new("sp-gv02", 30_000), Bead::new("sp-gv03", 30_000)],
+        max_concurrent: 2,
+        stopped_until: 25 * MIN,
+        until: 40 * MIN,
+        ..Script::default()
+    };
+    let answers: &[(&str, &[(i32, &str)])] = &[
+        (
+            "sp-gv02",
+            &[(75, "gate: VERDICT=NO_VERDICT reason=timeout"), PASS],
+        ),
+        (
+            "sp-gv03",
+            &[(75, "gate: VERDICT=NO_VERDICT reason=harness-fault"), PASS],
+        ),
+    ];
     let (r, s) = run(42, script, answers);
     let g = gate(&s);
     println!("gate-verdict-silent: wall {:?}", r.wall);
     for (bead, reason) in [("sp-gv02", "timeout"), ("sp-gv03", "harness-fault")] {
-        let filed: Vec<(String, Option<String>)> = g.filed.iter().filter(|(b, ..)| b == bead).map(|(_, v, why)| (v.clone(), why.clone())).collect();
-        assert_eq!(filed, [("NO_VERDICT".to_string(), Some(reason.to_string())), ("PASS".to_string(), None)], "{bead}: {}", dump(&r, &g));
-        let judged: Vec<(String, BeadState)> = g.judged.iter().filter(|(b, ..)| b == bead).map(|(_, v, st)| (v.clone(), *st)).collect();
-        assert_eq!(judged, [("NO_VERDICT".to_string(), BeadState::Submitted), ("PASS".to_string(), BeadState::Certified)], "{bead} stayed SUBMITTED, then certified: {}", dump(&r, &g));
-        assert_eq!(r.lifecycle_of(bead), ["READY", "WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY", "LANDED"], "{bead} was never returned: {}", dump(&r, &g));
-        assert_eq!(r.submitted[bead].len(), 1, "{bead} landed the tip it first submitted");
-        assert!(g.retained.contains(&(bead.to_string(), "NO_VERDICT".to_string())), "{bead}'s silent gate's output is kept: {:?}", g.retained);
+        let filed: Vec<(String, Option<String>)> = g
+            .filed
+            .iter()
+            .filter(|(b, ..)| b == bead)
+            .map(|(_, v, why)| (v.clone(), why.clone()))
+            .collect();
+        assert_eq!(
+            filed,
+            [
+                ("NO_VERDICT".to_string(), Some(reason.to_string())),
+                ("PASS".to_string(), None)
+            ],
+            "{bead}: {}",
+            dump(&r, &g)
+        );
+        let judged: Vec<(String, BeadState)> = g
+            .judged
+            .iter()
+            .filter(|(b, ..)| b == bead)
+            .map(|(_, v, st)| (v.clone(), *st))
+            .collect();
+        assert_eq!(
+            judged,
+            [
+                ("NO_VERDICT".to_string(), BeadState::Submitted),
+                ("PASS".to_string(), BeadState::Certified)
+            ],
+            "{bead} stayed SUBMITTED, then certified: {}",
+            dump(&r, &g)
+        );
+        assert_eq!(
+            r.lifecycle_of(bead),
+            [
+                "READY",
+                "WORKING",
+                "SUBMITTED",
+                "CERTIFIED",
+                "IN_DELIVERY",
+                "LANDED"
+            ],
+            "{bead} was never returned: {}",
+            dump(&r, &g)
+        );
+        assert_eq!(
+            r.submitted[bead].len(),
+            1,
+            "{bead} landed the tip it first submitted"
+        );
+        assert!(
+            g.retained
+                .contains(&(bead.to_string(), "NO_VERDICT".to_string())),
+            "{bead}'s silent gate's output is kept: {:?}",
+            g.retained
+        );
     }
-    assert!(g.retained.iter().all(|(_, v)| v != "PASS"), "{:?}", g.retained);
+    assert!(
+        g.retained.iter().all(|(_, v)| v != "PASS"),
+        "{:?}",
+        g.retained
+    );
     let landed: Vec<String> = r.lands.iter().flatten().map(|(id, _)| id.clone()).collect();
     assert_eq!(landed.len(), 2, "both landed: {}", dump(&r, &g));
     assert!(r.refused.is_empty(), "{:?}", r.refused);
@@ -319,15 +590,51 @@ fn gate_verdict_silent_a_gate_without_a_verdict_leaves_the_bead_submitted_and_th
 #[test_id(tvz2qox)]
 #[test]
 fn a_submitted_item_rides_the_next_cut_and_its_gate_runs_no_test() {
-    let script = Script { beads: vec![Bead { submits: vec![MIN], ..Bead::new("sp-gh01", 30_000) }, Bead { submits: vec![MIN], ..Bead::new("sp-gh02", 30_000) }], max_concurrent: 2, until: 40 * MIN, ..Script::default() };
+    let script = Script {
+        beads: vec![
+            Bead {
+                submits: vec![MIN],
+                ..Bead::new("sp-gh01", 30_000)
+            },
+            Bead {
+                submits: vec![MIN],
+                ..Bead::new("sp-gh02", 30_000)
+            },
+        ],
+        max_concurrent: 2,
+        until: 40 * MIN,
+        ..Script::default()
+    };
     let (r, s) = run(43, script, &[("sp-gh01", &[PASS]), ("sp-gh02", &[PASS])]);
     let g = gate(&s);
     assert_eq!(r.lands.len(), 1, "both land in one round: {}", dump(&r, &g));
     assert_eq!(r.lands[0].len(), 2, "{}", dump(&r, &g));
-    assert!(g.judged.iter().all(|(_, v, _)| v != "PASS"), "no gate PASS is judged for a round member: {}", dump(&r, &g));
-    assert!(g.filed.iter().all(|(_, v, why)| v == "NO_VERDICT" && why.as_deref() == Some("cancelled")), "a gate leg that ran beside the round was cancelled: {}", dump(&r, &g));
+    assert!(
+        g.judged.iter().all(|(_, v, _)| v != "PASS"),
+        "no gate PASS is judged for a round member: {}",
+        dump(&r, &g)
+    );
+    assert!(
+        g.filed
+            .iter()
+            .all(|(_, v, why)| v == "NO_VERDICT" && why.as_deref() == Some("cancelled")),
+        "a gate leg that ran beside the round was cancelled: {}",
+        dump(&r, &g)
+    );
     for bead in ["sp-gh01", "sp-gh02"] {
-        assert_eq!(r.lifecycle_of(bead), ["READY", "WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY", "LANDED"], "{bead}: {}", dump(&r, &g));
+        assert_eq!(
+            r.lifecycle_of(bead),
+            [
+                "READY",
+                "WORKING",
+                "SUBMITTED",
+                "CERTIFIED",
+                "IN_DELIVERY",
+                "LANDED"
+            ],
+            "{bead}: {}",
+            dump(&r, &g)
+        );
     }
     assert!(r.refused.is_empty(), "{:?}", r.refused);
     assert_no_process(&r);
@@ -339,47 +646,152 @@ fn a_submitted_item_rides_the_next_cut_and_its_gate_runs_no_test() {
 #[test_id(t31dm5q)]
 #[test]
 fn a_bad_member_is_ejected_on_the_rounds_attribution_and_returns_to_rework() {
-    let script = Script { beads: vec![Bead { submits: vec![MIN], ..Bead::new("sp-gh03", 30_000) }, Bead { submits: vec![MIN], ..Bead::new("sp-gh04", 30_000) }], max_concurrent: 2, until: 40 * MIN, ..Script::default() };
+    let script = Script {
+        beads: vec![
+            Bead {
+                submits: vec![MIN],
+                ..Bead::new("sp-gh03", 30_000)
+            },
+            Bead {
+                submits: vec![MIN],
+                ..Bead::new("sp-gh04", 30_000)
+            },
+        ],
+        max_concurrent: 2,
+        until: 40 * MIN,
+        ..Script::default()
+    };
     let asked: Arc<Mutex<Vec<bl::Leg>>> = Arc::default();
     let seen = asked.clone();
     let reds = Arc::new(Mutex::new(1));
-    let (r, s) = run_with_doubles(44, script, &[("sp-gh03", &[PASS]), ("sp-gh04", &[PASS])], move |d, w| {
-        let (wc, we) = (w.clone(), w.clone());
-        d.double(bl::CERTIFY, move |input| {
-            let l: bl::Leg = parse(bl::CERTIFY, input)?;
-            let spec = UnitSpec { task: bl::NAME.into(), key: l.unit.clone(), argv: vec!["queue".into(), "round".into(), "certify".into(), l.batch, REPO.into()], env: vec![], cwd: None };
-            let red = std::mem::take(&mut *reds.lock().unwrap_or_else(|e| e.into_inner())) > 0;
-            wc.units.script(bl::NAME, MIN, Exit::Code(i32::from(red)));
-            let said: &[u8] = if red { b"red=test-bad.sh\nred-output=sim/run/test-bad.sh.out\n" } else { b"certified\n" };
-            wc.units.script_output(bl::NAME, said, b"");
-            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
-        })
-        .double(bl::CORPUS, move |input| {
-            let l: bl::Leg = parse(bl::CORPUS, input)?;
-            seen.lock().unwrap_or_else(|e| e.into_inner()).push(l.clone());
-            let now = we.now();
-            let mut lc = we.lc();
-            if let Some((_, members)) = &mut lc.round {
-                members.retain(|(id, _)| id != "sp-gh04");
-            }
-            lc.apply(now, "sp-gh04", bl::NAME, BeadEventKind::Deliver)?;
-            lc.apply(now, "sp-gh04", bl::NAME, BeadEventKind::Returned { reason: lifecycle::reason::ReturnedReason::BatchEjectedRed })?;
-            drop(lc);
-            let left: Vec<_> = l.members.iter().filter(|(id, _)| id != "sp-gh04").cloned().collect();
-            let said = format!("attribution\t{}\n", serde_json::json!({ "end": "land", "members": left, "mended": false }));
-            let spec = UnitSpec { task: bl::NAME.into(), key: l.unit.clone(), argv: vec!["batcher".into(), "attribute".into()], env: vec![], cwd: None };
-            we.units.script(bl::NAME, MIN, Exit::Code(0));
-            we.units.script_output(bl::NAME, said.as_bytes(), b"");
-            units::effect(&*we.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
-        })
-    });
+    let (r, s) = run_with_doubles(
+        44,
+        script,
+        &[("sp-gh03", &[PASS]), ("sp-gh04", &[PASS])],
+        move |d, w| {
+            let (wc, we) = (w.clone(), w.clone());
+            d.double(bl::CERTIFY, move |input| {
+                let l: bl::Leg = parse(bl::CERTIFY, input)?;
+                let spec = UnitSpec {
+                    task: bl::NAME.into(),
+                    key: l.unit.clone(),
+                    argv: vec![
+                        "queue".into(),
+                        "round".into(),
+                        "certify".into(),
+                        l.batch,
+                        REPO.into(),
+                    ],
+                    env: vec![],
+                    cwd: None,
+                };
+                let red = std::mem::take(&mut *reds.lock().unwrap_or_else(|e| e.into_inner())) > 0;
+                wc.units.script(bl::NAME, MIN, Exit::Code(i32::from(red)));
+                let said: &[u8] = if red {
+                    b"red=test-bad.sh\nred-output=sim/run/test-bad.sh.out\n"
+                } else {
+                    b"certified\n"
+                };
+                wc.units.script_output(bl::NAME, said, b"");
+                units::effect(
+                    &*wc.units,
+                    UNIT_RUN_SCOPE,
+                    &serde_json::to_string(&ScopeSpec {
+                        unit: spec,
+                        cpu_quota_pct: None,
+                        cpu_weight: None,
+                        memory_max_bytes: None,
+                    })
+                    .map_err(|e| e.to_string())?,
+                )
+            })
+            .double(bl::CORPUS, move |input| {
+                let l: bl::Leg = parse(bl::CORPUS, input)?;
+                seen.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(l.clone());
+                let now = we.now();
+                let mut lc = we.lc();
+                if let Some((_, members)) = &mut lc.round {
+                    members.retain(|(id, _)| id != "sp-gh04");
+                }
+                lc.apply(now, "sp-gh04", bl::NAME, BeadEventKind::Deliver)?;
+                lc.apply(
+                    now,
+                    "sp-gh04",
+                    bl::NAME,
+                    BeadEventKind::Returned {
+                        reason: lifecycle::reason::ReturnedReason::BatchEjectedRed,
+                    },
+                )?;
+                drop(lc);
+                let left: Vec<_> = l
+                    .members
+                    .iter()
+                    .filter(|(id, _)| id != "sp-gh04")
+                    .cloned()
+                    .collect();
+                let said = format!(
+                    "attribution\t{}\n",
+                    serde_json::json!({ "end": "land", "members": left, "mended": false })
+                );
+                let spec = UnitSpec {
+                    task: bl::NAME.into(),
+                    key: l.unit.clone(),
+                    argv: vec!["batcher".into(), "attribute".into()],
+                    env: vec![],
+                    cwd: None,
+                };
+                we.units.script(bl::NAME, MIN, Exit::Code(0));
+                we.units.script_output(bl::NAME, said.as_bytes(), b"");
+                units::effect(
+                    &*we.units,
+                    UNIT_RUN_SCOPE,
+                    &serde_json::to_string(&ScopeSpec {
+                        unit: spec,
+                        cpu_quota_pct: None,
+                        cpu_weight: None,
+                        memory_max_bytes: None,
+                    })
+                    .map_err(|e| e.to_string())?,
+                )
+            })
+        },
+    );
     let g = gate(&s);
     let asked = asked.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(asked.iter().map(|l| (l.why.as_str(), l.after_certify)).collect::<Vec<_>>(), [(bl::ATTRIBUTE, true)], "{}", dump(&r, &g));
-    assert!(g.judged.is_empty(), "no gate verdict was ever applied: {}", dump(&r, &g));
-    assert!(g.filed.iter().all(|(_, v, why)| v == "NO_VERDICT" && why.as_deref() == Some("cancelled")), "{}", dump(&r, &g));
-    assert!(r.lifecycle_of("sp-gh04").contains(&"REWORK".to_string()), "{}", dump(&r, &g));
-    assert_eq!(r.lifecycle_of("sp-gh03").last().map(String::as_str), Some("LANDED"), "{}", dump(&r, &g));
+    assert_eq!(
+        asked
+            .iter()
+            .map(|l| (l.why.as_str(), l.after_certify))
+            .collect::<Vec<_>>(),
+        [(bl::ATTRIBUTE, true)],
+        "{}",
+        dump(&r, &g)
+    );
+    assert!(
+        g.judged.is_empty(),
+        "no gate verdict was ever applied: {}",
+        dump(&r, &g)
+    );
+    assert!(
+        g.filed
+            .iter()
+            .all(|(_, v, why)| v == "NO_VERDICT" && why.as_deref() == Some("cancelled")),
+        "{}",
+        dump(&r, &g)
+    );
+    assert!(
+        r.lifecycle_of("sp-gh04").contains(&"REWORK".to_string()),
+        "{}",
+        dump(&r, &g)
+    );
+    assert_eq!(
+        r.lifecycle_of("sp-gh03").last().map(String::as_str),
+        Some("LANDED"),
+        "{}",
+        dump(&r, &g)
+    );
     assert!(r.refused.is_empty(), "{:?}", r.refused);
     assert_no_process(&r);
 }

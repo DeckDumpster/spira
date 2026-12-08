@@ -11,8 +11,8 @@ use state_store::{Backend, Write};
 use super::drill;
 use super::revlog::{self, Run, REVLOG, SUM};
 use super::ship::{names, sha256_file};
-use runtime::ports::RealFs;
 use crate::{Options, SqliteBackend};
+use runtime::ports::RealFs;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restored {
@@ -102,7 +102,8 @@ fn jump(b: &SqliteBackend, a: u64, z: u64) -> Result<(), String> {
     if z <= head {
         return Ok(());
     }
-    b.jump(a, z).map_err(|e| format!("the jump {a}..={z} does not follow the restored head {head}: {e}"))
+    b.jump(a, z)
+        .map_err(|e| format!("the jump {a}..={z} does not follow the restored head {head}: {e}"))
 }
 
 /// `spira-lc admin-restore --snapshot <file> --revlog <dir> --out <path>`. Every run is read and
@@ -113,7 +114,11 @@ pub fn restore(snapshot: &Path, revlog_dir: &Path, out: &Path) -> Result<Restore
 
 /// The newest snapshot in `dir/snapshot/`, checked against its sum in `dir/sum/`, then every run
 /// in `dir/revlog/` after it. An older snapshot is never taken in its place.
-pub fn restore_from(dir: &Path, out: &Path, options: &dyn Fn() -> Options) -> Result<Restored, String> {
+pub fn restore_from(
+    dir: &Path,
+    out: &Path,
+    options: &dyn Fn() -> Options,
+) -> Result<Restored, String> {
     restore_from_steps(dir, out, options, &mut |_| {})
 }
 

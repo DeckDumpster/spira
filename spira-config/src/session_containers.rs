@@ -27,7 +27,10 @@ fn dir(run: &Path) -> PathBuf {
 
 pub fn register(run: &Path, owner: &Owner, container: &str) -> io::Result<()> {
     std::fs::create_dir_all(dir(run))?;
-    std::fs::write(dir(run).join(container), format!("bead={}\nunit={}\n", owner.bead, owner.unit))
+    std::fs::write(
+        dir(run).join(container),
+        format!("bead={}\nunit={}\n", owner.bead, owner.unit),
+    )
 }
 
 pub fn release(run: &Path, container: &str) {
@@ -36,12 +39,18 @@ pub fn release(run: &Path, container: &str) {
 
 /// The containers recorded for `who`, by name.
 pub fn owned(run: &Path, who: Who) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir(run)) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(dir(run)) else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = rd
         .flatten()
         .filter_map(|e| {
             let text = std::fs::read_to_string(e.path()).ok()?;
-            let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix('='))).unwrap_or("");
+            let field = |k: &str| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+                    .unwrap_or("")
+            };
             let theirs = match who {
                 Who::Bead(b) => field("bead") == b,
                 Who::Unit(u) => !u.is_empty() && field("unit") == u,
@@ -107,7 +116,12 @@ pub fn stop_post_for_process() -> Result<Vec<String>, String> {
 
 pub fn stop_post(release: Option<&str>) -> Result<Vec<String>, String> {
     let testenv = crate::release_env::resolve_tool("testenv", release)?;
-    Ok(vec![testenv, "session-reap".into(), "--unit".into(), "%n".into()])
+    Ok(vec![
+        testenv,
+        "session-reap".into(),
+        "--unit".into(),
+        "%n".into(),
+    ])
 }
 
 #[cfg(test)]
@@ -119,7 +133,10 @@ mod tests {
     }
 
     fn owner(bead: &str, unit: &str) -> Owner {
-        Owner { bead: bead.into(), unit: unit.into() }
+        Owner {
+            bead: bead.into(),
+            unit: unit.into(),
+        }
     }
 
     #[test_id(ti0galy)]
@@ -130,7 +147,10 @@ mod tests {
         register(run, &owner("sp-a", "u-a"), "testenv-foreign-1").unwrap();
         register(run, &owner("sp-a", "u-a"), "spira-batch-2").unwrap();
         register(run, &owner("sp-b", "u-b"), "spira-batch-3").unwrap();
-        assert_eq!(owned(run, Who::Bead("sp-a")), ["spira-batch-2", "testenv-foreign-1"]);
+        assert_eq!(
+            owned(run, Who::Bead("sp-a")),
+            ["spira-batch-2", "testenv-foreign-1"]
+        );
         assert_eq!(owned(run, Who::Unit("u-b")), ["spira-batch-3"]);
         assert!(owned(run, Who::Bead("sp-c")).is_empty());
         release(run, "spira-batch-2");
@@ -150,8 +170,17 @@ mod tests {
     #[test]
     fn a_reap_that_printed_nothing_and_failed_is_an_error_not_a_clean_reap() {
         assert_eq!(read_output("", true, ""), Ok(vec![]));
-        assert_eq!(read_output("removed a\nfailed b\n", false, ""), Ok(vec![Reaped::Removed("a".into()), Reaped::Failed("b".into())]));
-        assert_eq!(read_output("", false, "no podman\n"), Err("no podman".into()));
+        assert_eq!(
+            read_output("removed a\nfailed b\n", false, ""),
+            Ok(vec![
+                Reaped::Removed("a".into()),
+                Reaped::Failed("b".into())
+            ])
+        );
+        assert_eq!(
+            read_output("", false, "no podman\n"),
+            Err("no podman".into())
+        );
     }
 
     #[test_id(tyk4y9k)]
@@ -162,6 +191,9 @@ mod tests {
         }
         assert_eq!(Reaped::parse("noise"), None);
         let (lines, failed) = say(&[Reaped::Removed("a".into()), Reaped::Failed("b".into())]);
-        assert!(failed && lines[0].contains("removed a") && lines[1].contains("could not remove b"), "{lines:?}");
+        assert!(
+            failed && lines[0].contains("removed a") && lines[1].contains("could not remove b"),
+            "{lines:?}"
+        );
     }
 }

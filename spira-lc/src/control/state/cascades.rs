@@ -44,7 +44,10 @@ fn stacked_on(w: &Withdrawn) -> BTreeMap<&str, &str> {
 }
 
 fn abandon_kind(args: &[String], reason: String) -> BatchEventKind {
-    BatchEventKind::Abandon { reason, uncharged: args.iter().any(|a| a == "--uncharged") }
+    BatchEventKind::Abandon {
+        reason,
+        uncharged: args.iter().any(|a| a == "--uncharged"),
+    }
 }
 
 /// `abandon-batch <batch-id> --expect S --version N --actor A --reason R [--uncharged]`: with `--uncharged` no member carries a red out of the round.
@@ -242,10 +245,24 @@ fn requeue_orphans<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -
         .collect();
     let only = flag(args, "--only");
     let req = Request::new(call.request, &actor, "lc.requeue-orphans");
-    match store.requeue_orphans_only(&actor, apply, stale_secs, call.now, &live, only.as_deref(), &req) {
+    match store.requeue_orphans_only(
+        &actor,
+        apply,
+        stale_secs,
+        call.now,
+        &live,
+        only.as_deref(),
+        &req,
+    ) {
         Ok(o) => {
             if apply {
-                if let Some(said) = log_abandons(sweep_run_dir(), &o.abandoned, &o.repos, stale_secs, call.now) {
+                if let Some(said) = log_abandons(
+                    sweep_run_dir(),
+                    &o.abandoned,
+                    &o.repos,
+                    stale_secs,
+                    call.now,
+                ) {
                     eprintln!("{said}");
                 }
             }
@@ -323,7 +340,10 @@ fn log_abandons(
             }
             None
         }
-        Err(e) => Some(format!("spira-lc: {e} — landing.log not written for {}", abandoned.join(", "))),
+        Err(e) => Some(format!(
+            "spira-lc: {e} — landing.log not written for {}",
+            abandoned.join(", ")
+        )),
     }
 }
 
@@ -332,7 +352,14 @@ mod tests {
     use super::*;
 
     fn abandoned() -> (Vec<String>, BTreeMap<String, String>) {
-        (vec!["b-1".into()], [("b-1".to_string(), "spira".to_string()), ("b-2".to_string(), "other".to_string())].into())
+        (
+            vec!["b-1".into()],
+            [
+                ("b-1".to_string(), "spira".to_string()),
+                ("b-2".to_string(), "other".to_string()),
+            ]
+            .into(),
+        )
     }
 
     #[test_id(ttdf41k)]
@@ -340,30 +367,72 @@ mod tests {
     fn sp_pi2ojm_a_round_the_sweep_abandons_is_logged_as_a_round_abandon() {
         let dir = testkit::TempDir::new("lc-sweep-abandon-log");
         let (ids, repos) = abandoned();
-        assert_eq!(log_abandons(Ok(dir.path().to_path_buf()), &ids, &repos, 120, 1_794_368_406), None);
+        assert_eq!(
+            log_abandons(
+                Ok(dir.path().to_path_buf()),
+                &ids,
+                &repos,
+                120,
+                1_794_368_406
+            ),
+            None
+        );
         let log = std::fs::read_to_string(dir.path().join("landing.log")).unwrap();
         assert_eq!(log.lines().count(), 1, "{log}");
         assert!(log.starts_with("QUEUE ROUND-ABANDON 1794368406 repo=spira batch=b-1 by=spira-lc reason=requeue-orphans: "), "{log}");
         let recs = spira_otel::logs::read_all(&spira_otel::dir_of(dir.path()), "spira-lc");
         assert_eq!(recs.len(), 1, "one OTLP record beside the line");
-        let attr = |k: &str| recs[0].iter().find(|(n, _)| n == k).and_then(|(_, v)| v["stringValue"].as_str().map(str::to_string));
-        assert_eq!((attr("by"), attr("kind"), attr("batch")), (Some("spira-lc".into()), Some("abandon".into()), Some("b-1".into())));
+        let attr = |k: &str| {
+            recs[0]
+                .iter()
+                .find(|(n, _)| n == k)
+                .and_then(|(_, v)| v["stringValue"].as_str().map(str::to_string))
+        };
+        assert_eq!(
+            (attr("by"), attr("kind"), attr("batch")),
+            (
+                Some("spira-lc".into()),
+                Some("abandon".into()),
+                Some("b-1".into())
+            )
+        );
         assert!(log.contains("120s"), "{log}");
     }
 
     #[test_id(t3o4uoh)]
     #[test]
     fn an_abandon_is_uncharged_only_when_asked() {
-        let args = |extra: &[&str]| ["b-1", "--reason", "r"].iter().chain(extra).map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(abandon_kind(&args(&[]), "r".into()), BatchEventKind::Abandon { reason: "r".into(), uncharged: false });
-        assert_eq!(abandon_kind(&args(&["--uncharged"]), "r".into()), BatchEventKind::Abandon { reason: "r".into(), uncharged: true });
+        let args = |extra: &[&str]| {
+            ["b-1", "--reason", "r"]
+                .iter()
+                .chain(extra)
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            abandon_kind(&args(&[]), "r".into()),
+            BatchEventKind::Abandon {
+                reason: "r".into(),
+                uncharged: false
+            }
+        );
+        assert_eq!(
+            abandon_kind(&args(&["--uncharged"]), "r".into()),
+            BatchEventKind::Abandon {
+                reason: "r".into(),
+                uncharged: true
+            }
+        );
     }
 
     #[test_id(tm15upo)]
     #[test]
     fn sp_pi2ojm_a_sweep_that_abandons_nothing_writes_no_log() {
         let dir = testkit::TempDir::new("lc-sweep-abandon-none");
-        assert_eq!(log_abandons(Ok(dir.path().to_path_buf()), &[], &abandoned().1, 120, 1), None);
+        assert_eq!(
+            log_abandons(Ok(dir.path().to_path_buf()), &[], &abandoned().1, 120, 1),
+            None
+        );
         assert!(!dir.path().join("landing.log").exists());
     }
 

@@ -21,7 +21,11 @@ impl ConvertWarnings {
 }
 
 fn parse_int(w: &mut ConvertWarnings, key: &str, val: &str, ty: &str) -> Option<toml::Value> {
-    let n = if ty == "u32" { val.parse::<u32>().map(i64::from).ok() } else { val.parse::<u64>().ok().and_then(|n| i64::try_from(n).ok()) };
+    let n = if ty == "u32" {
+        val.parse::<u32>().map(i64::from).ok()
+    } else {
+        val.parse::<u64>().ok().and_then(|n| i64::try_from(n).ok())
+    };
     if n.is_none() {
         w.push(format!("spira.{key}: not an integer: {val:?}"));
     }
@@ -41,9 +45,17 @@ fn conf_value(rk: &RegistryKey, val: &str, warnings: &mut ConvertWarnings) -> Op
                 None
             }
         },
-        "list" => Some(toml::Value::Array(val.split_whitespace().map(|v| toml::Value::String(v.to_string())).collect())),
+        "list" => Some(toml::Value::Array(
+            val.split_whitespace()
+                .map(|v| toml::Value::String(v.to_string()))
+                .collect(),
+        )),
         "onoff" | "czar_stage" => {
-            let (words, shown) = if rk.ty == "onoff" { (["on", "off"], "on/off") } else { (["shadow", "act"], "shadow/act") };
+            let (words, shown) = if rk.ty == "onoff" {
+                (["on", "off"], "on/off")
+            } else {
+                (["shadow", "act"], "shadow/act")
+            };
             if words.contains(&val) {
                 Some(toml::Value::String(val.to_string()))
             } else {
@@ -66,7 +78,9 @@ pub fn typed_section(
     let mut errors = Vec::new();
     for (key, val) in raw {
         let Some(rk) = reg.get(key) else {
-            errors.push(format!("unknown key {key}, refused (a typo, or declare the key in spira/conf.d)"));
+            errors.push(format!(
+                "unknown key {key}, refused (a typo, or declare the key in spira/conf.d)"
+            ));
             continue;
         };
         if let Some(v) = conf_value(rk, val, warnings) {
@@ -392,9 +406,7 @@ pub fn persona_section(
             "RUNE_USES" => uses = val.split_whitespace().map(str::to_string).collect(),
             "RUNE_LEASE_MINUTES" => {
                 lease_minutes = val.parse().ok().or_else(|| {
-                    warnings.push(format!(
-                        "rune: RUNE_LEASE_MINUTES not an integer: {val:?}"
-                    ));
+                    warnings.push(format!("rune: RUNE_LEASE_MINUTES not an integer: {val:?}"));
                     None
                 })
             }
@@ -461,12 +473,24 @@ mod tests {
     #[test_id(td5yo07)]
     #[test]
     fn a_rune_carries_reactive_uses_and_single_flight_into_its_persona_section() {
-        let text = "RUNE_MODEL=m\nRUNE_REACTIVE=1\nRUNE_SINGLE_FLIGHT=1\nRUNE_USES=\"build-disk cpu\"\n";
-        let (_, p) = persona_section(text, &SpiraSection::default(), &mut ConvertWarnings::default());
+        let text =
+            "RUNE_MODEL=m\nRUNE_REACTIVE=1\nRUNE_SINGLE_FLIGHT=1\nRUNE_USES=\"build-disk cpu\"\n";
+        let (_, p) = persona_section(
+            text,
+            &SpiraSection::default(),
+            &mut ConvertWarnings::default(),
+        );
         assert!(p.reactive && p.single_flight, "{p:?}");
         assert_eq!(p.uses, ["build-disk", "cpu"]);
-        let (_, plain) = persona_section("RUNE_MODEL=m\n", &SpiraSection::default(), &mut ConvertWarnings::default());
-        assert!(!plain.reactive && !plain.single_flight && plain.uses.is_empty(), "{plain:?}");
+        let (_, plain) = persona_section(
+            "RUNE_MODEL=m\n",
+            &SpiraSection::default(),
+            &mut ConvertWarnings::default(),
+        );
+        assert!(
+            !plain.reactive && !plain.single_flight && plain.uses.is_empty(),
+            "{plain:?}"
+        );
     }
 
     fn sections(map: &str) -> Result<BTreeMap<String, RepoSection>, Vec<String>> {
@@ -480,7 +504,11 @@ mod tests {
         let map = "alpha | /tmp/alpha | queue.forge | origin/main | | |\n\
                    beta  | /tmp/beta  | queue.local | local/main  | | |\n";
         let got = repo_sections(map, &mut warnings).unwrap();
-        assert!(warnings.0.is_empty(), "unexpected warnings: {:?}", warnings.0);
+        assert!(
+            warnings.0.is_empty(),
+            "unexpected warnings: {:?}",
+            warnings.0
+        );
         assert_eq!(got["alpha"].mode, LandMode::QueueForge);
         assert_eq!(got["alpha"].base.as_deref(), Some("origin/main"));
         assert_eq!(got["beta"].mode, LandMode::QueueLocal);
@@ -500,11 +528,22 @@ eps   | srv/eps   | queue | origin/main | | bash a.sh || bash b.sh
 ";
         let got = sections(map).unwrap();
         assert_eq!(got["alpha"].lanes, vec![Lane::Plan]);
-        assert_eq!(got["beta"].lanes, vec![Lane::Plan, Lane::Incident, Lane::Groom, Lane::Spike]);
+        assert_eq!(
+            got["beta"].lanes,
+            vec![Lane::Plan, Lane::Incident, Lane::Groom, Lane::Spike]
+        );
         assert_eq!(got["beta"].base.as_deref(), Some("origin/dev"));
         assert_eq!(got["gamma"].lanes, vec![Lane::Plan, Lane::Spike]);
-        assert_eq!(got["delta"].lanes.len(), 6, "an empty lanes column admits every lane");
-        assert_eq!(got["eps"].lanes.len(), 6, "a gate with pipes is not mistaken for a lanes column");
+        assert_eq!(
+            got["delta"].lanes.len(),
+            6,
+            "an empty lanes column admits every lane"
+        );
+        assert_eq!(
+            got["eps"].lanes.len(),
+            6,
+            "a gate with pipes is not mistaken for a lanes column"
+        );
         assert_eq!(got["eps"].path, "srv/eps");
     }
 
@@ -512,7 +551,10 @@ eps   | srv/eps   | queue | origin/main | | bash a.sh || bash b.sh
     #[test_id(tlbnpjx)]
     #[test]
     fn the_lanes_parser_rejects_an_unknown_mode_or_lane_naming_every_offending_row() {
-        assert!(sections("ok | /srv/ok | push | origin/main | | true | develop\n").is_ok(), "positive control");
+        assert!(
+            sections("ok | /srv/ok | push | origin/main | | true | develop\n").is_ok(),
+            "positive control"
+        );
         let errs = sections(
             "alpha | /srv/alpha | push | origin/main | | true | fullaccess\n\
              beta | /srv/beta | push | origin/main | | true | plan,bogus-lane\n\
@@ -520,7 +562,13 @@ eps   | srv/eps   | queue | origin/main | | bash a.sh || bash b.sh
         )
         .unwrap_err();
         assert_eq!(errs.len(), 2, "{errs:?}");
-        assert!(errs[0].contains("alpha") && errs[0].contains("fullaccess"), "{errs:?}");
-        assert!(errs[1].contains("beta") && errs[1].contains("bogus-lane"), "{errs:?}");
+        assert!(
+            errs[0].contains("alpha") && errs[0].contains("fullaccess"),
+            "{errs:?}"
+        );
+        assert!(
+            errs[1].contains("beta") && errs[1].contains("bogus-lane"),
+            "{errs:?}"
+        );
     }
 }

@@ -6,10 +6,16 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use cockpit_ops::db;
-use cockpit_ops::reply::{answer_message, find_open_ask, operator_copy, run, usage_error, AskMail, BdResult, Commenter, Follow, Outcome, USAGE};
+use cockpit_ops::reply::{
+    answer_message, find_open_ask, operator_copy, run, usage_error, AskMail, BdResult, Commenter,
+    Follow, Outcome, USAGE,
+};
 
 fn unique() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("{}-{nanos}", std::process::id())
 }
 
@@ -25,7 +31,8 @@ impl Commenter for RealBd {
     /// applies. The comment's author is the store's: BEADS_ACTOR does not cross the socket, as
     /// it did not when this ran the `spira-lc` CLI, which forwarded there.
     fn comment(&self, _db: &Path, id: &str, text: &str) -> BdResult {
-        match cockpit_ops::lcio::client().map(|c| c.call(&["content", "comments", "add", id, text])) {
+        match cockpit_ops::lcio::client().map(|c| c.call(&["content", "comments", "add", id, text]))
+        {
             Ok(Ok(r)) => {
                 let mut combined = r.out;
                 if !r.err.is_empty() {
@@ -34,10 +41,19 @@ impl Commenter for RealBd {
                     }
                     combined.push_str(&r.err);
                 }
-                BdResult { success: r.code == 0, combined }
+                BdResult {
+                    success: r.code == 0,
+                    combined,
+                }
             }
-            Ok(Err(e)) => BdResult { success: false, combined: e.to_string() },
-            Err(e) => BdResult { success: false, combined: e },
+            Ok(Err(e)) => BdResult {
+                success: false,
+                combined: e.to_string(),
+            },
+            Err(e) => BdResult {
+                success: false,
+                combined: e,
+            },
         }
     }
 }
@@ -74,7 +90,12 @@ impl Follow for RealFollow {
         }
     }
 
-    fn copy_to_operator(&self, ask: &AskMail, text: &str, default: Option<&str>) -> Result<(), String> {
+    fn copy_to_operator(
+        &self,
+        ask: &AskMail,
+        text: &str,
+        default: Option<&str>,
+    ) -> Result<(), String> {
         let raw = operator_copy(ask, text, default, &format!("rev-{}", unique()));
         sendmail(&raw, Some("operator"))
     }
@@ -122,7 +143,14 @@ fn main() -> ExitCode {
         }
     };
 
-    match run(&id, &text, default.as_deref(), &cockpit_db, &RealBd, &RealFollow) {
+    match run(
+        &id,
+        &text,
+        default.as_deref(),
+        &cockpit_db,
+        &RealBd,
+        &RealFollow,
+    ) {
         Outcome::Replied(s) => {
             println!("{s}");
             ExitCode::SUCCESS

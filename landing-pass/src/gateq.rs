@@ -96,19 +96,34 @@ pub fn release_id() -> String {
 }
 
 fn nanos() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
 }
 
 type PickKey = (bool, bool, i64, usize, u128);
 
 fn pick_key(j: &Job, running: &std::collections::HashMap<String, usize>) -> PickKey {
-    order_key(j.fix, j.express, j.priority, running.get(&j.repo).copied().unwrap_or(0), j.queued)
+    order_key(
+        j.fix,
+        j.express,
+        j.priority,
+        running.get(&j.repo).copied().unwrap_or(0),
+        j.queued,
+    )
 }
 
 /// The order jobs are taken in, smallest first: base fixes, then express, then the lowest
 /// priority number. Only among jobs of that rank does the repository running the fewest
 /// go first, then the oldest.
-pub fn order_key(fix: bool, express: bool, priority: i64, running_in_repo: usize, queued: u128) -> PickKey {
+pub fn order_key(
+    fix: bool,
+    express: bool,
+    priority: i64,
+    running_in_repo: usize,
+    queued: u128,
+) -> PickKey {
     (!fix, !express, priority, running_in_repo, queued)
 }
 
@@ -120,7 +135,17 @@ impl Job {
         format!("{}{}.json", self.prefix(), branch_key(&self.tip))
     }
     pub fn new(repo: &str, branch: &str, bead: &str, tip: &str, fix: bool) -> Job {
-        Job { repo: repo.into(), branch: branch.into(), bead: bead.into(), tip: tip.into(), fix, queued: nanos(), priority: no_priority(), express: false, deaths: Vec::new() }
+        Job {
+            repo: repo.into(),
+            branch: branch.into(),
+            bead: bead.into(),
+            tip: tip.into(),
+            fix,
+            queued: nanos(),
+            priority: no_priority(),
+            express: false,
+            deaths: Vec::new(),
+        }
     }
     pub fn with_priority(mut self, priority: i64) -> Job {
         self.priority = priority;
@@ -134,7 +159,10 @@ impl Job {
 
 impl GateQueue {
     pub fn new(run: &Path) -> GateQueue {
-        GateQueue { root: run.join("gate-worker"), gate: release_id() }
+        GateQueue {
+            root: run.join("gate-worker"),
+            gate: release_id(),
+        }
     }
     pub fn with_gate(mut self, gate: &str) -> GateQueue {
         self.gate = gate.to_string();
@@ -144,13 +172,19 @@ impl GateQueue {
         self.gate.is_empty() || d.gate == self.gate
     }
     fn read_done(&self, repo: &str, branch: &str, tip: &str) -> Option<(PathBuf, Done)> {
-        let p = self.dir(Where::Done).join(Job::new(repo, branch, "", tip, false).file());
+        let p = self
+            .dir(Where::Done)
+            .join(Job::new(repo, branch, "", tip, false).file());
         let d: Done = serde_json::from_str(&fs::read_to_string(&p).ok()?).ok()?;
         self.current(&d).then_some((p, d))
     }
     /// Delete the verdict filed for this branch at this tip, whichever gate filed it.
     pub fn forget_done(&self, repo: &str, branch: &str, tip: &str) -> bool {
-        fs::remove_file(self.dir(Where::Done).join(Job::new(repo, branch, "", tip, false).file())).is_ok()
+        fs::remove_file(
+            self.dir(Where::Done)
+                .join(Job::new(repo, branch, "", tip, false).file()),
+        )
+        .is_ok()
     }
     fn dir(&self, w: Where) -> PathBuf {
         self.root.join(match w {
@@ -174,8 +208,13 @@ impl GateQueue {
     /// Any slot's claimed directory that currently exists on disk, for `find` — which
     /// answers "is this job claimed by anyone" without knowing how many slots there are.
     fn claimed_dirs(&self) -> Vec<PathBuf> {
-        let Ok(rd) = fs::read_dir(self.dir(Where::Claimed)) else { return Vec::new() };
-        rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path()).collect()
+        let Ok(rd) = fs::read_dir(self.dir(Where::Claimed)) else {
+            return Vec::new();
+        };
+        rd.flatten()
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| e.path())
+            .collect()
     }
 
     pub fn find(&self, repo: &str, branch: &str, tip: &str) -> Option<Where> {
@@ -186,7 +225,9 @@ impl GateQueue {
         // A slot's own subdirectory, or — the pre-N-worker layout, until slot 0's recover
         // sweeps it — a flat file straight under claimed/ (sp-kbjv6 "wave N concurrent
         // drains", the deploy migration).
-        if self.dir(Where::Claimed).join(&f).exists() || self.claimed_dirs().iter().any(|d| d.join(&f).exists()) {
+        if self.dir(Where::Claimed).join(&f).exists()
+            || self.claimed_dirs().iter().any(|d| d.join(&f).exists())
+        {
             return Some(Where::Claimed);
         }
         if self.dir(Where::Inbox).join(&f).exists() {
@@ -219,7 +260,11 @@ impl GateQueue {
 
     /// Drop this tip's job from the inbox; a claimed job is the worker's, cancelled by `gate cancel`.
     pub fn withdraw(&self, repo: &str, branch: &str, tip: &str) -> bool {
-        fs::remove_file(self.dir(Where::Inbox).join(Job::new(repo, branch, "", tip, false).file())).is_ok()
+        fs::remove_file(
+            self.dir(Where::Inbox)
+                .join(Job::new(repo, branch, "", tip, false).file()),
+        )
+        .is_ok()
     }
 
     /// The verdict for this branch at this tip, left in place for the pass that will judge it.
@@ -254,7 +299,10 @@ impl GateQueue {
             if p.extension().and_then(|x| x.to_str()) != Some("json") {
                 continue;
             }
-            match fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Job>(&t).ok()) {
+            match fs::read_to_string(&p)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Job>(&t).ok())
+            {
                 Some(j) => v.push((p, j)),
                 None => {
                     let _ = fs::create_dir_all(self.refused());
@@ -266,7 +314,11 @@ impl GateQueue {
     }
 
     pub fn queued(&self) -> Vec<Job> {
-        let mut v: Vec<Job> = self.read_dir_jobs(&self.dir(Where::Inbox)).into_iter().map(|(_, j)| j).collect();
+        let mut v: Vec<Job> = self
+            .read_dir_jobs(&self.dir(Where::Inbox))
+            .into_iter()
+            .map(|(_, j)| j)
+            .collect();
         let running = self.running_by_repo();
         v.sort_by_key(|j| pick_key(j, &running));
         v
@@ -276,14 +328,27 @@ impl GateQueue {
     /// a file that cannot be parsed is skipped and left where it is.
     pub fn pending(&self) -> Vec<(Where, Job)> {
         let read = |dir: &Path| -> Vec<Job> {
-            let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
+            let Ok(rd) = fs::read_dir(dir) else {
+                return Vec::new();
+            };
             rd.flatten()
                 .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
-                .filter_map(|e| fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str::<Job>(&t).ok()))
+                .filter_map(|e| {
+                    fs::read_to_string(e.path())
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<Job>(&t).ok())
+                })
                 .collect()
         };
-        let mut out: Vec<(Where, Job)> = read(&self.dir(Where::Inbox)).into_iter().map(|j| (Where::Inbox, j)).collect();
-        out.extend(read(&self.dir(Where::Claimed)).into_iter().map(|j| (Where::Claimed, j)));
+        let mut out: Vec<(Where, Job)> = read(&self.dir(Where::Inbox))
+            .into_iter()
+            .map(|j| (Where::Inbox, j))
+            .collect();
+        out.extend(
+            read(&self.dir(Where::Claimed))
+                .into_iter()
+                .map(|j| (Where::Claimed, j)),
+        );
         for d in self.claimed_dirs() {
             out.extend(read(&d).into_iter().map(|j| (Where::Claimed, j)));
         }
@@ -297,7 +362,10 @@ impl GateQueue {
         for d in self.claimed_dirs() {
             let Ok(rd) = fs::read_dir(d) else { continue };
             for e in rd.flatten() {
-                if let Some(j) = fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str::<Job>(&t).ok()) {
+                if let Some(j) = fs::read_to_string(e.path())
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Job>(&t).ok())
+                {
                     *m.entry(j.repo).or_insert(0) += 1;
                 }
             }
@@ -363,20 +431,30 @@ impl GateQueue {
 
     /// The job this slot holds for this branch at this tip, if it holds it.
     pub fn claimed_job(&self, slot: usize, repo: &str, branch: &str, tip: &str) -> Option<Job> {
-        let p = self.claimed_slot(slot).join(Job::new(repo, branch, "", tip, false).file());
+        let p = self
+            .claimed_slot(slot)
+            .join(Job::new(repo, branch, "", tip, false).file());
         serde_json::from_str(&fs::read_to_string(p).ok()?).ok()
     }
 
     /// Every job this slot holds.
     pub fn claimed(&self, slot: usize) -> Vec<Job> {
-        let mut v: Vec<Job> = self.read_dir_jobs(&self.claimed_slot(slot)).into_iter().map(|(_, j)| j).collect();
+        let mut v: Vec<Job> = self
+            .read_dir_jobs(&self.claimed_slot(slot))
+            .into_iter()
+            .map(|(_, j)| j)
+            .collect();
         v.sort_by_key(Job::file);
         v
     }
 
     /// The slots that hold a claimed directory, by number.
     pub fn claimed_slots(&self) -> Vec<usize> {
-        let mut v: Vec<usize> = self.claimed_dirs().iter().filter_map(|d| d.file_name()?.to_str()?.parse().ok()).collect();
+        let mut v: Vec<usize> = self
+            .claimed_dirs()
+            .iter()
+            .filter_map(|d| d.file_name()?.to_str()?.parse().ok())
+            .collect();
         v.sort();
         v
     }
@@ -410,7 +488,8 @@ impl GateQueue {
     /// the tip is filed and the bead held, so the same tip is never run blind a third time.
     pub fn settle(&self, slot: usize, d: &Done) -> std::io::Result<Settled> {
         let reason = d.run.reason_or("unspecified");
-        let blind = d.run.cap_death() || (d.run.outcome == crate::model::GateOutcome::NoVerdict && reason == BUILD_STALL);
+        let blind = d.run.cap_death()
+            || (d.run.outcome == crate::model::GateOutcome::NoVerdict && reason == BUILD_STALL);
         if !blind {
             self.complete(slot, d)?;
             return Ok(Settled::Filed);
@@ -434,7 +513,11 @@ impl GateQueue {
             reason: format!("gate: no verdict twice on {} ({reason})", job.tip),
         };
         let filed = if reason == BUILD_STALL {
-            Done { job, gate: String::new(), ..d.clone() }
+            Done {
+                job,
+                gate: String::new(),
+                ..d.clone()
+            }
         } else {
             let out = format!(
                 "{}\ngate: VERDICT=NO_VERDICT reason={} branch={} repo={} suite=-\ngate-worker: the gate died at its cap on {} runs of {}: {}\n",
@@ -447,28 +530,50 @@ impl GateQueue {
                 job.deaths.join("; ")
             );
             let run = GateRun::parse(crate::model::GATE_NOVERDICT, out);
-            Done { job, run, started_ms: d.started_ms, finished_ms: d.finished_ms, gate: String::new() }
+            Done {
+                job,
+                run,
+                started_ms: d.started_ms,
+                finished_ms: d.finished_ms,
+                gate: String::new(),
+            }
         };
         self.complete(slot, &filed)?;
         Ok(Settled::Held(hold))
     }
 
     fn another_gate_runs(&self, slot: usize) -> bool {
-        self.claimed_slots().into_iter().any(|s| s != slot && !self.claimed(s).is_empty())
+        self.claimed_slots()
+            .into_iter()
+            .any(|s| s != slot && !self.claimed(s).is_empty())
     }
 
     fn death_evidence(&self, job: &Job, d: &Done) -> String {
-        let log = self.root.parent().map(|r| r.join("gate.log")).and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+        let log = self
+            .root
+            .parent()
+            .map(|r| r.join("gate.log"))
+            .and_then(|p| fs::read_to_string(p).ok())
+            .unwrap_or_default();
         let mark = format!(" {} ", job.branch);
-        let line = log.lines().rev().find(|l| l.contains(&mark) && l.contains(" phases="));
+        let line = log
+            .lines()
+            .rev()
+            .find(|l| l.contains(&mark) && l.contains(" phases="));
         match line.and_then(|l| l.find(" ran=").map(|i| l[i..].trim().to_string())) {
             Some(t) => t,
-            None => format!("ran={}ms (no phase timings in gate.log)", d.finished_ms.saturating_sub(d.started_ms)),
+            None => format!(
+                "ran={}ms (no phase timings in gate.log)",
+                d.finished_ms.saturating_sub(d.started_ms)
+            ),
         }
     }
 
     pub fn complete(&self, slot: usize, d: &Done) -> std::io::Result<()> {
-        let d = &Done { gate: self.gate.clone(), ..d.clone() };
+        let d = &Done {
+            gate: self.gate.clone(),
+            ..d.clone()
+        };
         let body = serde_json::to_string(d).map_err(std::io::Error::other)?;
         atomic_write(&self.dir(Where::Done).join(d.job.file()), &body)?;
         let _ = fs::remove_file(self.claimed_slot(slot).join(d.job.file()));
@@ -484,7 +589,13 @@ mod tests {
     const CAP: &str = "gate: VERDICT=NO_VERDICT reason=died branch=b repo=r suite=-\ngate: VERDICT=FAIL reason=over-cap branch=b repo=r suite=-\n";
 
     fn dead(job: &Job) -> Done {
-        Done { job: job.clone(), run: GateRun::parse(1, CAP.into()), started_ms: 1, finished_ms: 2001, gate: String::new() }
+        Done {
+            job: job.clone(),
+            run: GateRun::parse(1, CAP.into()),
+            started_ms: 1,
+            finished_ms: 2001,
+            gate: String::new(),
+        }
     }
 
     #[test_id(tdj6dxf)]
@@ -492,14 +603,21 @@ mod tests {
     fn pending_lists_inbox_and_slot_claims_and_leaves_an_unparsable_file_in_place() {
         let d = tmpdir("pending");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false).with_priority(0)).unwrap();
-        q.enqueue(&Job::new("r", "spira/sp-b", "sp-b", "t2", false).with_priority(1)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false).with_priority(0))
+            .unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-b", "sp-b", "t2", false).with_priority(1))
+            .unwrap();
         let claimed = q.claim(1).unwrap();
         let junk = d.join("gate-worker/inbox/x.json");
         fs::write(&junk, "not json").unwrap();
-        let mut got: Vec<(Where, String)> = q.pending().into_iter().map(|(w, j)| (w, j.bead)).collect();
+        let mut got: Vec<(Where, String)> =
+            q.pending().into_iter().map(|(w, j)| (w, j.bead)).collect();
         got.sort_by(|a, b| a.1.cmp(&b.1));
-        let want = if claimed.bead == "sp-a" { [(Where::Claimed, "sp-a"), (Where::Inbox, "sp-b")] } else { [(Where::Inbox, "sp-a"), (Where::Claimed, "sp-b")] };
+        let want = if claimed.bead == "sp-a" {
+            [(Where::Claimed, "sp-a"), (Where::Inbox, "sp-b")]
+        } else {
+            [(Where::Inbox, "sp-a"), (Where::Claimed, "sp-b")]
+        };
         assert_eq!(got, want.map(|(w, b)| (w, b.to_string())));
         assert!(junk.exists(), "a read-only listing must not move a file");
         assert!(!d.join("gate-worker/refused").exists());
@@ -512,8 +630,21 @@ mod tests {
         let q = GateQueue::new(&d).with_gate("");
         let job = Job::new("r", "spira/b", "b", "t1", false);
         let out = "error: callers.rs:726 retires x_secs\ngate: VERDICT=FAIL reason=suites-failed branch=b repo=r suite=test-a.sh\n";
-        q.complete(0, &Done { job: job.clone(), run: GateRun::parse(1, out.into()), started_ms: 1, finished_ms: 2, gate: String::new() }).unwrap();
-        assert_eq!(q.failing_at("r", "spira/b", "t1").unwrap(), "failing step: test-a.sh; failing line: error: callers.rs:726 retires x_secs");
+        q.complete(
+            0,
+            &Done {
+                job: job.clone(),
+                run: GateRun::parse(1, out.into()),
+                started_ms: 1,
+                finished_ms: 2,
+                gate: String::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            q.failing_at("r", "spira/b", "t1").unwrap(),
+            "failing step: test-a.sh; failing line: error: callers.rs:726 retires x_secs"
+        );
         assert_eq!(q.failing_at("r", "spira/b", "other-tip"), None);
     }
 
@@ -530,14 +661,29 @@ mod tests {
         assert_eq!(claimed.branch, "spira/sp-a");
         assert_eq!(q.settle(0, &dead(&claimed)).unwrap(), Settled::Requeued);
         assert_eq!(q.find("r", "spira/sp-a", "t1"), Some(Where::Inbox));
-        assert_eq!(q.queued().iter().map(|j| j.branch.as_str()).collect::<Vec<_>>(), ["spira/sp-b", "spira/sp-a"]);
-        assert_eq!(q.queued()[1].deaths, ["ran=2000ms (no phase timings in gate.log)"]);
+        assert_eq!(
+            q.queued()
+                .iter()
+                .map(|j| j.branch.as_str())
+                .collect::<Vec<_>>(),
+            ["spira/sp-b", "spira/sp-a"]
+        );
+        assert_eq!(
+            q.queued()[1].deaths,
+            ["ran=2000ms (no phase timings in gate.log)"]
+        );
     }
 
     const STALL: &str = "gate: VERDICT=NO_VERDICT reason=build-stall branch=b repo=r suite=-\n";
 
     fn stalled(job: &Job) -> Done {
-        Done { job: job.clone(), run: GateRun::parse(75, STALL.into()), started_ms: 1, finished_ms: 2001, gate: String::new() }
+        Done {
+            job: job.clone(),
+            run: GateRun::parse(75, STALL.into()),
+            started_ms: 1,
+            finished_ms: 2001,
+            gate: String::new(),
+        }
     }
 
     #[test_id(t40spe9)]
@@ -545,8 +691,10 @@ mod tests {
     fn a_death_at_an_unchanged_tip_while_another_gate_runs_is_filed_not_queued() {
         let d = tmpdir("settle-busy");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false)).unwrap();
-        q.enqueue(&Job::new("r", "spira/sp-b", "sp-b", "t2", false)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false))
+            .unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-b", "sp-b", "t2", false))
+            .unwrap();
         let a = q.claim(0).unwrap();
         let _b = q.claim(1).unwrap();
         assert_eq!(q.settle(0, &dead(&a)).unwrap(), Settled::Filed);
@@ -558,7 +706,8 @@ mod tests {
     fn a_build_stall_alone_is_queued_again_once() {
         let d = tmpdir("settle-stall");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false))
+            .unwrap();
         let a = q.claim(0).unwrap();
         assert_eq!(q.settle(0, &stalled(&a)).unwrap(), Settled::Requeued);
         assert_eq!(q.find("r", "spira/sp-a", "t1"), Some(Where::Inbox));
@@ -573,7 +722,9 @@ mod tests {
         job.deaths = vec!["ran=297s rc=75 died phases=build:200".into()];
         q.enqueue(&job).unwrap();
         let claimed = q.claim(0).unwrap();
-        let Settled::Held(h) = q.settle(0, &stalled(&claimed)).unwrap() else { panic!("not held") };
+        let Settled::Held(h) = q.settle(0, &stalled(&claimed)).unwrap() else {
+            panic!("not held")
+        };
         assert_eq!(h.bead, "sp-a");
         assert_eq!(h.reason, "gate: no verdict twice on t1 (build-stall)");
         assert_eq!(q.find("r", "spira/sp-a", "t1"), Some(Where::Done));
@@ -586,10 +737,17 @@ mod tests {
         let q = GateQueue::new(&d);
         for (i, reason) in ["deadline", "phase-cap"].iter().enumerate() {
             let tip = format!("t{i}");
-            q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", &tip, false)).unwrap();
+            q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", &tip, false))
+                .unwrap();
             let job = q.claim(0).unwrap();
             let out = format!("gate: VERDICT=NO_VERDICT reason={reason} branch=b repo=r suite=-\n");
-            let done = Done { job, run: GateRun::parse(75, out), started_ms: 1, finished_ms: 2, gate: String::new() };
+            let done = Done {
+                job,
+                run: GateRun::parse(75, out),
+                started_ms: 1,
+                finished_ms: 2,
+                gate: String::new(),
+            };
             assert_eq!(q.settle(0, &done).unwrap(), Settled::Filed, "{reason}");
             assert_eq!(q.find("r", "spira/sp-a", &tip), Some(Where::Done));
         }
@@ -604,20 +762,40 @@ mod tests {
         job.deaths = vec!["ran=297s phases=build:200".into()];
         q.enqueue(&job).unwrap();
         let claimed = q.claim(0).unwrap();
-        assert!(matches!(q.settle(0, &dead(&claimed)).unwrap(), Settled::Held(_)));
+        assert!(matches!(
+            q.settle(0, &dead(&claimed)).unwrap(),
+            Settled::Held(_)
+        ));
         let run = q.take_done("r", "spira/sp-a", "t1").unwrap().run;
         assert_eq!(run.reason.as_deref(), Some(DIED_TWICE));
-        assert!(run.out.contains("ran=297s phases=build:200; ran=2000ms"), "{}", run.out);
+        assert!(
+            run.out.contains("ran=297s phases=build:200; ran=2000ms"),
+            "{}",
+            run.out
+        );
 
-        q.enqueue(&Job::new("r", "spira/sp-c", "sp-c", "t3", false)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-c", "sp-c", "t3", false))
+            .unwrap();
         let c = q.claim(0).unwrap();
-        let pass = Done { job: c, run: GateRun::parse(0, "gate: VERDICT=PASS reason=ok".into()), started_ms: 1, finished_ms: 2, gate: String::new() };
+        let pass = Done {
+            job: c,
+            run: GateRun::parse(0, "gate: VERDICT=PASS reason=ok".into()),
+            started_ms: 1,
+            finished_ms: 2,
+            gate: String::new(),
+        };
         assert_eq!(q.settle(0, &pass).unwrap(), Settled::Filed);
         assert!(q.take_done("r", "spira/sp-c", "t3").is_some());
     }
 
     fn done(job: &Job) -> Done {
-        Done { job: job.clone(), run: GateRun::parse(0, "ok".into()), started_ms: 1, finished_ms: 2, gate: String::new() }
+        Done {
+            job: job.clone(),
+            run: GateRun::parse(0, "ok".into()),
+            started_ms: 1,
+            finished_ms: 2,
+            gate: String::new(),
+        }
     }
 
     #[test_id(tny65ng)]
@@ -661,7 +839,13 @@ mod tests {
         assert!(!q.enqueue(&a).unwrap());
         let moved = Job::new("r", "spira/sp-a", "sp-a", "bbb", false);
         assert!(q.enqueue(&moved).unwrap());
-        assert_eq!(q.queued().iter().map(|j| j.tip.as_str()).collect::<Vec<_>>(), vec!["bbb"]);
+        assert_eq!(
+            q.queued()
+                .iter()
+                .map(|j| j.tip.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bbb"]
+        );
     }
 
     #[test_id(txw9lli)]
@@ -669,8 +853,10 @@ mod tests {
     fn a_p0_queued_after_a_p2_is_claimed_first() {
         let d = tmpdir("gq-pri");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("r", "spira/sp-p2", "sp-p2", "t1", false).with_priority(2)).unwrap();
-        q.enqueue(&Job::new("r", "spira/sp-p0", "sp-p0", "t2", false).with_priority(0)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-p2", "sp-p2", "t1", false).with_priority(2))
+            .unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-p0", "sp-p0", "t2", false).with_priority(0))
+            .unwrap();
         assert_eq!(q.claim(0).unwrap().bead, "sp-p0");
     }
 
@@ -679,8 +865,14 @@ mod tests {
     fn an_express_job_is_claimed_before_an_older_lower_priority_number() {
         let d = tmpdir("gq-express");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("r", "spira/sp-p0", "sp-p0", "t1", false).with_priority(0)).unwrap();
-        q.enqueue(&Job::new("r", "spira/sp-x", "sp-x", "t2", false).with_priority(1).with_express(true)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-p0", "sp-p0", "t1", false).with_priority(0))
+            .unwrap();
+        q.enqueue(
+            &Job::new("r", "spira/sp-x", "sp-x", "t2", false)
+                .with_priority(1)
+                .with_express(true),
+        )
+        .unwrap();
         assert_eq!(q.claim(0).unwrap().bead, "sp-x");
     }
 
@@ -689,8 +881,14 @@ mod tests {
     fn a_base_fix_still_ranks_above_an_express_job() {
         let d = tmpdir("gq-fix-express");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("r", "spira/sp-x", "sp-x", "t1", false).with_priority(0).with_express(true)).unwrap();
-        q.enqueue(&Job::new("r", "spira/sp-f", "sp-f", "t2", true).with_priority(3)).unwrap();
+        q.enqueue(
+            &Job::new("r", "spira/sp-x", "sp-x", "t1", false)
+                .with_priority(0)
+                .with_express(true),
+        )
+        .unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-f", "sp-f", "t2", true).with_priority(3))
+            .unwrap();
         assert_eq!(q.claim(0).unwrap().bead, "sp-f");
     }
 
@@ -708,10 +906,13 @@ mod tests {
     fn a_p0_in_a_busy_repo_is_claimed_before_a_p2_in_an_idle_repo() {
         let d = tmpdir("gq-busy-p0");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("A", "spira/a1", "a1", "t1", false).with_priority(2)).unwrap();
+        q.enqueue(&Job::new("A", "spira/a1", "a1", "t1", false).with_priority(2))
+            .unwrap();
         assert_eq!(q.claim(0).unwrap().repo, "A");
-        q.enqueue(&Job::new("A", "spira/a2", "a2", "t2", false).with_priority(0)).unwrap();
-        q.enqueue(&Job::new("B", "spira/b", "b", "tb", false).with_priority(2)).unwrap();
+        q.enqueue(&Job::new("A", "spira/a2", "a2", "t2", false).with_priority(0))
+            .unwrap();
+        q.enqueue(&Job::new("B", "spira/b", "b", "tb", false).with_priority(2))
+            .unwrap();
         assert_eq!(q.claim(1).unwrap().bead, "a2");
     }
 
@@ -721,9 +922,13 @@ mod tests {
         let d = tmpdir("gq-fair");
         let q = GateQueue::new(&d);
         for (i, b) in ["a1", "a2", "a3", "a4"].iter().enumerate() {
-            q.enqueue(&Job::new("A", &format!("spira/{b}"), b, &format!("t{i}"), false).with_priority(2)).unwrap();
+            q.enqueue(
+                &Job::new("A", &format!("spira/{b}"), b, &format!("t{i}"), false).with_priority(2),
+            )
+            .unwrap();
         }
-        q.enqueue(&Job::new("B", "spira/b1", "b1", "tb", false).with_priority(2)).unwrap();
+        q.enqueue(&Job::new("B", "spira/b1", "b1", "tb", false).with_priority(2))
+            .unwrap();
         assert_eq!(q.claim(0).unwrap().repo, "A");
         assert_eq!(q.claim(1).unwrap().repo, "B");
         assert_eq!(q.claim(2).unwrap().repo, "A");
@@ -735,11 +940,16 @@ mod tests {
         let d = tmpdir("gq-fair2");
         let q = GateQueue::new(&d);
         for i in 0..3 {
-            q.enqueue(&Job::new("A", &format!("spira/a{i}"), "a", &format!("t{i}"), false).with_priority(4)).unwrap();
+            q.enqueue(
+                &Job::new("A", &format!("spira/a{i}"), "a", &format!("t{i}"), false)
+                    .with_priority(4),
+            )
+            .unwrap();
         }
         assert_eq!(q.claim(0).unwrap().repo, "A");
         assert_eq!(q.claim(1).unwrap().repo, "A");
-        q.enqueue(&Job::new("B", "spira/b", "b", "tb", false).with_priority(4)).unwrap();
+        q.enqueue(&Job::new("B", "spira/b", "b", "tb", false).with_priority(4))
+            .unwrap();
         assert_eq!(q.claim(2).unwrap().repo, "B");
     }
 
@@ -769,7 +979,8 @@ mod tests {
     fn recover_returns_a_dead_workers_claim_and_garbage_is_refused() {
         let d = tmpdir("gq3");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("r", "spira/sp-1", "sp-1", "t1", false)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-1", "sp-1", "t1", false))
+            .unwrap();
         q.claim(0).unwrap();
         assert!(q.queued().is_empty());
         q.recover(0);
@@ -784,7 +995,8 @@ mod tests {
     fn two_slots_claim_the_same_job_only_once() {
         let d = tmpdir("gq4");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("r", "spira/sp-1", "sp-1", "t1", false)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-1", "sp-1", "t1", false))
+            .unwrap();
         // Both slots see the same inbox listing before either renames; only one rename of
         // the shared source path can succeed (sp-kbjv6 "wave N concurrent drains").
         assert!(q.claim(0).is_some());
@@ -796,12 +1008,17 @@ mod tests {
     fn a_live_slots_claim_survives_another_slots_recover() {
         let d = tmpdir("gq5");
         let q = GateQueue::new(&d);
-        q.enqueue(&Job::new("r", "spira/sp-1", "sp-1", "t1", false)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-1", "sp-1", "t1", false))
+            .unwrap();
         let job = q.claim(1).unwrap();
         // A fresh worker starting up on slot 0 sweeps its own (empty) claimed/0, never
         // slot 1's still-live claim — the bug this partitioning fixes.
         q.recover(0);
-        assert_eq!(q.find("r", "spira/sp-1", "t1"), Some(Where::Claimed), "slot 1's live claim must not be swept back to inbox by slot 0's recover");
+        assert_eq!(
+            q.find("r", "spira/sp-1", "t1"),
+            Some(Where::Claimed),
+            "slot 1's live claim must not be swept back to inbox by slot 0's recover"
+        );
         assert!(q.queued().is_empty());
         q.complete(1, &done(&job)).unwrap();
         assert_eq!(q.find("r", "spira/sp-1", "t1"), Some(Where::Done));
@@ -817,17 +1034,29 @@ mod tests {
         // old-release worker caught mid-deploy.
         let job = Job::new("r", "spira/sp-1", "sp-1", "t1", false);
         fs::create_dir_all(d.join("gate-worker/claimed")).unwrap();
-        fs::write(d.join("gate-worker/claimed").join(job.file()), serde_json::to_string(&job).unwrap()).unwrap();
+        fs::write(
+            d.join("gate-worker/claimed").join(job.file()),
+            serde_json::to_string(&job).unwrap(),
+        )
+        .unwrap();
         assert_eq!(q.find("r", "spira/sp-1", "t1"), Some(Where::Claimed));
 
         // Slot 1 never touches a flat claim — only slot 0 (the pre-existing worker.lock
         // name, mutually exclusive with whoever could have left it) may recover one.
         q.recover(1);
-        assert_eq!(q.find("r", "spira/sp-1", "t1"), Some(Where::Claimed), "slot 1 must not recover a flat legacy claim");
+        assert_eq!(
+            q.find("r", "spira/sp-1", "t1"),
+            Some(Where::Claimed),
+            "slot 1 must not recover a flat legacy claim"
+        );
         assert!(q.queued().is_empty());
 
         q.recover(0);
-        assert_eq!(q.find("r", "spira/sp-1", "t1"), Some(Where::Inbox), "slot 0 returns the flat legacy claim to the inbox");
+        assert_eq!(
+            q.find("r", "spira/sp-1", "t1"),
+            Some(Where::Inbox),
+            "slot 0 returns the flat legacy claim to the inbox"
+        );
         assert_eq!(q.queued().len(), 1);
     }
 }

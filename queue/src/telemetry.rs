@@ -61,7 +61,9 @@ pub fn note_hand_land(repo: &str, secs: u64) {
 }
 
 fn take_hand_lands() -> Vec<(String, u64)> {
-    HAND_LANDS.try_with(|v| std::mem::take(&mut *v.borrow_mut())).unwrap_or_default()
+    HAND_LANDS
+        .try_with(|v| std::mem::take(&mut *v.borrow_mut()))
+        .unwrap_or_default()
 }
 
 pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32) -> i32 {
@@ -69,7 +71,13 @@ pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32)
     let code = metrics::Run::on(sink.clone(), COMPONENT, op).finish(f());
     push_holds(sink, &crate::lock::take_holds());
     for (repo, secs) in take_hand_lands() {
-        sink.push(&[metrics::Point::Seconds { name: HAND_LAND, value: secs as f64 }], &[("repo", &repo)]);
+        sink.push(
+            &[metrics::Point::Seconds {
+                name: HAND_LAND,
+                value: secs as f64,
+            }],
+            &[("repo", &repo)],
+        );
     }
     if let Some(event) = batch_event(op).filter(|_| code == 0) {
         sink.push(
@@ -175,12 +183,30 @@ mod tests {
     #[test_id(tmxp99a)]
     #[test]
     fn the_pass_wall_time_panel_plots_the_hand_land_seconds_beside_the_pass_durations() {
-        let dash: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/rounds.json")).unwrap();
-        let panel = dash["panels"].as_array().unwrap().iter().find(|p| p["id"] == 12).expect("panel 12");
+        let dash: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/rounds.json"
+        ))
+        .unwrap();
+        let panel = dash["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == 12)
+            .expect("panel 12");
         assert_eq!(panel["title"], "pass wall time p90 by place");
-        let exprs: Vec<&str> = panel["targets"].as_array().unwrap().iter().filter_map(|t| t["expr"].as_str()).collect();
+        let exprs: Vec<&str> = panel["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["expr"].as_str())
+            .collect();
         assert!(exprs.iter().any(|e| e.contains(HAND_LAND)), "{exprs:?}");
-        assert!(exprs.iter().any(|e| e.contains("spira_cert_pass_total_seconds")), "positive control: the pass series is still there");
+        assert!(
+            exprs
+                .iter()
+                .any(|e| e.contains("spira_cert_pass_total_seconds")),
+            "positive control: the pass series is still there"
+        );
     }
 
     #[test_id(ti0rtrg)]

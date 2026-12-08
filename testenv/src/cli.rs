@@ -68,7 +68,9 @@ fn err(lines: &[&str]) -> UsageError {
 fn a_key(flag: &str, v: &str) -> Result<String, UsageError> {
     let key = crate::foreign::sanitise(v);
     if v.is_empty() {
-        return Err(UsageError(vec![format!("batch: {flag} needs a non-empty key")]));
+        return Err(UsageError(vec![format!(
+            "batch: {flag} needs a non-empty key"
+        )]));
     }
     Ok(key)
 }
@@ -103,7 +105,11 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     };
     let parse_tests = |v: &str| -> Result<Vec<String>, UsageError> {
         let names: Vec<String> = v.split(',').map(str::to_string).collect();
-        if names.iter().all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')) {
+        if names.iter().all(|n| {
+            !n.is_empty()
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+        }) {
             Ok(names)
         } else {
             Err(UsageError(vec![format!(
@@ -113,10 +119,16 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     };
     let parse_crates = |v: &str| -> Result<Vec<String>, UsageError> {
         let names: Vec<String> = v.split(',').map(str::to_string).collect();
-        if names.iter().all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+        if names.iter().all(|n| {
+            !n.is_empty()
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        }) {
             Ok(names)
         } else {
-            Err(UsageError(vec![format!("batch: --crates needs comma-separated crate names, got: {v}")]))
+            Err(UsageError(vec![format!(
+                "batch: --crates needs comma-separated crate names, got: {v}"
+            )]))
         }
     };
     let set_suites = |suites: &mut Option<String>, v: String| -> Result<(), UsageError> {
@@ -130,7 +142,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         let a = args[i].as_str();
         match a {
             "--mode" | "--suites" | "--profile" | "--deadline" | "--artifacts"
-            | "--repeat-reason" | "--tests" | "--crates" | "--runner" | "--record" | "--share-keep" | "--share" | "--share-publish" => {
+            | "--repeat-reason" | "--tests" | "--crates" | "--runner" | "--record"
+            | "--share-keep" | "--share" | "--share-publish" => {
                 let v = args
                     .get(i + 1)
                     .cloned()
@@ -148,7 +161,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
                     "--tests" => tests = Some(parse_tests(&v)?),
                     "--crates" => crates = Some(parse_crates(&v)?),
                     "--runner" => {
-                        runner = Some(crate::sandbox::Runner::parse(&v).map_err(|e| UsageError(vec![format!("batch: --runner: {e}")]))?)
+                        runner = Some(
+                            crate::sandbox::Runner::parse(&v)
+                                .map_err(|e| UsageError(vec![format!("batch: --runner: {e}")]))?,
+                        )
                     }
                     _ => profile = Some(v),
                 }
@@ -256,7 +272,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     if share_publish.is_some() && (share_keep.is_some() || share_end.is_some()) {
         return Err(err(&["batch: --share-publish is exclusive with --share and --share-keep: it finishes a kept share and runs no tier"]));
     }
-    let share_publish = share_publish.map(|k| a_key("--share-publish", &k)).transpose()?;
+    let share_publish = share_publish
+        .map(|k| a_key("--share-publish", &k))
+        .transpose()?;
     let share = match (share_keep, share_end) {
         (Some(_), Some(_)) => return Err(err(&["batch: --share and --share-keep are exclusive: a call either keeps its share or finishes it"])),
         (Some(k), None) => Some((a_key("--share-keep", &k)?, true)),
@@ -336,11 +354,17 @@ mod tests {
     #[test_id(tthyc18)]
     #[test]
     fn share_publish_parses_and_is_refused_beside_either_share_flag() {
-        assert_eq!(run(&["--share-publish", "k", "b"]).share_publish.as_deref(), Some("k"));
+        assert_eq!(
+            run(&["--share-publish", "k", "b"]).share_publish.as_deref(),
+            Some("k")
+        );
         assert_eq!(run(&["b"]).share_publish, None);
         for other in ["--share", "--share-keep"] {
             let UsageError(lines) = p(&["--share-publish", "k", other, "k", "b"]).unwrap_err();
-            assert!(lines[0].contains("--share-publish") && lines[0].contains(other), "{lines:?}");
+            assert!(
+                lines[0].contains("--share-publish") && lines[0].contains(other),
+                "{lines:?}"
+            );
         }
     }
 
@@ -348,7 +372,10 @@ mod tests {
     #[test]
     fn share_with_share_keep_is_refused_naming_both() {
         let UsageError(lines) = p(&["--share", "k", "--share-keep", "k", "b"]).unwrap_err();
-        assert!(lines[0].contains("--share") && lines[0].contains("--share-keep"), "{lines:?}");
+        assert!(
+            lines[0].contains("--share") && lines[0].contains("--share-keep"),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tn9g5al)]
@@ -362,7 +389,9 @@ mod tests {
     #[test]
     fn repeat_reason_is_taken_from_its_flag() {
         assert_eq!(
-            run(&["--repeat-reason", "first check of this tip", "b"]).repeat_reason.as_deref(),
+            run(&["--repeat-reason", "first check of this tip", "b"])
+                .repeat_reason
+                .as_deref(),
             Some("first check of this tip")
         );
         assert_eq!(run(&["b"]).repeat_reason, None);
@@ -481,7 +510,10 @@ mod tests {
     #[test]
     fn tests_takes_comma_separated_test_names_and_refuses_anything_else() {
         assert_eq!(run(&["b"]).tests, None);
-        assert_eq!(run(&["--tests", "one_name", "b"]).tests, Some(vec!["one_name".to_string()]));
+        assert_eq!(
+            run(&["--tests", "one_name", "b"]).tests,
+            Some(vec!["one_name".to_string()])
+        );
         assert_eq!(
             run(&["--tests=a::b,c", "b"]).tests,
             Some(vec!["a::b".to_string(), "c".to_string()])
@@ -502,12 +534,21 @@ mod tests {
     #[test_id(to81nje)]
     #[test]
     fn crates_takes_comma_separated_names_and_is_refused_with_direct() {
-        assert_eq!(run(&["--crates", "mail,queue", "br"]).crates, Some(vec!["mail".to_string(), "queue".to_string()]));
-        assert_eq!(run(&["--crates=mail", "br"]).crates, Some(vec!["mail".to_string()]));
+        assert_eq!(
+            run(&["--crates", "mail,queue", "br"]).crates,
+            Some(vec!["mail".to_string(), "queue".to_string()])
+        );
+        assert_eq!(
+            run(&["--crates=mail", "br"]).crates,
+            Some(vec!["mail".to_string()])
+        );
         assert_eq!(run(&["br"]).crates, None);
         assert!(p(&["--crates", "a,,b", "br"]).is_err());
         let e = p(&["--crates", "mail", "--direct", "br"]).unwrap_err();
-        assert!(e.0[0].contains("--crates") && e.0[0].contains("--direct"), "{e:?}");
+        assert!(
+            e.0[0].contains("--crates") && e.0[0].contains("--direct"),
+            "{e:?}"
+        );
     }
 
     #[test_id(tgsmg33)]

@@ -4,16 +4,19 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod cpu_charge;
 pub mod fs;
 pub mod net;
-pub mod cpu_charge;
-pub mod tally;
 pub mod state;
+pub mod tally;
 pub mod task_scope;
 
-pub use fs::{Fs, Meta, RealFs, SimFs, SimFaults};
+pub use fs::{Fs, Meta, RealFs, SimFaults, SimFs};
 pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
-pub use tally::{count_start, counting, in_tally, read_calls_since, started, take_untallied, thread_cpu_us, thread_read_calls, Counted, Counting, Tally, Untallied};
+pub use tally::{
+    count_start, counting, in_tally, read_calls_since, started, take_untallied, thread_cpu_us,
+    thread_read_calls, Counted, Counting, Tally, Untallied,
+};
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -40,30 +43,40 @@ pub struct Drain {
 }
 
 /// Starts reading `pipe` on a thread called `name`.
-pub fn drain(name: &str, mut pipe: impl Read + Send + 'static, keep: Keep) -> std::io::Result<Drain> {
+pub fn drain(
+    name: &str,
+    mut pipe: impl Read + Send + 'static,
+    keep: Keep,
+) -> std::io::Result<Drain> {
     let captured = Arc::new(Mutex::new(Some(Vec::new())));
     let closed = Arc::new(AtomicBool::new(false));
     let (into, at_eof) = (captured.clone(), closed.clone());
-    let reader = std::thread::Builder::new().name(name.into()).spawn(move || {
-        let mut chunk = [0; 8192];
-        loop {
-            match pipe.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if let Some(buf) = into.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                        buf.extend_from_slice(&chunk[..n]);
-                        if let Keep::Tail(max) = keep {
-                            buf.drain(..buf.len().saturating_sub(max));
+    let reader = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let mut chunk = [0; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Some(buf) = into.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if let Keep::Tail(max) = keep {
+                                buf.drain(..buf.len().saturating_sub(max));
+                            }
                         }
                     }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(_) => break,
                 }
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(_) => break,
             }
-        }
-        at_eof.store(true, Ordering::SeqCst);
-    })?;
-    Ok(Drain { captured, closed, reader })
+            at_eof.store(true, Ordering::SeqCst);
+        })?;
+    Ok(Drain {
+        captured,
+        closed,
+        reader,
+    })
 }
 
 impl Drain {
@@ -75,7 +88,11 @@ impl Drain {
 
     /// What has arrived so far. Anything read after this call is discarded.
     pub fn take(&self) -> Vec<u8> {
-        self.captured.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
+        self.captured
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default()
     }
 
     /// Waits, with no cap, for the reader to stop, then returns what it captured. A holder of
@@ -138,7 +155,9 @@ pub fn os_seed() -> Result<u64, String> {
 pub fn declared_seed(declared: &str, os: &dyn Fn() -> Result<u64, String>) -> Result<u64, String> {
     match declared.trim() {
         "" => os(),
-        n => n.parse().map_err(|e| format!("SPIRA_SEED {n:?} is not a number: {e}")),
+        n => n
+            .parse()
+            .map_err(|e| format!("SPIRA_SEED {n:?} is not a number: {e}")),
     }
 }
 
@@ -259,7 +278,10 @@ fn kill_group_and_reap(child: &mut Child) -> std::io::Result<ExitStatus> {
 impl Proc for SysProc {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
         count_start(spec.prog.as_ref());
-        #[allow(clippy::disallowed_methods, reason = "SysProc counts the start itself, above")]
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "SysProc counts the start itself, above"
+        )]
         let mut child = Command::new(&spec.prog)
             .args(&spec.args)
             .stdin(Stdio::piped())
@@ -277,7 +299,8 @@ impl Proc for SysProc {
         // and a wait that reads only after exit reports that stall as a missed deadline.
         let stdout = child.stdout.take().ok_or("no stdout pipe")?;
         let stderr = child.stderr.take().ok_or("no stderr pipe")?;
-        let drains = drain("proc-stdout", stdout, Keep::All).and_then(|o| Ok((o, drain("proc-stderr", stderr, Keep::All)?)));
+        let drains = drain("proc-stdout", stdout, Keep::All)
+            .and_then(|o| Ok((o, drain("proc-stderr", stderr, Keep::All)?)));
         let (out, err) = match drains {
             Ok(d) => d,
             Err(e) => {
@@ -289,7 +312,9 @@ impl Proc for SysProc {
         loop {
             match exited(&child) {
                 Ok(true) => break,
-                Ok(false) if started.elapsed() < spec.deadline => std::thread::sleep(Duration::from_millis(2)),
+                Ok(false) if started.elapsed() < spec.deadline => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
                 Ok(false) => {
                     // SAFETY: no memory is involved.
                     unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM) };
@@ -298,7 +323,10 @@ impl Proc for SysProc {
                         std::thread::sleep(Duration::from_millis(2));
                     }
                     let _ = kill_group_and_reap(&mut child);
-                    return Err(format!("{} exceeded its {:?} deadline", spec.prog, spec.deadline));
+                    return Err(format!(
+                        "{} exceeded its {:?} deadline",
+                        spec.prog, spec.deadline
+                    ));
                 }
                 Err(e) => {
                     let _ = kill_group_and_reap(&mut child);
@@ -306,14 +334,19 @@ impl Proc for SysProc {
                 }
             }
         }
-        let status = kill_group_and_reap(&mut child).map_err(|e| format!("wait for {}: {e}", spec.prog))?;
+        let status =
+            kill_group_and_reap(&mut child).map_err(|e| format!("wait for {}: {e}", spec.prog))?;
         let reaped = Instant::now();
         while !(out.is_closed() && err.is_closed())
             && (started.elapsed() < spec.deadline || reaped.elapsed() < DRAIN_GRACE)
         {
             std::thread::sleep(Duration::from_millis(2));
         }
-        Ok(ProcOutput { code: status.code(), stdout: out.take(), stderr: err.take() })
+        Ok(ProcOutput {
+            code: status.code(),
+            stdout: out.take(),
+            stderr: err.take(),
+        })
     }
 }
 
@@ -327,11 +360,19 @@ pub struct CountingProc {
 
 impl CountingProc {
     pub fn refusing() -> Arc<Self> {
-        Arc::new(CountingProc { inner: None, spawned: AtomicU64::new(0), seen: Default::default() })
+        Arc::new(CountingProc {
+            inner: None,
+            spawned: AtomicU64::new(0),
+            seen: Default::default(),
+        })
     }
 
     pub fn over(inner: Arc<dyn Proc>) -> Arc<Self> {
-        Arc::new(CountingProc { inner: Some(inner), spawned: AtomicU64::new(0), seen: Default::default() })
+        Arc::new(CountingProc {
+            inner: Some(inner),
+            spawned: AtomicU64::new(0),
+            seen: Default::default(),
+        })
     }
 
     pub fn spawned(&self) -> u64 {
@@ -347,7 +388,10 @@ impl CountingProc {
 impl Proc for CountingProc {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
         self.spawned.fetch_add(1, Ordering::SeqCst);
-        self.seen.lock().unwrap_or_else(|e| e.into_inner()).push(spec.prog.clone());
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(spec.prog.clone());
         match &self.inner {
             Some(p) => p.run(spec),
             None => Err(format!("{}: no process may be spawned here", spec.prog)),
@@ -368,13 +412,25 @@ mod tests {
         struct Echo;
         impl Proc for Echo {
             fn run(&self, _: &ProcSpec) -> Result<ProcOutput, String> {
-                Ok(ProcOutput { code: Some(0), stdout: b"hi".to_vec(), stderr: vec![] })
+                Ok(ProcOutput {
+                    code: Some(0),
+                    stdout: b"hi".to_vec(),
+                    stderr: vec![],
+                })
             }
         }
-        let spec = ProcSpec { prog: "git".into(), args: vec![], stdin: vec![], deadline: Duration::from_secs(1) };
+        let spec = ProcSpec {
+            prog: "git".into(),
+            args: vec![],
+            stdin: vec![],
+            deadline: Duration::from_secs(1),
+        };
         let refusing = CountingProc::refusing();
         assert!(refusing.run(&spec).is_err());
-        assert_eq!((refusing.spawned(), refusing.programs()), (1, vec!["git".to_string()]));
+        assert_eq!(
+            (refusing.spawned(), refusing.programs()),
+            (1, vec!["git".to_string()])
+        );
         let over = CountingProc::over(Arc::new(Echo));
         assert_eq!(over.run(&spec).unwrap().stdout, b"hi");
         assert_eq!(over.spawned(), 1);
@@ -385,11 +441,19 @@ mod tests {
     #[test]
     fn a_program_sysproc_starts_is_counted_by_name_in_the_threads_tally_and_the_process_total() {
         let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
-        let spec = ProcSpec { prog: "true".into(), args: vec![], stdin: vec![], deadline: Duration::from_secs(30) };
+        let spec = ProcSpec {
+            prog: "true".into(),
+            args: vec![],
+            stdin: vec![],
+            deadline: Duration::from_secs(30),
+        };
         let before = started();
         let (out, got) = counting(|| SysProc.run(&spec));
         assert_eq!(out.unwrap().code, Some(0));
-        assert_eq!(got, std::collections::BTreeMap::from([("true".to_string(), 1)]));
+        assert_eq!(
+            got,
+            std::collections::BTreeMap::from([("true".to_string(), 1)])
+        );
         assert_eq!(started() - before, 1);
     }
 
@@ -412,7 +476,10 @@ mod tests {
         };
         let err = SysProc.run(&spec).unwrap_err();
         assert!(err.contains("exceeded its"), "{err}");
-        assert!(marker.exists(), "the program was killed without a SIGTERM first");
+        assert!(
+            marker.exists(),
+            "the program was killed without a SIGTERM first"
+        );
     }
 
     // Exception to law-a-unit-test-calls-no-binary: the subject is signal delivery to a real child.
@@ -422,13 +489,29 @@ mod tests {
         let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = testkit::TempDir::new("sigkill");
         let (pidfile, termed) = (dir.path().join("pid"), dir.path().join("termed"));
-        let script = format!("echo $$ > {}; trap \"touch {}\" TERM; while :; do sleep 0.05; done", pidfile.display(), termed.display());
-        let spec = ProcSpec { prog: "sh".into(), args: vec!["-c".into(), script], stdin: vec![], deadline: Duration::from_millis(200) };
+        let script = format!(
+            "echo $$ > {}; trap \"touch {}\" TERM; while :; do sleep 0.05; done",
+            pidfile.display(),
+            termed.display()
+        );
+        let spec = ProcSpec {
+            prog: "sh".into(),
+            args: vec!["-c".into(), script],
+            stdin: vec![],
+            deadline: Duration::from_millis(200),
+        };
         let err = SysProc.run(&spec).unwrap_err();
         assert!(err.contains("exceeded its"), "{err}");
         assert!(termed.exists(), "the program was not sent SIGTERM first");
-        let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
-        assert!(!testkit::alive(pid), "the program that ignores SIGTERM outlived the run");
+        let pid: u32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            !testkit::alive(pid),
+            "the program that ignores SIGTERM outlived the run"
+        );
     }
 
     #[test_id(t3roh3w)]
@@ -456,7 +539,10 @@ mod tests {
         let bad = declared_seed("seven", &os).unwrap_err();
         assert!(bad.contains("SPIRA_SEED") && bad.contains("seven"), "{bad}");
         assert_eq!(asked.get(), 1);
-        assert_eq!(declared_seed("", &|| Err("no entropy".into())), Err("no entropy".into()));
+        assert_eq!(
+            declared_seed("", &|| Err("no entropy".into())),
+            Err("no entropy".into())
+        );
     }
 
     #[test_id(tke5ika)]

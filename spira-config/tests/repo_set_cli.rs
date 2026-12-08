@@ -38,7 +38,8 @@ fn fixture_of(names: &[&str]) -> (testkit::TempDir, std::path::PathBuf) {
         .map(|n| format!("{n} | /srv/{n} | queue.local | local/main | fmt |  | plan\n"))
         .collect();
     std::fs::write(&map, rows).unwrap();
-    let toml = spira_config::process::fixture_toml(d.path(), &[("SPIRA_REPO_MAP", map.to_str().unwrap())]);
+    let toml =
+        spira_config::process::fixture_toml(d.path(), &[("SPIRA_REPO_MAP", map.to_str().unwrap())]);
     let mut text = std::fs::read_to_string(&toml).unwrap();
     for n in names {
         text.push_str(&format!(
@@ -58,7 +59,10 @@ fn config(map: &Path) -> std::path::PathBuf {
 }
 
 fn both_files(map: &Path) -> (String, String) {
-    (std::fs::read_to_string(map).unwrap(), std::fs::read_to_string(config(map)).unwrap())
+    (
+        std::fs::read_to_string(map).unwrap(),
+        std::fs::read_to_string(config(map)).unwrap(),
+    )
 }
 
 #[test_id(tefppb9)]
@@ -66,7 +70,15 @@ fn both_files(map: &Path) -> (String, String) {
 fn a_generic_set_of_a_repo_lane_is_what_repo_field_reads() {
     let (_d, map) = fixture();
     let toml = config(&map);
-    let o = run(&map, &["set", "repo.fx.lanes", r#"["plan","incident"]"#, toml.to_str().unwrap()]);
+    let o = run(
+        &map,
+        &[
+            "set",
+            "repo.fx.lanes",
+            r#"["plan","incident"]"#,
+            toml.to_str().unwrap(),
+        ],
+    );
     assert!(o.status.success(), "{o:?}");
     assert_eq!(field(&map, "fx", "lanes"), "plan,incident");
 }
@@ -88,7 +100,10 @@ fn repo_set_lanes_writes_the_typed_array_to_the_toml() {
     let o = run(&map, &["repo", "set", "fx", "lanes", "plan,spike"]);
     assert!(o.status.success(), "{o:?}");
     let doc = spira_config::load(&config(&map)).unwrap();
-    assert_eq!(doc.repo["fx"].lanes, [spira_config::Lane::Plan, spira_config::Lane::Spike]);
+    assert_eq!(
+        doc.repo["fx"].lanes,
+        [spira_config::Lane::Plan, spira_config::Lane::Spike]
+    );
     assert_eq!(field(&map, "fx", "lanes"), "plan,spike");
 }
 
@@ -99,7 +114,10 @@ fn repo_set_gate_is_refused_as_a_retired_key() {
     let before = both_files(&map);
     let o = run(&map, &["repo", "set", "fx", "gate", ""]);
     assert!(!o.status.success(), "{o:?}");
-    assert!(String::from_utf8_lossy(&o.stderr).contains("[repo.*] retired the gate key"), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("[repo.*] retired the gate key"),
+        "{o:?}"
+    );
     assert_eq!(both_files(&map), before);
 }
 
@@ -115,7 +133,10 @@ fn a_set_the_map_cannot_mirror_is_refused_whole_until_import_then_goes_through()
     let args = ["set", "repo.fx.base", "main", toml.to_str().unwrap()];
     let o = run(&map, &args);
     let said = String::from_utf8_lossy(&o.stderr).into_owned();
-    assert!(!o.status.success() && said.contains("hand") && said.contains("spira-config repo import"), "{said}");
+    assert!(
+        !o.status.success() && said.contains("hand") && said.contains("spira-config repo import"),
+        "{said}"
+    );
     assert_eq!(both_files(&map), before);
 
     let o = run(&map, &["repo", "import"]);
@@ -129,15 +150,27 @@ fn a_set_the_map_cannot_mirror_is_refused_whole_until_import_then_goes_through()
 #[test]
 fn a_hand_edited_row_is_reported_on_stderr_and_still_served() {
     let (_d, map) = fixture();
-    assert!(run(&map, &["repo", "set", "fx", "lanes", "plan"]).status.success());
+    assert!(run(&map, &["repo", "set", "fx", "lanes", "plan"])
+        .status
+        .success());
     run(&map, &["repo", "import"]);
     let quiet = run(&map, &["repo", "field", "fx", "lanes"]);
-    assert!(!String::from_utf8_lossy(&quiet.stderr).contains("differs"), "{quiet:?}");
-    let edited = std::fs::read_to_string(&map).unwrap().replace("| /srv/fx |", "| srv/hand |");
+    assert!(
+        !String::from_utf8_lossy(&quiet.stderr).contains("differs"),
+        "{quiet:?}"
+    );
+    let edited = std::fs::read_to_string(&map)
+        .unwrap()
+        .replace("| /srv/fx |", "| srv/hand |");
     std::fs::write(&map, edited).unwrap();
     let o = run(&map, &["repo", "field", "fx", "path"]);
     let said = String::from_utf8_lossy(&o.stderr).into_owned();
-    assert!(said.contains("differs from [repo.*]") && said.contains("for fx;") && said.contains("spira-config repo import"), "{said}");
+    assert!(
+        said.contains("differs from [repo.*]")
+            && said.contains("for fx;")
+            && said.contains("spira-config repo import"),
+        "{said}"
+    );
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "srv/hand");
 }
 
@@ -170,25 +203,50 @@ fn publish_target_round_trips_through_set_publish_clear_and_rm() {
     let o = run(&map, &["repo", "publish", "fx"]);
     assert!(o.status.success(), "{o:?}");
     let v: serde_json::Value = serde_json::from_str(out(&o).trim()).unwrap();
-    assert_eq!(v, serde_json::json!({"repo": "fx", "remote": null, "branch": null, "mode": null}));
+    assert_eq!(
+        v,
+        serde_json::json!({"repo": "fx", "remote": null, "branch": null, "mode": null})
+    );
 
-    for (f, val) in [("publish-remote", "origin"), ("publish-branch", "main"), ("publish-mode", "push")] {
+    for (f, val) in [
+        ("publish-remote", "origin"),
+        ("publish-branch", "main"),
+        ("publish-mode", "push"),
+    ] {
         let o = run(&map, &["repo", "set", "fx", f, val]);
         assert!(o.status.success(), "{o:?}");
     }
-    assert!(run(&map, &["repo", "set", "other", "publish-remote", "none"]).status.success());
-    let v: serde_json::Value = serde_json::from_str(out(&run(&map, &["repo", "publish", "fx"])).trim()).unwrap();
-    assert_eq!(v, serde_json::json!({"repo": "fx", "remote": "origin", "branch": "main", "mode": "push"}));
+    assert!(
+        run(&map, &["repo", "set", "other", "publish-remote", "none"])
+            .status
+            .success()
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(out(&run(&map, &["repo", "publish", "fx"])).trim()).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({"repo": "fx", "remote": "origin", "branch": "main", "mode": "push"})
+    );
     let all = out(&run(&map, &["repo", "publish", "--all"]));
-    let rows: Vec<serde_json::Value> = all.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let rows: Vec<serde_json::Value> = all
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
     for want in ["fx", "other"] {
         assert!(rows.iter().any(|r| r["repo"] == want), "{all}");
     }
 
-    assert!(run(&map, &["repo", "set", "fx", "publish-mode", ""]).status.success());
-    assert!(!run(&map, &["repo", "set", "fx", "publish-remote", ""]).status.success());
-    assert!(!run(&map, &["repo", "set", "fx", "publish-mode", "merge"]).status.success());
-    let v: serde_json::Value = serde_json::from_str(out(&run(&map, &["repo", "publish", "fx"])).trim()).unwrap();
+    assert!(run(&map, &["repo", "set", "fx", "publish-mode", ""])
+        .status
+        .success());
+    assert!(!run(&map, &["repo", "set", "fx", "publish-remote", ""])
+        .status
+        .success());
+    assert!(!run(&map, &["repo", "set", "fx", "publish-mode", "merge"])
+        .status
+        .success());
+    let v: serde_json::Value =
+        serde_json::from_str(out(&run(&map, &["repo", "publish", "fx"])).trim()).unwrap();
     assert_eq!(v["mode"], serde_json::Value::Null);
 
     assert!(run(&map, &["repo", "rm", "fx"]).status.success());
@@ -210,9 +268,17 @@ fn scheduler(sock: &Path) -> std::sync::mpsc::Receiver<Vec<String>> {
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
             let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-            let argv = v.get("argv").unwrap_or(&v).as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+            let argv = v
+                .get("argv")
+                .unwrap_or(&v)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap().to_string())
+                .collect();
             let _ = tx.send(argv);
-            let body = serde_json::json!({ "state": "unchanged", "held": "m", "wanted": "m" }).to_string();
+            let body =
+                serde_json::json!({ "state": "unchanged", "held": "m", "wanted": "m" }).to_string();
             let mut w = &stream;
             let _ = write!(w, "{{\"exit_code\":0,\"len\":{}}}\n{body}", body.len());
         }
@@ -226,13 +292,27 @@ fn a_lanes_change_tells_the_running_scheduler_its_repository_map_was_rewritten()
     let (d, map) = fixture();
     let sock = d.path().join("control.sock");
     let asked = scheduler(&sock);
-    spira_config::set_paths_in_file(&config(&map), &[("spira.runtime_socket", sock.to_str().unwrap())]).unwrap();
+    spira_config::set_paths_in_file(
+        &config(&map),
+        &[("spira.runtime_socket", sock.to_str().unwrap())],
+    )
+    .unwrap();
     let o = run(&map, &["repo", "set", "fx", "lanes", "plan,incident"]);
     assert!(o.status.success(), "{o:?}");
-    assert_eq!(asked.try_recv().expect("the scheduler was told before the verb returned"), ["scheduler", "repin", "SPIRA_REPO_MAP"]);
-    assert!(!out(&o).contains("scheduler"), "what the verb prints is unchanged: {o:?}");
+    assert_eq!(
+        asked
+            .try_recv()
+            .expect("the scheduler was told before the verb returned"),
+        ["scheduler", "repin", "SPIRA_REPO_MAP"]
+    );
+    assert!(
+        !out(&o).contains("scheduler"),
+        "what the verb prints is unchanged: {o:?}"
+    );
 
-    assert!(!run(&map, &["repo", "set", "fx", "colour", "red"]).status.success());
+    assert!(!run(&map, &["repo", "set", "fx", "colour", "red"])
+        .status
+        .success());
     assert!(asked.try_recv().is_err(), "a refused write tells nobody");
 }
 
@@ -243,10 +323,26 @@ fn a_generic_set_and_an_import_that_rewrite_the_map_tell_the_running_scheduler()
     let sock = d.path().join("control.sock");
     let asked = scheduler(&sock);
     let toml = config(&map);
-    spira_config::set_paths_in_file(&toml, &[("spira.runtime_socket", sock.to_str().unwrap())]).unwrap();
+    spira_config::set_paths_in_file(&toml, &[("spira.runtime_socket", sock.to_str().unwrap())])
+        .unwrap();
     let repin = ["scheduler", "repin", "SPIRA_REPO_MAP"];
-    assert!(run(&map, &["set", "repo.fx.lanes", r#"["plan","incident"]"#, toml.to_str().unwrap()]).status.success());
-    assert_eq!(asked.try_recv().expect("the generic set told the scheduler"), repin);
+    assert!(run(
+        &map,
+        &[
+            "set",
+            "repo.fx.lanes",
+            r#"["plan","incident"]"#,
+            toml.to_str().unwrap()
+        ]
+    )
+    .status
+    .success());
+    assert_eq!(
+        asked
+            .try_recv()
+            .expect("the generic set told the scheduler"),
+        repin
+    );
 
     let mut rows = std::fs::read_to_string(&map).unwrap();
     rows.push_str("hand | srv/hand | push | origin/main | | | plan\n");
@@ -261,15 +357,23 @@ fn a_generic_set_and_an_import_that_rewrite_the_map_tell_the_running_scheduler()
 fn run_layered(map: &Path, over: &Path, args: &[&str]) -> Output {
     Command::new(testkit::bin_exe("spira-config"))
         .env_clear()
-        .env("SPIRA_TOML", format!("{}:{}", config(map).display(), over.display()))
-        .env("SPIRA_HOME", spira_config::resolve::locate_home_for_process().unwrap())
+        .env(
+            "SPIRA_TOML",
+            format!("{}:{}", config(map).display(), over.display()),
+        )
+        .env(
+            "SPIRA_HOME",
+            spira_config::resolve::locate_home_for_process().unwrap(),
+        )
         .args(args)
         .output()
         .unwrap()
 }
 
 fn field_layered(map: &Path, over: &Path, name: &str, col: &str) -> String {
-    out(&run_layered(map, over, &["repo", "field", name, col])).trim().to_string()
+    out(&run_layered(map, over, &["repo", "field", name, col]))
+        .trim()
+        .to_string()
 }
 
 #[test_id(tr27x0b)]
@@ -279,7 +383,11 @@ fn a_layered_rm_the_map_refuses_leaves_every_layer_as_it_was() {
     let over = d.path().join("over.toml");
     let base = std::fs::read_to_string(config(&map)).unwrap();
     let (rest, table) = base.split_at(base.find("\n[repo.fx]").unwrap());
-    std::fs::write(config(&map), format!("{rest}\n[publish.fx]\nremote = \"none\"\n")).unwrap();
+    std::fs::write(
+        config(&map),
+        format!("{rest}\n[publish.fx]\nremote = \"none\"\n"),
+    )
+    .unwrap();
     std::fs::write(&over, table).unwrap();
     let mut rows = std::fs::read_to_string(&map).unwrap();
     rows.push_str("hand | srv/hand | push | origin/main | | | plan\n");
@@ -287,7 +395,10 @@ fn a_layered_rm_the_map_refuses_leaves_every_layer_as_it_was() {
     let before = (both_files(&map), std::fs::read_to_string(&over).unwrap());
     let o = run_layered(&map, &over, &["repo", "rm", "fx"]);
     assert!(!o.status.success(), "{o:?}");
-    assert_eq!((both_files(&map), std::fs::read_to_string(&over).unwrap()), before);
+    assert_eq!(
+        (both_files(&map), std::fs::read_to_string(&over).unwrap()),
+        before
+    );
 }
 
 #[test_id(t2ublz6)]
@@ -295,7 +406,11 @@ fn a_layered_rm_the_map_refuses_leaves_every_layer_as_it_was() {
 fn clearing_a_key_in_a_layer_does_not_bring_back_the_lower_layers_value() {
     let (d, map) = fixture();
     let over = d.path().join("over.toml");
-    std::fs::write(&over, "[repo.fx]\npath = \"/srv/fx\"\nmode = \"queue.local\"\nformat = \"other\"\n").unwrap();
+    std::fs::write(
+        &over,
+        "[repo.fx]\npath = \"/srv/fx\"\nmode = \"queue.local\"\nformat = \"other\"\n",
+    )
+    .unwrap();
     let o = run_layered(&map, &over, &["repo", "set", "fx", "format", ""]);
     assert!(o.status.success(), "{o:?}");
     assert_eq!(field_layered(&map, &over, "fx", "format"), "");
@@ -325,27 +440,68 @@ fn repo_add_takes_the_existing_issues_choice_and_without_one_names_the_command()
     let (d, map) = fixture();
     let repo = d.path().join("fresh");
     std::fs::create_dir_all(&repo).unwrap();
-    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success(), "{args:?}");
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        )
+    };
     git(&["init", "-q", "-b", "local/main"]);
-    git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/widgets.git",
+    ]);
     let path = repo.to_str().unwrap();
     let add = |extra: &[&str]| {
-        let mut args = vec!["repo", "add", "fresh", "--path", path, "--queue", "local", "--publish", "none"];
+        let mut args = vec![
+            "repo",
+            "add",
+            "fresh",
+            "--path",
+            path,
+            "--queue",
+            "local",
+            "--publish",
+            "none",
+        ];
         args.extend_from_slice(extra);
         run(&map, &args)
     };
     let before = both_files(&map);
 
     let o = add(&["--existing-issues", "later"]);
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("file or from-now"), "{o:?}");
+    assert!(
+        !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("file or from-now"),
+        "{o:?}"
+    );
     assert_eq!(both_files(&map), before);
 
     let o = add(&[]);
-    assert!(out(&o).contains("spira-config repo set fresh existing-issues <file|from-now>"), "{o:?}");
-    assert_eq!(spira_config::load(&config(&map)).unwrap().repo["fresh"].existing_issues, None);
+    assert!(
+        out(&o).contains("spira-config repo set fresh existing-issues <file|from-now>"),
+        "{o:?}"
+    );
+    assert_eq!(
+        spira_config::load(&config(&map)).unwrap().repo["fresh"].existing_issues,
+        None
+    );
 
     let o = add(&["--existing-issues", "from-now"]);
-    assert!(out(&o).contains("repo add: existing issues: from-now — "), "{o:?}");
+    assert!(
+        out(&o).contains("repo add: existing issues: from-now — "),
+        "{o:?}"
+    );
     assert!(!out(&o).contains("no existing-issues choice"), "{o:?}");
-    assert_eq!(spira_config::load(&config(&map)).unwrap().repo["fresh"].existing_issues, Some(spira_config::ExistingIssues::FromNow));
+    assert_eq!(
+        spira_config::load(&config(&map)).unwrap().repo["fresh"].existing_issues,
+        Some(spira_config::ExistingIssues::FromNow)
+    );
 }

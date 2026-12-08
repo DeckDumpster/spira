@@ -23,13 +23,31 @@ fn rs_text(dir: &Path, out: &mut String) {
 /// What `release build` puts in `bin/` (every declared `[[bin]]` plus the compat aliases), each
 /// with its crate's source as the text a verb is looked for in.
 fn release_bins(root: &Path) -> BTreeMap<String, String> {
-    let wanted: BTreeSet<String> = release::workspace::expected_bins(root).expect("workspace bins").into_iter().collect();
-    let manifest: toml::Value = std::fs::read_to_string(root.join("Cargo.toml")).expect("root manifest").parse().expect("parse root manifest");
+    let wanted: BTreeSet<String> = release::workspace::expected_bins(root)
+        .expect("workspace bins")
+        .into_iter()
+        .collect();
+    let manifest: toml::Value = std::fs::read_to_string(root.join("Cargo.toml"))
+        .expect("root manifest")
+        .parse()
+        .expect("parse root manifest");
     let mut out = BTreeMap::new();
-    for m in manifest["workspace"]["members"].as_array().expect("members") {
+    for m in manifest["workspace"]["members"]
+        .as_array()
+        .expect("members")
+    {
         let dir = root.join(m.as_str().expect("member"));
-        let doc: toml::Value = std::fs::read_to_string(dir.join("Cargo.toml")).expect("member manifest").parse().expect("parse member manifest");
-        let mut names: Vec<String> = doc.get("bin").and_then(|b| b.as_array()).into_iter().flatten().filter_map(|b| b["name"].as_str().map(String::from)).collect();
+        let doc: toml::Value = std::fs::read_to_string(dir.join("Cargo.toml"))
+            .expect("member manifest")
+            .parse()
+            .expect("parse member manifest");
+        let mut names: Vec<String> = doc
+            .get("bin")
+            .and_then(|b| b.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["name"].as_str().map(String::from))
+            .collect();
         names.extend(doc["package"]["name"].as_str().map(String::from));
         let mut src = String::new();
         rs_text(&dir.join("src"), &mut src);
@@ -45,7 +63,10 @@ fn release_bins(root: &Path) -> BTreeMap<String, String> {
 }
 
 /// Base names resolve as the tree ships them: the built bins, then `spira/`, the root and `cockpit/`.
-fn lookup<'a>(root: &'a Path, bins: &'a BTreeMap<String, String>) -> impl Fn(&str) -> Option<String> + 'a {
+fn lookup<'a>(
+    root: &'a Path,
+    bins: &'a BTreeMap<String, String>,
+) -> impl Fn(&str) -> Option<String> + 'a {
     let read = move |name: &str| {
         if let Some(src) = bins.get(name) {
             return Some(src.clone());
@@ -69,7 +90,10 @@ fn every_persona_prompt_names_only_what_the_release_ships() {
     let look = lookup(&root, &bins);
     let mut seen = 0;
     let mut bad = Vec::new();
-    for e in std::fs::read_dir(root.join("spira/runes")).expect("read runes").flatten() {
+    for e in std::fs::read_dir(root.join("spira/runes"))
+        .expect("read runes")
+        .flatten()
+    {
         let name = e.file_name().to_string_lossy().into_owned();
         if !name.ends_with(".md") {
             continue;
@@ -92,7 +116,16 @@ fn the_tree_check_resolves_what_ships_and_flags_a_planted_miss() {
     let resolve = rule::audit::placeholder_resolver(&root, &names);
     let look = lookup(&root, &bins);
     let find = |t: &str| rule::audit::prompt_findings("p.md", t, &resolve, &look);
-    assert!(find("{{SPIRA_HOME}}/../bin/reply x\n{{COCKPIT}}/tmux-env.sh\n{{SPIRA_HOME}}/capacity.sh").is_empty());
-    assert_eq!(find("ok\n{{COCKPIT}}/no-such.sh"), vec!["runes/p.md:2: {{COCKPIT}}/no-such.sh".to_string()]);
-    assert_eq!(find("run no-such-tool.sh now"), vec!["runes/p.md:1: no-such-tool.sh".to_string()]);
+    assert!(find(
+        "{{SPIRA_HOME}}/../bin/reply x\n{{COCKPIT}}/tmux-env.sh\n{{SPIRA_HOME}}/capacity.sh"
+    )
+    .is_empty());
+    assert_eq!(
+        find("ok\n{{COCKPIT}}/no-such.sh"),
+        vec!["runes/p.md:2: {{COCKPIT}}/no-such.sh".to_string()]
+    );
+    assert_eq!(
+        find("run no-such-tool.sh now"),
+        vec!["runes/p.md:1: no-such-tool.sh".to_string()]
+    );
 }

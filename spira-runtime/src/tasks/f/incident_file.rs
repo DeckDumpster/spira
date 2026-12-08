@@ -72,7 +72,11 @@ pub enum Decision {
 /// The pure decision over one snapshot at `now_ms`.
 pub fn decide(snap: &Snapshot, now_ms: u64) -> Decision {
     let now = (now_ms / 1_000) as i64;
-    if snap.rows.iter().any(|w| intake::eligible(&w.row, w.lanes_now.as_deref(), now)) {
+    if snap
+        .rows
+        .iter()
+        .any(|w| intake::eligible(&w.row, w.lanes_now.as_deref(), now))
+    {
         return Decision::File;
     }
     let due = snap.rows.iter().filter_map(|w| match w.row.state {
@@ -106,8 +110,15 @@ pub fn after_pass(passed: &Passed, now_ms: u64) -> Option<u64> {
 /// The intake's environment with the repository map this task pins.
 fn env_of(config: &BTreeMap<String, String>) -> Env {
     let mut env = Env::load();
-    env.repo_map = config.get(MAP_KEY).filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
-    env.known_repos = env.repo_map.as_deref().map(intake::repo_names_in).unwrap_or_default();
+    env.repo_map = config
+        .get(MAP_KEY)
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from);
+    env.known_repos = env
+        .repo_map
+        .as_deref()
+        .map(intake::repo_names_in)
+        .unwrap_or_default();
     env
 }
 
@@ -123,7 +134,17 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
         .into_iter()
         .map(|(_, row)| {
             let lanes_now = env.lanes_of(&intake::route_repo(&env, &row.payload));
-            Waiting { row: Row { payload: Payload { reference: row.payload.reference.clone(), ..Payload::default() }, reason: None, ..row }, lanes_now }
+            Waiting {
+                row: Row {
+                    payload: Payload {
+                        reference: row.payload.reference.clone(),
+                        ..Payload::default()
+                    },
+                    reason: None,
+                    ..row
+                },
+                lanes_now,
+            }
         })
         .collect();
     serde_json::to_string(&Snapshot { rows }).map_err(|e| e.to_string())
@@ -132,18 +153,39 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
 /// `incident.file.run`: one pass over the rows.
 pub fn run_file(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let config = config_of(s)?;
-    let batch = intake::parse_batch(config.get(intake::BATCH_KEY).map(String::as_str).unwrap_or_default())?;
+    let batch = intake::parse_batch(
+        config
+            .get(intake::BATCH_KEY)
+            .map(String::as_str)
+            .unwrap_or_default(),
+    )?;
     let env = env_of(&config);
     if env.db.is_none() {
         return Err("no SPIRA_DB: the incident rows cannot be filed".into());
     }
-    let bd = incident::real::RealBd { lc: Some(LcClient::socket(&e.world.lc_socket)) };
+    let bd = incident::real::RealBd {
+        lc: Some(LcClient::socket(&e.world.lc_socket)),
+    };
     let rows = bd.incident_rows();
-    let report = intake::file_pending(&env, &*rows, &bd, &incident::real::RealMailer, &incident::real::RealClock, &|repo| env.lanes_of(repo), intake::now_epoch(), batch);
+    let report = intake::file_pending(
+        &env,
+        &*rows,
+        &bd,
+        &incident::real::RealMailer,
+        &incident::real::RealClock,
+        &|repo| env.lanes_of(repo),
+        intake::now_epoch(),
+        batch,
+    );
     if let Some(why) = &report.unreadable {
         return Err(format!("the incident rows cannot be read: {why}"));
     }
-    serde_json::to_string(&Passed { line: report.line(), claimed: report.claimed, failed: report.failed.len() }).map_err(|e| e.to_string())
+    serde_json::to_string(&Passed {
+        line: report.line(),
+        claimed: report.claimed,
+        failed: report.failed.len(),
+    })
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,7 +195,9 @@ pub struct IncidentFile {
 
 impl IncidentFile {
     pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
-        Ok(IncidentFile { config: super::pinned(settings, KEYS)? })
+        Ok(IncidentFile {
+            config: super::pinned(settings, KEYS)?,
+        })
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -175,22 +219,37 @@ impl Handler for IncidentFile {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return vec![Command::Probe(EffectSpec::probe(OBSERVE, config_input(&self.config), OBSERVE_DEADLINE_MS))];
+            return vec![Command::Probe(EffectSpec::probe(
+                OBSERVE,
+                config_input(&self.config),
+                OBSERVE_DEADLINE_MS,
+            ))];
         }
-        let Some(effect) = answered_effect(view, ev).filter(|n| n == OBSERVE || n == RUN) else { return vec![] };
+        let Some(effect) = answered_effect(view, ev).filter(|n| n == OBSERVE || n == RUN) else {
+            return vec![];
+        };
         let again = |at: Option<u64>| at.map(|at| Command::Due { at }).into_iter().collect();
         if ev.kind.tag == EFFECT_FAILED {
             ctx.event().set("incident_file.failed", effect.as_str());
             return again(Some(ev.at + AFTER_FAILURE_MS));
         }
         if effect == RUN {
-            let Ok(passed) = serde_json::from_str::<Passed>(&ev.kind.body) else { return vec![] };
+            let Ok(passed) = serde_json::from_str::<Passed>(&ev.kind.body) else {
+                return vec![];
+            };
             ctx.event().set("incident_file.pass", passed.line.as_str());
             return again(after_pass(&passed, ev.at));
         }
-        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else { return vec![] };
+        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else {
+            return vec![];
+        };
         match decide(&snap, ev.at) {
-            Decision::File => vec![Command::Effect(EffectSpec::keyed(RUN, NAME.to_string(), config_input(&self.config), RUN_DEADLINE_MS))],
+            Decision::File => vec![Command::Effect(EffectSpec::keyed(
+                RUN,
+                NAME.to_string(),
+                config_input(&self.config),
+                RUN_DEADLINE_MS,
+            ))],
             Decision::Wait(at) => again(at),
         }
     }

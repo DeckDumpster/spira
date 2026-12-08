@@ -32,7 +32,10 @@ use crate::git::{Git, LockVerdict};
 /// `date -u +%Y-%m-%dT%H:%M:%SZ`, duplicated from real.rs's own copy because both need it
 /// with no clock dependency injected (lib.sh's `date -u` is likewise a bare call).
 pub fn utc_now() -> String {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -43,7 +46,12 @@ pub fn utc_now() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let mo = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(mo <= 2);
-    format!("{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, (secs % 3600) / 60, secs % 60)
+    format!(
+        "{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
 }
 
 /// lib.sh `spira_caller`: the program that reached the chokepoint, read from `/proc` rather
@@ -59,19 +67,41 @@ pub fn spira_caller() -> Option<String> {
         if pid == 1 {
             break;
         }
-        let Ok(raw) = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)) else { break };
-        let cmd: Vec<String> = raw.split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+        let Ok(raw) = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)) else {
+            break;
+        };
+        let cmd: Vec<String> = raw
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
         let first = cmd
             .iter()
             .filter(|t| !t.starts_with('-'))
             .take(3)
             .find(|t| t.ends_with(".sh") || t.ends_with(".py"))
-            .map(|t| Path::new(t).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t.clone()));
+            .map(|t| {
+                Path::new(t)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| t.clone())
+            });
         if let Some(name) = first {
             out.push(name);
         }
-        let Ok(stat) = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)) else { break };
-        let Some(ppid) = stat.rsplit(')').next().unwrap_or("").split_whitespace().nth(1).and_then(|s| s.parse::<u32>().ok()) else { break };
+        let Ok(stat) = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)) else {
+            break;
+        };
+        let Some(ppid) = stat
+            .rsplit(')')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            break;
+        };
         pid = ppid;
     }
     if out.is_empty() {
@@ -105,7 +135,11 @@ pub fn actor() -> String {
     ACTOR
         .with(|a| a.borrow().clone())
         .or_else(spira_caller)
-        .or_else(|| std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        })
         .unwrap_or_else(|| env!("CARGO_PKG_NAME").to_string())
 }
 
@@ -114,8 +148,19 @@ pub fn reaplog(path: &Path, verb: &str, id: &str, detail: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let line = format!("{} {:<9} {:<22} {} [by {}]\n", utc_now(), verb, id, detail, actor());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    let line = format!(
+        "{} {:<9} {:<22} {} [by {}]\n",
+        utc_now(),
+        verb,
+        id,
+        detail,
+        actor()
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -127,14 +172,18 @@ pub fn worktree_of(repo: &Path, br: &str) -> Option<PathBuf> {
 
 fn pid_alive(pid: &str) -> bool {
     let pid = pid.trim();
-    !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()) && Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
+    !pid.is_empty()
+        && pid.chars().all(|c| c.is_ascii_digit())
+        && Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
 }
 
 /// lib.sh `hold_alive <pidfile>`: 0 if the recorded pid is a live process. Unlike
 /// `dwarf_alive` this does NOT check argv, because the holder can be any process — a brain
 /// session, the concierge, a hand-run tool.
 pub fn hold_alive(pf: &Path) -> bool {
-    let Ok(pid) = std::fs::read_to_string(pf) else { return false };
+    let Ok(pid) = std::fs::read_to_string(pf) else {
+        return false;
+    };
     pid_alive(&pid)
 }
 
@@ -148,7 +197,10 @@ pub fn lease_file(pidfile: &Path) -> PathBuf {
 /// pid is never probed and `/proc` never read, so a recycled pid cannot resurrect a dead dwarf
 /// and a live one is not judged by what its argv looks like.
 pub fn lease_live(pidfile: &Path, now: i64) -> bool {
-    std::fs::read_to_string(lease_file(pidfile)).ok().and_then(|t| t.trim().parse::<i64>().ok()).is_some_and(|d| d > now)
+    std::fs::read_to_string(lease_file(pidfile))
+        .ok()
+        .and_then(|t| t.trim().parse::<i64>().ok())
+        .is_some_and(|d| d > now)
 }
 
 /// The stop request for `bead`'s dwarf: bound to the session whose pidfile it was made against.
@@ -157,7 +209,12 @@ pub fn stop_request_file(run: &Path, bead: &str) -> PathBuf {
 }
 
 /// Record a stop request bound to the session named by `pidfile`'s pid.
-pub fn write_stop_request(run: &Path, bead: &str, pidfile: &Path, why: &str) -> std::io::Result<()> {
+pub fn write_stop_request(
+    run: &Path,
+    bead: &str,
+    pidfile: &Path,
+    why: &str,
+) -> std::io::Result<()> {
     let f = stop_request_file(run, bead);
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d)?;
@@ -170,14 +227,23 @@ const SESSION_PREFIX: &str = "session: ";
 
 /// A request's bound session (none for an unbound one) and its reason.
 pub fn parse_stop_request(text: &str) -> (Option<String>, String) {
-    match text.strip_prefix(SESSION_PREFIX).and_then(|r| r.split_once('\n')) {
-        Some((s, why)) => (Some(s.trim().to_string()).filter(|s| !s.is_empty()), why.trim().to_string()),
+    match text
+        .strip_prefix(SESSION_PREFIX)
+        .and_then(|r| r.split_once('\n'))
+    {
+        Some((s, why)) => (
+            Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+            why.trim().to_string(),
+        ),
         None => (None, text.trim().to_string()),
     }
 }
 
 pub fn dwarf_alive(pf: &Path) -> bool {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     lease_live(pf, now)
 }
 
@@ -187,9 +253,13 @@ pub fn unit_hold_alive(record: &Path) -> bool {
     if !record.exists() {
         return false;
     }
-    let Ok(text) = std::fs::read_to_string(record) else { return true };
+    let Ok(text) = std::fs::read_to_string(record) else {
+        return true;
+    };
     let mut lines = text.lines();
-    let (Some(_unit), Some(dir)) = (lines.next(), lines.next()) else { return true };
+    let (Some(_unit), Some(dir)) = (lines.next(), lines.next()) else {
+        return true;
+    };
     let dir = Path::new(dir.trim());
     !dir.is_absolute() || dir.is_dir()
 }
@@ -206,16 +276,21 @@ struct HeldNames {
     names: std::sync::Arc<Vec<String>>,
 }
 
-static HELD_NAMES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, HeldNames>>> = std::sync::Mutex::new(None);
+static HELD_NAMES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, HeldNames>>> =
+    std::sync::Mutex::new(None);
 
 #[cfg(test)]
-static LISTINGS: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, usize>>> = std::sync::Mutex::new(None);
+static LISTINGS: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, usize>>> =
+    std::sync::Mutex::new(None);
 
 /// The names of the holder records directly under the run directory.
 pub const HOLDER_RECORDS: [&str; 3] = ["dwarf-*.pid", "hold-*.pid", "hold-*.unit"];
 
 fn is_holder_name(n: &str) -> bool {
-    HOLDER_RECORDS.iter().filter_map(|p| p.split_once('*')).any(|(head, tail)| n.starts_with(head) && n.ends_with(tail))
+    HOLDER_RECORDS
+        .iter()
+        .filter_map(|p| p.split_once('*'))
+        .any(|(head, tail)| n.starts_with(head) && n.ends_with(tail))
 }
 
 /// The holder record names in `run` (`dwarf-*.pid`, `hold-*.pid`, `hold-*.unit`), listed again only
@@ -223,11 +298,16 @@ fn is_holder_name(n: &str) -> bool {
 /// held listing. `None` when the directory cannot be listed. Liveness is the caller's, per record.
 pub fn holder_names(run: &Path) -> Option<std::sync::Arc<Vec<String>>> {
     use std::os::unix::fs::MetadataExt as _;
-    let stamp = std::fs::metadata(run).ok().and_then(|m| m.modified().ok().map(|t| (m.ino(), t)));
+    let stamp = std::fs::metadata(run)
+        .ok()
+        .and_then(|m| m.modified().ok().map(|t| (m.ino(), t)));
     let mut held = HELD_NAMES.lock().unwrap_or_else(|p| p.into_inner());
     let held = held.get_or_insert_with(Default::default);
     if let (Some((ino, mtime)), Some(h)) = (stamp, held.get(run)) {
-        let settled = h.began.duration_since(mtime).is_ok_and(|age| age > MTIME_RACE_MARGIN);
+        let settled = h
+            .began
+            .duration_since(mtime)
+            .is_ok_and(|age| age > MTIME_RACE_MARGIN);
         if h.ino == ino && h.mtime == mtime && settled {
             return Some(h.names.clone());
         }
@@ -235,7 +315,12 @@ pub fn holder_names(run: &Path) -> Option<std::sync::Arc<Vec<String>>> {
     let began = std::time::SystemTime::now();
     #[cfg(test)]
     {
-        *LISTINGS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).entry(run.to_path_buf()).or_default() += 1;
+        *LISTINGS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert_with(Default::default)
+            .entry(run.to_path_buf())
+            .or_default() += 1;
     }
     let mut names = Vec::new();
     for e in std::fs::read_dir(run).ok()?.flatten() {
@@ -246,7 +331,15 @@ pub fn holder_names(run: &Path) -> Option<std::sync::Arc<Vec<String>>> {
     }
     let names = std::sync::Arc::new(names);
     match stamp {
-        Some((ino, mtime)) => held.insert(run.to_path_buf(), HeldNames { ino, mtime, began, names: names.clone() }),
+        Some((ino, mtime)) => held.insert(
+            run.to_path_buf(),
+            HeldNames {
+                ino,
+                mtime,
+                began,
+                names: names.clone(),
+            },
+        ),
         None => held.remove(run),
     };
     Some(names)
@@ -256,12 +349,18 @@ pub fn holder_names(run: &Path) -> Option<std::sync::Arc<Vec<String>>> {
 /// only, the holder can be anything), a hold unit record whose unit lives, OR a dwarf whose
 /// lease is still running. All satisfy the SAME predicate the reaper reads.
 pub fn holder_alive(run: &Path, id: &str) -> bool {
-    if hold_alive(&run.join(format!("hold-{id}.pid"))) || unit_hold_alive(&run.join(format!("hold-{id}.unit"))) {
+    if hold_alive(&run.join(format!("hold-{id}.pid")))
+        || unit_hold_alive(&run.join(format!("hold-{id}.unit")))
+    {
         return true;
     }
-    let Some(names) = holder_names(run) else { return false };
+    let Some(names) = holder_names(run) else {
+        return false;
+    };
     let suffix = format!("-{id}.pid");
-    names.iter().any(|n| n.starts_with("dwarf-") && n.ends_with(&suffix) && dwarf_alive(&run.join(n)))
+    names
+        .iter()
+        .any(|n| n.starts_with("dwarf-") && n.ends_with(&suffix) && dwarf_alive(&run.join(n)))
 }
 
 /// What [`holder_alive`] can read under `run`: each holder pidfile's name, mtime and whether it
@@ -277,7 +376,10 @@ pub fn holders_stamp(run: &Path) -> Option<String> {
         } else {
             dwarf_alive(&path)
         };
-        held.push(format!("{name}:{:?}:{alive}", std::fs::metadata(&path).and_then(|m| m.modified()).ok()));
+        held.push(format!(
+            "{name}:{:?}:{alive}",
+            std::fs::metadata(&path).and_then(|m| m.modified()).ok()
+        ));
     }
     held.sort();
     Some(held.join(","))
@@ -305,7 +407,12 @@ pub fn lc_state(id: &str) -> Option<String> {
 
 /// [`lc_state`] through `c`.
 pub fn lc_state_on(c: &spira_store::lc_call::LcClient, id: &str) -> Option<String> {
-    let s = c.within(std::time::Duration::from_secs(5)).answer(&["state", id]).ok()?.trim().to_string();
+    let s = c
+        .within(std::time::Duration::from_secs(5))
+        .answer(&["state", id])
+        .ok()?
+        .trim()
+        .to_string();
     (!s.is_empty()).then_some(s)
 }
 
@@ -320,12 +427,18 @@ pub fn holder_witnesses(run: &Path, id: &str, lc: &dyn ClaimProbe) -> Option<Str
         return Some("a live process holds it".to_string());
     }
     match lc.probe(id) {
-        Err(_) => Some("the lifecycle machine did not answer, so the claim witness proves nothing".to_string()),
+        Err(_) => Some(
+            "the lifecycle machine did not answer, so the claim witness proves nothing".to_string(),
+        ),
         // No row: the machine answered that it has none, and a bead with no lifecycle row can
         // never be claimed — nobody is home (as for a branch whose bead never existed).
         Ok(None) => None,
-        Ok(Some(row)) if row.held("manual") && !row.terminal() => Some("a manual hold — a steward is working it outside the loop".to_string()),
-        Ok(Some(row)) if row.working() => Some("WORKING — the lease has not been released".to_string()),
+        Ok(Some(row)) if row.held("manual") && !row.terminal() => {
+            Some("a manual hold — a steward is working it outside the loop".to_string())
+        }
+        Ok(Some(row)) if row.working() => {
+            Some("WORKING — the lease has not been released".to_string())
+        }
         Ok(Some(_)) => None,
     }
 }
@@ -341,7 +454,15 @@ pub fn salvage(run: &Path, reaplog_path: &Path, id: &str, w: &Path) -> Result<Op
     // A worktree whose status cannot be read is not a clean one; it is a question. Fail
     // closed — the caller aborts its removal.
     let Some(dirty) = g.status_porcelain() else {
-        reaplog(reaplog_path, "SALVAGE", id, &format!("cannot read the status of {} — refusing to call it clean", w.display()));
+        reaplog(
+            reaplog_path,
+            "SALVAGE",
+            id,
+            &format!(
+                "cannot read the status of {} — refusing to call it clean",
+                w.display()
+            ),
+        );
         return Err(());
     };
     if dirty.trim().is_empty() {
@@ -349,20 +470,38 @@ pub fn salvage(run: &Path, reaplog_path: &Path, id: &str, w: &Path) -> Result<Op
     }
     let out_dir = run.join("reaped");
     if std::fs::create_dir_all(&out_dir).is_err() {
-        reaplog(reaplog_path, "SALVAGE", id, &format!("cannot create {}", out_dir.display()));
+        reaplog(
+            reaplog_path,
+            "SALVAGE",
+            id,
+            &format!("cannot create {}", out_dir.display()),
+        );
         return Err(());
     }
     // %Y%m%dT%H%M%SZ — `date -u +%Y%m%dT%H%M%SZ`, built from the same clock read as
     // `utc_now` (YYYY-MM-DDTHH:MM:SSZ) with the punctuation stripped.
     let s = utc_now();
-    let stamp = format!("{}{}{}T{}{}{}Z", &s[0..4], &s[5..7], &s[8..10], &s[11..13], &s[14..16], &s[17..19]);
+    let stamp = format!(
+        "{}{}{}T{}{}{}Z",
+        &s[0..4],
+        &s[5..7],
+        &s[8..10],
+        &s[11..13],
+        &s[14..16],
+        &s[17..19]
+    );
     let base = out_dir.join(format!("{id}.{stamp}"));
     let patch_path = PathBuf::from(format!("{}.patch", base.display()));
     let untracked_name = format!("{id}.{stamp}.untracked.tar");
 
     let mut body = String::new();
-    body.push_str(&format!("# {id} — uncommitted at reap time, {}\n", utc_now()));
-    body.push_str(&format!("# tracked changes are below; untracked file CONTENT is in {untracked_name}\n"));
+    body.push_str(&format!(
+        "# {id} — uncommitted at reap time, {}\n",
+        utc_now()
+    ));
+    body.push_str(&format!(
+        "# tracked changes are below; untracked file CONTENT is in {untracked_name}\n"
+    ));
     body.push_str(&dirty);
     body.push_str("\n\n");
     body.push_str(&g.diff_head().unwrap_or_default());
@@ -376,21 +515,38 @@ pub fn salvage(run: &Path, reaplog_path: &Path, id: &str, w: &Path) -> Result<Op
     let mut wrote_tar = false;
     if !untracked.is_empty() {
         let tar_path = PathBuf::from(format!("{}.untracked.tar", base.display()));
-        wrote_tar = tar_create(w, &untracked, &tar_path) && tar_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
+        wrote_tar = tar_create(w, &untracked, &tar_path)
+            && tar_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
         if !wrote_tar {
             rc_ok = false;
         }
     }
 
     if !rc_ok {
-        reaplog(reaplog_path, "SALVAGE", id, &format!("FAILED to write {} — the removal must not proceed", patch_path.display()));
+        reaplog(
+            reaplog_path,
+            "SALVAGE",
+            id,
+            &format!(
+                "FAILED to write {} — the removal must not proceed",
+                patch_path.display()
+            ),
+        );
         return Err(());
     }
     reaplog(
         reaplog_path,
         "SALVAGE",
         id,
-        &format!("wrote {}{}", patch_path.display(), if wrote_tar { format!(" and {}.untracked.tar", base.display()) } else { String::new() }),
+        &format!(
+            "wrote {}{}",
+            patch_path.display(),
+            if wrote_tar {
+                format!(" and {}.untracked.tar", base.display())
+            } else {
+                String::new()
+            }
+        ),
     );
     println!("  salvaged uncommitted changes to {}", patch_path.display());
     Ok(Some(patch_path))
@@ -406,7 +562,8 @@ fn tar_create(repo: &Path, nul_list: &[u8], out_tar: &Path) -> bool {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .counted().spawn();
+        .counted()
+        .spawn();
     let Ok(mut child) = child else { return false };
     if let Some(mut si) = child.stdin.take() {
         let _ = si.write_all(nul_list);
@@ -422,10 +579,13 @@ fn tar_create(repo: &Path, nul_list: &[u8], out_tar: &Path) -> bool {
 /// only safe move is not to prune at all.
 pub fn prune_worktrees(reaplog_path: &Path, repo: &Path) -> bool {
     let g = Git(repo);
-    let Some(common) = g.git_common_dir() else { return true };
+    let Some(common) = g.git_common_dir() else {
+        return true;
+    };
 
     let prunable_path = |name: &str| -> Option<PathBuf> {
-        let gd = std::fs::read_to_string(common.join("worktrees").join(name).join("gitdir")).ok()?;
+        let gd =
+            std::fs::read_to_string(common.join("worktrees").join(name).join("gitdir")).ok()?;
         let p = gd.trim();
         let p = p.strip_suffix("/.git").unwrap_or(p);
         (!p.is_empty()).then(|| PathBuf::from(p))
@@ -446,7 +606,12 @@ pub fn prune_worktrees(reaplog_path: &Path, repo: &Path) -> bool {
                 g.worktree_repair(&path);
             }
             _ => {
-                reaplog(reaplog_path, "PRUNED", &name, "removed by git worktree prune");
+                reaplog(
+                    reaplog_path,
+                    "PRUNED",
+                    &name,
+                    "removed by git worktree prune",
+                );
             }
         }
     }
@@ -469,19 +634,39 @@ pub fn prune_worktrees(reaplog_path: &Path, repo: &Path) -> bool {
 
 /// lib.sh `spira_destroy_worktree <id> <path> <repo> <why>`. `true`: removed, or nothing to
 /// remove. `false`: refused or failed (a reap-log line names which).
-pub fn destroy_worktree(run: &Path, reaplog_path: &Path, id: &str, w: &Path, repo: &Path, why: &str, bd: &dyn ClaimProbe) -> bool {
+pub fn destroy_worktree(
+    run: &Path,
+    reaplog_path: &Path,
+    id: &str,
+    w: &Path,
+    repo: &Path,
+    why: &str,
+    bd: &dyn ClaimProbe,
+) -> bool {
     destroy_worktree_as(run, reaplog_path, id, w, repo, why, bd, false)
 }
 
 /// The two hold records of a hand tree.
 fn hold_records(run: &Path, id: &str) -> [PathBuf; 2] {
-    [run.join(format!("hold-{id}.pid")), run.join(format!("hold-{id}.unit"))]
+    [
+        run.join(format!("hold-{id}.pid")),
+        run.join(format!("hold-{id}.unit")),
+    ]
 }
 
 /// [`destroy_worktree`]; `released` skips only the refusal of a rowless tree with no holder
 /// record (`hel hand-tree drop`): a live holder, the fence and salvage still apply.
 #[allow(clippy::too_many_arguments)]
-pub fn destroy_worktree_as(run: &Path, reaplog_path: &Path, id: &str, w: &Path, repo: &Path, why: &str, bd: &dyn ClaimProbe, released: bool) -> bool {
+pub fn destroy_worktree_as(
+    run: &Path,
+    reaplog_path: &Path,
+    id: &str,
+    w: &Path,
+    repo: &Path,
+    why: &str,
+    bd: &dyn ClaimProbe,
+    released: bool,
+) -> bool {
     if w.as_os_str().is_empty() {
         return true;
     }
@@ -495,20 +680,42 @@ pub fn destroy_worktree_as(run: &Path, reaplog_path: &Path, id: &str, w: &Path, 
     // THE FENCE. Guards only paths whose directories exist; the absent case is handled above.
     let wt_root = run.join("worktree");
     if !inside_worktree_root(run, w) {
-        reaplog(reaplog_path, "REFUSED", id, &format!("{} is not under {} — refusing to remove it", w.display(), wt_root.display()));
+        reaplog(
+            reaplog_path,
+            "REFUSED",
+            id,
+            &format!(
+                "{} is not under {} — refusing to remove it",
+                w.display(),
+                wt_root.display()
+            ),
+        );
         return false;
     }
     if let Some(held) = holder_witnesses(run, id, bd) {
-        reaplog(reaplog_path, "REFUSED", id, &format!("worktree {} — {held}", w.display()));
+        reaplog(
+            reaplog_path,
+            "REFUSED",
+            id,
+            &format!("worktree {} — {held}", w.display()),
+        );
         return false;
     }
     // A WORKTREE PATH IS KEYED ON THE BEAD (its directory name), independent of whichever
     // branch happens to be checked out inside it (sp-87csm): check the path's own id too
     // whenever it differs from the caller's.
-    let path_id = w.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let path_id = w
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if path_id != id {
         if let Some(held) = holder_witnesses(run, &path_id, bd) {
-            reaplog(reaplog_path, "REFUSED", id, &format!("worktree {} — {held} (as {path_id})", w.display()));
+            reaplog(
+                reaplog_path,
+                "REFUSED",
+                id,
+                &format!("worktree {} — {held} (as {path_id})", w.display()),
+            );
             return false;
         }
     }
@@ -517,25 +724,51 @@ pub fn destroy_worktree_as(run: &Path, reaplog_path: &Path, id: &str, w: &Path, 
         return false;
     }
     if salvage(run, reaplog_path, id, w).is_err() {
-        reaplog(reaplog_path, "REFUSED", id, &format!("worktree {} — salvage failed, so the removal is abandoned", w.display()));
+        reaplog(
+            reaplog_path,
+            "REFUSED",
+            id,
+            &format!(
+                "worktree {} — salvage failed, so the removal is abandoned",
+                w.display()
+            ),
+        );
         return false;
     }
     // Logged BEFORE the act as well as after: a process killed between the two leaves a
     // record that it was about to delete this tree.
-    reaplog(reaplog_path, "REMOVING", id, &format!("worktree {} ({why})", w.display()));
+    reaplog(
+        reaplog_path,
+        "REMOVING",
+        id,
+        &format!("worktree {} ({why})", w.display()),
+    );
     let g = Git(repo);
     if !g.worktree_remove_force(w) {
         let _ = std::fs::remove_dir_all(w);
         prune_worktrees(reaplog_path, repo);
     }
     if w.exists() {
-        reaplog(reaplog_path, "FAILED", id, &format!("worktree {} survived removal", w.display()));
+        reaplog(
+            reaplog_path,
+            "FAILED",
+            id,
+            &format!("worktree {} survived removal", w.display()),
+        );
         return false;
     }
-    for record in hold_records(run, id).into_iter().chain(hold_records(run, &path_id)) {
+    for record in hold_records(run, id)
+        .into_iter()
+        .chain(hold_records(run, &path_id))
+    {
         let _ = std::fs::remove_file(record);
     }
-    reaplog(reaplog_path, "REMOVED", id, &format!("worktree {}", w.display()));
+    reaplog(
+        reaplog_path,
+        "REMOVED",
+        id,
+        &format!("worktree {}", w.display()),
+    );
     true
 }
 
@@ -563,16 +796,51 @@ pub enum DestroyBranchErr {
 /// own selector asks (`content_on_base`), never `merge-base --is-ancestor`, or the two sides
 /// contradict on an empty-commit branch.
 #[allow(clippy::too_many_arguments)]
-pub fn destroy_branch(run: &Path, reaplog_path: &Path, id: &str, br: &str, repo: &Path, why: &str, caller: &str, base: Option<&str>, bd: &dyn ClaimProbe) -> Result<(), DestroyBranchErr> {
-    destroy_branch_with_state(run, reaplog_path, id, br, repo, why, caller, base, bd, &lc_state)
+pub fn destroy_branch(
+    run: &Path,
+    reaplog_path: &Path,
+    id: &str,
+    br: &str,
+    repo: &Path,
+    why: &str,
+    caller: &str,
+    base: Option<&str>,
+    bd: &dyn ClaimProbe,
+) -> Result<(), DestroyBranchErr> {
+    destroy_branch_with_state(
+        run,
+        reaplog_path,
+        id,
+        br,
+        repo,
+        why,
+        caller,
+        base,
+        bd,
+        &lc_state,
+    )
 }
 
 /// [`destroy_branch`] with the lifecycle `state` read injected.
 #[allow(clippy::too_many_arguments)]
-fn destroy_branch_with_state(run: &Path, reaplog_path: &Path, id: &str, br: &str, repo: &Path, why: &str, caller: &str, base: Option<&str>, bd: &dyn ClaimProbe, state_of: &dyn Fn(&str) -> Option<String>) -> Result<(), DestroyBranchErr> {
+fn destroy_branch_with_state(
+    run: &Path,
+    reaplog_path: &Path,
+    id: &str,
+    br: &str,
+    repo: &Path,
+    why: &str,
+    caller: &str,
+    base: Option<&str>,
+    bd: &dyn ClaimProbe,
+    state_of: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), DestroyBranchErr> {
     let g = Git(repo);
     if !g.ok(&["rev-parse", "--git-dir"]) {
-        let msg = format!("{} is not a git repository, so branch {br} was not looked for", repo.display());
+        let msg = format!(
+            "{} is not a git repository, so branch {br} was not looked for",
+            repo.display()
+        );
         reaplog(reaplog_path, "REFUSED", id, &msg);
         return Err(DestroyBranchErr::Failed(msg));
     }
@@ -583,11 +851,21 @@ fn destroy_branch_with_state(run: &Path, reaplog_path: &Path, id: &str, br: &str
     // CERTIFIED/BATCHED GUARD. No caller bypass: even the Hel must not race verdict.sh's
     // LANDED write.
     if let Some(state) = state_of(id).filter(|s| is_queued_state(s)) {
-        reaplog(reaplog_path, "REFUSED", id, &format!("branch {br} — lifecycle state is {state}; not deleting a queued branch"));
+        reaplog(
+            reaplog_path,
+            "REFUSED",
+            id,
+            &format!("branch {br} — lifecycle state is {state}; not deleting a queued branch"),
+        );
         return Err(DestroyBranchErr::CertifiedQueued);
     }
     if let Some(held) = holder_witnesses(run, id, bd) {
-        reaplog(reaplog_path, "REFUSED", id, &format!("branch {br} — {held}"));
+        reaplog(
+            reaplog_path,
+            "REFUSED",
+            id,
+            &format!("branch {br} — {held}"),
+        );
         return Err(DestroyBranchErr::Refused(held));
     }
     // A branch a worktree still holds is not deletable, and forcing the issue by pruning the
@@ -612,12 +890,22 @@ fn destroy_branch_with_state(run: &Path, reaplog_path: &Path, id: &str, br: &str
             }
         }
     }
-    reaplog(reaplog_path, "REMOVING", id, &format!("branch {br} ({why})"));
+    reaplog(
+        reaplog_path,
+        "REMOVING",
+        id,
+        &format!("branch {br} ({why})"),
+    );
     // SPIRA_REF_SANCTIONED is what the reference-transaction hook reads, set ONLY on this
     // one command: every guard that makes this deletion safe has already run by this line.
     let err = delete_branch_recovering(&g, br, reaplog_path, id, lock_stale_secs());
     if g.branch_exists(br) {
-        reaplog(reaplog_path, "FAILED", id, &format!("branch {br} survived deletion: {err}"));
+        reaplog(
+            reaplog_path,
+            "FAILED",
+            id,
+            &format!("branch {br} survived deletion: {err}"),
+        );
         return Err(DestroyBranchErr::Failed(err));
     }
     reaplog(reaplog_path, "REMOVED", id, &format!("branch {br}"));
@@ -628,7 +916,15 @@ fn destroy_branch_with_state(run: &Path, reaplog_path: &Path, id: &str, br: &str
 fn clear_counters(run: &Path, reaplog_path: &Path, id: &str, br: &str) {
     let cleared = spira_config::branch_key::clear_noverdict(run, br);
     if !cleared.is_empty() {
-        reaplog(reaplog_path, "COUNTERS", id, &format!("branch {br} no-verdict counters removed: {}", cleared.join(" ")));
+        reaplog(
+            reaplog_path,
+            "COUNTERS",
+            id,
+            &format!(
+                "branch {br} no-verdict counters removed: {}",
+                cleared.join(" ")
+            ),
+        );
     }
 }
 
@@ -641,7 +937,9 @@ pub fn resolve_repo(reg: &spira_config::repos::Registry, arg: &str) -> Result<Pa
     if Path::new(arg).is_dir() {
         return Ok(PathBuf::from(arg));
     }
-    Err(format!("{arg} is neither a registered repository nor a directory"))
+    Err(format!(
+        "{arg} is neither a registered repository nor a directory"
+    ))
 }
 
 /// 0 (recovery off) when the key cannot be read: a lock is never moved on a guessed threshold.
@@ -651,7 +949,13 @@ fn lock_stale_secs() -> u64 {
 
 /// `branch -D`, and when it fails on a stale git lock, remove the lock (logged) and
 /// retry once. A young lock or one a process holds open is reported and left, the error returned.
-fn delete_branch_recovering(g: &Git, br: &str, reaplog_path: &Path, id: &str, stale_secs: u64) -> String {
+fn delete_branch_recovering(
+    g: &Git,
+    br: &str,
+    reaplog_path: &Path,
+    id: &str,
+    stale_secs: u64,
+) -> String {
     let err = g.branch_delete_sanctioned(br);
     if !g.branch_exists(br) {
         return err;
@@ -687,22 +991,48 @@ fn inside_worktree_root(run: &Path, w: &Path) -> bool {
 /// A worktree outside the sanctioned root is never removed here. The finding is logged once
 /// per path, naming the exit. A terminal bead's clean tree is detached so the landed or
 /// archived branch can go; any other tree keeps the branch, and that is the `Some` outcome.
-fn release_outside_root(run: &Path, reaplog_path: &Path, id: &str, w: &Path, bd: &dyn ClaimProbe, log: &dyn Fn(&str)) -> Option<ReapOutcome> {
+fn release_outside_root(
+    run: &Path,
+    reaplog_path: &Path,
+    id: &str,
+    w: &Path,
+    bd: &dyn ClaimProbe,
+    log: &dyn Fn(&str),
+) -> Option<ReapOutcome> {
     let root = run.join("worktree");
     let terminal = matches!(bd.probe(id), Ok(Some(row)) if row.terminal());
     let g = Git(w);
-    let clean = g.out(&["status", "--porcelain"]).is_some_and(|s| s.trim().is_empty());
+    let clean = g
+        .out(&["status", "--porcelain"])
+        .is_some_and(|s| s.trim().is_empty());
     let held = holder_witnesses(run, id, bd).is_some();
     let detached = terminal && clean && !held && g.ok(&["checkout", "-q", "--detach"]);
     let mark = format!("{} is outside {}", w.display(), root.display());
-    let seen = std::fs::read_to_string(reaplog_path).is_ok_and(|t| t.lines().any(|l| l.contains("OUTSIDE") && l.contains(&mark)));
+    let seen = std::fs::read_to_string(reaplog_path).is_ok_and(|t| {
+        t.lines()
+            .any(|l| l.contains("OUTSIDE") && l.contains(&mark))
+    });
     if !seen {
-        let why = if detached { "its branch is sent and the tree is left detached" } else { "its branch is kept" };
-        let finding = format!("worktree {mark}; {why}; remove it with `git worktree remove {}` when it is clean", w.display());
+        let why = if detached {
+            "its branch is sent and the tree is left detached"
+        } else {
+            "its branch is kept"
+        };
+        let finding = format!(
+            "worktree {mark}; {why}; remove it with `git worktree remove {}` when it is clean",
+            w.display()
+        );
         reaplog(reaplog_path, "OUTSIDE", id, &finding);
         log(&format!("reap {id}: {finding}"));
     }
-    (!detached).then(|| ReapOutcome::Failed(format!("worktree {} is outside {} and was not removed — see {}", w.display(), root.display(), reaplog_path.display())))
+    (!detached).then(|| {
+        ReapOutcome::Failed(format!(
+            "worktree {} is outside {} and was not removed — see {}",
+            w.display(),
+            root.display(),
+            reaplog_path.display()
+        ))
+    })
 }
 
 /// lib.sh `spira_reap_landed_branch <id> <branch> <repo> <why> [caller]`: the one sequence
@@ -732,14 +1062,21 @@ pub fn reap_landed_branch(
                 return failed;
             }
         } else if !destroy_worktree(run, reaplog_path, id, &w, repo, why, bd) {
-            return ReapOutcome::Failed(format!("worktree {} was not removed — see {}", w.display(), reaplog_path.display()));
+            return ReapOutcome::Failed(format!(
+                "worktree {} was not removed — see {}",
+                w.display(),
+                reaplog_path.display()
+            ));
         }
     }
     match destroy_branch(run, reaplog_path, id, br, repo, why, caller, base, bd) {
         Err(DestroyBranchErr::CertifiedQueued) => return ReapOutcome::Queued,
         Err(DestroyBranchErr::Refused(m)) | Err(DestroyBranchErr::Failed(m)) => {
             let detail = if m.is_empty() {
-                format!("refused — content not landed, held, or checked out; see {}", reaplog_path.display())
+                format!(
+                    "refused — content not landed, held, or checked out; see {}",
+                    reaplog_path.display()
+                )
             } else {
                 m
             };
@@ -762,7 +1099,12 @@ pub fn dwarf_units(proc_root: &Path, pids: &[u32]) -> Vec<String> {
     let mut units: Vec<String> = pids
         .iter()
         .filter_map(|p| std::fs::read_to_string(proc_root.join(p.to_string()).join("cgroup")).ok())
-        .flat_map(|t| runtime::units::dwarf_units_in_cgroup(&t).into_iter().map(str::to_string).collect::<Vec<_>>())
+        .flat_map(|t| {
+            runtime::units::dwarf_units_in_cgroup(&t)
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
         .collect();
     units.sort();
     units.dedup();
@@ -843,12 +1185,18 @@ mod tests {
             match &self.state {
                 None => Err("cannot tell".into()),
                 Some(s) if s.is_empty() => Ok(None),
-                Some(s) => Ok(Some(spira_store::lc_state::Row { bead_id: id.into(), state: s.clone(), ..Default::default() })),
+                Some(s) => Ok(Some(spira_store::lc_state::Row {
+                    bead_id: id.into(),
+                    state: s.clone(),
+                    ..Default::default()
+                })),
             }
         }
     }
     fn open() -> FakeBd {
-        FakeBd { state: Some("READY".into()) }
+        FakeBd {
+            state: Some("READY".into()),
+        }
     }
 
     // ---- hold_alive / holder_alive -----------------------------------------------------
@@ -885,12 +1233,20 @@ mod tests {
         let run = tempdir();
         // A live pid whose argv is NOT a dwarf must not count — a recycled pid must not
         // resurrect a dead dwarf's claim.
-        std::fs::write(run.join("dwarf-builder-sp-a1.pid"), std::process::id().to_string()).unwrap();
+        std::fs::write(
+            run.join("dwarf-builder-sp-a1.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
         assert!(!holder_alive(&run, "sp-a1"));
     }
 
     fn unit_record(run: &Path, name: &str, cgroup: &Path) {
-        std::fs::write(run.join(format!("hold-{name}.unit")), format!("x.service\n{}\n", cgroup.display())).unwrap();
+        std::fs::write(
+            run.join(format!("hold-{name}.unit")),
+            format!("x.service\n{}\n", cgroup.display()),
+        )
+        .unwrap();
     }
 
     #[test_id(tj4q2ka)]
@@ -900,11 +1256,29 @@ mod tests {
         let w = run.join("worktree/concierge-x");
         std::fs::create_dir_all(&w).unwrap();
         let log = run.join("reap.log");
-        let rowless = FakeBd { state: Some(String::new()) };
-        assert!(!destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless));
+        let rowless = FakeBd {
+            state: Some(String::new()),
+        };
+        assert!(!destroy_worktree(
+            &run,
+            &log,
+            "concierge-x",
+            &w,
+            &run,
+            "idle",
+            &rowless
+        ));
         assert!(w.exists());
-        let last = std::fs::read_to_string(&log).unwrap().lines().last().unwrap().to_string();
-        assert!(last.contains("REFUSED") && last.contains("hel hand-tree drop concierge-x"), "{last}");
+        let last = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap()
+            .to_string();
+        assert!(
+            last.contains("REFUSED") && last.contains("hel hand-tree drop concierge-x"),
+            "{last}"
+        );
     }
 
     #[test_id(tn8w5xe)]
@@ -917,22 +1291,54 @@ mod tests {
         assert!(holder_alive(&run, "concierge-x"));
         let w = run.join("worktree/concierge-x");
         std::fs::create_dir_all(&w).unwrap();
-        assert!(Command::new("git").arg("-C").arg(&w).args(["init", "-q"]).status().unwrap().success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&w)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success());
         let log = run.join("reap.log");
-        let rowless = FakeBd { state: Some(String::new()) };
-        assert!(!destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless));
-        assert!(std::fs::read_to_string(&log).unwrap().contains("a live process holds it"));
+        let rowless = FakeBd {
+            state: Some(String::new()),
+        };
+        assert!(!destroy_worktree(
+            &run,
+            &log,
+            "concierge-x",
+            &w,
+            &run,
+            "idle",
+            &rowless
+        ));
+        assert!(std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("a live process holds it"));
         assert!(w.exists());
 
         std::fs::remove_dir_all(&cg).unwrap();
         assert!(!holder_alive(&run, "concierge-x"));
 
         std::fs::write(run.join("hold-concierge-y.unit"), "x.service\n").unwrap();
-        assert!(holder_alive(&run, "concierge-y"), "an unparseable record fails closed");
+        assert!(
+            holder_alive(&run, "concierge-y"),
+            "an unparseable record fails closed"
+        );
 
-        assert!(destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless));
+        assert!(destroy_worktree(
+            &run,
+            &log,
+            "concierge-x",
+            &w,
+            &run,
+            "idle",
+            &rowless
+        ));
         assert!(!w.exists());
-        assert!(!run.join("hold-concierge-x.unit").exists() && !run.join("hold-concierge-x.pid").exists());
+        assert!(
+            !run.join("hold-concierge-x.unit").exists()
+                && !run.join("hold-concierge-x.pid").exists()
+        );
     }
 
     fn set_dir_mtime(dir: &Path, t: std::time::SystemTime) {
@@ -940,11 +1346,20 @@ mod tests {
     }
 
     fn now_secs() -> i64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
     }
 
     fn listings(run: &Path) -> usize {
-        LISTINGS.lock().unwrap().as_ref().and_then(|m| m.get(run)).copied().unwrap_or(0)
+        LISTINGS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.get(run))
+            .copied()
+            .unwrap_or(0)
     }
 
     #[test_id(trlddtz)]
@@ -957,7 +1372,10 @@ mod tests {
         let pf = run.join("dwarf-builder-sp-a1.pid");
         std::fs::write(&pf, "1").unwrap();
         std::fs::write(lease_file(&pf), (now_secs() + 100).to_string()).unwrap();
-        set_dir_mtime(&run, std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        set_dir_mtime(
+            &run,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(10),
+        );
         assert!(holder_alive(&run, "sp-a1"));
         assert!(holder_alive(&run, "sp-a1"));
         assert_eq!(listings(&run), 1);
@@ -974,7 +1392,10 @@ mod tests {
         std::fs::write(lease_file(&pf), (now_secs() + 100).to_string()).unwrap();
         set_dir_mtime(&run, before);
         assert!(holder_alive(&run, "sp-a2"));
-        set_dir_mtime(&run, std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        set_dir_mtime(
+            &run,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(10),
+        );
         assert!(holder_alive(&run, "sp-a2"));
         std::fs::write(lease_file(&pf), (now_secs() - 1).to_string()).unwrap();
         assert!(!holder_alive(&run, "sp-a2"));
@@ -1022,19 +1443,32 @@ mod tests {
         assert!(content.contains("sp-x"), "{content}");
         assert!(content.contains("some detail"), "{content}");
         assert!(!content.contains("[by unknown]"), "{content}");
-        let exe = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
-        assert!(content.trim_end().ends_with(&format!("[by {exe}]")), "{content}");
+        let exe = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            content.trim_end().ends_with(&format!("[by {exe}]")),
+            "{content}"
+        );
     }
 
     #[test_id(tlwlvjp)]
     #[test]
     fn a_set_actor_names_the_line() {
         let path = tempdir().join("reap.log");
-        with_actor("spira-runtime hel.reap_stale.destroy_worktree", || reaplog(&path, "REMOVING", "sp-x", "d"));
+        with_actor("spira-runtime hel.reap_stale.destroy_worktree", || {
+            reaplog(&path, "REMOVING", "sp-x", "d")
+        });
         reaplog(&path, "REMOVED", "sp-x", "d");
         let content = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = content.lines().collect();
-        assert!(lines[0].ends_with("[by spira-runtime hel.reap_stale.destroy_worktree]"), "{content}");
+        assert!(
+            lines[0].ends_with("[by spira-runtime hel.reap_stale.destroy_worktree]"),
+            "{content}"
+        );
         assert!(!lines[1].contains("spira-runtime"), "{content}");
     }
 
@@ -1062,9 +1496,26 @@ mod tests {
     fn fixture_repo(run: &Path) -> PathBuf {
         let repo = run.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        for args in [&["init", "-q", "-b", "main"][..], &["commit", "-q", "--allow-empty", "-m", "base"], &["branch", "spira/sp-gone"]] {
-            let o = Command::new("git").arg("-C").arg(&repo).args(args).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
-            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "base"],
+            &["branch", "spira/sp-gone"],
+        ] {
+            let o = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
         }
         repo
     }
@@ -1076,12 +1527,30 @@ mod tests {
         let repo = fixture_repo(&run);
         let nv = run.join("noverdict");
         std::fs::create_dir_all(&nv).unwrap();
-        for n in ["spira-sp-gone-conflict", "spira-sp-gone-conflict.asked", "spira-sp-gone2-conflict"] {
+        for n in [
+            "spira-sp-gone-conflict",
+            "spira-sp-gone-conflict.asked",
+            "spira-sp-gone2-conflict",
+        ] {
             std::fs::write(nv.join(n), "3").unwrap();
         }
         let log = run.join("reap.log");
-        assert!(destroy_branch(&run, &log, "sp-gone", "spira/sp-gone", &repo, "test", "hel", None, &open()).is_ok());
-        assert!(!nv.join("spira-sp-gone-conflict").exists() && !nv.join("spira-sp-gone-conflict.asked").exists());
+        assert!(destroy_branch(
+            &run,
+            &log,
+            "sp-gone",
+            "spira/sp-gone",
+            &repo,
+            "test",
+            "hel",
+            None,
+            &open()
+        )
+        .is_ok());
+        assert!(
+            !nv.join("spira-sp-gone-conflict").exists()
+                && !nv.join("spira-sp-gone-conflict.asked").exists()
+        );
         assert!(nv.join("spira-sp-gone2-conflict").exists());
         let logged = std::fs::read_to_string(&log).unwrap();
         assert!(logged.contains("spira-sp-gone-conflict.asked"), "{logged}");
@@ -1095,7 +1564,18 @@ mod tests {
         let nv = run.join("noverdict");
         std::fs::create_dir_all(&nv).unwrap();
         std::fs::write(nv.join("spira-sp-vanished-conflict"), "98").unwrap();
-        assert!(destroy_branch(&run, &run.join("reap.log"), "sp-vanished", "spira/sp-vanished", &repo, "test", "hel", None, &open()).is_ok());
+        assert!(destroy_branch(
+            &run,
+            &run.join("reap.log"),
+            "sp-vanished",
+            "spira/sp-vanished",
+            &repo,
+            "test",
+            "hel",
+            None,
+            &open()
+        )
+        .is_ok());
         assert!(!nv.join("spira-sp-vanished-conflict").exists());
     }
 
@@ -1104,26 +1584,67 @@ mod tests {
     fn destroy_branch_deletes_the_local_ref_and_the_ref_is_gone_after() {
         let run = tempdir();
         let repo = fixture_repo(&run);
-        assert!(destroy_branch(&run, &run.join("reap.log"), "sp-gone", "spira/sp-gone", &repo, "test", "hel", None, &open()).is_ok());
+        assert!(destroy_branch(
+            &run,
+            &run.join("reap.log"),
+            "sp-gone",
+            "spira/sp-gone",
+            &repo,
+            "test",
+            "hel",
+            None,
+            &open()
+        )
+        .is_ok());
         assert!(!Git(&repo).branch_exists("spira/sp-gone"));
     }
 
     // covers: UC-landed-audit-reaping-15
     #[test_id(th9orjy)]
     #[test]
-    fn destroy_branch_refuses_queued_held_checked_out_and_unlanded_and_deletes_only_after_the_fences() {
+    fn destroy_branch_refuses_queued_held_checked_out_and_unlanded_and_deletes_only_after_the_fences(
+    ) {
         let git = |repo: &Path, args: &[&str]| {
-            let o = Command::new("git").arg("-C").arg(repo).args(args).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
-            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            let o = Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
         };
         let run = tempdir();
         let repo = fixture_repo(&run);
         let log = run.join("reap.log");
         let logged = || std::fs::read_to_string(&log).unwrap_or_default();
         let none = |_: &str| None;
-        let go = |id: &str, caller: &str, bd: &FakeBd, state: &dyn Fn(&str) -> Option<String>| destroy_branch_with_state(&run, &log, id, &format!("spira/{id}"), &repo, "test", caller, Some("main"), bd, state);
+        let go = |id: &str, caller: &str, bd: &FakeBd, state: &dyn Fn(&str) -> Option<String>| {
+            destroy_branch_with_state(
+                &run,
+                &log,
+                id,
+                &format!("spira/{id}"),
+                &repo,
+                "test",
+                caller,
+                Some("main"),
+                bd,
+                state,
+            )
+        };
         let branch_with_file = |id: &str| {
-            git(&repo, &["checkout", "-q", "-b", &format!("spira/{id}"), "main"]);
+            git(
+                &repo,
+                &["checkout", "-q", "-b", &format!("spira/{id}"), "main"],
+            );
             std::fs::write(repo.join(format!("{id}.txt")), id).unwrap();
             git(&repo, &["add", "."]);
             git(&repo, &["commit", "-q", "-m", &format!("{id}: work")]);
@@ -1133,32 +1654,58 @@ mod tests {
         // Queued: refused even with a caller bypass.
         branch_with_file("sp-q");
         let certified = |_: &str| Some("CERTIFIED".to_string());
-        assert!(matches!(go("sp-q", "hel", &open(), &certified), Err(DestroyBranchErr::CertifiedQueued)));
+        assert!(matches!(
+            go("sp-q", "hel", &open(), &certified),
+            Err(DestroyBranchErr::CertifiedQueued)
+        ));
         assert!(Git(&repo).branch_exists("spira/sp-q"));
-        assert!(logged().contains("REFUSED") && logged().contains("lifecycle state is CERTIFIED"), "{}", logged());
+        assert!(
+            logged().contains("REFUSED") && logged().contains("lifecycle state is CERTIFIED"),
+            "{}",
+            logged()
+        );
 
         let in_delivery = |_: &str| Some("IN_DELIVERY".to_string());
-        assert!(matches!(go("sp-q", "slain", &open(), &in_delivery), Err(DestroyBranchErr::CertifiedQueued)));
+        assert!(matches!(
+            go("sp-q", "slain", &open(), &in_delivery),
+            Err(DestroyBranchErr::CertifiedQueued)
+        ));
 
         // A WORKING lifecycle row (an unreleased lease): refused.
-        let working = FakeBd { state: Some("WORKING".into()) };
-        assert!(matches!(go("sp-q", "hel", &working, &none), Err(DestroyBranchErr::Refused(ref m)) if m.contains("lease has not been released")));
+        let working = FakeBd {
+            state: Some("WORKING".into()),
+        };
+        assert!(
+            matches!(go("sp-q", "hel", &working, &none), Err(DestroyBranchErr::Refused(ref m)) if m.contains("lease has not been released"))
+        );
         assert!(Git(&repo).branch_exists("spira/sp-q"));
 
         // A live holder witness: refused.
         std::fs::write(run.join("hold-sp-q.pid"), std::process::id().to_string()).unwrap();
-        assert!(matches!(go("sp-q", "hel", &open(), &none), Err(DestroyBranchErr::Refused(ref m)) if m.contains("live process")));
+        assert!(
+            matches!(go("sp-q", "hel", &open(), &none), Err(DestroyBranchErr::Refused(ref m)) if m.contains("live process"))
+        );
         std::fs::remove_file(run.join("hold-sp-q.pid")).unwrap();
         assert!(Git(&repo).branch_exists("spira/sp-q"));
 
         // Checked out in a worktree: refused.
         let wt = run.join("wt-sp-q");
-        git(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "spira/sp-q"]);
-        assert!(matches!(go("sp-q", "hel", &open(), &none), Err(DestroyBranchErr::Refused(ref m)) if m.contains("checked out at")));
-        git(&repo, &["worktree", "remove", "--force", wt.to_str().unwrap()]);
+        git(
+            &repo,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "spira/sp-q"],
+        );
+        assert!(
+            matches!(go("sp-q", "hel", &open(), &none), Err(DestroyBranchErr::Refused(ref m)) if m.contains("checked out at"))
+        );
+        git(
+            &repo,
+            &["worktree", "remove", "--force", wt.to_str().unwrap()],
+        );
 
         // Unlanded content, no caller bypass: refused and the work survives; the bypass reaches the delete.
-        assert!(matches!(go("sp-q", "", &open(), &none), Err(DestroyBranchErr::Refused(ref m)) if m.contains("content not on main")));
+        assert!(
+            matches!(go("sp-q", "", &open(), &none), Err(DestroyBranchErr::Refused(ref m)) if m.contains("content not on main"))
+        );
         assert!(Git(&repo).branch_exists("spira/sp-q"));
         assert!(go("sp-q", "slain", &open(), &none).is_ok());
         assert!(!Git(&repo).branch_exists("spira/sp-q"));
@@ -1178,13 +1725,34 @@ mod tests {
     fn destroy_branch_logs_failed_when_the_ref_survives_the_delete() {
         let run = tempdir();
         let repo = fixture_repo(&run);
-        testkit::write_exe(repo.join(".git/hooks/reference-transaction"), "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = prepared ] && exit 1\nexit 0\n");
+        testkit::write_exe(
+            repo.join(".git/hooks/reference-transaction"),
+            "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = prepared ] && exit 1\nexit 0\n",
+        );
         let log = run.join("reap.log");
-        assert!(matches!(destroy_branch(&run, &log, "sp-gone", "spira/sp-gone", &repo, "test", "hel", None, &open()), Err(DestroyBranchErr::Failed(_))));
+        assert!(matches!(
+            destroy_branch(
+                &run,
+                &log,
+                "sp-gone",
+                "spira/sp-gone",
+                &repo,
+                "test",
+                "hel",
+                None,
+                &open()
+            ),
+            Err(DestroyBranchErr::Failed(_))
+        ));
         let text = std::fs::read_to_string(&log).unwrap();
-        assert!(text.lines().any(|l| l.split_whitespace().nth(1) == Some("FAILED")));
+        assert!(text
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some("FAILED")));
         let counted = cockpit_collect::metrics::reap_metrics(&text.lines().collect::<Vec<_>>(), 0);
-        assert_eq!(counted["SP_SENT_FAILED"], "1", "the cockpit's parser must read the line the chokepoint writes: {text}");
+        assert_eq!(
+            counted["SP_SENT_FAILED"], "1",
+            "the cockpit's parser must read the line the chokepoint writes: {text}"
+        );
     }
 
     #[test_id(ti98zmk)]
@@ -1193,8 +1761,21 @@ mod tests {
         let run = tempdir();
         let not_a_repo = run.join("spira");
         std::fs::create_dir_all(&not_a_repo).unwrap();
-        let r = destroy_branch(&run, &run.join("reap.log"), "sp-gone", "spira/sp-gone", &not_a_repo, "test", "hel", None, &open());
-        assert!(matches!(r, Err(DestroyBranchErr::Failed(ref m)) if m.contains("not a git repository")), "{r:?}");
+        let r = destroy_branch(
+            &run,
+            &run.join("reap.log"),
+            "sp-gone",
+            "spira/sp-gone",
+            &not_a_repo,
+            "test",
+            "hel",
+            None,
+            &open(),
+        );
+        assert!(
+            matches!(r, Err(DestroyBranchErr::Failed(ref m)) if m.contains("not a git repository")),
+            "{r:?}"
+        );
     }
 
     #[test_id(tpiu1gi)]
@@ -1204,8 +1785,21 @@ mod tests {
         let repo = fixture_repo(&run);
         let hook = repo.join(".git/hooks/reference-transaction");
         testkit::write_exe(&hook, "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = prepared ] && { echo 'fence: backups are not deletable' >&2; exit 1; }\nexit 0\n");
-        let r = destroy_branch(&run, &run.join("reap.log"), "sp-gone", "spira/sp-gone", &repo, "test", "hel", None, &open());
-        assert!(matches!(r, Err(DestroyBranchErr::Failed(ref m)) if m.contains("backups are not deletable")), "{r:?}");
+        let r = destroy_branch(
+            &run,
+            &run.join("reap.log"),
+            "sp-gone",
+            "spira/sp-gone",
+            &repo,
+            "test",
+            "hel",
+            None,
+            &open(),
+        );
+        assert!(
+            matches!(r, Err(DestroyBranchErr::Failed(ref m)) if m.contains("backups are not deletable")),
+            "{r:?}"
+        );
         assert!(Git(&repo).branch_exists("spira/sp-gone"));
     }
 
@@ -1213,23 +1807,49 @@ mod tests {
     #[test]
     fn resolve_repo_takes_a_directory_as_is_and_a_name_through_the_registry() {
         let t = tempdir();
-        let reg = spira_config::repos::Registry::new(Some(&format!("spira|{}|push\n", t.display())), &Default::default(), t.path());
+        let reg = spira_config::repos::Registry::new(
+            Some(&format!("spira|{}|push\n", t.display())),
+            &Default::default(),
+            t.path(),
+        );
         let elsewhere = tempdir();
-        assert_eq!(resolve_repo(&reg, elsewhere.path().to_str().unwrap()).unwrap(), elsewhere.path());
+        assert_eq!(
+            resolve_repo(&reg, elsewhere.path().to_str().unwrap()).unwrap(),
+            elsewhere.path()
+        );
         assert_eq!(resolve_repo(&reg, "spira").unwrap(), t.path());
         assert!(resolve_repo(&reg, "nowhere").is_err());
     }
 
     #[test_id(tbmhn89)]
     #[test]
-    fn a_registered_name_wins_over_a_same_named_directory_in_the_cwd_and_the_destroy_acts_on_its_root() {
+    fn a_registered_name_wins_over_a_same_named_directory_in_the_cwd_and_the_destroy_acts_on_its_root(
+    ) {
         let run = tempdir();
         let repo = fixture_repo(&run);
-        assert!(Path::new("src").is_dir(), "the decoy: a directory in the test's cwd");
-        let reg = spira_config::repos::Registry::new(Some(&format!("src|{}|push\n", repo.display())), &Default::default(), run.path());
+        assert!(
+            Path::new("src").is_dir(),
+            "the decoy: a directory in the test's cwd"
+        );
+        let reg = spira_config::repos::Registry::new(
+            Some(&format!("src|{}|push\n", repo.display())),
+            &Default::default(),
+            run.path(),
+        );
         let resolved = resolve_repo(&reg, "src").unwrap();
         assert_eq!(resolved, repo);
-        assert!(destroy_branch(&run, &run.join("reap.log"), "sp-gone", "spira/sp-gone", &resolved, "test", "hel", None, &open()).is_ok());
+        assert!(destroy_branch(
+            &run,
+            &run.join("reap.log"),
+            "sp-gone",
+            "spira/sp-gone",
+            &resolved,
+            "test",
+            "hel",
+            None,
+            &open()
+        )
+        .is_ok());
         assert!(!Git(&repo).branch_exists("spira/sp-gone"));
     }
 
@@ -1240,21 +1860,46 @@ mod tests {
     #[test]
     fn holder_witnesses_reads_the_lifecycle_claim_and_reflects_the_outage() {
         let run = tempdir();
-        let working = FakeBd { state: Some("WORKING".into()) };
-        assert_eq!(holder_witnesses(&run, "sp-w1", &working).as_deref(), Some("WORKING — the lease has not been released"));
+        let working = FakeBd {
+            state: Some("WORKING".into()),
+        };
+        assert_eq!(
+            holder_witnesses(&run, "sp-w1", &working).as_deref(),
+            Some("WORKING — the lease has not been released")
+        );
 
         let unreachable = FakeBd { state: None };
-        assert_eq!(holder_witnesses(&run, "sp-w2", &unreachable).as_deref(), Some("the lifecycle machine did not answer, so the claim witness proves nothing"));
+        assert_eq!(
+            holder_witnesses(&run, "sp-w2", &unreachable).as_deref(),
+            Some("the lifecycle machine did not answer, so the claim witness proves nothing")
+        );
 
         assert_eq!(holder_witnesses(&run, "sp-w3", &open()), None);
         // Past the builder, the claim is gone whatever bd's status still says.
-        assert_eq!(holder_witnesses(&run, "sp-w4", &FakeBd { state: Some("SUBMITTED".into()) }), None);
+        assert_eq!(
+            holder_witnesses(
+                &run,
+                "sp-w4",
+                &FakeBd {
+                    state: Some("SUBMITTED".into())
+                }
+            ),
+            None
+        );
         // No row: a bead the machine has no row for can never be claimed (lifecycle_row's
         // doc), so nobody can be home — as a branch with no bead at all never had a claim.
         // The machine answered; only an unanswered probe is the positive control.
-        assert_eq!(holder_witnesses(&run, "sp-w5", &FakeBd { state: Some(String::new()) }), None);
+        assert_eq!(
+            holder_witnesses(
+                &run,
+                "sp-w5",
+                &FakeBd {
+                    state: Some(String::new())
+                }
+            ),
+            None
+        );
     }
-
 
     /// A terminal row admits no event at all, so an Unhold there is refused and a `manual`
     /// hold it still lists can never be lifted: read as somebody home it hoards the branch
@@ -1265,17 +1910,29 @@ mod tests {
         struct Row(&'static str, Vec<String>);
         impl ClaimProbe for Row {
             fn probe(&self, id: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
-                Ok(Some(spira_store::lc_state::Row { bead_id: id.into(), state: self.0.into(), holds: self.1.clone(), ..Default::default() }))
+                Ok(Some(spira_store::lc_state::Row {
+                    bead_id: id.into(),
+                    state: self.0.into(),
+                    holds: self.1.clone(),
+                    ..Default::default()
+                }))
             }
         }
         let run = tempdir().path().to_path_buf();
         let manual = || vec!["manual".to_string()];
         for state in ["LANDED", "SUPERSEDED", "DROPPED", "DONE"] {
-            assert_eq!(holder_witnesses(&run, "sp-t1", &Row(state, manual())), None, "{state} with a manual hold");
+            assert_eq!(
+                holder_witnesses(&run, "sp-t1", &Row(state, manual())),
+                None,
+                "{state} with a manual hold"
+            );
         }
         // THE POSITIVE CONTROL: a live state's manual hold is still somebody home.
         for state in ["READY", "REWORK", "SUBMITTED"] {
-            assert!(holder_witnesses(&run, "sp-t2", &Row(state, manual())).is_some(), "{state} with a manual hold");
+            assert!(
+                holder_witnesses(&run, "sp-t2", &Row(state, manual())).is_some(),
+                "{state} with a manual hold"
+            );
         }
     }
 
@@ -1285,7 +1942,12 @@ mod tests {
         struct Held(Vec<String>);
         impl ClaimProbe for Held {
             fn probe(&self, id: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
-                Ok(Some(spira_store::lc_state::Row { bead_id: id.into(), state: "READY".into(), holds: self.0.clone(), ..Default::default() }))
+                Ok(Some(spira_store::lc_state::Row {
+                    bead_id: id.into(),
+                    state: "READY".into(),
+                    holds: self.0.clone(),
+                    ..Default::default()
+                }))
             }
         }
         let run = tempdir().path().to_path_buf();
@@ -1295,7 +1957,12 @@ mod tests {
         struct Dropped;
         impl ClaimProbe for Dropped {
             fn probe(&self, id: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
-                Ok(Some(spira_store::lc_state::Row { bead_id: id.into(), state: "DROPPED".into(), holds: vec![], ..Default::default() }))
+                Ok(Some(spira_store::lc_state::Row {
+                    bead_id: id.into(),
+                    state: "DROPPED".into(),
+                    holds: vec![],
+                    ..Default::default()
+                }))
             }
         }
         assert_eq!(holder_witnesses(&run, "sp-m4", &Dropped), None);
@@ -1307,8 +1974,17 @@ mod tests {
         struct Held(bool);
         impl ClaimProbe for Held {
             fn probe(&self, id: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
-                let holds = if self.0 { vec!["manual".to_string()] } else { vec![] };
-                Ok(Some(spira_store::lc_state::Row { bead_id: id.into(), state: "READY".into(), holds, ..Default::default() }))
+                let holds = if self.0 {
+                    vec!["manual".to_string()]
+                } else {
+                    vec![]
+                };
+                Ok(Some(spira_store::lc_state::Row {
+                    bead_id: id.into(),
+                    state: "READY".into(),
+                    holds,
+                    ..Default::default()
+                }))
             }
         }
         let t = tempdir();
@@ -1316,11 +1992,26 @@ mod tests {
         let w = run.join("worktree").join("sp-m3");
         std::fs::create_dir_all(&w).unwrap();
         let log = run.join("reap.log");
-        assert!(!destroy_worktree(&run, &log, "sp-m3", &w, &run, "stale", &Held(true)));
+        assert!(!destroy_worktree(
+            &run,
+            &log,
+            "sp-m3",
+            &w,
+            &run,
+            "stale",
+            &Held(true)
+        ));
         assert!(w.exists());
-        assert!(std::fs::read_to_string(&log).unwrap().contains("manual hold"));
+        assert!(std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("manual hold"));
         let _ = destroy_worktree(&run, &log, "sp-m3", &w, &run, "stale", &Held(false));
-        assert!(!std::fs::read_to_string(&log).unwrap().lines().last().unwrap().contains("manual hold"));
+        assert!(!std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap()
+            .contains("manual hold"));
     }
 
     const DWARF_UNIT: &str = "spira-dwarf-andvari-sp-a-1.service";
@@ -1330,12 +2021,24 @@ mod tests {
         let work = run.join("worktree/sp-a");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::write(run.join("dwarf-builder-sp-a.pid"), "100").unwrap();
-        std::fs::write(run.join("dwarf-builder-sp-a.lease"), (i64::MAX / 2).to_string()).unwrap();
+        std::fs::write(
+            run.join("dwarf-builder-sp-a.lease"),
+            (i64::MAX / 2).to_string(),
+        )
+        .unwrap();
         std::fs::create_dir_all(proc.join("100")).unwrap();
-        std::fs::write(proc.join("100/cgroup"), format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n")).unwrap();
+        std::fs::write(
+            proc.join("100/cgroup"),
+            format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n"),
+        )
+        .unwrap();
         std::fs::create_dir_all(proc.join("200")).unwrap();
         std::os::unix::fs::symlink(&work, proc.join("200/cwd")).unwrap();
-        std::fs::write(proc.join("200/cgroup"), "0::/user.slice/app.slice/spira-dwarf-other-sp-z-1.service\n").unwrap();
+        std::fs::write(
+            proc.join("200/cgroup"),
+            "0::/user.slice/app.slice/spira-dwarf-other-sp-z-1.service\n",
+        )
+        .unwrap();
         (proc, run)
     }
 
@@ -1346,9 +2049,24 @@ mod tests {
         let (proc, run) = holder_fixture(&t, DWARF_UNIT);
         let up = std::cell::Cell::new(true);
         let mut stopped = Vec::new();
-        let r = stop_occupants(&proc, &run, "sp-a", &mut |u| { stopped.push(u.to_string()); up.set(false) }, &|_| up.get(), 3, &|| {});
+        let r = stop_occupants(
+            &proc,
+            &run,
+            "sp-a",
+            &mut |u| {
+                stopped.push(u.to_string());
+                up.set(false)
+            },
+            &|_| up.get(),
+            3,
+            &|| {},
+        );
         assert_eq!(r, Ok(()));
-        assert_eq!(stopped, vec![DWARF_UNIT], "the cwd-in-worktree process (pid 200) is not read");
+        assert_eq!(
+            stopped,
+            vec![DWARF_UNIT],
+            "the cwd-in-worktree process (pid 200) is not read"
+        );
     }
 
     #[test_id(tvj0s1s)]
@@ -1358,11 +2076,22 @@ mod tests {
         let own = "spira-run-sentinel_2dcall-builder_2d1794009721297_2d1.service";
         let (proc, run) = holder_fixture(&t, own);
         let mut stopped = Vec::new();
-        let r = stop_occupants(&proc, &run, "sp-a", &mut |u| stopped.push(u.to_string()), &|_| false, 3, &|| {});
+        let r = stop_occupants(
+            &proc,
+            &run,
+            "sp-a",
+            &mut |u| stopped.push(u.to_string()),
+            &|_| false,
+            3,
+            &|| {},
+        );
         assert_eq!(r, Ok(()));
         assert_eq!(stopped, vec![own]);
         let (proc, _) = holder_fixture(&tempdir(), "spira-run-sentinel_2dpass-landing.service");
-        assert!(dwarf_units(&proc, &[100]).is_empty(), "the landing pass is not a dwarf unit");
+        assert!(
+            dwarf_units(&proc, &[100]).is_empty(),
+            "the landing pass is not a dwarf unit"
+        );
     }
 
     #[test_id(tjdnal6)]
@@ -1370,7 +2099,10 @@ mod tests {
     fn stop_occupants_reports_a_unit_that_will_not_leave() {
         let t = tempdir();
         let (proc, run) = holder_fixture(&t, DWARF_UNIT);
-        assert_eq!(stop_occupants(&proc, &run, "sp-a", &mut |_| {}, &|_| true, 2, &|| {}), Err(vec![DWARF_UNIT.to_string()]));
+        assert_eq!(
+            stop_occupants(&proc, &run, "sp-a", &mut |_| {}, &|_| true, 2, &|| {}),
+            Err(vec![DWARF_UNIT.to_string()])
+        );
     }
 
     #[test_id(t1pih6x)]
@@ -1382,14 +2114,30 @@ mod tests {
         std::fs::write(run.join("hold-sp-a.pid"), std::process::id().to_string()).unwrap();
         let held = std::process::id();
         std::fs::create_dir_all(proc.join(held.to_string())).unwrap();
-        std::fs::write(proc.join(format!("{held}/cgroup")), "0::/app.slice/spira-dwarf-held-sp-a-2.service\n").unwrap();
+        std::fs::write(
+            proc.join(format!("{held}/cgroup")),
+            "0::/app.slice/spira-dwarf-held-sp-a-2.service\n",
+        )
+        .unwrap();
         std::fs::write(run.join("dwarf-builder-sp-a2.pid"), "100").unwrap();
         std::fs::write(run.join("dwarf-builder-sp-a2.lease"), "1").unwrap();
         std::fs::write(run.join("dwarf-builder-sp-b.pid"), "100").unwrap();
-        std::fs::write(run.join("dwarf-builder-sp-b.lease"), (i64::MAX / 2).to_string()).unwrap();
+        std::fs::write(
+            run.join("dwarf-builder-sp-b.lease"),
+            (i64::MAX / 2).to_string(),
+        )
+        .unwrap();
         assert_eq!(holder_pids(&run, "sp-a"), vec![held]);
         let mut stopped = Vec::new();
-        let r = stop_occupants(&proc, &run, "sp-a", &mut |u| stopped.push(u.to_string()), &|_| false, 1, &|| {});
+        let r = stop_occupants(
+            &proc,
+            &run,
+            "sp-a",
+            &mut |u| stopped.push(u.to_string()),
+            &|_| false,
+            1,
+            &|| {},
+        );
         assert_eq!(r, Ok(()));
         assert_eq!(stopped, vec!["spira-dwarf-held-sp-a-2.service"]);
     }
@@ -1402,13 +2150,25 @@ mod tests {
         std::fs::remove_file(run.join("dwarf-builder-sp-a.pid")).unwrap();
         for i in 300..340 {
             std::fs::create_dir_all(proc.join(i.to_string())).unwrap();
-            std::os::unix::fs::symlink(run.join("worktree/sp-a"), proc.join(format!("{i}/cwd"))).unwrap();
+            std::os::unix::fs::symlink(run.join("worktree/sp-a"), proc.join(format!("{i}/cwd")))
+                .unwrap();
         }
         let before = runtime::ports::thread_read_calls().expect("syscr is readable");
-        let r = stop_occupants(&proc, &run, "sp-a", &mut |_| panic!("nothing to stop"), &|_| true, 3, &|| {});
+        let r = stop_occupants(
+            &proc,
+            &run,
+            "sp-a",
+            &mut |_| panic!("nothing to stop"),
+            &|_| true,
+            3,
+            &|| {},
+        );
         let n = runtime::ports::read_calls_since(before).expect("syscr is readable");
         assert_eq!(r, Ok(()));
-        assert!(n <= 4, "only the run directory's listing is read, not each pid dir: {n} reads");
+        assert!(
+            n <= 4,
+            "only the run directory's listing is read, not each pid dir: {n} reads"
+        );
     }
 
     // ---- worktrees outside the sanctioned root ---------------------------------------------
@@ -1416,14 +2176,37 @@ mod tests {
     fn outside_root_repo(run: &Path, scratch: &Path, dirty: bool) -> (PathBuf, PathBuf) {
         let repo = run.join("repo");
         let g = |dir: &Path, args: &[&str]| {
-            let o = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
-            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            let o = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
         };
         std::fs::create_dir_all(&repo).unwrap();
         g(&repo, &["init", "-q", "-b", "main"]);
         g(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
         let wt = scratch.join("wt-sp-out");
-        g(&repo, &["worktree", "add", "-q", "-b", "spira/sp-out", wt.to_str().unwrap()]);
+        g(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "spira/sp-out",
+                wt.to_str().unwrap(),
+            ],
+        );
         if dirty {
             std::fs::write(wt.join("unsaved"), "x").unwrap();
         }
@@ -1432,21 +2215,47 @@ mod tests {
 
     fn reap_out(run: &Path, repo: &Path, state: &str) -> (ReapOutcome, Vec<String>) {
         let logged = std::cell::RefCell::new(vec![]);
-        let out = reap_landed_branch(run, &run.join("reap.log"), "sp-out", "spira/sp-out", repo, "landed", "hel", None, None, &FakeBd { state: Some(state.into()) }, &|m| logged.borrow_mut().push(m.to_string()), &|_, _| {});
+        let out = reap_landed_branch(
+            run,
+            &run.join("reap.log"),
+            "sp-out",
+            "spira/sp-out",
+            repo,
+            "landed",
+            "hel",
+            None,
+            None,
+            &FakeBd {
+                state: Some(state.into()),
+            },
+            &|m| logged.borrow_mut().push(m.to_string()),
+            &|_, _| {},
+        );
         (out, logged.into_inner())
     }
 
     #[test_id(ty814xa)]
     #[test]
-    fn a_terminal_beads_clean_worktree_outside_the_root_is_reported_once_and_its_branch_still_sent() {
+    fn a_terminal_beads_clean_worktree_outside_the_root_is_reported_once_and_its_branch_still_sent()
+    {
         let (run, scratch) = (tempdir(), tempdir());
         let (repo, wt) = outside_root_repo(&run, &scratch, false);
         let (out, logged) = reap_out(&run, &repo, "LANDED");
         assert!(matches!(out, ReapOutcome::Done), "the branch is sent");
         assert!(!Git(&repo).branch_exists("spira/sp-out"));
-        assert!(wt.exists(), "a tree outside the root is never removed by the reaper");
+        assert!(
+            wt.exists(),
+            "a tree outside the root is never removed by the reaper"
+        );
         let finding = format!("git worktree remove {}", wt.display());
-        assert_eq!(logged.iter().filter(|l| l.contains(&finding) && l.contains(&wt.display().to_string())).count(), 1, "{logged:?}");
+        assert_eq!(
+            logged
+                .iter()
+                .filter(|l| l.contains(&finding) && l.contains(&wt.display().to_string()))
+                .count(),
+            1,
+            "{logged:?}"
+        );
     }
 
     #[test_id(tlnqtsh)]
@@ -1457,9 +2266,19 @@ mod tests {
         let (first, logged) = reap_out(&run, &repo, "LANDED");
         assert!(matches!(first, ReapOutcome::Failed(_)));
         assert!(Git(&repo).branch_exists("spira/sp-out"));
-        assert_eq!(logged.iter().filter(|l| l.contains(&wt.display().to_string())).count(), 1, "{logged:?}");
+        assert_eq!(
+            logged
+                .iter()
+                .filter(|l| l.contains(&wt.display().to_string()))
+                .count(),
+            1,
+            "{logged:?}"
+        );
         let (_, again) = reap_out(&run, &repo, "LANDED");
-        assert!(again.is_empty(), "the second pass does not repeat the finding: {again:?}");
+        assert!(
+            again.is_empty(),
+            "the second pass does not repeat the finding: {again:?}"
+        );
     }
 
     #[test_id(t6fx3hw)]
@@ -1471,7 +2290,13 @@ mod tests {
         let (out, _) = reap_out(&run, &repo, "LANDED");
         assert!(matches!(out, ReapOutcome::Failed(_)));
         assert!(Git(&repo).branch_exists("spira/sp-out"));
-        assert_eq!(Git(&wt).out(&["symbolic-ref", "-q", "HEAD"]).unwrap().trim(), "refs/heads/spira/sp-out");
+        assert_eq!(
+            Git(&wt)
+                .out(&["symbolic-ref", "-q", "HEAD"])
+                .unwrap()
+                .trim(),
+            "refs/heads/spira/sp-out"
+        );
     }
 
     #[test_id(t07huhf)]

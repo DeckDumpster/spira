@@ -64,9 +64,25 @@ fn unwrapped(text: &str) -> Vec<String> {
             .find(|j| is_fn_start(lines[*j]))
             .unwrap_or(lines.len());
         let body = lines[start..end].join("\n");
-        let sites = lines[start..end].iter().filter(|l| !is_comment(l) && SPAWNS.iter().any(|s| l.contains(s))).count();
-        let wraps = body.matches("phases::child(").count() + WRAPPERS.iter().map(|w| body.matches(&format!(" {w}")).count() + body.matches(&format!("({w}")).count()).sum::<usize>();
-        let builds_only = ["-> Command", "-> std::process::Command", "-> Result<Command", "-> std::io::Result<spira_config::bounded::Bounded>"].iter().any(|r| lines[start].contains(r));
+        let sites = lines[start..end]
+            .iter()
+            .filter(|l| !is_comment(l) && SPAWNS.iter().any(|s| l.contains(s)))
+            .count();
+        let wraps = body.matches("phases::child(").count()
+            + WRAPPERS
+                .iter()
+                .map(|w| {
+                    body.matches(&format!(" {w}")).count() + body.matches(&format!("({w}")).count()
+                })
+                .sum::<usize>();
+        let builds_only = [
+            "-> Command",
+            "-> std::process::Command",
+            "-> Result<Command",
+            "-> std::io::Result<spira_config::bounded::Bounded>",
+        ]
+        .iter()
+        .any(|r| lines[start].contains(r));
         let wrapped = wraps >= sites || (builds_only && text.contains("phases::child("));
         if !wrapped {
             bad.push(line.trim().to_string());
@@ -98,10 +114,7 @@ fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 #[test]
 fn every_spawn_site_runs_inside_a_child_phase() {
     let mut files = Vec::new();
-    sources(
-        &testkit::manifest_dir().join("src"),
-        &mut files,
-    );
+    sources(&testkit::manifest_dir().join("src"), &mut files);
     let mut bad = Vec::new();
     for f in files {
         let text = std::fs::read_to_string(&f).unwrap();
@@ -126,7 +139,11 @@ fn the_matcher_finds_planted_spawns_and_passes_wrapped_ones() {
     let doored = "fn a() {\n    let o = proc::command(\"git\").unwrap().output();\n}\nfn b() {\n    let o = crate::proc::bounded_for(\"git\", \"1\");\n}\n";
     assert_eq!(unwrapped(doored).len(), 2);
     let mixed = "fn a() {\n    state_store::phases::child(\"git\", || Command::new(\"git\").output());\n    Command::new(\"git\").output();\n}\n";
-    assert_eq!(unwrapped(mixed).len(), 2, "one wrapped site must not hide an unwrapped one");
+    assert_eq!(
+        unwrapped(mixed).len(),
+        2,
+        "one wrapped site must not hide an unwrapped one"
+    );
     let ok = "fn a() {\n    let o = state_store::phases::child(\"git\", || Command::new(\"git\").output());\n}\nfn b(cmd: Command) {\n    let c = Command::new(\"x\");\n    spawn(c);\n}\n#[cfg(test)]\nmod t {\n    fn x() { Command::new(\"git\"); }\n}\n";
     assert!(unwrapped(ok).is_empty(), "{:?}", unwrapped(ok));
 }

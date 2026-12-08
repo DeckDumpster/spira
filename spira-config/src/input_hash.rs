@@ -5,7 +5,13 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Workspace-wide build inputs: a change to any of them changes every crate's build.
-pub const ROOT_INPUTS: [&str; 5] = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo"];
+pub const ROOT_INPUTS: [&str; 5] = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+    ".cargo",
+];
 
 /// A workspace member as the hash reads it.
 #[derive(Clone, Debug, Default)]
@@ -22,16 +28,28 @@ pub struct Member {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// `seed` and everything reachable from it along `edges`.
-fn closure<'m>(by_name: &BTreeMap<&str, &'m Member>, seed: &'m str, edges: fn(&Member) -> &[String]) -> BTreeSet<&'m str> {
+fn closure<'m>(
+    by_name: &BTreeMap<&str, &'m Member>,
+    seed: &'m str,
+    edges: fn(&Member) -> &[String],
+) -> BTreeSet<&'m str> {
     let mut seen = BTreeSet::new();
     let mut todo = vec![seed];
     while let Some(m) = todo.pop().and_then(|n| by_name.get(n)) {
         if seen.insert(m.name.as_str()) {
-            todo.extend(edges(m).iter().map(String::as_str).filter(|d| !seen.contains(d)));
+            todo.extend(
+                edges(m)
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|d| !seen.contains(d)),
+            );
         }
     }
     seen
@@ -41,7 +59,11 @@ fn closure<'m>(by_name: &BTreeMap<&str, &'m Member>, seed: &'m str, edges: fn(&M
 /// its dependency closure, of what its test binaries are built from, and of [`ROOT_INPUTS`].
 /// `ls_tree` is `git ls-tree -r -d <tree>` followed by `git ls-tree <tree>`.
 pub fn input_hashes(members: &[Member], ls_tree: &str) -> BTreeMap<String, String> {
-    let oids: BTreeMap<&str, &str> = ls_tree.lines().filter_map(|l| l.split_once('\t')).filter_map(|(meta, path)| Some((path, meta.split_whitespace().nth(2)?))).collect();
+    let oids: BTreeMap<&str, &str> = ls_tree
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(meta, path)| Some((path, meta.split_whitespace().nth(2)?)))
+        .collect();
     let by_name: BTreeMap<&str, &Member> = members.iter().map(|m| (m.name.as_str(), m)).collect();
     members
         .iter()
@@ -50,15 +72,26 @@ pub fn input_hashes(members: &[Member], ls_tree: &str) -> BTreeMap<String, Strin
             for bin in &m.test_bins {
                 crates.extend(closure(&by_name, bin, |m| &m.build_deps));
             }
-            let mut paths: BTreeSet<&str> = ROOT_INPUTS.iter().copied().filter(|r| oids.contains_key(r)).collect();
-            for dir in crates.iter().filter_map(|c| by_name.get(c)).map(|c| c.dir.as_str()) {
+            let mut paths: BTreeSet<&str> = ROOT_INPUTS
+                .iter()
+                .copied()
+                .filter(|r| oids.contains_key(r))
+                .collect();
+            for dir in crates
+                .iter()
+                .filter_map(|c| by_name.get(c))
+                .map(|c| c.dir.as_str())
+            {
                 if dir.is_empty() {
                     paths.extend(oids.keys().copied().filter(|p| !p.contains('/')));
                 } else {
                     paths.insert(dir);
                 }
             }
-            let lines: String = paths.iter().map(|p| format!("{p} {}\n", oids.get(p).copied().unwrap_or("-"))).collect();
+            let lines: String = paths
+                .iter()
+                .map(|p| format!("{p} {}\n", oids.get(p).copied().unwrap_or("-")))
+                .collect();
             (m.name.clone(), sha256_hex(lines.as_bytes()))
         })
         .collect()
@@ -70,7 +103,13 @@ mod tests {
 
     fn m(name: &str, dir: &str, deps: &[&str], build_deps: &[&str], test_bins: &[&str]) -> Member {
         let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect();
-        Member { name: name.into(), dir: dir.into(), deps: v(deps), build_deps: v(build_deps), test_bins: v(test_bins) }
+        Member {
+            name: name.into(),
+            dir: dir.into(),
+            deps: v(deps),
+            build_deps: v(build_deps),
+            test_bins: v(test_bins),
+        }
     }
 
     /// `app` builds from `lib` (which builds from `base`), tests with `kit`, and launches
@@ -88,13 +127,29 @@ mod tests {
         ]
     }
 
-    const PATHS: [&str; 11] = ["app", "libs", "libs/lib", "base", "kit", "tool", "toollib", "toolkit", "other", "Cargo.lock", "docs"];
+    const PATHS: [&str; 11] = [
+        "app",
+        "libs",
+        "libs/lib",
+        "base",
+        "kit",
+        "tool",
+        "toollib",
+        "toolkit",
+        "other",
+        "Cargo.lock",
+        "docs",
+    ];
 
     fn ls_tree(changed: &str) -> String {
         PATHS
             .iter()
             .map(|p| {
-                let kind = if *p == "Cargo.lock" { "100644 blob" } else { "040000 tree" };
+                let kind = if *p == "Cargo.lock" {
+                    "100644 blob"
+                } else {
+                    "040000 tree"
+                };
                 let oid = if *p == changed { "new" } else { "old" };
                 format!("{kind} {oid}-{p}\t{p}\n")
             })
@@ -109,7 +164,15 @@ mod tests {
     #[test]
     fn a_change_to_anything_the_crate_builds_from_changes_its_hash() {
         let before = hash_of("app", "");
-        for dir in ["app", "libs/lib", "base", "kit", "tool", "toollib", "Cargo.lock"] {
+        for dir in [
+            "app",
+            "libs/lib",
+            "base",
+            "kit",
+            "tool",
+            "toollib",
+            "Cargo.lock",
+        ] {
             assert_ne!(hash_of("app", dir), before, "{dir}");
         }
     }
@@ -121,7 +184,11 @@ mod tests {
         for dir in ["other", "docs", "toolkit"] {
             assert_eq!(hash_of("app", dir), before, "{dir}");
         }
-        assert_ne!(hash_of("other", "other"), hash_of("other", ""), "positive control: the change is visible to its own crate");
+        assert_ne!(
+            hash_of("other", "other"),
+            hash_of("other", ""),
+            "positive control: the change is visible to its own crate"
+        );
     }
 
     #[test_id(tfgoqvb)]

@@ -66,22 +66,37 @@ pub fn wait_for_ci(
 mod tests {
     use super::*;
     fn vm(n: &str, s: &str, l: Option<&str>, r: bool) -> VmInfo {
-        VmInfo { name: n.into(), status: s.into(), lock: l.map(String::from), registered: r, template: false }
+        VmInfo {
+            name: n.into(),
+            status: s.into(),
+            lock: l.map(String::from),
+            registered: r,
+            template: false,
+        }
     }
     #[test_id(t2qxwc5)]
     #[test]
     fn sweep_only_proceeds() {
-        assert_eq!(decide(&[vm("round-102", "running", None, false)], 0), Yield::Proceed);
+        assert_eq!(
+            decide(&[vm("round-102", "running", None, false)], 0),
+            Yield::Proceed
+        );
     }
     #[test_id(t6vwdk3)]
     #[test]
     fn cloning_holds() {
-        assert_eq!(decide(&[vm("ci-1", "stopped", Some("clone"), false)], 0), Yield::Hold);
+        assert_eq!(
+            decide(&[vm("ci-1", "stopped", Some("clone"), false)], 0),
+            Yield::Hold
+        );
     }
     #[test_id(tb668kw)]
     #[test]
     fn unregistered_holds() {
-        assert_eq!(decide(&[vm("gh-runner-7", "running", None, false)], 5), Yield::Hold);
+        assert_eq!(
+            decide(&[vm("gh-runner-7", "running", None, false)], 5),
+            Yield::Hold
+        );
     }
     #[test_id(tfpxvy6)]
     #[test]
@@ -91,7 +106,11 @@ mod tests {
         let n = std::cell::Cell::new(0);
         let l = || {
             n.set(n.get() + 1);
-            Ok(if n.get() < 3 { vec![vm("ci-1", "running", None, false)] } else { vec![] })
+            Ok(if n.get() < 3 {
+                vec![vm("ci-1", "running", None, false)]
+            } else {
+                vec![]
+            })
         };
         assert_eq!(wait_for_ci(&l, &|_| {}, 30), 60);
         assert_eq!(wait_for_ci(&|| Err("x".into()), &|_| {}, 30), 0);

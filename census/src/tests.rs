@@ -74,7 +74,11 @@ impl Fake {
     fn set_lc(&self, rows: &[(&str, &str)]) {
         *self.lc.borrow_mut() = Ok(rows
             .iter()
-            .map(|(id, st)| spira_store::lc_state::Row { bead_id: id.to_string(), state: st.to_string(), ..Default::default() })
+            .map(|(id, st)| spira_store::lc_state::Row {
+                bead_id: id.to_string(),
+                state: st.to_string(),
+                ..Default::default()
+            })
             .collect());
     }
     fn set(&self, k: &str, v: &str) {
@@ -87,14 +91,20 @@ impl Fake {
     /// clock-skew guard don't have to think about it.
     fn clean_clock(&self) {
         let epoch = *self.host_epoch.borrow();
-        self.parsed_epoch.borrow_mut().insert("2026-09-30 12:00:00".into(), epoch);
+        self.parsed_epoch
+            .borrow_mut()
+            .insert("2026-09-30 12:00:00".into(), epoch);
     }
     fn set_events(&self, since: Option<i64>, rows: &str) {
         let key = since.map(|s| s.to_string()).unwrap_or_default();
-        self.events_sql.borrow_mut().insert(key, Ok(rows.to_string()));
+        self.events_sql
+            .borrow_mut()
+            .insert(key, Ok(rows.to_string()));
     }
     fn set_count(&self, tabular: &str, counted: &str) {
-        self.count_out.borrow_mut().insert(tabular.to_string(), counted.to_string());
+        self.count_out
+            .borrow_mut()
+            .insert(tabular.to_string(), counted.to_string());
     }
 }
 
@@ -107,7 +117,11 @@ impl World for Fake {
     }
     fn census_event_rows_run_sql(&self, since: Option<i64>) -> Result<String, String> {
         let key = since.map(|s| s.to_string()).unwrap_or_default();
-        self.events_sql.borrow().get(&key).cloned().unwrap_or_else(|| Ok(String::new()))
+        self.events_sql
+            .borrow()
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| Ok(String::new()))
     }
     fn census_handwritten_run_sql(&self) -> String {
         String::new()
@@ -131,7 +145,12 @@ impl World for Fake {
         if self.real_pipeline.get() {
             return Ok(crate::pipeline::cluster(tabular, 300));
         }
-        Ok(self.count_out.borrow().get(tabular).cloned().unwrap_or_default())
+        Ok(self
+            .count_out
+            .borrow()
+            .get(tabular)
+            .cloned()
+            .unwrap_or_default())
     }
     fn cluster_merge(&self, all_time: &str, since_wm: &str) -> String {
         if self.real_pipeline.get() {
@@ -204,7 +223,11 @@ fn clock_skew_within_tolerance_proceeds() {
     assert_eq!(run(&f, false), 0);
     // No skew-guard complaint — the only stderr noise, if any, is the expected
     // "no watermark file" fallback notice, not a clock refusal.
-    assert!(!f.stderr.borrow().iter().any(|l| l.contains("clock") || l.contains("refusing to rank blind")));
+    assert!(!f
+        .stderr
+        .borrow()
+        .iter()
+        .any(|l| l.contains("clock") || l.contains("refusing to rank blind")));
 }
 
 #[test_id(t1e77oa)]
@@ -212,10 +235,16 @@ fn clock_skew_within_tolerance_proceeds() {
 fn clock_skew_beyond_tolerance_refuses() {
     let f = Fake::default();
     // substrate epoch 1_000_500 vs host 1_000_000 -> 500s skew, over the 120s default tolerance.
-    f.parsed_epoch.borrow_mut().insert("2026-09-30 12:00:00".into(), 1_000_500);
+    f.parsed_epoch
+        .borrow_mut()
+        .insert("2026-09-30 12:00:00".into(), 1_000_500);
     let rc = run(&f, false);
     assert_eq!(rc, 1);
-    assert!(f.stderr.borrow().iter().any(|l| l.contains("clock skew is 500s")));
+    assert!(f
+        .stderr
+        .borrow()
+        .iter()
+        .any(|l| l.contains("clock skew is 500s")));
 }
 
 #[test_id(tibhys2)]
@@ -225,7 +254,11 @@ fn clock_query_failure_refuses() {
     *f.utc_row.borrow_mut() = Err("bd: connection refused".into());
     let rc = run(&f, false);
     assert_eq!(rc, 1);
-    assert!(f.stderr.borrow().iter().any(|l| l.contains("refusing to rank blind")));
+    assert!(f
+        .stderr
+        .borrow()
+        .iter()
+        .any(|l| l.contains("refusing to rank blind")));
 }
 
 #[test_id(tmczgoj)]
@@ -244,10 +277,16 @@ fn clock_row_unparseable_refuses() {
 fn events_substrate_unreachable_refuses() {
     let f = Fake::default();
     f.clean_clock();
-    f.events_sql.borrow_mut().insert(String::new(), Err("no server".into()));
+    f.events_sql
+        .borrow_mut()
+        .insert(String::new(), Err("no server".into()));
     let rc = run(&f, false);
     assert_eq!(rc, 1);
-    assert!(f.stderr.borrow().iter().any(|l| l.contains("events substrate is unreachable")));
+    assert!(f
+        .stderr
+        .borrow()
+        .iter()
+        .any(|l| l.contains("events substrate is unreachable")));
 }
 
 // ============================================================================ watermark / all-time formatting
@@ -262,8 +301,15 @@ fn no_watermark_file_falls_back_to_all_time_format() {
     f.set_count("raw-rows", "3 3 18 sp-recur-suite-red\n");
     let rc = run(&f, false);
     assert_eq!(rc, 0);
-    assert_eq!(f.stdout_joined(), "3 sp-recur-suite-red (3 victims, 18 detections)");
-    assert!(f.stderr.borrow().iter().any(|l| l.contains("no watermark file")));
+    assert_eq!(
+        f.stdout_joined(),
+        "3 sp-recur-suite-red (3 victims, 18 detections)"
+    );
+    assert!(f
+        .stderr
+        .borrow()
+        .iter()
+        .any(|l| l.contains("no watermark file")));
 }
 
 // covers: UC-ops-detection-remediation-13
@@ -273,7 +319,9 @@ fn unreadable_watermark_warns_and_falls_back() {
     let f = Fake::default();
     f.clean_clock();
     f.set("SPIRA_RUN", "run");
-    f.files.borrow_mut().insert(PathBuf::from("run/mimir.watermark"), "not-a-number".into());
+    f.files
+        .borrow_mut()
+        .insert(PathBuf::from("run/mimir.watermark"), "not-a-number".into());
     f.set_events(None, "raw-rows");
     f.set_count("raw-rows", "1 1 2 sp-reclaim\n");
     run(&f, false);
@@ -287,7 +335,9 @@ fn valid_watermark_uses_cluster_merge() {
     let f = Fake::default();
     f.clean_clock();
     f.set("SPIRA_RUN", "run");
-    f.files.borrow_mut().insert(PathBuf::from("run/mimir.watermark"), "1700000000".into());
+    f.files
+        .borrow_mut()
+        .insert(PathBuf::from("run/mimir.watermark"), "1700000000".into());
     f.set_events(None, "all-rows");
     f.set_events(Some(1_700_000_000), "since-rows");
     f.set_count("all-rows", "5 5 9 sp-recur-suite-red\n");
@@ -295,7 +345,10 @@ fn valid_watermark_uses_cluster_merge() {
     *f.merge_out.borrow_mut() = "1 sp-recur-suite-red (2 detections, 5 all-time)".into();
     let rc = run(&f, false);
     assert_eq!(rc, 0);
-    assert_eq!(f.stdout_joined(), "1 sp-recur-suite-red (2 detections, 5 all-time)");
+    assert_eq!(
+        f.stdout_joined(),
+        "1 sp-recur-suite-red (2 detections, 5 all-time)"
+    );
 }
 
 // ============================================================================ suppression
@@ -312,7 +365,11 @@ fn open_remedy_suppresses_by_default_and_shows_with_flag() {
 
     let rc = run(&f, false);
     assert_eq!(rc, 0);
-    assert!(f.stdout_joined().is_empty(), "suppressed by default: {}", f.stdout_joined());
+    assert!(
+        f.stdout_joined().is_empty(),
+        "suppressed by default: {}",
+        f.stdout_joined()
+    );
 }
 
 // covers: UC-ops-detection-remediation-14
@@ -326,7 +383,11 @@ fn open_remedy_suppressed_shown_with_suppressed_flag() {
     *f.covers_out.borrow_mut() = "sp-recur-suite-red\n".into();
 
     run(&f, true);
-    assert!(f.stdout_joined().contains("[suppressed]"), "{}", f.stdout_joined());
+    assert!(
+        f.stdout_joined().contains("[suppressed]"),
+        "{}",
+        f.stdout_joined()
+    );
 }
 
 // covers: UC-ops-detection-remediation-14
@@ -342,7 +403,12 @@ fn closed_remedy_with_live_branch_is_suppressed() {
     f.branches.borrow_mut().push("sp-4w1pp".into());
 
     run(&f, true);
-    assert!(f.stdout_joined().contains("[suppressed: remedy closed, not landed]"), "{}", f.stdout_joined());
+    assert!(
+        f.stdout_joined()
+            .contains("[suppressed: remedy closed, not landed]"),
+        "{}",
+        f.stdout_joined()
+    );
 }
 
 #[test_id(t9vqu5v)]
@@ -359,7 +425,12 @@ fn closed_remedy_with_no_branch_is_orphaned() {
     let rc = run(&f, false);
     assert_eq!(rc, 0);
     // orphan annotation shows even WITHOUT --with-suppressed (it names a real, unresolved gap).
-    assert!(f.stdout_joined().contains("[orphaned remedy sp-4w1pp: closed, nothing in flight]"), "{}", f.stdout_joined());
+    assert!(
+        f.stdout_joined()
+            .contains("[orphaned remedy sp-4w1pp: closed, nothing in flight]"),
+        "{}",
+        f.stdout_joined()
+    );
 }
 
 // covers: UC-ops-detection-remediation-14
@@ -390,7 +461,11 @@ fn closed_remedy_unknown_land_status_is_not_suppressed_and_warns() {
     f.landed.borrow_mut().insert("sp-4w1pp".into(), 2);
 
     run(&f, false);
-    assert!(f.stderr.borrow().iter().any(|l| l.contains("land status unknown")));
+    assert!(f
+        .stderr
+        .borrow()
+        .iter()
+        .any(|l| l.contains("land status unknown")));
     let out = f.stdout_joined();
     assert!(out.contains("2 sp-recur-doctor-gh-intake-skip"));
 }
@@ -404,8 +479,10 @@ fn with_suppressed_prints_handwritten_and_deliberate() {
     f.clean_clock();
     f.set_events(None, "");
     f.set_count("", "");
-    *f.handwritten_out.borrow_mut() = "hand-written (not ranked): sp-recur-x 1 beads (actor operator)\n".into();
-    *f.deliberate_out.borrow_mut() = "deliberate, not ranked: sp-reopen-eject 2 beads (3 events)\n".into();
+    *f.handwritten_out.borrow_mut() =
+        "hand-written (not ranked): sp-recur-x 1 beads (actor operator)\n".into();
+    *f.deliberate_out.borrow_mut() =
+        "deliberate, not ranked: sp-reopen-eject 2 beads (3 events)\n".into();
 
     run(&f, true);
     let out = f.stdout_joined();
@@ -420,7 +497,8 @@ fn without_with_suppressed_extras_are_silent() {
     f.clean_clock();
     f.set_events(None, "");
     f.set_count("", "");
-    *f.handwritten_out.borrow_mut() = "hand-written (not ranked): sp-recur-x 1 beads (actor operator)\n".into();
+    *f.handwritten_out.borrow_mut() =
+        "hand-written (not ranked): sp-recur-x 1 beads (actor operator)\n".into();
 
     run(&f, false);
     assert!(!f.stdout_joined().contains("hand-written"));
@@ -434,7 +512,10 @@ fn plain_class_with_no_remedy_is_unsuppressed() {
     f.set_events(None, "rows");
     f.set_count("rows", "7 7 12 sp-reopen-unrecorded\n");
     run(&f, false);
-    assert_eq!(f.stdout_joined(), "7 sp-reopen-unrecorded (7 victims, 12 detections)");
+    assert_eq!(
+        f.stdout_joined(),
+        "7 sp-reopen-unrecorded (7 victims, 12 detections)"
+    );
 }
 
 /// sp-mve9i: a remedy is open or closed by its lifecycle row, never by bd's status (design
@@ -457,11 +538,24 @@ fn remedies_are_split_by_the_lifecycle_row_not_bd_status() {
     run(&f, false);
     let ids = |j: &str| -> Vec<String> {
         let v: Vec<serde_json::Value> = serde_json::from_str(j).unwrap_or_default();
-        v.iter().map(|r| r["id"].as_str().unwrap().to_string()).collect()
+        v.iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
     };
     assert_eq!(ids(&f.covers_in.borrow()), vec!["sp-w"], "open remedies");
-    assert_eq!(ids(&f.covers_closed_in.borrow()), vec!["sp-s"], "closed remedies");
-    assert!(f.stderr.borrow().iter().any(|l| l.contains("sp-n") && l.contains("no lifecycle row")), "{:?}", f.stderr.borrow());
+    assert_eq!(
+        ids(&f.covers_closed_in.borrow()),
+        vec!["sp-s"],
+        "closed remedies"
+    );
+    assert!(
+        f.stderr
+            .borrow()
+            .iter()
+            .any(|l| l.contains("sp-n") && l.contains("no lifecycle row")),
+        "{:?}",
+        f.stderr.borrow()
+    );
 }
 
 /// A remedy's row is asked for by id: a closed remedy's row is terminal, which no live read holds.
@@ -475,7 +569,10 @@ fn the_lifecycle_rows_asked_for_are_the_remedies_named_not_every_row() {
     *f.remedies.borrow_mut() = r#"[{"id":"sp-w","status":"open","labels":["covers:a"]},{"id":"sp-s","labels":["covers:b"]}]"#.into();
     f.set_lc(&[("sp-w", "WORKING"), ("sp-s", "LANDED")]);
     run(&f, false);
-    assert_eq!(*f.lc_asked.borrow(), [["sp-w", "sp-s"].map(String::from).to_vec()]);
+    assert_eq!(
+        *f.lc_asked.borrow(),
+        [["sp-w", "sp-s"].map(String::from).to_vec()]
+    );
 }
 
 /// A lifecycle machine that cannot answer suppresses nothing and says why: no remedy is
@@ -491,7 +588,14 @@ fn an_unreachable_lifecycle_machine_suppresses_nothing() {
     *f.lc.borrow_mut() = Err("spira-lc list exited 2".into());
     run(&f, false);
     assert_eq!(f.covers_in.borrow().trim(), "[]");
-    assert!(f.stderr.borrow().iter().any(|l| l.contains("lifecycle") && l.contains("not suppressing")), "{:?}", f.stderr.borrow());
+    assert!(
+        f.stderr
+            .borrow()
+            .iter()
+            .any(|l| l.contains("lifecycle") && l.contains("not suppressing")),
+        "{:?}",
+        f.stderr.borrow()
+    );
 }
 
 /// The remedy's `covers:` label, read through the real pipeline, decides which class is hidden.
@@ -499,8 +603,12 @@ fn remedy_census(state: &str, label: &str, with_suppressed: bool, landed: Option
     let f = Fake::default();
     f.real_pipeline.set(true);
     f.clean_clock();
-    f.set_events(None, "| recurred | suite-red | b1 | 1000 |\n| recurred | suite-red | b2 | 9000 |\n");
-    *f.remedies.borrow_mut() = format!(r#"[{{"id":"sp-rem","closed_at":"2027-01-10T00:00:00Z","labels":["{label}"]}}]"#);
+    f.set_events(
+        None,
+        "| recurred | suite-red | b1 | 1000 |\n| recurred | suite-red | b2 | 9000 |\n",
+    );
+    *f.remedies.borrow_mut() =
+        format!(r#"[{{"id":"sp-rem","closed_at":"2027-01-10T00:00:00Z","labels":["{label}"]}}]"#);
     f.set_lc(&[("sp-rem", state)]);
     if let Some(l) = landed {
         f.landed.borrow_mut().insert("sp-rem".into(), l);
@@ -516,7 +624,11 @@ fn remedy_census(state: &str, label: &str, with_suppressed: bool, landed: Option
 fn a_remedy_a_builder_still_holds_hides_the_class_it_covers_in_every_working_state() {
     for state in ["READY", "WORKING", "REWORK"] {
         let f = remedy_census(state, "covers:sp-recur-suite-red", false, None);
-        assert!(f.stdout_joined().is_empty(), "{state}: {}", f.stdout_joined());
+        assert!(
+            f.stdout_joined().is_empty(),
+            "{state}: {}",
+            f.stdout_joined()
+        );
     }
 }
 
@@ -525,7 +637,10 @@ fn a_remedy_a_builder_still_holds_hides_the_class_it_covers_in_every_working_sta
 #[test]
 fn a_remedy_covering_an_unrelated_class_leaves_the_class_ranked() {
     let f = remedy_census("WORKING", "covers:sp-recur-something-else", false, None);
-    assert_eq!(f.stdout_joined(), "2 sp-recur-suite-red (2 victims, 2 detections)");
+    assert_eq!(
+        f.stdout_joined(),
+        "2 sp-recur-suite-red (2 victims, 2 detections)"
+    );
 }
 
 // covers: UC-ops-detection-remediation-14
@@ -533,7 +648,10 @@ fn a_remedy_covering_an_unrelated_class_leaves_the_class_ranked() {
 #[test]
 fn with_suppressed_annotates_the_covered_class_instead_of_hiding_it() {
     let f = remedy_census("WORKING", "covers:sp-recur-suite-red", true, None);
-    assert_eq!(f.stdout_joined(), "2 sp-recur-suite-red (2 victims, 2 detections) [suppressed]");
+    assert_eq!(
+        f.stdout_joined(),
+        "2 sp-recur-suite-red (2 victims, 2 detections) [suppressed]"
+    );
 }
 
 // covers: UC-ops-detection-remediation-14
@@ -543,7 +661,10 @@ fn a_submitted_remedy_keeps_suppressing_until_the_lifecycle_record_says_landed()
     let f = remedy_census("SUBMITTED", "covers:sp-recur-suite-red", false, Some(1));
     assert!(f.stdout_joined().is_empty(), "{}", f.stdout_joined());
     let f = remedy_census("LANDED", "covers:sp-recur-suite-red", false, Some(0));
-    assert_eq!(f.stdout_joined(), "2 sp-recur-suite-red (2 victims, 2 detections)");
+    assert_eq!(
+        f.stdout_joined(),
+        "2 sp-recur-suite-red (2 victims, 2 detections)"
+    );
 }
 
 // covers: UC-ops-detection-remediation-13
@@ -554,7 +675,9 @@ fn with_a_watermark_a_stale_class_ranks_last_with_zero_since_and_its_all_time_co
     f.real_pipeline.set(true);
     f.clean_clock();
     f.set("SPIRA_RUN", "run");
-    f.files.borrow_mut().insert(PathBuf::from("run/mimir.watermark"), "5000".into());
+    f.files
+        .borrow_mut()
+        .insert(PathBuf::from("run/mimir.watermark"), "5000".into());
     let old = "| recurred | old | a | 1000 |\n| recurred | old | b | 2000 |\n| recurred | old | c | 3000 |\n";
     f.set_events(None, &format!("{old}| recurred | live | d | 6000 |\n"));
     f.set_events(Some(5000), "| recurred | live | d | 6000 |\n");
@@ -587,7 +710,10 @@ mod pipeline_tests {
     #[test]
     fn cluster_ranks_and_names_classes() {
         let rows = "| reclaimed | | a | 1 |\n| reopened | r | a | 1 |\n| reopen | r | b | 9999 |\n| lapsed | | a | 1 |\n";
-        assert_eq!(cluster(rows, 300), "2 2 2 sp-reopen-r\n1 1 1 sp-lapsed-unrecorded\n1 1 1 sp-reclaim\n");
+        assert_eq!(
+            cluster(rows, 300),
+            "2 2 2 sp-reopen-r\n1 1 1 sp-lapsed-unrecorded\n1 1 1 sp-reclaim\n"
+        );
     }
 
     // covers: UC-ops-detection-remediation-13
@@ -645,11 +771,21 @@ mod pipeline_tests {
     fn each_event_type_maps_to_its_cause_suffixed_class() {
         let rows = "| requeued | prod-dirty | a | 1 |\n| recurred | suite-red | a | 1 |\n| reclaimed | timeout | a | 1 |\n| reclaimed |  | a | 1 |\n| lapsed | cause-x | a | 1 |\n| reopen | rebase-conflict | a | 1 |\n| mystery | x | a | 1 |\n| recurred | x | a |\n";
         let out = cluster(rows, 300);
-        let mut got: Vec<&str> = out.lines().map(|l| l.splitn(4, ' ').nth(3).unwrap()).collect();
+        let mut got: Vec<&str> = out
+            .lines()
+            .map(|l| l.splitn(4, ' ').nth(3).unwrap())
+            .collect();
         got.sort();
         assert_eq!(
             got,
-            ["sp-lapsed-cause-x", "sp-reclaim", "sp-reclaim-timeout", "sp-recur-suite-red", "sp-reopen-rebase-conflict", "sp-requeue-prod-dirty"],
+            [
+                "sp-lapsed-cause-x",
+                "sp-reclaim",
+                "sp-reclaim-timeout",
+                "sp-recur-suite-red",
+                "sp-reopen-rebase-conflict",
+                "sp-requeue-prod-dirty"
+            ],
             "a bare reclaim has no suffix; an unknown event type and a short row are dropped"
         );
     }
@@ -659,15 +795,22 @@ mod pipeline_tests {
     #[test]
     fn a_null_cause_counts_under_unrecorded_and_shifts_no_column() {
         let rows = format!("{HDR}| reopened |  | a | 100 |\n| reopened |  | b | 9000 |\n| requeued |  | c | 100 |\n");
-        assert_eq!(cluster(&rows, 300), "2 2 2 sp-reopen-unrecorded\n1 1 1 sp-requeue-unrecorded\n");
+        assert_eq!(
+            cluster(&rows, 300),
+            "2 2 2 sp-reopen-unrecorded\n1 1 1 sp-requeue-unrecorded\n"
+        );
     }
 
     // covers: UC-ops-detection-remediation-11
     #[test_id(toxr491)]
     #[test]
     fn a_requeue_and_a_reopen_of_one_class_stay_two_classes_the_sql_does_the_folding() {
-        let rows = "| requeued | merge-conflict | a | 100 |\n| reopen | rebase-conflict | b | 100 |\n";
-        assert_eq!(cluster(rows, 300), "1 1 1 sp-reopen-rebase-conflict\n1 1 1 sp-requeue-merge-conflict\n");
+        let rows =
+            "| requeued | merge-conflict | a | 100 |\n| reopen | rebase-conflict | b | 100 |\n";
+        assert_eq!(
+            cluster(rows, 300),
+            "1 1 1 sp-reopen-rebase-conflict\n1 1 1 sp-requeue-merge-conflict\n"
+        );
     }
 
     // covers: UC-ops-detection-remediation-11
@@ -675,7 +818,10 @@ mod pipeline_tests {
     #[test]
     fn classes_rank_by_causal_events_then_distinct_beads_then_detections() {
         let rows = "| recurred | few-beads | a | 1000 |\n| recurred | few-beads | b | 2000 |\n| recurred | few-beads | c | 3000 |\n| recurred | one-sweep | d | 1000 |\n| recurred | one-sweep | e | 1010 |\n| recurred | one-sweep | f | 1020 |\n| recurred | one-sweep | g | 1030 |\n| recurred | one-sweep | h | 1040 |\n";
-        assert_eq!(cluster(rows, 300), "3 3 3 sp-recur-few-beads\n1 5 5 sp-recur-one-sweep\n");
+        assert_eq!(
+            cluster(rows, 300),
+            "3 3 3 sp-recur-few-beads\n1 5 5 sp-recur-one-sweep\n"
+        );
     }
 
     // covers: UC-ops-detection-remediation-11

@@ -10,7 +10,9 @@ pub fn check(hook: &str) -> Result<String, String> {
     if !Path::new(hook).is_absolute() {
         return Err(format!("hook '{hook}' is not an absolute path"));
     }
-    let executable = std::fs::metadata(hook).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false);
+    let executable = std::fs::metadata(hook)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false);
     if !executable {
         return Err(format!("hook '{hook}' is not executable"));
     }
@@ -20,7 +22,10 @@ pub fn check(hook: &str) -> Result<String, String> {
 /// True only when the hook ran and exited 0.
 pub fn synth(hook: &str) -> bool {
     // batch-job: this runs whatever its caller names, as long as that takes
-    Command::new(hook).status().map(|s| s.success()).unwrap_or(false)
+    Command::new(hook)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -55,8 +60,14 @@ mod tests {
         let ok = script(t.path(), "ok", "#!/bin/sh\nexit 0\n", 0o755);
         assert_eq!(check(&ok), Ok(ok.clone()));
         assert!(check(&plain).unwrap_err().contains("not executable"));
-        assert!(check(&t.path().join("missing").to_string_lossy()).unwrap_err().contains("not executable"));
-        assert!(check("law-synth.sh").unwrap_err().contains("not an absolute path"));
-        assert!(check(&t.path().to_string_lossy()).unwrap_err().contains("not executable"));
+        assert!(check(&t.path().join("missing").to_string_lossy())
+            .unwrap_err()
+            .contains("not executable"));
+        assert!(check("law-synth.sh")
+            .unwrap_err()
+            .contains("not an absolute path"));
+        assert!(check(&t.path().to_string_lossy())
+            .unwrap_err()
+            .contains("not executable"));
     }
 }

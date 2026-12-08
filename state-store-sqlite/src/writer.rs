@@ -26,8 +26,16 @@ pub(crate) struct WriterLock {
 }
 
 impl WriterLock {
-    pub(crate) fn new(writer: Writer, clock: Arc<dyn Clock>, holds: Option<WriterHoldReport>) -> Self {
-        WriterLock { writer: Mutex::new(writer), clock, holds }
+    pub(crate) fn new(
+        writer: Writer,
+        clock: Arc<dyn Clock>,
+        holds: Option<WriterHoldReport>,
+    ) -> Self {
+        WriterLock {
+            writer: Mutex::new(writer),
+            clock,
+            holds,
+        }
     }
 
     pub(crate) fn lock(&self) -> WriterGuard<'_> {
@@ -44,8 +52,14 @@ impl WriterLock {
     }
 
     fn guard<'a>(&'a self, writer: MutexGuard<'a, Writer>) -> WriterGuard<'a> {
-        let release = self.holds.as_ref().map(|to| Release { stamp: phases::writer_taken(self.clock.clone()), to });
-        WriterGuard { writer, _release: release }
+        let release = self.holds.as_ref().map(|to| Release {
+            stamp: phases::writer_taken(self.clock.clone()),
+            to,
+        });
+        WriterGuard {
+            writer,
+            _release: release,
+        }
     }
 }
 
@@ -118,13 +132,25 @@ mod tests {
         seen
     }
 
-    fn open(dir: &testkit::TempDir, clock: &VirtualClock, holds: Option<WriterHoldReport>) -> SqliteBackend {
-        let opts = Options { clock: Arc::new(clock.clone()), writer_holds: holds, ..Options::default() };
+    fn open(
+        dir: &testkit::TempDir,
+        clock: &VirtualClock,
+        holds: Option<WriterHoldReport>,
+    ) -> SqliteBackend {
+        let opts = Options {
+            clock: Arc::new(clock.clone()),
+            writer_holds: holds,
+            ..Options::default()
+        };
         SqliteBackend::open(&dir.path().join("s.db"), opts).unwrap()
     }
 
     fn probe_hold(ms: u64) -> WriterHold {
-        WriterHold { verb: "hold-probe".into(), caller: "who".into(), held: Duration::from_millis(ms) }
+        WriterHold {
+            verb: "hold-probe".into(),
+            caller: "who".into(),
+            held: Duration::from_millis(ms),
+        }
     }
 
     #[test_id(t295v4z)]
@@ -143,7 +169,11 @@ mod tests {
 
         assert_eq!(held_for(&b, &clock, 1500), Some(probe_hold(1500)));
         assert_eq!(reported.try_iter().collect::<Vec<_>>(), [probe_hold(1500)]);
-        assert_eq!(phases::writer_holder(), None, "a released writer has no holder");
+        assert_eq!(
+            phases::writer_holder(),
+            None,
+            "a released writer has no holder"
+        );
 
         assert_eq!(held_for(&b, &clock, 500), Some(probe_hold(500)));
         assert_eq!(reported.try_iter().collect::<Vec<_>>(), []);

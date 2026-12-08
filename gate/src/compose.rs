@@ -2,8 +2,8 @@
 //! decides what the gate runs. Pure: the engine hands in the changed files, the workspace
 //! graph and the mode, and gets back the phases to run.
 
-use spira_config::GateMode;
 use spira_config::unit_tier as tier;
+use spira_config::GateMode;
 use std::collections::{BTreeSet, HashMap};
 
 /// One changed path between the landing ref and the tree under test.
@@ -25,7 +25,11 @@ pub struct Targets {
 
 impl Targets {
     fn union(self, o: Targets) -> Targets {
-        Targets { lib: self.lib || o.lib, bin: self.bin || o.bin, test: self.test || o.test }
+        Targets {
+            lib: self.lib || o.lib,
+            bin: self.bin || o.bin,
+            test: self.test || o.test,
+        }
     }
 }
 
@@ -158,7 +162,11 @@ pub fn classify(c: &Changed, members: &[Member]) -> Class {
     if p.starts_with("spira/test-") || p.starts_with("spira/testlib/") {
         return Class::Suite;
     }
-    if under(p, "spira/conf.d") || under(p, "spira/conf.toml.d") || under(p, "spira/config-delta.d") || p == "spira/config-delta.toml" {
+    if under(p, "spira/conf.d")
+        || under(p, "spira/conf.toml.d")
+        || under(p, "spira/config-delta.d")
+        || p == "spira/config-delta.toml"
+    {
         return Class::Registry;
     }
     if p.ends_with(".sh") || p.ends_with(".bash") || p.ends_with(".py") || c.exec {
@@ -182,7 +190,13 @@ fn path_readers(path: &str, members: &[Member]) -> Vec<String> {
 
 /// Readers of `path` land in `touched` (and get their dependents) — except a registry file's
 /// registry readers, which are added after the expansion.
-fn add_readers(path: &str, class: &Class, members: &[Member], touched: &mut BTreeSet<String>, after: &mut BTreeSet<String>) {
+fn add_readers(
+    path: &str,
+    class: &Class,
+    members: &[Member],
+    touched: &mut BTreeSet<String>,
+    after: &mut BTreeSet<String>,
+) {
     for r in path_readers(path, members) {
         if matches!(class, Class::Registry) && REGISTRY_READERS.contains(&r.as_str()) {
             after.insert(r);
@@ -229,7 +243,11 @@ pub fn with_transitive_dependents(seed: &BTreeSet<String>, members: &[Member]) -
 /// The `-p` selection for a diff: every workspace member it touches plus its dependents
 /// (`transitive` or direct only) — never `--workspace`. A workspace-wide input (root manifest,
 /// lockfile, toolchain pin) names every member.
-pub fn select_crates(diff_raw: &[u8], metadata_json: &str, transitive: bool) -> Result<Vec<String>, String> {
+pub fn select_crates(
+    diff_raw: &[u8],
+    metadata_json: &str,
+    transitive: bool,
+) -> Result<Vec<String>, String> {
     let members = parse_metadata(metadata_json)?;
     let mut touched = BTreeSet::new();
     let mut workspace = false;
@@ -242,13 +260,22 @@ pub fn select_crates(diff_raw: &[u8], metadata_json: &str, transitive: bool) -> 
                 touched.insert(n);
             }
             Class::Workspace => workspace = true,
-            Class::Doc | Class::Suite | Class::Script | Class::Config | Class::Units | Class::Registry => {}
+            Class::Doc
+            | Class::Suite
+            | Class::Script
+            | Class::Config
+            | Class::Units
+            | Class::Registry => {}
         }
     }
     if workspace {
         return Ok(members.iter().map(|m| m.name.clone()).collect());
     }
-    let mut out = if transitive { with_transitive_dependents(&touched, &members) } else { with_dependents(&touched, &members) };
+    let mut out = if transitive {
+        with_transitive_dependents(&touched, &members)
+    } else {
+        with_dependents(&touched, &members)
+    };
     out.extend(readers);
     out.sort();
     out.dedup();
@@ -291,7 +318,9 @@ pub fn compose(
     // gate rather than in a round. Scripts and workspace inputs add nothing here: the round still
     // tests them.
     if fences_only(mode, forces) {
-        let Ok(members) = members else { return Composition::Fences };
+        let Ok(members) = members else {
+            return Composition::Fences;
+        };
         let mut touched = BTreeSet::new();
         let mut readers = BTreeSet::new();
         for c in changed {
@@ -343,7 +372,12 @@ pub fn compose(
     unit_of(touched, readers, members, forces.unit_cap)
 }
 
-fn unit_of(mut touched: BTreeSet<String>, readers: BTreeSet<String>, members: &[Member], cap: Option<usize>) -> Composition {
+fn unit_of(
+    mut touched: BTreeSet<String>,
+    readers: BTreeSet<String>,
+    members: &[Member],
+    cap: Option<usize>,
+) -> Composition {
     if touched.is_empty() && readers.is_empty() {
         return Composition::Fences;
     }
@@ -363,13 +397,23 @@ fn unit_of(mut touched: BTreeSet<String>, readers: BTreeSet<String>, members: &[
     }
     touched.extend(readers.iter().cloned());
     let dropped = full.into_iter().filter(|c| !crates.contains(c)).collect();
-    Composition::Unit { touched: touched.into_iter().collect(), targets: targets_of(&crates, members), test_bins: test_bins_of(&crates, members), crates, dropped }
+    Composition::Unit {
+        touched: touched.into_iter().collect(),
+        targets: targets_of(&crates, members),
+        test_bins: test_bins_of(&crates, members),
+        crates,
+        dropped,
+    }
 }
 
 /// The packages whose binaries the tests of `crates` launch: what the crates declare, and the
 /// package that builds the wrapper nextest runs around every test.
 pub fn test_bins_of(crates: &[String], members: &[Member]) -> Vec<String> {
-    let mut all: BTreeSet<&String> = members.iter().filter(|m| crates.contains(&m.name)).flat_map(|m| &m.test_bins).collect();
+    let mut all: BTreeSet<&String> = members
+        .iter()
+        .filter(|m| crates.contains(&m.name))
+        .flat_map(|m| &m.test_bins)
+        .collect();
     if let (Some(w), false) = (members.iter().find(|m| m.test_wrapper), crates.is_empty()) {
         all.insert(&w.name);
     }
@@ -379,22 +423,36 @@ pub fn test_bins_of(crates: &[String], members: &[Member]) -> Vec<String> {
 /// The `bin` target names of the workspace crates `test_bins`, sorted: the files the gate
 /// expects in the trial's `debug` directory.
 pub fn bin_files(test_bins: &[String], members: &[Member]) -> Vec<String> {
-    let all: BTreeSet<&String> = members.iter().filter(|m| test_bins.contains(&m.name)).flat_map(|m| &m.bins).collect();
+    let all: BTreeSet<&String> = members
+        .iter()
+        .filter(|m| test_bins.contains(&m.name))
+        .flat_map(|m| &m.bins)
+        .collect();
     all.into_iter().cloned().collect()
 }
 
 fn targets_of(crates: &[String], members: &[Member]) -> Targets {
-    members.iter().filter(|m| crates.contains(&m.name)).fold(Targets::default(), |acc, m| acc.union(m.targets))
+    members
+        .iter()
+        .filter(|m| crates.contains(&m.name))
+        .fold(Targets::default(), |acc, m| acc.union(m.targets))
 }
 
 /// A `cargo metadata` package's `[package.metadata.spira] test-bins`: the one reader of the key.
 pub fn package_test_bins(package: &serde_json::Value) -> Result<Vec<String>, String> {
-    let name = package.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+    let name = package
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or_default();
     match package.pointer("/metadata/spira/test-bins") {
         None | Some(serde_json::Value::Null) => Ok(Vec::new()),
         Some(serde_json::Value::Array(a)) => a
             .iter()
-            .map(|b| b.as_str().map(String::from).ok_or_else(|| format!("{name}: test-bins must be strings")))
+            .map(|b| {
+                b.as_str()
+                    .map(String::from)
+                    .ok_or_else(|| format!("{name}: test-bins must be strings"))
+            })
             .collect(),
         Some(_) => Err(format!("{name}: test-bins must be an array")),
     }
@@ -423,7 +481,15 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
         .ok_or("cargo metadata: no packages")?;
     // (name, absolute dir)
     #[allow(clippy::type_complexity)]
-    let mut raw: Vec<(String, String, Vec<(String, bool)>, Targets, Vec<String>, Vec<String>, bool)> = Vec::new();
+    let mut raw: Vec<(
+        String,
+        String,
+        Vec<(String, bool)>,
+        Targets,
+        Vec<String>,
+        Vec<String>,
+        bool,
+    )> = Vec::new();
     for p in pkgs {
         let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
         if !members.contains(id) {
@@ -457,7 +523,19 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
             return Err("cargo metadata: a member with no name".into());
         }
         let mut targets = Targets::default();
-        for kind in p.get("targets").and_then(|t| t.as_array()).into_iter().flatten().flat_map(|t| t.get("kind").and_then(|k| k.as_array()).into_iter().flatten()).filter_map(|k| k.as_str()) {
+        for kind in p
+            .get("targets")
+            .and_then(|t| t.as_array())
+            .into_iter()
+            .flatten()
+            .flat_map(|t| {
+                t.get("kind")
+                    .and_then(|k| k.as_array())
+                    .into_iter()
+                    .flatten()
+            })
+            .filter_map(|k| k.as_str())
+        {
             match kind {
                 "lib" | "rlib" | "dylib" | "proc-macro" => targets.lib = true,
                 "bin" => targets.bin = true,
@@ -470,15 +548,24 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
             .and_then(|t| t.as_array())
             .into_iter()
             .flatten()
-            .filter(|t| t.get("kind").and_then(|k| k.as_array()).is_some_and(|k| k.iter().any(|k| k.as_str() == Some("bin"))))
+            .filter(|t| {
+                t.get("kind")
+                    .and_then(|k| k.as_array())
+                    .is_some_and(|k| k.iter().any(|k| k.as_str() == Some("bin")))
+            })
             .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
             .collect();
         let test_bins = package_test_bins(p)?;
-        let test_wrapper = p.pointer("/metadata/spira/test-wrapper").and_then(|w| w.as_bool()).unwrap_or(false);
+        let test_wrapper = p
+            .pointer("/metadata/spira/test-wrapper")
+            .and_then(|w| w.as_bool())
+            .unwrap_or(false);
         raw.push((name, dir, dep_dirs, targets, bins, test_bins, test_wrapper));
     }
-    let by_dir: HashMap<String, String> =
-        raw.iter().map(|(n, d, ..)| (d.clone(), n.clone())).collect();
+    let by_dir: HashMap<String, String> = raw
+        .iter()
+        .map(|(n, d, ..)| (d.clone(), n.clone()))
+        .collect();
     let rel = |d: &str| -> String {
         d.strip_prefix(&root)
             .map(|r| r.trim_start_matches('/').to_string())
@@ -640,7 +727,9 @@ pub fn is_suites_step(step: &str) -> bool {
 /// its suites off by the environment as before; one whose every element is a suites step
 /// becomes `true`.
 pub fn without_suites(cmd: &str) -> String {
-    let Some(steps) = chain_steps(cmd) else { return cmd.to_string() };
+    let Some(steps) = chain_steps(cmd) else {
+        return cmd.to_string();
+    };
     let kept: Vec<String> = steps.into_iter().filter(|s| !is_suites_step(s)).collect();
     if kept.is_empty() {
         return "true".into();
@@ -659,16 +748,29 @@ fn step_label(step: &str) -> String {
     if step.contains("SPIRA_GUARD_BIN") {
         return crate::fence::GUARD.into();
     }
-    if let Some(own) = crate::fence::OWN_FENCES.iter().find(|f| step.contains(&format!(" {f} "))) {
+    if let Some(own) = crate::fence::OWN_FENCES
+        .iter()
+        .find(|f| step.contains(&format!(" {f} ")))
+    {
         return (*own).into();
     }
-    let stem = |w: &str| w.rsplit('/').next().unwrap_or(w).trim_end_matches(".sh").to_string();
+    let stem = |w: &str| {
+        w.rsplit('/')
+            .next()
+            .unwrap_or(w)
+            .trim_end_matches(".sh")
+            .to_string()
+    };
     match crate::parse::bash_paths(step).first() {
         Some(p) => stem(p),
         None => step
             .split_whitespace()
             .next()
-            .map(|w| w.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect())
+            .map(|w| {
+                w.chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect()
+            })
             .filter(|s: &String| !s.is_empty())
             .unwrap_or_else(|| "step".into()),
     }
@@ -682,7 +784,9 @@ fn step_label(step: &str) -> String {
 /// `SPIRA_GATE_STEPS` ([`step_secs`](crate::parse::step_secs)); without the end line the last
 /// step would absorb the phases that follow the chain.
 pub fn run_all(cmd: &str) -> String {
-    let Some(steps) = chain_steps(cmd) else { return cmd.to_string() };
+    let Some(steps) = chain_steps(cmd) else {
+        return cmd.to_string();
+    };
     let mark = |name: &str| {
         format!("[ -z \"${{SPIRA_GATE_STEPS:-}}\" ] || printf '%s\\t%(%s)T\\n' '{name}' -1 >>\"$SPIRA_GATE_STEPS\"\n")
     };
@@ -713,7 +817,11 @@ pub fn run_all(cmd: &str) -> String {
 pub fn unit_build_words(crates: &[String]) -> Vec<String> {
     let sel = pkgs(crates);
     let mut words = vec!["cargo".to_string()];
-    words.extend(spira_config::unit_tier::build_words(None, sel.trim()).split_whitespace().map(String::from));
+    words.extend(
+        spira_config::unit_tier::build_words(None, sel.trim())
+            .split_whitespace()
+            .map(String::from),
+    );
     words.insert(3, "--timings".into());
     words
 }
@@ -731,21 +839,48 @@ const AROUND: &str = "tools/test-sandbox/runner --around";
 /// The test phase's commands in the order they run, each over `crates`: the unit tier, the
 /// integration targets ([`spira_config::unit_tier`]). A tier none of the selected
 /// crates has a target for is absent, since cargo refuses a flag no selected crate satisfies.
-pub fn unit_test_commands(crates: &[String], targets: Targets, deny: &tier::DenyList) -> Vec<String> {
-    labelled_test_commands(crates, targets, deny).into_iter().map(|(_, c)| c).collect()
+pub fn unit_test_commands(
+    crates: &[String],
+    targets: Targets,
+    deny: &tier::DenyList,
+) -> Vec<String> {
+    labelled_test_commands(crates, targets, deny)
+        .into_iter()
+        .map(|(_, c)| c)
+        .collect()
 }
 
 /// [`unit_test_commands`], each with the `gate-substep` name its seconds are reported under.
-fn labelled_test_commands(crates: &[String], targets: Targets, _deny: &tier::DenyList) -> Vec<(&'static str, String)> {
+fn labelled_test_commands(
+    crates: &[String],
+    targets: Targets,
+    _deny: &tier::DenyList,
+) -> Vec<(&'static str, String)> {
     let sel = pkgs(crates);
     let sel = sel.trim();
     let mut cmds = Vec::new();
     if targets.lib || targets.bin {
-        let filter = if targets.lib { tier::LIB_BINS } else { "--bins" };
-        cmds.push(("unit", format!("{AROUND} cargo {}", tier::unit_words(NEXTEST_CONFIG, None, sel, filter))));
+        let filter = if targets.lib {
+            tier::LIB_BINS
+        } else {
+            "--bins"
+        };
+        cmds.push((
+            "unit",
+            format!(
+                "{AROUND} cargo {}",
+                tier::unit_words(NEXTEST_CONFIG, None, sel, filter)
+            ),
+        ));
     }
     if targets.test {
-        cmds.push(("integration", format!("{AROUND} cargo {}", tier::integration_words(NEXTEST_CONFIG, None, sel))));
+        cmds.push((
+            "integration",
+            format!(
+                "{AROUND} cargo {}",
+                tier::integration_words(NEXTEST_CONFIG, None, sel)
+            ),
+        ));
     }
     cmds
 }
@@ -756,12 +891,23 @@ pub const SUBSTEP_MARK: &str = "gate-substep";
 /// The unit phases' commands, in order: build ([`unit_build_words`]), then the tests
 /// ([`unit_test_commands`]): each runs whatever the one before it did, the exit is the first
 /// non-zero status, and a sandbox that cannot start `cargo nextest` is 75, could not judge, never a red branch.
-pub fn unit_commands(crates: &[String], targets: Targets, jobs: u64, deny: &tier::DenyList) -> [(&'static str, String); 2] {
+pub fn unit_commands(
+    crates: &[String],
+    targets: Targets,
+    jobs: u64,
+    deny: &tier::DenyList,
+) -> [(&'static str, String); 2] {
     unit_commands_with(crates, &[], targets, jobs, deny)
 }
 
 /// [`unit_commands`], its build phase first building every `--bins` of `test_bins` ([`unit_build_argvs`]), with no tools of the tree's.
-pub fn unit_commands_with(crates: &[String], test_bins: &[String], targets: Targets, jobs: u64, deny: &tier::DenyList) -> [(&'static str, String); 2] {
+pub fn unit_commands_with(
+    crates: &[String],
+    test_bins: &[String],
+    targets: Targets,
+    jobs: u64,
+    deny: &tier::DenyList,
+) -> [(&'static str, String); 2] {
     let mut test = format!(
         "{AROUND} cargo nextest --version >/dev/null 2>&1 || {{ echo 'gate: the test sandbox could not start cargo nextest — refusing to judge unit tests without it'; exit 75; }}; _g_rc=0",
     );
@@ -777,15 +923,27 @@ pub fn unit_commands_with(crates: &[String], test_bins: &[String], targets: Targ
 
 /// The build phase's commands, each a shell line, in the order they run: the `--bins` build
 /// ([`unit_build_argvs`]), then the test harnesses.
-pub fn unit_build_commands(crates: &[String], test_bins: &[String], tools: &[String], jobs: u64) -> Vec<String> {
-    unit_build_argvs(crates, test_bins, tools).iter().map(|a| format!("CARGO_BUILD_JOBS={jobs} {}", a.join(" "))).collect()
+pub fn unit_build_commands(
+    crates: &[String],
+    test_bins: &[String],
+    tools: &[String],
+    jobs: u64,
+) -> Vec<String> {
+    unit_build_argvs(crates, test_bins, tools)
+        .iter()
+        .map(|a| format!("CARGO_BUILD_JOBS={jobs} {}", a.join(" ")))
+        .collect()
 }
 
 /// The build phase's argv lists: with `test_bins` or `tools` (the gate's tools, when the tree
 /// builds them), the `--bins` build over `crates` plus those packages, so one feature
 /// unification covers them all, then [`unit_build_words`]. The tools phase runs that first
 /// command too ([`crate::engine::tools_for`]), so it is already fresh here.
-pub fn unit_build_argvs(crates: &[String], test_bins: &[String], tools: &[String]) -> Vec<Vec<String>> {
+pub fn unit_build_argvs(
+    crates: &[String],
+    test_bins: &[String],
+    tools: &[String],
+) -> Vec<Vec<String>> {
     let mut argvs = Vec::new();
     if !test_bins.is_empty() || !tools.is_empty() {
         let mut sel = crates.to_vec();
@@ -795,7 +953,11 @@ pub fn unit_build_argvs(crates: &[String], test_bins: &[String], tools: &[String
             }
         }
         let mut words: Vec<String> = ["cargo"].into_iter().map(String::from).collect();
-        words.extend(spira_config::unit_tier::bin_build_words(pkgs(&sel).trim()).split_whitespace().map(String::from));
+        words.extend(
+            spira_config::unit_tier::bin_build_words(pkgs(&sel).trim())
+                .split_whitespace()
+                .map(String::from),
+        );
         words.insert(2, "--timings".into());
         argvs.push(words);
     }
@@ -804,7 +966,10 @@ pub fn unit_build_argvs(crates: &[String], test_bins: &[String], tools: &[String
 }
 
 fn rerun_command(rerun: &str) -> String {
-    format!("{AROUND} cargo {}", spira_config::unit_tier::rerun_words(None, rerun))
+    format!(
+        "{AROUND} cargo {}",
+        spira_config::unit_tier::rerun_words(None, rerun)
+    )
 }
 
 fn sh_quote(v: &str) -> String {
@@ -815,25 +980,53 @@ fn sh_quote(v: &str) -> String {
 /// phase's cleared environment, then the test command narrowed to `rerun` (cargo's own
 /// `-p <package> <target>` words).
 pub fn reproduce_line(env: &[(String, String)], rerun: &str) -> String {
-    let vars: String = env.iter().map(|(k, v)| format!("{k}={} ", sh_quote(v))).collect();
+    let vars: String = env
+        .iter()
+        .map(|(k, v)| format!("{k}={} ", sh_quote(v)))
+        .collect();
     format!("env -i {vars}{}", rerun_command(rerun))
 }
 
 /// The rerun of a red unit test phase: the nextest reds again under the phase's own config file
 /// (so its per-test limit), and each libtest red's cargo-named target again, `--exact`.
-pub fn unit_rerun_command(crates: &[String], targets: Targets, failed_nextest: &[String], cargo_reruns: &[String], failed_libtest: &[String]) -> String {
+pub fn unit_rerun_command(
+    crates: &[String],
+    targets: Targets,
+    failed_nextest: &[String],
+    cargo_reruns: &[String],
+    failed_libtest: &[String],
+) -> String {
     let sel = pkgs(crates);
     let sel = sel.trim();
     let mut parts = Vec::new();
     if !failed_nextest.is_empty() {
-        let filter = if targets.lib { tier::LIB_BINS } else { "--bins" };
-        let any = failed_nextest.iter().map(|t| format!("test(={t})")).collect::<Vec<_>>().join(" | ");
-        parts.push(format!("{AROUND} cargo {} -E '{any}'", tier::unit_words(NEXTEST_CONFIG, None, sel, filter)));
+        let filter = if targets.lib {
+            tier::LIB_BINS
+        } else {
+            "--bins"
+        };
+        let any = failed_nextest
+            .iter()
+            .map(|t| format!("test(={t})"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        parts.push(format!(
+            "{AROUND} cargo {} -E '{any}'",
+            tier::unit_words(NEXTEST_CONFIG, None, sel, filter)
+        ));
     }
     if !failed_libtest.is_empty() {
-        let names = failed_libtest.iter().map(|t| sh_quote(t)).collect::<Vec<_>>().join(" ");
+        let names = failed_libtest
+            .iter()
+            .map(|t| sh_quote(t))
+            .collect::<Vec<_>>()
+            .join(" ");
         let fallback = [unit_packages(crates)];
-        let targets = if cargo_reruns.is_empty() { &fallback[..] } else { cargo_reruns };
+        let targets = if cargo_reruns.is_empty() {
+            &fallback[..]
+        } else {
+            cargo_reruns
+        };
         for rerun in targets {
             parts.push(format!("{} -- --exact {names}", rerun_command(rerun)));
         }
@@ -871,7 +1064,10 @@ pub fn test_phase_env(env: &[(String, String)], jobs: u64) -> Vec<(String, Strin
             (k.clone(), v)
         })
         .chain([
-            (TEST_THREADS_ENV.to_string(), spira_config::admission::RUN_TEST_THREADS.to_string()),
+            (
+                TEST_THREADS_ENV.to_string(),
+                spira_config::admission::RUN_TEST_THREADS.to_string(),
+            ),
             (JOBS_ENV.to_string(), jobs.to_string()),
         ])
         .collect()
@@ -885,7 +1081,12 @@ mod tests {
     #[test_id(tn3jr0d)]
     #[test]
     fn run_all_leaves_a_string_it_cannot_split_alone() {
-        for c in ["true", "bash a/b.sh || bash a/c.sh", "bash a/b.sh; bash a/c.sh", "echo x && echo y"] {
+        for c in [
+            "true",
+            "bash a/b.sh || bash a/c.sh",
+            "bash a/b.sh; bash a/c.sh",
+            "echo x && echo y",
+        ] {
             assert_eq!(run_all(c), c);
         }
     }
@@ -897,14 +1098,21 @@ mod tests {
         let tmp = testkit::TempDir::new("gate-run-all-steps");
         std::fs::create_dir_all(tmp.path().join("spira")).unwrap();
         for (n, rc) in [("alpha", 0), ("beta", 3), ("gamma", 0)] {
-            std::fs::write(tmp.path().join(format!("spira/{n}.sh")), format!("exit {rc}\n")).unwrap();
+            std::fs::write(
+                tmp.path().join(format!("spira/{n}.sh")),
+                format!("exit {rc}\n"),
+            )
+            .unwrap();
         }
         let steps = tmp.path().join("steps");
         std::fs::write(&steps, "").unwrap();
         let script = run_all("bash spira/alpha.sh && bash spira/beta.sh && bash spira/gamma.sh");
         let run = |file: Option<&str>| {
             let mut c = std::process::Command::new(system_paths::BIN_BASH);
-            c.args(["-c", &script]).current_dir(tmp.path()).env_clear().env("PATH", system_paths::SYSTEM_PATH_MIN);
+            c.args(["-c", &script])
+                .current_dir(tmp.path())
+                .env_clear()
+                .env("PATH", system_paths::SYSTEM_PATH_MIN);
             if let Some(f) = file {
                 c.env("SPIRA_GATE_STEPS", f);
             }
@@ -914,14 +1122,22 @@ mod tests {
         let out = run(steps.to_str());
         assert_eq!(out.status.code(), Some(3));
         let text = std::fs::read_to_string(&steps).unwrap();
-        let rows: Vec<(&str, u64)> = text.lines().map(|l| l.split_once('\t').unwrap()).map(|(n, e)| (n, e.parse().unwrap())).collect();
+        let rows: Vec<(&str, u64)> = text
+            .lines()
+            .map(|l| l.split_once('\t').unwrap())
+            .map(|(n, e)| (n, e.parse().unwrap()))
+            .collect();
         let names: Vec<&str> = rows.iter().map(|r| r.0).collect();
         assert_eq!(names, ["alpha", "beta", "gamma", crate::parse::STEPS_END]);
         assert!(rows.windows(2).all(|w| w[0].1 <= w[1].1), "{text}");
         for unset in [None, Some("")] {
             let out = run(unset);
             assert_eq!(out.status.code(), Some(3));
-            assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.stderr.is_empty(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         }
     }
 
@@ -946,10 +1162,20 @@ mod tests {
     #[test]
     fn the_input_hash_view_of_a_member_keeps_every_edge() {
         let v = |s: &str| vec![s.to_string()];
-        let from = Member { name: "n".into(), dir: "d".into(), deps: v("dep"), build_deps: v("build"), test_bins: v("bin"), ..Default::default() };
+        let from = Member {
+            name: "n".into(),
+            dir: "d".into(),
+            deps: v("dep"),
+            build_deps: v("build"),
+            test_bins: v("bin"),
+            ..Default::default()
+        };
         let got = spira_config::input_hash::Member::from(&from);
         assert_eq!((got.name, got.dir), ("n".to_string(), "d".to_string()));
-        assert_eq!((got.deps, got.build_deps, got.test_bins), (v("dep"), v("build"), v("bin")));
+        assert_eq!(
+            (got.deps, got.build_deps, got.test_bins),
+            (v("dep"), v("build"), v("bin"))
+        );
     }
 
     fn ws() -> Vec<Member> {
@@ -989,20 +1215,47 @@ mod tests {
     #[test_id(t6dr4e9)]
     #[test]
     fn a_dependent_of_a_dependent_is_in_the_test_selection() {
-        assert_eq!(crates(&unit(GateMode::Unit, &["spira-config/src/lib.rs"])), v(&["dwarf", "landing-pass", "queue", "spira-config"]));
-        assert_eq!(crates(&unit(GateMode::Fences, &["queue/src/lib.rs"])), v(&["landing-pass", "queue"]));
+        assert_eq!(
+            crates(&unit(GateMode::Unit, &["spira-config/src/lib.rs"])),
+            v(&["dwarf", "landing-pass", "queue", "spira-config"])
+        );
+        assert_eq!(
+            crates(&unit(GateMode::Fences, &["queue/src/lib.rs"])),
+            v(&["landing-pass", "queue"])
+        );
     }
 
     #[test_id(tfo5rl3)]
     #[test]
     fn a_selection_over_the_cap_narrows_to_direct_dependents_then_to_the_touched_crates() {
         let w = ws();
-        let at = |cap: Option<usize>, mode| crates(&compose(mode, &Forces { unit_cap: cap, ..Forces::default() }, &ch(&["spira-config/src/lib.rs"]), Ok(&w)));
+        let at = |cap: Option<usize>, mode| {
+            crates(&compose(
+                mode,
+                &Forces {
+                    unit_cap: cap,
+                    ..Forces::default()
+                },
+                &ch(&["spira-config/src/lib.rs"]),
+                Ok(&w),
+            ))
+        };
         for mode in [GateMode::Unit, GateMode::Fences] {
-            assert_eq!(at(None, mode), v(&["dwarf", "landing-pass", "queue", "spira-config"]));
-            assert_eq!(at(Some(4), mode), v(&["dwarf", "landing-pass", "queue", "spira-config"]), "at the cap is within it");
+            assert_eq!(
+                at(None, mode),
+                v(&["dwarf", "landing-pass", "queue", "spira-config"])
+            );
+            assert_eq!(
+                at(Some(4), mode),
+                v(&["dwarf", "landing-pass", "queue", "spira-config"]),
+                "at the cap is within it"
+            );
             assert_eq!(at(Some(3), mode), v(&["dwarf", "queue", "spira-config"]));
-            assert_eq!(at(Some(1), mode), v(&["spira-config"]), "the touched crate is always tested");
+            assert_eq!(
+                at(Some(1), mode),
+                v(&["spira-config"]),
+                "the touched crate is always tested"
+            );
         }
     }
 
@@ -1010,11 +1263,28 @@ mod tests {
     #[test]
     fn a_selection_the_cap_narrows_names_the_dependents_it_dropped() {
         let w = ws();
-        let at = |cap| compose(GateMode::Fences, &Forces { unit_cap: cap, ..Forces::default() }, &ch(&["spira-config/src/lib.rs"]), Ok(&w));
-        let Composition::Unit { crates, dropped, .. } = at(Some(1)) else { panic!("not unit") };
+        let at = |cap| {
+            compose(
+                GateMode::Fences,
+                &Forces {
+                    unit_cap: cap,
+                    ..Forces::default()
+                },
+                &ch(&["spira-config/src/lib.rs"]),
+                Ok(&w),
+            )
+        };
+        let Composition::Unit {
+            crates, dropped, ..
+        } = at(Some(1))
+        else {
+            panic!("not unit")
+        };
         assert_eq!(crates, v(&["spira-config"]));
         assert_eq!(dropped, v(&["dwarf", "landing-pass", "queue"]));
-        let Composition::Unit { dropped, .. } = at(None) else { panic!("not unit") };
+        let Composition::Unit { dropped, .. } = at(None) else {
+            panic!("not unit")
+        };
         assert!(dropped.is_empty());
     }
 
@@ -1022,8 +1292,16 @@ mod tests {
     #[test]
     fn a_reader_of_a_touched_file_survives_the_cap() {
         let w = ws();
-        let f = Forces { unit_cap: Some(1), ..Forces::default() };
-        let got = compose(GateMode::Unit, &f, &ch(&["spira-config/src/lib.rs", "systemd/a.service"]), Ok(&w));
+        let f = Forces {
+            unit_cap: Some(1),
+            ..Forces::default()
+        };
+        let got = compose(
+            GateMode::Unit,
+            &f,
+            &ch(&["spira-config/src/lib.rs", "systemd/a.service"]),
+            Ok(&w),
+        );
         assert_eq!(crates(&got), v(&["release", "spira-config"]));
     }
 
@@ -1119,8 +1397,18 @@ mod tests {
             (
                 &["spira/conf.d/SPIRA_TASK_MODES"],
                 Unit {
-                    touched: vec!["gate".into(), "queue".into(), "release".into(), "spira-config".into()],
-                    crates: vec!["gate".into(), "queue".into(), "release".into(), "spira-config".into()],
+                    touched: vec![
+                        "gate".into(),
+                        "queue".into(),
+                        "release".into(),
+                        "spira-config".into(),
+                    ],
+                    crates: vec![
+                        "gate".into(),
+                        "queue".into(),
+                        "release".into(),
+                        "spira-config".into(),
+                    ],
                     targets: Targets::default(),
                     dropped: vec![],
                     test_bins: vec![],
@@ -1129,8 +1417,18 @@ mod tests {
             (
                 &["spira/config-delta.d/sp-x.toml", "spira/config-delta.toml"],
                 Unit {
-                    touched: vec!["gate".into(), "queue".into(), "release".into(), "spira-config".into()],
-                    crates: vec!["gate".into(), "queue".into(), "release".into(), "spira-config".into()],
+                    touched: vec![
+                        "gate".into(),
+                        "queue".into(),
+                        "release".into(),
+                        "spira-config".into(),
+                    ],
+                    crates: vec![
+                        "gate".into(),
+                        "queue".into(),
+                        "release".into(),
+                        "spira-config".into(),
+                    ],
                     targets: Targets::default(),
                     dropped: vec![],
                     test_bins: vec![],
@@ -1139,8 +1437,18 @@ mod tests {
             (
                 &["spira/conf.d/X", "gate/src/x.rs"],
                 Unit {
-                    touched: vec!["gate".into(), "queue".into(), "release".into(), "spira-config".into()],
-                    crates: vec!["gate".into(), "queue".into(), "release".into(), "spira-config".into()],
+                    touched: vec![
+                        "gate".into(),
+                        "queue".into(),
+                        "release".into(),
+                        "spira-config".into(),
+                    ],
+                    crates: vec![
+                        "gate".into(),
+                        "queue".into(),
+                        "release".into(),
+                        "spira-config".into(),
+                    ],
                     targets: Targets::default(),
                     dropped: vec![],
                     test_bins: vec![],
@@ -1157,7 +1465,11 @@ mod tests {
     #[test]
     fn a_registry_edit_adds_the_readers_after_the_dependents_expansion_in_both_modes() {
         for mode in [GateMode::Unit, GateMode::Fences] {
-            assert_eq!(crates(&unit(mode, &["spira/conf.d/X"])), v(&["gate", "queue", "release", "spira-config"]), "{mode:?}");
+            assert_eq!(
+                crates(&unit(mode, &["spira/conf.d/X"])),
+                v(&["gate", "queue", "release", "spira-config"]),
+                "{mode:?}"
+            );
             assert_eq!(
                 crates(&unit(mode, &["spira/conf.d/X", "dwarf/src/x.rs"])),
                 v(&["dwarf", "gate", "queue", "release", "spira-config"]),
@@ -1174,9 +1486,21 @@ mod tests {
     #[test]
     fn a_registry_file_with_an_exec_bit_is_still_registry() {
         let w = ws();
-        let c = Changed { path: "spira/conf.d/X".into(), exec: true };
+        let c = Changed {
+            path: "spira/conf.d/X".into(),
+            exec: true,
+        };
         assert_eq!(classify(&c, &w), Class::Registry);
-        assert_eq!(classify(&Changed { path: "spira/deps.toml".into(), exec: false }, &w), Class::Config);
+        assert_eq!(
+            classify(
+                &Changed {
+                    path: "spira/deps.toml".into(),
+                    exec: false
+                },
+                &w
+            ),
+            Class::Config
+        );
     }
 
     #[test_id(tcdm07o)]
@@ -1188,7 +1512,10 @@ mod tests {
             {"id":"c","name":"release","manifest_path":"/t/release/Cargo.toml","dependencies":[]}]}"#;
         let raw = b":100644 100644 aaa bbb M\0spira/conf.d/SPIRA_TASK_MODES\0";
         for transitive in [false, true] {
-            assert_eq!(select_crates(raw, json, transitive).unwrap(), v(&["queue", "release", "spira-config"]));
+            assert_eq!(
+                select_crates(raw, json, transitive).unwrap(),
+                v(&["queue", "release", "spira-config"])
+            );
         }
     }
 
@@ -1284,9 +1611,25 @@ mod tests {
         let w = ws();
         // A touched crate runs its (and its dependents') unit tests; a script or workspace input
         // adds no crate of its own, so alone it stays fences-only (the round tests it).
-        assert!(matches!(compose(GateMode::Fences, &Forces::default(), &ch(&["gate/src/x.rs"]), Ok(&w)), Composition::Unit { .. }));
+        assert!(matches!(
+            compose(
+                GateMode::Fences,
+                &Forces::default(),
+                &ch(&["gate/src/x.rs"]),
+                Ok(&w)
+            ),
+            Composition::Unit { .. }
+        ));
         // A unit file is read by its reader crates: their tests run, as in unit mode.
-        assert!(matches!(compose(GateMode::Fences, &Forces::default(), &ch(&["systemd/a.service"]), Ok(&w)), Composition::Unit { .. }));
+        assert!(matches!(
+            compose(
+                GateMode::Fences,
+                &Forces::default(),
+                &ch(&["systemd/a.service"]),
+                Ok(&w)
+            ),
+            Composition::Unit { .. }
+        ));
         for paths in [
             &["Cargo.lock"][..],
             &["spira/lib.sh"],
@@ -1294,20 +1637,49 @@ mod tests {
             &["docs/a.md"],
             &[],
         ] {
-            assert_eq!(compose(GateMode::Fences, &Forces::default(), &ch(paths), Ok(&w)), Composition::Fences, "{paths:?}");
+            assert_eq!(
+                compose(GateMode::Fences, &Forces::default(), &ch(paths), Ok(&w)),
+                Composition::Fences,
+                "{paths:?}"
+            );
         }
-        let alone = compose(GateMode::Fences, &Forces::default(), &ch(&["gate/src/x.rs"]), Ok(&w));
-        for paths in [&["spira/lib.sh", "gate/src/x.rs"][..], &["Cargo.lock", "gate/src/x.rs"]] {
+        let alone = compose(
+            GateMode::Fences,
+            &Forces::default(),
+            &ch(&["gate/src/x.rs"]),
+            Ok(&w),
+        );
+        for paths in [
+            &["spira/lib.sh", "gate/src/x.rs"][..],
+            &["Cargo.lock", "gate/src/x.rs"],
+        ] {
             let got = compose(GateMode::Fences, &Forces::default(), &ch(paths), Ok(&w));
             assert!(matches!(got, Composition::Unit { .. }), "{paths:?}");
             assert_eq!(crates(&got), crates(&alone), "{paths:?}");
         }
-        assert_eq!(compose(GateMode::Fences, &Forces::default(), &ch(&["gate/src/x.rs"]), Err("no cargo")), Composition::Fences);
+        assert_eq!(
+            compose(
+                GateMode::Fences,
+                &Forces::default(),
+                &ch(&["gate/src/x.rs"]),
+                Err("no cargo")
+            ),
+            Composition::Fences
+        );
         assert!(fences_only(GateMode::Fences, &Forces::default()));
-        let all = Forces { gate_all: true, ..Forces::default() };
+        let all = Forces {
+            gate_all: true,
+            ..Forces::default()
+        };
         assert!(!fences_only(GateMode::Fences, &all));
-        assert_eq!(compose(GateMode::Fences, &all, &ch(&["gate/src/x.rs"]), Ok(&w)).label(), "suites(gate-all)");
-        assert!(!fences_only(GateMode::Unit, &Forces::default()) && !fences_only(GateMode::Suites, &Forces::default()));
+        assert_eq!(
+            compose(GateMode::Fences, &all, &ch(&["gate/src/x.rs"]), Ok(&w)).label(),
+            "suites(gate-all)"
+        );
+        assert!(
+            !fences_only(GateMode::Unit, &Forces::default())
+                && !fences_only(GateMode::Suites, &Forces::default())
+        );
     }
 
     #[test_id(t66955k)]
@@ -1317,37 +1689,68 @@ mod tests {
         let got = compose(
             GateMode::Fences,
             &Forces::default(),
-            &ch(&["Cargo.lock", "spira/testlib.sh", "queue/Cargo.toml", "queue/src/x.rs", "queue/tests/y.rs"]),
+            &ch(&[
+                "Cargo.lock",
+                "spira/testlib.sh",
+                "queue/Cargo.toml",
+                "queue/src/x.rs",
+                "queue/tests/y.rs",
+            ]),
             Ok(&w),
         );
-        let Composition::Unit { touched, .. } = &got else { panic!("not unit: {got:?}") };
+        let Composition::Unit { touched, .. } = &got else {
+            panic!("not unit: {got:?}")
+        };
         assert_eq!(touched, &vec!["queue".to_string()]);
-        assert_eq!(crates(&got), vec!["landing-pass".to_string(), "queue".to_string()]);
+        assert_eq!(
+            crates(&got),
+            vec!["landing-pass".to_string(), "queue".to_string()]
+        );
     }
 
     #[test_id(tnrvxm3)]
     #[test]
     fn without_suites_drops_the_suites_step_and_keeps_every_fence() {
-        let mut steps = std::fs::read_to_string(testkit::manifest_dir().join("../gate.steps")).unwrap();
+        let mut steps =
+            std::fs::read_to_string(testkit::manifest_dir().join("../gate.steps")).unwrap();
         steps.push_str("\nstep { \"$SPIRA_TESTENV_BIN\" --suites x; }\n");
         let d = crate::def::parse(&steps).unwrap();
         let got = without_suites(&d.command());
         assert_eq!(got, d.fences_only().command());
         assert!(got.contains(BUILD_FENCE_STEP), "{got}");
-        assert!(!got.contains("SPIRA_SELECT_BIN") && !got.contains("SPIRA_TESTENV_BIN"), "{got}");
-        assert_eq!(chain_steps(&got).unwrap().len(), chain_steps(&d.command()).unwrap().len() - 1, "exactly one step dropped");
+        assert!(
+            !got.contains("SPIRA_SELECT_BIN") && !got.contains("SPIRA_TESTENV_BIN"),
+            "{got}"
+        );
+        assert_eq!(
+            chain_steps(&got).unwrap().len(),
+            chain_steps(&d.command()).unwrap().len() - 1,
+            "exactly one step dropped"
+        );
         // A string it cannot split is left alone; one that is only suites runs `true`.
-        assert_eq!(without_suites("bash spira/fence.sh && run-suites"), "bash spira/fence.sh && run-suites");
-        assert_eq!(without_suites("{ \"$SPIRA_SELECT_BIN\" gate; } && { \"$SPIRA_TESTENV_BIN\" x; }"), "true");
+        assert_eq!(
+            without_suites("bash spira/fence.sh && run-suites"),
+            "bash spira/fence.sh && run-suites"
+        );
+        assert_eq!(
+            without_suites("{ \"$SPIRA_SELECT_BIN\" gate; } && { \"$SPIRA_TESTENV_BIN\" x; }"),
+            "true"
+        );
     }
 
     #[test_id(tmmvuo2)]
     #[test]
     fn each_of_the_gates_own_subcommands_reports_under_its_own_name() {
-        let d = crate::def::parse(&std::fs::read_to_string(testkit::manifest_dir().join("../gate.steps")).unwrap()).unwrap();
+        let d = crate::def::parse(
+            &std::fs::read_to_string(testkit::manifest_dir().join("../gate.steps")).unwrap(),
+        )
+        .unwrap();
         let ran = run_all(&without_suites(&d.command()));
         for own in crate::fence::OWN_FENCES {
-            assert!(ran.contains(&format!("echo \"gate-step ok rc=0 :: {own}\"")), "{own}: {ran}");
+            assert!(
+                ran.contains(&format!("echo \"gate-step ok rc=0 :: {own}\"")),
+                "{own}: {ran}"
+            );
         }
     }
 
@@ -1356,7 +1759,10 @@ mod tests {
     fn gate_all_and_a_missing_graph_fall_back_to_suites() {
         let w = ws();
         let rs = ch(&["gate/src/x.rs"]);
-        let f = Forces { gate_all: true, ..Forces::default() };
+        let f = Forces {
+            gate_all: true,
+            ..Forces::default()
+        };
         assert_eq!(
             compose(GateMode::Unit, &f, &rs, Ok(&w)).label(),
             "suites(gate-all)"
@@ -1389,7 +1795,10 @@ mod tests {
     fn test_phase_env_drops_the_release_from_path_and_the_locator() {
         let e = |k: &str, v: &str| (k.to_string(), v.to_string());
         let env = vec![
-            e("PATH", "r/rel/bin:r/rel/spira:usr/bin:bin:h/.cargo/bin:r/release-x/bin"),
+            e(
+                "PATH",
+                "r/rel/bin:r/rel/spira:usr/bin:bin:h/.cargo/bin:r/release-x/bin",
+            ),
             e(spira_config::RELEASE_ENV, "r/rel/"),
             e("SPIRA_RUN", "run"),
             e("HOME", "h"),
@@ -1406,16 +1815,36 @@ mod tests {
                 jobs.clone(),
             ]
         );
-        assert_eq!(test_phase_env(&[e("PATH", "a:b")], 12), vec![e("PATH", "a:b"), threads, jobs]);
+        assert_eq!(
+            test_phase_env(&[e("PATH", "a:b")], 12),
+            vec![e("PATH", "a:b"), threads, jobs]
+        );
     }
 
     #[test_id(tsg0yc1)]
     #[test]
     fn test_phase_env_states_jobs_and_threads_over_whatever_the_environment_carried() {
         let e = |k: &str, v: &str| (k.to_string(), v.to_string());
-        let got = test_phase_env(&[e("RUST_TEST_THREADS", "99"), e("CARGO_BUILD_JOBS", "99"), e("HOME", "h")], 7);
-        assert_eq!(got.iter().filter(|(k, _)| k == "RUST_TEST_THREADS").collect::<Vec<_>>(), [&e("RUST_TEST_THREADS", "4")]);
-        assert_eq!(got.iter().filter(|(k, _)| k == "CARGO_BUILD_JOBS").collect::<Vec<_>>(), [&e("CARGO_BUILD_JOBS", "7")]);
+        let got = test_phase_env(
+            &[
+                e("RUST_TEST_THREADS", "99"),
+                e("CARGO_BUILD_JOBS", "99"),
+                e("HOME", "h"),
+            ],
+            7,
+        );
+        assert_eq!(
+            got.iter()
+                .filter(|(k, _)| k == "RUST_TEST_THREADS")
+                .collect::<Vec<_>>(),
+            [&e("RUST_TEST_THREADS", "4")]
+        );
+        assert_eq!(
+            got.iter()
+                .filter(|(k, _)| k == "CARGO_BUILD_JOBS")
+                .collect::<Vec<_>>(),
+            [&e("CARGO_BUILD_JOBS", "7")]
+        );
     }
 
     #[test_id(tqqjtxd)]
@@ -1426,7 +1855,10 @@ mod tests {
             return;
         }
         for k in ["SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_SOCKET"] {
-            assert!(std::env::var_os(k).is_none(), "{k} is visible inside a gate test run");
+            assert!(
+                std::env::var_os(k).is_none(),
+                "{k} is visible inside a gate test run"
+            );
         }
     }
 
@@ -1462,23 +1894,52 @@ mod tests {
         assert_eq!(jobs(0), 1);
     }
 
-    const ALL: Targets = Targets { lib: true, bin: true, test: true };
+    const ALL: Targets = Targets {
+        lib: true,
+        bin: true,
+        test: true,
+    };
 
     #[test_id(tb8oi83)]
     #[test]
     fn the_unit_build_and_test_name_only_the_changed_crates() {
         let [b, t] = unit_commands(&["spira-runtime".into()], ALL, 4, &Default::default());
-        assert!(!b.1.contains("--workspace") && !b.1.contains("&&"), "{}", b.1);
-        assert!(b.1.ends_with(" --features integration --config profile.dev.incremental=false -p spira-runtime"), "{}", b.1);
-        assert!(!t.1.contains("--workspace") && !t.1.contains("spira-config"), "{}", t.1);
+        assert!(
+            !b.1.contains("--workspace") && !b.1.contains("&&"),
+            "{}",
+            b.1
+        );
+        assert!(
+            b.1.ends_with(
+                " --features integration --config profile.dev.incremental=false -p spira-runtime"
+            ),
+            "{}",
+            b.1
+        );
+        assert!(
+            !t.1.contains("--workspace") && !t.1.contains("spira-config"),
+            "{}",
+            t.1
+        );
         let [b, _] = unit_commands(&["spira-sim".into()], ALL, 4, &Default::default());
-        assert!(b.1.ends_with(" --features integration --config profile.dev.incremental=false -p spira-sim"), "{}", b.1);
+        assert!(
+            b.1.ends_with(
+                " --features integration --config profile.dev.incremental=false -p spira-sim"
+            ),
+            "{}",
+            b.1
+        );
     }
 
     #[test_id(tr9tlh8)]
     #[test]
     fn the_build_compiles_the_test_harnesses_once_and_the_test_phase_reuses_them() {
-        let [b, _] = unit_commands(&["gate".into(), "queue".into()], ALL, 4, &Default::default());
+        let [b, _] = unit_commands(
+            &["gate".into(), "queue".into()],
+            ALL,
+            4,
+            &Default::default(),
+        );
         assert!(!b.1.contains("--all-targets"), "{}", b.1);
         let build = b.1.strip_prefix("CARGO_BUILD_JOBS=4 ").unwrap();
         let sel = ["gate".to_string(), "queue".to_string()];
@@ -1486,12 +1947,42 @@ mod tests {
         for tests in [&unit, &integ] {
             assert!(tests.contains(" --features integration --config profile.dev.incremental=false -p gate -p queue"), "{tests}");
         }
-        assert_eq!(build, format!("cargo {}", spira_config::unit_tier::build_words(None, "-p gate -p queue").replacen("--no-run", "--no-run --timings", 1)));
+        assert_eq!(
+            build,
+            format!(
+                "cargo {}",
+                spira_config::unit_tier::build_words(None, "-p gate -p queue").replacen(
+                    "--no-run",
+                    "--no-run --timings",
+                    1
+                )
+            )
+        );
         let sel = ["batcher-cut".to_string()];
         let [b, _] = unit_commands_with(&sel, &["gate".to_string()], ALL, 4, &Default::default());
         let (bins, tests) = b.1.split_once(" && ").unwrap();
-        assert_eq!(bins, format!("CARGO_BUILD_JOBS=4 cargo {}", spira_config::unit_tier::bin_build_words("-p batcher-cut -p gate").replacen("build", "build --timings", 1)));
-        assert_eq!(tests, format!("CARGO_BUILD_JOBS=4 cargo {}", spira_config::unit_tier::build_words(None, "-p batcher-cut").replacen("--no-run", "--no-run --timings", 1)));
+        assert_eq!(
+            bins,
+            format!(
+                "CARGO_BUILD_JOBS=4 cargo {}",
+                spira_config::unit_tier::bin_build_words("-p batcher-cut -p gate").replacen(
+                    "build",
+                    "build --timings",
+                    1
+                )
+            )
+        );
+        assert_eq!(
+            tests,
+            format!(
+                "CARGO_BUILD_JOBS=4 cargo {}",
+                spira_config::unit_tier::build_words(None, "-p batcher-cut").replacen(
+                    "--no-run",
+                    "--no-run --timings",
+                    1
+                )
+            )
+        );
     }
 
     #[test_id(tppu5kh)]
@@ -1504,7 +1995,10 @@ mod tests {
         assert!(bins.starts_with("cargo build --timings "), "{bins}");
         assert!(bins.ends_with("-p a -p b -p c --bins"), "{bins}");
         assert_eq!(argvs[1], unit_build_words(&crates));
-        assert_eq!(unit_build_argvs(&crates, &[], &[]), vec![unit_build_words(&crates)]);
+        assert_eq!(
+            unit_build_argvs(&crates, &[], &[]),
+            vec![unit_build_words(&crates)]
+        );
     }
 
     #[test_id(temqucl)]
@@ -1517,12 +2011,15 @@ mod tests {
         let bins = argvs[0].join(" ");
         assert!(bins.ends_with("-p a -p b -p t --bins"), "{bins}");
         assert_eq!(argvs[1], unit_build_words(&crates));
-        let both = unit_build_argvs(&crates, &["c".to_string(), "t".to_string()], &tools)[0].join(" ");
+        let both =
+            unit_build_argvs(&crates, &["c".to_string(), "t".to_string()], &tools)[0].join(" ");
         assert!(both.ends_with("-p a -p b -p c -p t --bins"), "{both}");
     }
 
     fn two(v: &[String]) -> [String; 2] {
-        v.to_vec().try_into().unwrap_or_else(|v: Vec<String>| panic!("{v:?}"))
+        v.to_vec()
+            .try_into()
+            .unwrap_or_else(|v: Vec<String>| panic!("{v:?}"))
     }
 
     #[test_id(tfospwf)]
@@ -1532,8 +2029,20 @@ mod tests {
         let sel = ["gate".to_string(), "queue".to_string()];
         let [unit, integ] = two(&unit_test_commands(&sel, ALL, &Default::default()));
         let w = |c: &str| c.replace("-p gate -p queue", "--workspace");
-        assert_eq!(w(&unit), format!("{AROUND} cargo {}", t::unit_words(NEXTEST_CONFIG, None, "--workspace", t::LIB_BINS)));
-        assert_eq!(w(&integ), format!("{AROUND} cargo {}", t::integration_words(NEXTEST_CONFIG, None, "--workspace")));
+        assert_eq!(
+            w(&unit),
+            format!(
+                "{AROUND} cargo {}",
+                t::unit_words(NEXTEST_CONFIG, None, "--workspace", t::LIB_BINS)
+            )
+        );
+        assert_eq!(
+            w(&integ),
+            format!(
+                "{AROUND} cargo {}",
+                t::integration_words(NEXTEST_CONFIG, None, "--workspace")
+            )
+        );
     }
 
     #[test_id(tdtqizl)]
@@ -1542,14 +2051,22 @@ mod tests {
         let deny = tier::DenyList::parse("disabled\ttest:t0aaaaa\tsp-x\t-\n").unwrap();
         let cmds = unit_test_commands(&["gate".to_string()], ALL, &deny);
         let integ = cmds.iter().find(|c| c.contains("--test '*'")).unwrap();
-        assert!(integ.contains("nextest run --config-file target/gate-unit-nextest.toml"), "{integ}");
+        assert!(
+            integ.contains("nextest run --config-file target/gate-unit-nextest.toml"),
+            "{integ}"
+        );
         assert!(!integ.contains("--skip"), "{integ}");
     }
 
     #[test_id(ttxugzt)]
     #[test]
     fn no_unit_command_names_a_thread_count_or_a_job_width_on_the_tests() {
-        for (_, c) in unit_commands(&["gate".into(), "queue".into()], ALL, 4, &Default::default()) {
+        for (_, c) in unit_commands(
+            &["gate".into(), "queue".into()],
+            ALL,
+            4,
+            &Default::default(),
+        ) {
             assert!(!c.contains("--test-threads"), "{c}");
         }
         let [_, t] = unit_commands(&["gate".into()], ALL, 4, &Default::default());
@@ -1561,9 +2078,22 @@ mod tests {
     fn every_nextest_run_goes_through_one_sandbox_each() {
         let [_, t] = unit_commands(&["gate".into()], ALL, 4, &Default::default());
         let cmds: Vec<&str> = t.1.split("; ").collect();
-        let run = |needle: &str| *cmds.iter().find(|c| c.contains(needle) && !c.contains(SUBSTEP_MARK)).unwrap();
-        assert!(run("nextest run").contains("tools/test-sandbox/runner --around cargo nextest run"), "{}", t.1);
-        assert!(run("--test '*'").contains("tools/test-sandbox/runner --around cargo nextest run"), "{}", t.1);
+        let run = |needle: &str| {
+            *cmds
+                .iter()
+                .find(|c| c.contains(needle) && !c.contains(SUBSTEP_MARK))
+                .unwrap()
+        };
+        assert!(
+            run("nextest run").contains("tools/test-sandbox/runner --around cargo nextest run"),
+            "{}",
+            t.1
+        );
+        assert!(
+            run("--test '*'").contains("tools/test-sandbox/runner --around cargo nextest run"),
+            "{}",
+            t.1
+        );
     }
 
     #[test_id(tq1fjip)]
@@ -1571,35 +2101,66 @@ mod tests {
     fn the_integration_command_and_every_rerun_enter_the_test_sandbox_once() {
         let cmds = unit_test_commands(&["gate".into()], ALL, &Default::default());
         let integ = cmds.iter().find(|c| c.contains("--test '*'")).unwrap();
-        assert!(integ.starts_with("tools/test-sandbox/runner --around cargo"), "{integ}");
+        assert!(
+            integ.starts_with("tools/test-sandbox/runner --around cargo"),
+            "{integ}"
+        );
         let sel = ["gate".to_string()];
         let rerun = unit_rerun_command(&sel, ALL, &[], &["-p gate --lib".into()], &["t::x".into()]);
-        assert!(rerun.starts_with("tools/test-sandbox/runner --around cargo"), "{rerun}");
+        assert!(
+            rerun.starts_with("tools/test-sandbox/runner --around cargo"),
+            "{rerun}"
+        );
     }
 
     #[test_id(t9yar3b)]
     #[test]
     fn a_tier_no_selected_crate_has_a_target_for_is_not_run() {
         let sel = ["spira-claim".to_string()];
-        let bins = Targets { lib: false, bin: true, test: false };
+        let bins = Targets {
+            lib: false,
+            bin: true,
+            test: false,
+        };
         let cmds = unit_test_commands(&sel, bins, &Default::default());
         assert_eq!(cmds.len(), 1, "{cmds:?}");
-        assert!(cmds[0].ends_with(" -p spira-claim --bins") && !cmds[0].contains("--lib"), "{cmds:?}");
+        assert!(
+            cmds[0].ends_with(" -p spira-claim --bins") && !cmds[0].contains("--lib"),
+            "{cmds:?}"
+        );
         assert!(unit_test_commands(&sel, Targets::default(), &Default::default()).is_empty());
-        let lib = Targets { lib: true, bin: false, test: false };
+        let lib = Targets {
+            lib: true,
+            bin: false,
+            test: false,
+        };
         let cmds = unit_test_commands(&sel, lib, &Default::default());
-        assert!(cmds.len() == 1 && cmds[0].ends_with(" --lib --bins"), "{cmds:?}");
+        assert!(
+            cmds.len() == 1 && cmds[0].ends_with(" --lib --bins"),
+            "{cmds:?}"
+        );
         let both = Targets { test: true, ..lib };
         let cmds = unit_test_commands(&sel, both, &Default::default());
-        assert!(cmds[0].ends_with(" --lib --bins") && cmds[1].ends_with(" --test '*'") && cmds.len() == 2, "{cmds:?}");
+        assert!(
+            cmds[0].ends_with(" --lib --bins")
+                && cmds[1].ends_with(" --test '*'")
+                && cmds.len() == 2,
+            "{cmds:?}"
+        );
     }
 
     #[test_id(tljh2z4)]
     #[test]
     fn the_target_kinds_of_a_selection_come_from_cargo_metadata() {
         let meta = |name: &str, kinds: &[&str]| {
-            let targets: Vec<String> = kinds.iter().map(|k| format!(r#"{{"kind":["{k}"]}}"#)).collect();
-            format!(r#"{{"id":"{name} 0.1.0 (path+file:///w/{name})","name":"{name}","manifest_path":"/w/{name}/Cargo.toml","dependencies":[],"targets":[{}]}}"#, targets.join(","))
+            let targets: Vec<String> = kinds
+                .iter()
+                .map(|k| format!(r#"{{"kind":["{k}"]}}"#))
+                .collect();
+            format!(
+                r#"{{"id":"{name} 0.1.0 (path+file:///w/{name})","name":"{name}","manifest_path":"/w/{name}/Cargo.toml","dependencies":[],"targets":[{}]}}"#,
+                targets.join(",")
+            )
         };
         let json = format!(
             r#"{{"workspace_root":"/w","workspace_members":["a 0.1.0 (path+file:///w/a)","b 0.1.0 (path+file:///w/b)"],"packages":[{},{}]}}"#,
@@ -1607,9 +2168,20 @@ mod tests {
             meta("b", &["lib", "test"])
         );
         let members = parse_metadata(&json).unwrap();
-        let a = Targets { lib: false, bin: true, test: false };
+        let a = Targets {
+            lib: false,
+            bin: true,
+            test: false,
+        };
         assert_eq!(members[0].targets, a);
-        assert_eq!(targets_of(&["a".into(), "b".into()], &members), Targets { lib: true, bin: true, test: true });
+        assert_eq!(
+            targets_of(&["a".into(), "b".into()], &members),
+            Targets {
+                lib: true,
+                bin: true,
+                test: true
+            }
+        );
         assert_eq!(targets_of(&["a".into()], &members), a);
     }
 
@@ -1641,7 +2213,13 @@ mod tests {
     #[test]
     fn a_missing_nextest_is_could_not_judge_not_a_red_branch() {
         let [_, t] = unit_commands(&["gate".into()], ALL, 4, &Default::default());
-        assert!(t.1.starts_with(&format!("{AROUND} cargo nextest --version >/dev/null 2>&1 || {{")), "{}", t.1);
+        assert!(
+            t.1.starts_with(&format!(
+                "{AROUND} cargo nextest --version >/dev/null 2>&1 || {{"
+            )),
+            "{}",
+            t.1
+        );
         let ws = testkit::manifest_dir().parent().unwrap().to_path_buf();
         let out = std::process::Command::new(system_paths::BIN_BASH)
             .args(["-c", &t.1])
@@ -1651,8 +2229,14 @@ mod tests {
             .env("HOME", &ws)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(75), "{}", String::from_utf8_lossy(&out.stdout));
-        assert!(String::from_utf8_lossy(&out.stdout).contains("the test sandbox could not start cargo nextest"));
+        assert_eq!(
+            out.status.code(),
+            Some(75),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout)
+            .contains("the test sandbox could not start cargo nextest"));
     }
 
     #[test_id(t302cuj)]
@@ -1661,7 +2245,11 @@ mod tests {
         let tmp = testkit::TempDir::new("gate-run-all-75");
         std::fs::create_dir_all(tmp.path().join("spira")).unwrap();
         for (n, rc) in [("red", 1), ("fault", 75), ("green", 0)] {
-            std::fs::write(tmp.path().join(format!("spira/{n}.sh")), format!("exit {rc}\n")).unwrap();
+            std::fs::write(
+                tmp.path().join(format!("spira/{n}.sh")),
+                format!("exit {rc}\n"),
+            )
+            .unwrap();
         }
         let script = run_all("bash spira/red.sh && bash spira/fault.sh && bash spira/green.sh");
         let out = std::process::Command::new(system_paths::BIN_BASH)
@@ -1671,7 +2259,12 @@ mod tests {
             .env("PATH", system_paths::SYSTEM_PATH_MIN)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(75), "{}", String::from_utf8_lossy(&out.stdout));
+        assert_eq!(
+            out.status.code(),
+            Some(75),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
 
     /// Workspace metadata for `(name, [bin targets], [test-bins], [path deps])`.
@@ -1689,8 +2282,15 @@ mod tests {
                 format!(r#"{{"id":"{n} (path+file:///w/{n})","name":"{n}","manifest_path":"/w/{n}/Cargo.toml","dependencies":[{}],"targets":[{}],"metadata":{md}}}"#, d.join(","), t.join(","))
             })
             .collect();
-        let ids: Vec<String> = members.iter().map(|(n, ..)| format!(r#""{n} (path+file:///w/{n})""#)).collect();
-        format!(r#"{{"workspace_root":"/w","workspace_members":[{}],"packages":[{}]}}"#, ids.join(","), pkgs.join(","))
+        let ids: Vec<String> = members
+            .iter()
+            .map(|(n, ..)| format!(r#""{n} (path+file:///w/{n})""#))
+            .collect();
+        format!(
+            r#"{{"workspace_root":"/w","workspace_members":[{}],"packages":[{}]}}"#,
+            ids.join(","),
+            pkgs.join(",")
+        )
     }
 
     fn declared_ws() -> Vec<Member> {
@@ -1698,7 +2298,12 @@ mod tests {
             ("spira-config", &[], &[], &[]),
             ("testenv", &["testenv"], &[], &["spira-config"]),
             ("spira-lc", &["spira-lc"], &[], &[]),
-            ("watchtower", &["watchtower"], &["spira-lc", "spira-config", "testenv"], &["spira-config"]),
+            (
+                "watchtower",
+                &["watchtower"],
+                &["spira-lc", "spira-config", "testenv"],
+                &["spira-config"],
+            ),
             ("other", &[], &[], &["spira-config"]),
             ("other2", &[], &[], &["spira-config"]),
         ]))
@@ -1706,34 +2311,73 @@ mod tests {
     }
 
     fn touched(paths: &[&str]) -> Vec<Changed> {
-        paths.iter().map(|p| Changed { path: p.to_string(), exec: false }).collect()
+        paths
+            .iter()
+            .map(|p| Changed {
+                path: p.to_string(),
+                exec: false,
+            })
+            .collect()
     }
 
     #[test_id(t7xl0o4)]
     #[test]
-    fn a_touched_only_selection_builds_the_binaries_its_crates_declare_and_tests_only_the_selection() {
+    fn a_touched_only_selection_builds_the_binaries_its_crates_declare_and_tests_only_the_selection(
+    ) {
         let ws = declared_ws();
-        let forces = Forces { gate_all: false, unit_cap: Some(2) };
-        let got = compose(GateMode::Unit, &forces, &touched(&["watchtower/src/lib.rs", "spira-config/src/lib.rs"]), Ok(&ws));
-        let Composition::Unit { crates, test_bins, targets, .. } = &got else { panic!("not unit: {got:?}") };
+        let forces = Forces {
+            gate_all: false,
+            unit_cap: Some(2),
+        };
+        let got = compose(
+            GateMode::Unit,
+            &forces,
+            &touched(&["watchtower/src/lib.rs", "spira-config/src/lib.rs"]),
+            Ok(&ws),
+        );
+        let Composition::Unit {
+            crates,
+            test_bins,
+            targets,
+            ..
+        } = &got
+        else {
+            panic!("not unit: {got:?}")
+        };
         assert_eq!(crates, &["spira-config", "watchtower"]);
         assert_eq!(test_bins, &["spira-config", "spira-lc", "testenv"]);
         let [b, t] = unit_commands_with(crates, test_bins, *targets, 4, &Default::default());
         let (bins, tests) = b.1.split_once(" && ").unwrap();
         assert!(bins.starts_with("CARGO_BUILD_JOBS=4 cargo build --timings --features integration --config profile.dev.incremental=false "), "{}", b.1);
-        for p in ["-p testenv", "-p spira-lc", "-p spira-config", "-p watchtower"] {
+        for p in [
+            "-p testenv",
+            "-p spira-lc",
+            "-p spira-config",
+            "-p watchtower",
+        ] {
             assert_eq!(bins.matches(p).count(), 1, "{}", b.1);
         }
         assert!(bins.ends_with(" --bins"), "{}", b.1);
-        assert!(tests.starts_with("CARGO_BUILD_JOBS=4 cargo test --no-run"), "{}", b.1);
-        assert!(!t.1.contains("testenv") && !tests.contains("testenv"), "{}", b.1);
+        assert!(
+            tests.starts_with("CARGO_BUILD_JOBS=4 cargo test --no-run"),
+            "{}",
+            b.1
+        );
+        assert!(
+            !t.1.contains("testenv") && !tests.contains("testenv"),
+            "{}",
+            b.1
+        );
     }
 
     #[test_id(tfpdc4e)]
     #[test]
     fn the_binary_files_of_a_declared_crate_are_its_bin_targets() {
         let ws = declared_ws();
-        assert_eq!(bin_files(&["testenv".into(), "spira-config".into()], &ws), ["testenv"]);
+        assert_eq!(
+            bin_files(&["testenv".into(), "spira-config".into()], &ws),
+            ["testenv"]
+        );
         assert!(bin_files(&[], &ws).is_empty());
     }
 
@@ -1741,28 +2385,52 @@ mod tests {
     #[test]
     fn a_workspace_wide_input_unions_every_crates_declarations() {
         let ws = declared_ws();
-        let got = compose(GateMode::Unit, &Forces::default(), &touched(&["Cargo.lock"]), Ok(&ws));
-        let Composition::Unit { test_bins, .. } = &got else { panic!("not unit: {got:?}") };
+        let got = compose(
+            GateMode::Unit,
+            &Forces::default(),
+            &touched(&["Cargo.lock"]),
+            Ok(&ws),
+        );
+        let Composition::Unit { test_bins, .. } = &got else {
+            panic!("not unit: {got:?}")
+        };
         assert_eq!(test_bins, &["spira-config", "spira-lc", "testenv"]);
     }
 
     #[test_id(t45569r)]
     #[test]
     fn the_package_that_builds_the_test_wrapper_joins_every_selected_crates_test_bins() {
-        let json = meta_with_test_bins(&[("a", &[], &[], &[]), ("w", &[], &[], &[])]).replace(r#""metadata":null}]}"#, r#""metadata":{"spira":{"test-wrapper":true}}}]}"#);
+        let json = meta_with_test_bins(&[("a", &[], &[], &[]), ("w", &[], &[], &[])]).replace(
+            r#""metadata":null}]}"#,
+            r#""metadata":{"spira":{"test-wrapper":true}}}]}"#,
+        );
         let members = parse_metadata(&json).unwrap();
-        assert!(members.iter().find(|m| m.name == "w").unwrap().test_wrapper && !members.iter().find(|m| m.name == "a").unwrap().test_wrapper);
+        assert!(
+            members.iter().find(|m| m.name == "w").unwrap().test_wrapper
+                && !members.iter().find(|m| m.name == "a").unwrap().test_wrapper
+        );
         assert_eq!(test_bins_of(&["a".into()], &members), ["w"]);
-        assert!(test_bins_of(&[], &members).is_empty(), "nothing selected, nothing built");
+        assert!(
+            test_bins_of(&[], &members).is_empty(),
+            "nothing selected, nothing built"
+        );
         let none = parse_metadata(&meta_with_test_bins(&[("a", &[], &[], &[])])).unwrap();
-        assert!(test_bins_of(&["a".into()], &none).is_empty(), "a tree with no wrapper package builds none");
+        assert!(
+            test_bins_of(&["a".into()], &none).is_empty(),
+            "a tree with no wrapper package builds none"
+        );
     }
 
     #[test_id(trxb2r8)]
     #[test]
     fn a_test_bins_that_is_not_an_array_of_strings_is_a_metadata_error() {
         let ok = meta_with_test_bins(&[("a", &[], &[], &[])]);
-        let bad = |v: &str| ok.replace(r#""metadata":null"#, &format!(r#""metadata":{{"spira":{{"test-bins":{v}}}}}"#));
+        let bad = |v: &str| {
+            ok.replace(
+                r#""metadata":null"#,
+                &format!(r#""metadata":{{"spira":{{"test-bins":{v}}}}}"#),
+            )
+        };
         assert!(parse_metadata(&bad("\"a\"")).unwrap_err().contains("array"));
         assert!(parse_metadata(&bad("[1]")).unwrap_err().contains("strings"));
         assert!(parse_metadata(&bad("[\"a\"]")).is_ok());
@@ -1771,7 +2439,12 @@ mod tests {
     #[test_id(t6c2b5e)]
     #[test]
     fn unit_commands_build_then_test_each_crate() {
-        let [b, t] = unit_commands(&["gate".into(), "queue".into()], ALL, 4, &Default::default());
+        let [b, t] = unit_commands(
+            &["gate".into(), "queue".into()],
+            ALL,
+            4,
+            &Default::default(),
+        );
         assert_eq!(b.0, "build");
         assert_eq!(b.1, "CARGO_BUILD_JOBS=4 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p gate -p queue");
         assert_eq!(t.0, "test");
@@ -1782,16 +2455,28 @@ mod tests {
     #[test_id(t88i6vn)]
     #[test]
     fn no_unit_command_sets_rustflags_so_both_phases_read_the_trees_own_cargo_config() {
-        let [b, t] = unit_commands_with(&["gate".into()], &["queue".into()], ALL, 4, &Default::default());
+        let [b, t] = unit_commands_with(
+            &["gate".into()],
+            &["queue".into()],
+            ALL,
+            4,
+            &Default::default(),
+        );
         for cmd in [&b.1, &t.1] {
-            assert!(!cmd.contains("RUSTFLAGS") && !cmd.contains("--config build.rustflags"), "{cmd}");
+            assert!(
+                !cmd.contains("RUSTFLAGS") && !cmd.contains("--config build.rustflags"),
+                "{cmd}"
+            );
         }
     }
 
     #[test_id(tsffy7m)]
     #[test]
     fn reproduce_line_quotes_values_and_shares_the_test_commands_flags() {
-        let env = vec![("A".to_string(), "x y'z".to_string()), ("PATH".to_string(), "bin".to_string())];
+        let env = vec![
+            ("A".to_string(), "x y'z".to_string()),
+            ("PATH".to_string(), "bin".to_string()),
+        ];
         let line = reproduce_line(&env, "-p gate --lib");
         assert_eq!(
             line,
@@ -1802,7 +2487,13 @@ mod tests {
     #[test_id(tw6sm2e)]
     #[test]
     fn the_dev_profile_keeps_debuginfo_out_of_the_link() {
-        let dev = include_str!("../../Cargo.toml").split("[profile.dev]").nth(1).unwrap().split("\n[").next().unwrap();
+        let dev = include_str!("../../Cargo.toml")
+            .split("[profile.dev]")
+            .nth(1)
+            .unwrap()
+            .split("\n[")
+            .next()
+            .unwrap();
         assert!(dev.contains("split-debuginfo = \"unpacked\""), "{dev}");
     }
 
@@ -1846,11 +2537,7 @@ mod tests {
         assert!(!g.contains("build-fence"));
         // …and its build phase compiles the test harnesses the test phase then reuses.
         let [b, _] = unit_commands(&["tsd".into()], ALL, 4, &Default::default());
-        assert!(
-            b.1.contains(" cargo test --no-run --timings "),
-            "{}",
-            b.1
-        );
+        assert!(b.1.contains(" cargo test --no-run --timings "), "{}", b.1);
     }
 
     #[test_id(tx4m85l)]

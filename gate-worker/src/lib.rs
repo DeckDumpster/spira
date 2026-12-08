@@ -8,9 +8,14 @@ use landing_pass::model::{GateRun, GATE_NOVERDICT};
 
 /// A gate lock holder may legitimately run two full trials, so a waiter waits for both.
 pub fn lock_wait(timeout: Option<&str>, explicit: Option<&str>) -> u64 {
-    let t: u64 = timeout.and_then(|v| v.trim().parse().ok()).filter(|n| *n > 0).unwrap_or(2700);
+    let t: u64 = timeout
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(2700);
     let floor = 2 * t;
-    explicit.and_then(|v| v.trim().parse::<u64>().ok()).map_or(floor, |e| e.max(floor))
+    explicit
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(floor, |e| e.max(floor))
 }
 
 /// The one place a status is read as a verdict. Only a status the gate itself chose may
@@ -21,7 +26,13 @@ pub fn classify(rc: i32, out: String) -> GateRun {
     if gate_chose {
         return GateRun::parse(rc, out);
     }
-    let why = if rc < 0 { "gate-did-not-start" } else if rc == 126 || rc == 127 { "gate-not-found" } else { "gate-killed" };
+    let why = if rc < 0 {
+        "gate-did-not-start"
+    } else if rc == 126 || rc == 127 {
+        "gate-not-found"
+    } else {
+        "gate-killed"
+    };
     let out = format!("{out}\ngate: VERDICT=NO_VERDICT reason={why}\ngate-worker: gate status {rc} — the harness, not the branch\n");
     GateRun::parse(GATE_NOVERDICT, out)
 }

@@ -12,7 +12,15 @@ use crate::control::store::{DutyFilter, DutyMove, DutyRecord, NewDuty, Store};
 use crate::{flag, CANNOT_TELL, REFUSED};
 
 /// The verbs this module answers.
-pub const VERBS: &[&str] = &["create-duty", "show-duty", "list-duties", "change-duty", "close-duty", "mark-duty", "duty-deadlines"];
+pub const VERBS: &[&str] = &[
+    "create-duty",
+    "show-duty",
+    "list-duties",
+    "change-duty",
+    "close-duty",
+    "mark-duty",
+    "duty-deadlines",
+];
 
 /// The most duties one `list-duties` answers, and what it answers with no `--limit`.
 pub const LIST_MAX: usize = 500;
@@ -28,7 +36,10 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("close-duty") => close(store, rest, call),
         Some("mark-duty") => mark(store, rest, call),
         Some("duty-deadlines") => deadlines(store, rest),
-        other => (CANNOT_TELL, format!("{other:?} is not a control-store verb")),
+        other => (
+            CANNOT_TELL,
+            format!("{other:?} is not a control-store verb"),
+        ),
     }
 }
 
@@ -55,29 +66,51 @@ fn usage(verb: &str, why: &str) -> (i32, String) {
 }
 
 fn id_of(args: &[String], verb: &str) -> Result<String, (i32, String)> {
-    args.first().filter(|a| !a.starts_with("--")).cloned().ok_or_else(|| usage(verb, "missing <duty-id>"))
+    args.first()
+        .filter(|a| !a.starts_with("--"))
+        .cloned()
+        .ok_or_else(|| usage(verb, "missing <duty-id>"))
 }
 
 fn instant(args: &[String], verb: &str) -> Result<Option<i64>, (i32, String)> {
-    flag(args, "--deadline").map(|d| d.parse::<i64>().map_err(|_| usage(verb, "--deadline is epoch seconds"))).transpose()
+    flag(args, "--deadline")
+        .map(|d| {
+            d.parse::<i64>()
+                .map_err(|_| usage(verb, "--deadline is epoch seconds"))
+        })
+        .transpose()
 }
 
 fn no_duty(id: &str) -> (i32, String) {
     (1, format!("no duty {id}"))
 }
 
-fn condition(args: &[String], item: Option<&str>, verb: &str) -> Result<Option<Condition>, (i32, String)> {
-    flag(args, "--when").map(|w| Condition::parse(&w, item).map_err(|e| usage(verb, &e))).transpose()
+fn condition(
+    args: &[String],
+    item: Option<&str>,
+    verb: &str,
+) -> Result<Option<Condition>, (i32, String)> {
+    flag(args, "--when")
+        .map(|w| Condition::parse(&w, item).map_err(|e| usage(verb, &e)))
+        .transpose()
 }
 
 fn create<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let verb = "create-duty";
-    let (Some(text), Some(owner)) = (flag(args, "--text").filter(|t| !t.trim().is_empty()), flag(args, "--owner").filter(|o| !o.trim().is_empty())) else {
+    let (Some(text), Some(owner)) = (
+        flag(args, "--text").filter(|t| !t.trim().is_empty()),
+        flag(args, "--owner").filter(|o| !o.trim().is_empty()),
+    ) else {
         return usage(verb, "--text and --owner are required");
     };
     let deadline = match instant(args, verb) {
         Ok(Some(d)) => d,
-        Ok(None) => return usage(verb, "--deadline is required: a duty with no deadline is refused"),
+        Ok(None) => {
+            return usage(
+                verb,
+                "--deadline is required: a duty with no deadline is refused",
+            )
+        }
         Err(e) => return e,
     };
     let item = flag(args, "--item").filter(|i| !i.is_empty());
@@ -86,7 +119,17 @@ fn create<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
         Err(e) => return e,
     };
     let req = Request::new(call.request, &owner, "lc.create-duty");
-    match store.create_duty(&NewDuty { owner: &owner, item: item.as_deref(), condition, deadline, text: &text }, call.now, &req) {
+    match store.create_duty(
+        &NewDuty {
+            owner: &owner,
+            item: item.as_deref(),
+            condition,
+            deadline,
+            text: &text,
+        },
+        call.now,
+        &req,
+    ) {
         Ok(d) => (0, view(&d).to_string()),
         Err(e) => cannot_tell(e),
     }
@@ -112,7 +155,12 @@ fn list<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
         None => None,
         Some(s) => match DutyState::from_str(&s) {
             Some(s) => Some(s),
-            None => return usage(verb, &format!("--state is WAITING, DUE, DONE or WITHDRAWN, not {s:?}")),
+            None => {
+                return usage(
+                    verb,
+                    &format!("--state is WAITING, DUE, DONE or WITHDRAWN, not {s:?}"),
+                )
+            }
         },
     };
     let limit = match flag(args, "--limit").map(|l| l.parse::<usize>()) {
@@ -120,14 +168,30 @@ fn list<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
         Some(Ok(n)) if (1..=LIST_MAX).contains(&n) => n,
         Some(_) => return usage(verb, &format!("--limit is 1 to {LIST_MAX}")),
     };
-    let (owner, item, condition) = (flag(args, "--owner"), flag(args, "--item"), flag(args, "--condition"));
-    let filter = DutyFilter { owner: owner.as_deref(), item: item.as_deref(), state, overdue: args.iter().any(|a| a == "--overdue"), condition: condition.as_deref() };
+    let (owner, item, condition) = (
+        flag(args, "--owner"),
+        flag(args, "--item"),
+        flag(args, "--condition"),
+    );
+    let filter = DutyFilter {
+        owner: owner.as_deref(),
+        item: item.as_deref(),
+        state,
+        overdue: args.iter().any(|a| a == "--overdue"),
+        condition: condition.as_deref(),
+    };
     match store.duties_page(&filter, flag(args, "--after").as_deref(), limit + 1) {
         Ok(mut found) => {
             let more = found.len() > limit;
             found.truncate(limit);
-            let next = more.then(|| found.last().map(|d| d.row.duty_id.clone())).flatten();
-            (0, json!({ "duties": found.iter().map(view).collect::<Vec<_>>(), "next": next }).to_string())
+            let next = more
+                .then(|| found.last().map(|d| d.row.duty_id.clone()))
+                .flatten();
+            (
+                0,
+                json!({ "duties": found.iter().map(view).collect::<Vec<_>>(), "next": next })
+                    .to_string(),
+            )
         }
         Err(e) => cannot_tell(e),
     }
@@ -168,7 +232,20 @@ fn change<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
         return usage(verb, "name what changes: --by, --when or --text");
     }
     let req = Request::new(call.request, &current.row.owner, "lc.change-duty");
-    moved(&id, verb, store.duty_event(&id, DutyEventKind::Change { deadline, condition, text }, call.now, &req))
+    moved(
+        &id,
+        verb,
+        store.duty_event(
+            &id,
+            DutyEventKind::Change {
+                deadline,
+                condition,
+                text,
+            },
+            call.now,
+            &req,
+        ),
+    )
 }
 
 fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
@@ -177,7 +254,10 @@ fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
         Ok(i) => i,
         Err(e) => return e,
     };
-    let (Some(exit), Some(words)) = (flag(args, "--exit"), flag(args, "--text").filter(|t| !t.trim().is_empty())) else {
+    let (Some(exit), Some(words)) = (
+        flag(args, "--exit"),
+        flag(args, "--text").filter(|t| !t.trim().is_empty()),
+    ) else {
         return usage(verb, "--exit done|withdrawn and --text are required");
     };
     let kind = match exit.as_str() {
@@ -204,7 +284,10 @@ fn mark<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
     };
     let req = Request::new(call.request, "duty", "lc.mark-duty");
     match store.duty_event(&id, kind, call.now, &req) {
-        Ok(DutyMove::Refused(Refusal::IllegalTransition { state, event })) => (REFUSED, format!("refused: {verb}: duty {id} is {state}: {event}")),
+        Ok(DutyMove::Refused(Refusal::IllegalTransition { state, event })) => (
+            REFUSED,
+            format!("refused: {verb}: duty {id} is {state}: {event}"),
+        ),
         out => moved(&id, verb, out),
     }
 }
@@ -223,7 +306,10 @@ fn deadlines<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
         Some(_) => return usage(verb, &format!("--limit is 1 to {LIST_MAX}")),
     };
     match store.duties_by_deadline(through, limit) {
-        Ok(found) => (0, json!({ "duties": found.iter().map(view).collect::<Vec<_>>() }).to_string()),
+        Ok(found) => (
+            0,
+            json!({ "duties": found.iter().map(view).collect::<Vec<_>>() }).to_string(),
+        ),
         Err(e) => cannot_tell(e),
     }
 }

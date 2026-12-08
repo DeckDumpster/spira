@@ -35,7 +35,9 @@ fn candidates(b: &SqliteBackend) -> Result<Option<Vec<String>>> {
     }
     let mut stmt = w.conn.prepare(CANDIDATES).map_err(db)?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
-    rows.collect::<std::result::Result<_, _>>().map(Some).map_err(db)
+    rows.collect::<std::result::Result<_, _>>()
+        .map(Some)
+        .map_err(db)
 }
 
 fn raised_at(a: &Value, id: &str) -> Option<i64> {
@@ -44,7 +46,11 @@ fn raised_at(a: &Value, id: &str) -> Option<i64> {
         && a["applied"] == true
         && a["lc_key"] == id
         && a["evidence"]["Hold"]["kind"] == "Ask";
-    if ok { a["at"].as_i64() } else { None }
+    if ok {
+        a["at"].as_i64()
+    } else {
+        None
+    }
 }
 
 fn parse(v: &[u8]) -> Value {
@@ -76,7 +82,11 @@ fn newest_raise(b: &SqliteBackend, id: &str, head: u64) -> Result<Option<(i64, u
         for (main, ev) in pending.iter().zip(b.get_many(&refs, head)?) {
             let Some(ev) = ev else { continue };
             let data = parse(&ev.value)["data"].clone();
-            let branch = if data["refused"] == true { "else" } else { "then" };
+            let branch = if data["refused"] == true {
+                "else"
+            } else {
+                "then"
+            };
             for a in data["evidence"][branch].as_array().into_iter().flatten() {
                 if let Some(at) = raised_at(a, id) {
                     best = best.max(Some((at, *main)));
@@ -94,7 +104,9 @@ fn newest_raise(b: &SqliteBackend, id: &str, head: u64) -> Result<Option<(i64, u
 /// hold could be found for; those records stay as they were. Does nothing on a store already
 /// filled.
 pub(crate) fn fill(b: &SqliteBackend) -> Result<Vec<String>> {
-    let Some(ids) = candidates(b)? else { return Ok(Vec::new()) };
+    let Some(ids) = candidates(b)? else {
+        return Ok(Vec::new());
+    };
     let head = b.head()?;
     let (mut found, mut unfilled) = (Vec::new(), Vec::new());
     for id in &ids {

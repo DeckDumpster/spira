@@ -41,12 +41,16 @@ fn env_has_key(lines: &[(usize, &str)], at: usize) -> bool {
 
 fn workflow_env_has_key(text: &str) -> bool {
     let ls: Vec<(usize, &str)> = text.lines().enumerate().map(|(i, l)| (i + 1, l)).collect();
-    ls.iter().position(|(_, l)| *l == "env:").is_some_and(|i| env_has_key(&ls, i))
+    ls.iter()
+        .position(|(_, l)| *l == "env:")
+        .is_some_and(|i| env_has_key(&ls, i))
 }
 
 fn jobs(text: &str) -> Vec<Job> {
     let ls: Vec<(usize, &str)> = text.lines().enumerate().map(|(i, l)| (i + 1, l)).collect();
-    let Some(start) = ls.iter().position(|(_, l)| *l == "jobs:") else { return Vec::new() };
+    let Some(start) = ls.iter().position(|(_, l)| *l == "jobs:") else {
+        return Vec::new();
+    };
     let mut out: Vec<Job> = Vec::new();
     // Only a step's `run:` is a command; an action's `with:` inputs (a cache `path:`) run nothing.
     let mut in_run = false;
@@ -61,14 +65,28 @@ fn jobs(text: &str) -> Vec<Job> {
             break;
         }
         if indent(l) == 2 && l.trim_end().ends_with(':') {
-            out.push(Job { steps: Vec::new(), has_key: false, stages_path: false });
+            out.push(Job {
+                steps: Vec::new(),
+                has_key: false,
+                stages_path: false,
+            });
         } else if let Some(job) = out.last_mut() {
             if indent(l) == 4 && l.trim() == "env:" && env_has_key(&ls, i) {
                 job.has_key = true;
             }
             if indent(l) == 6 && l.trim_start().starts_with("- ") {
-                let title = l.trim_start().trim_start_matches("- ").trim_start_matches("name:").trim().to_string();
-                job.steps.push(Step { title, line: n, run: String::new(), has_key: false });
+                let title = l
+                    .trim_start()
+                    .trim_start_matches("- ")
+                    .trim_start_matches("name:")
+                    .trim()
+                    .to_string();
+                job.steps.push(Step {
+                    title,
+                    line: n,
+                    run: String::new(),
+                    has_key: false,
+                });
                 in_run = false;
             } else if let Some(step) = job.steps.last_mut() {
                 let t = l.trim_start();
@@ -82,7 +100,10 @@ fn jobs(text: &str) -> Vec<Job> {
                     in_run = t.starts_with("run:");
                 }
                 if in_run && indent(l) >= 8 && !t.starts_with('#') {
-                    step.run.push_str(t.strip_prefix("run:").map_or(l, |r| r.trim_start_matches(['|', '>', '-', ' '])));
+                    step.run.push_str(
+                        t.strip_prefix("run:")
+                            .map_or(l, |r| r.trim_start_matches(['|', '>', '-', ' '])),
+                    );
                     step.run.push('\n');
                 }
             }
@@ -90,7 +111,10 @@ fn jobs(text: &str) -> Vec<Job> {
         i += 1;
     }
     for j in &mut out {
-        j.stages_path = j.steps.iter().any(|s| s.run.contains("PATH=") && (s.run.contains("GITHUB_ENV") || s.run.contains("GITHUB_PATH")));
+        j.stages_path = j.steps.iter().any(|s| {
+            s.run.contains("PATH=")
+                && (s.run.contains("GITHUB_ENV") || s.run.contains("GITHUB_PATH"))
+        });
     }
     out
 }
@@ -99,7 +123,9 @@ fn first_words(run: &str) -> Vec<String> {
     let split = Regex::new(r"&&|\|\||[;|(`\n]|\$\(").expect("static regex");
     let mut out = Vec::new();
     for seg in split.split(run) {
-        let mut words = seg.split_whitespace().skip_while(|w| w.contains('=') && !w.starts_with('-') && !w.starts_with('"'));
+        let mut words = seg
+            .split_whitespace()
+            .skip_while(|w| w.contains('=') && !w.starts_with('-') && !w.starts_with('"'));
         if let Some(w) = words.next() {
             out.push(w.trim_matches('"').to_string());
         }
@@ -108,8 +134,13 @@ fn first_words(run: &str) -> Vec<String> {
 }
 
 fn runs_release_binary(run: &str, bins: &BTreeSet<String>, path_staged: bool) -> bool {
-    let path_ref = Regex::new(r#"(target/release|RUNNER_TEMP"?/build)/[A-Za-z]"#).expect("static regex");
-    let body: String = run.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
+    let path_ref =
+        Regex::new(r#"(target/release|RUNNER_TEMP"?/build)/[A-Za-z]"#).expect("static regex");
+    let body: String = run
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
     if path_ref.is_match(&body) {
         return true;
     }
@@ -135,7 +166,10 @@ pub fn judge(path: &str, text: &str, bins: &BTreeSet<String>) -> Vec<Finding> {
             if s.run.contains(KEY) && s.run.contains("GITHUB_ENV") {
                 written = true;
             }
-            if job.stages_path && s.run.contains("PATH=") && (s.run.contains("GITHUB_ENV") || s.run.contains("GITHUB_PATH")) {
+            if job.stages_path
+                && s.run.contains("PATH=")
+                && (s.run.contains("GITHUB_ENV") || s.run.contains("GITHUB_PATH"))
+            {
                 staged = true;
             }
         }
@@ -188,7 +222,10 @@ mod tests {
     use super::*;
 
     fn bins() -> BTreeSet<String> {
-        ["testenv", "release"].iter().map(|s| s.to_string()).collect()
+        ["testenv", "release"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
     }
 
     const BARE: &str = "jobs:\n  a:\n    runs-on: x\n    steps:\n      - name: stage\n        run: |\n          \"$RUNNER_TEMP/build/release\" build\n";
@@ -204,7 +241,10 @@ mod tests {
     #[test_id(t7jydsj)]
     #[test]
     fn each_source_of_config_makes_it_green() {
-        let step_env = BARE.replace("        run:", "        env:\n          SPIRA_TOML: /x\n        run:");
+        let step_env = BARE.replace(
+            "        run:",
+            "        env:\n          SPIRA_TOML: /x\n        run:",
+        );
         let job_env = BARE.replace("    steps:", "    env:\n      SPIRA_TOML: /x\n    steps:");
         let wf_env = format!("env:\n  SPIRA_TOML: /x\n{BARE}");
         let earlier = BARE.replace("      - name: stage", "      - name: cfg\n        run: printf 'SPIRA_TOML=/x\\n' >> \"$GITHUB_ENV\"\n      - name: stage");
@@ -213,7 +253,11 @@ mod tests {
         for ok in [&step_env, &job_env, &wf_env, &earlier] {
             assert!(judge("w.yml", ok, &bins()).is_empty(), "{ok}");
         }
-        assert_eq!(judge("w.yml", &later, &bins()).len(), 1, "config written after the step does not count");
+        assert_eq!(
+            judge("w.yml", &later, &bins()).len(),
+            1,
+            "config written after the step does not count"
+        );
     }
 
     #[test_id(t8ncn8y)]

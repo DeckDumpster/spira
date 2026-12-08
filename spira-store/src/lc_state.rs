@@ -42,7 +42,9 @@ pub fn is_checkpoint(reason: &str) -> bool {
 }
 
 pub fn snooze_until(reason: &str) -> Option<i64> {
-    let rest = reason.strip_prefix(SNOOZE_PREFIX).or_else(|| reason.strip_prefix(CHECKPOINT_PREFIX))?;
+    let rest = reason
+        .strip_prefix(SNOOZE_PREFIX)
+        .or_else(|| reason.strip_prefix(CHECKPOINT_PREFIX))?;
     rest.split_whitespace().next()?.parse().ok()
 }
 
@@ -155,7 +157,13 @@ pub fn holds(v: Option<&Value>) -> Result<Vec<String>, String> {
         },
         Some(other) => return Err(format!("holds is not a JSON array: {other}")),
     };
-    arr.into_iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| format!("a hold is not a name: {x}"))).collect()
+    arr.into_iter()
+        .map(|x| {
+            x.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("a hold is not a name: {x}"))
+        })
+        .collect()
 }
 
 /// The `stack` column: a JSON object keyed by prerequisite id, as an object or as JSON text.
@@ -164,7 +172,8 @@ fn stack(v: Option<&Value>) -> Result<Vec<String>, String> {
     let obj = match v {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::String(s)) if s.trim().is_empty() => return Ok(Vec::new()),
-        Some(Value::String(s)) => serde_json::from_str::<Value>(s).map_err(|_| format!("stack is not a JSON object: {s:?}"))?,
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s)
+            .map_err(|_| format!("stack is not a JSON object: {s:?}"))?,
         Some(o) => o.clone(),
     };
     match obj {
@@ -177,7 +186,11 @@ fn stack(v: Option<&Value>) -> Result<Vec<String>, String> {
 fn lease(v: Option<&Value>) -> Result<Option<i64>, String> {
     match scalar(v).filter(|x| !x.trim().is_empty()) {
         None => Ok(None),
-        Some(x) => x.trim().parse::<f64>().map(|f| Some(f as i64)).map_err(|_| format!("lease_until is not a number: {x:?}")),
+        Some(x) => x
+            .trim()
+            .parse::<f64>()
+            .map(|f| Some(f as i64))
+            .map_err(|_| format!("lease_until is not a number: {x:?}")),
     }
 }
 
@@ -216,18 +229,24 @@ pub fn row_of(r: &Value) -> Result<Row, String> {
 /// `spira-lc list`'s JSON array. A row whose columns do not parse is an error for the whole
 /// answer, never a row with its holds or stack read as empty.
 pub fn parse_rows(text: &str) -> Result<Vec<Row>, String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc list: not JSON: {e}"))?;
+    let v: Value =
+        serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc list: not JSON: {e}"))?;
     let Value::Array(a) = v else {
         return Err("spira-lc list: not a JSON array".into());
     };
-    let rows = a.iter().map(row_of).collect::<Result<Vec<_>, _>>().map_err(|e| format!("spira-lc list: {e}"))?;
+    let rows = a
+        .iter()
+        .map(row_of)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("spira-lc list: {e}"))?;
     Ok(rows.into_iter().filter(|r| !r.bead_id.is_empty()).collect())
 }
 
 /// `spira-lc show <id>`'s `{"bead": {...}, "delivery": ...}`, as printed with exit 0. An
 /// answer that carries no bead is an error: "no row" is exit 1, never a shape of exit 0's text.
 pub fn parse_show(text: &str) -> Result<Option<Row>, String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc show: not JSON: {e}"))?;
+    let v: Value =
+        serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc show: not JSON: {e}"))?;
     let Some(b) = v.get("bead").filter(|b| b.is_object()) else {
         return Err("spira-lc show: the answer carries no bead".into());
     };
@@ -242,7 +261,12 @@ pub fn parse_show(text: &str) -> Result<Option<Row>, String> {
 fn run_on(c: &LcClient, args: &[&str]) -> Result<(i32, String), String> {
     let r = c.call(args)?;
     if r.code != 0 && r.code != 1 {
-        return Err(format!("spira-lc {} exited {}: {}", args.join(" "), r.code, r.why()));
+        return Err(format!(
+            "spira-lc {} exited {}: {}",
+            args.join(" "),
+            r.code,
+            r.why()
+        ));
     }
     Ok((r.code, r.out))
 }
@@ -411,7 +435,11 @@ impl Bead {
 
     /// The holds that keep a claim off the bead: every hold but `wait`, which a claim passes.
     pub fn blocking_holds(&self) -> Vec<HoldKind> {
-        self.holds.iter().copied().filter(|h| *h != HoldKind::Wait).collect()
+        self.holds
+            .iter()
+            .copied()
+            .filter(|h| *h != HoldKind::Wait)
+            .collect()
     }
 }
 
@@ -423,10 +451,25 @@ pub fn bead_of(r: &Value) -> Result<Bead, String> {
     if row.bead_id.is_empty() {
         return Err("a row has no bead_id".into());
     }
-    let state = BeadState::from_str(&row.state).ok_or_else(|| at(format!("unknown state {:?}", row.state)))?;
-    let holds = row.holds.iter().map(|h| hold_kind(h).ok_or_else(|| at(format!("unknown hold {h:?}")))).collect::<Result<Vec<_>, _>>()?;
-    let phase = row.phase.as_deref().map(|p| DwarfPhase::from_str(p).ok_or_else(|| at(format!("unknown dwarf phase {p:?}")))).transpose()?;
-    let disposition = row.disposition.as_deref().map(|d| DispositionStatus::from_str(d).ok_or_else(|| at(format!("unknown disposition {d:?}")))).transpose()?;
+    let state = BeadState::from_str(&row.state)
+        .ok_or_else(|| at(format!("unknown state {:?}", row.state)))?;
+    let holds = row
+        .holds
+        .iter()
+        .map(|h| hold_kind(h).ok_or_else(|| at(format!("unknown hold {h:?}"))))
+        .collect::<Result<Vec<_>, _>>()?;
+    let phase = row
+        .phase
+        .as_deref()
+        .map(|p| DwarfPhase::from_str(p).ok_or_else(|| at(format!("unknown dwarf phase {p:?}"))))
+        .transpose()?;
+    let disposition = row
+        .disposition
+        .as_deref()
+        .map(|d| {
+            DispositionStatus::from_str(d).ok_or_else(|| at(format!("unknown disposition {d:?}")))
+        })
+        .transpose()?;
     Ok(Bead {
         version: scalar(r.get("version")).filter(|v| !v.is_empty()),
         bead_id: row.bead_id,
@@ -484,11 +527,15 @@ pub fn holds_on(c: &LcClient, id: &str) -> Lookup<Vec<HoldKind>> {
 
 /// `spira-lc list`'s JSON array, typed. One row that does not parse fails the whole answer.
 pub fn beads_of(text: &str) -> Result<Vec<Bead>, String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc list: not JSON: {e}"))?;
+    let v: Value =
+        serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc list: not JSON: {e}"))?;
     let Value::Array(a) = v else {
         return Err("spira-lc list: not a JSON array".into());
     };
-    a.iter().map(bead_of).collect::<Result<Vec<_>, _>>().map_err(|e| format!("spira-lc list: {e}"))
+    a.iter()
+        .map(bead_of)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("spira-lc list: {e}"))
 }
 
 /// The rows in `state`, typed, through `c`. Err is "cannot tell": a caller that cannot read
@@ -497,7 +544,12 @@ pub fn beads_on(c: &LcClient, state: BeadState) -> Result<Vec<Bead>, String> {
     let argv = ["list", "--state", state.as_str()];
     let r = c.call(&argv)?;
     if r.code != 0 {
-        return Err(format!("spira-lc {} exited {}: {}", argv.join(" "), r.code, r.why()));
+        return Err(format!(
+            "spira-lc {} exited {}: {}",
+            argv.join(" "),
+            r.code,
+            r.why()
+        ));
     }
     beads_of(&r.out)
 }
@@ -514,13 +566,22 @@ pub struct HoldsAnswer {
 
 impl HoldsAnswer {
     pub fn of(b: &Bead) -> Self {
-        HoldsAnswer { bead_id: b.bead_id.clone(), state: b.state.as_str().into(), holds: b.holds.iter().map(|h| h.as_str().to_string()).collect() }
+        HoldsAnswer {
+            bead_id: b.bead_id.clone(),
+            state: b.state.as_str().into(),
+            holds: b.holds.iter().map(|h| h.as_str().to_string()).collect(),
+        }
     }
 
     /// The answer typed back: an unknown state or hold is an error, never dropped.
     pub fn typed(&self) -> Result<(BeadState, Vec<HoldKind>), String> {
-        let state = BeadState::from_str(&self.state).ok_or_else(|| format!("unknown state {:?}", self.state))?;
-        let holds = self.holds.iter().map(|h| hold_kind(h).ok_or_else(|| format!("unknown hold {h:?}"))).collect::<Result<_, _>>()?;
+        let state = BeadState::from_str(&self.state)
+            .ok_or_else(|| format!("unknown state {:?}", self.state))?;
+        let holds = self
+            .holds
+            .iter()
+            .map(|h| hold_kind(h).ok_or_else(|| format!("unknown hold {h:?}")))
+            .collect::<Result<_, _>>()?;
         Ok((state, holds))
     }
 }
@@ -530,7 +591,10 @@ impl HoldsAnswer {
 /// cannot tell, and exit 0 must parse.
 pub fn holds_answer_from(code: i32, stdout: &str, why: &str) -> Lookup<(BeadState, Vec<HoldKind>)> {
     match code {
-        0 => match serde_json::from_str::<HoldsAnswer>(stdout.trim()).map_err(|e| e.to_string()).and_then(|a| a.typed()) {
+        0 => match serde_json::from_str::<HoldsAnswer>(stdout.trim())
+            .map_err(|e| e.to_string())
+            .and_then(|a| a.typed())
+        {
             Ok(t) => Lookup::Found(t),
             Err(e) => Lookup::CannotTell(format!("spira-lc holds --json: {e}")),
         },
@@ -550,7 +614,11 @@ mod tests {
         assert!(wait_expired(&snooze_reason(100), 100));
         assert!(wait_expired(&checkpoint_reason(100), 101));
         assert!(!wait_expired("sp-abc12", i64::MAX));
-        assert!(still_snoozed(&snooze_reason(100), 99) && !still_snoozed(&snooze_reason(100), 100) && !still_snoozed("sp-abc12", 0));
+        assert!(
+            still_snoozed(&snooze_reason(100), 99)
+                && !still_snoozed(&snooze_reason(100), 100)
+                && !still_snoozed("sp-abc12", 0)
+        );
     }
 
     #[test_id(tikte2f)]
@@ -560,7 +628,10 @@ mod tests {
         assert_eq!(snooze_until(&r), Some(1_900_000_000));
         assert!(is_checkpoint(&r) && !is_checkpoint(&snooze_reason(5)));
         assert_eq!(snooze_until(&snooze_reason(5)), Some(5));
-        assert_eq!(snooze_until("snooze-until:7 because the upstream lands"), Some(7));
+        assert_eq!(
+            snooze_until("snooze-until:7 because the upstream lands"),
+            Some(7)
+        );
         assert_eq!(snooze_until("snooze-until:soon"), None);
         assert!(names_directive("see snooze-until:7") && !names_directive("blocker unlanded"));
     }
@@ -568,15 +639,31 @@ mod tests {
     #[test_id(tpuuuxp)]
     #[test]
     fn a_superseded_row_carries_its_successor_as_the_reason() {
-        let r = row_of(&serde_json::json!({"bead_id": "sp-a", "state": "SUPERSEDED", "reason": "sp-x"})).unwrap();
+        let r = row_of(
+            &serde_json::json!({"bead_id": "sp-a", "state": "SUPERSEDED", "reason": "sp-x"}),
+        )
+        .unwrap();
         assert_eq!(r.reason.as_deref(), Some("sp-x"));
-        assert_eq!(row_of(&serde_json::json!({"bead_id": "sp-a", "state": "READY"})).unwrap().reason, None);
+        assert_eq!(
+            row_of(&serde_json::json!({"bead_id": "sp-a", "state": "READY"}))
+                .unwrap()
+                .reason,
+            None
+        );
     }
 
     #[test_id(tvjs2ck)]
     #[test]
     fn predicates_name_the_old_bd_decisions() {
-        for s in ["SUBMITTED", "CERTIFIED", "IN_DELIVERY", "LANDED", "SUPERSEDED", "DROPPED", "DONE"] {
+        for s in [
+            "SUBMITTED",
+            "CERTIFIED",
+            "IN_DELIVERY",
+            "LANDED",
+            "SUPERSEDED",
+            "DROPPED",
+            "DONE",
+        ] {
             assert!(past_builder(s), "{s}");
         }
         for s in ["READY", "WORKING", "REWORK", ""] {
@@ -598,7 +685,11 @@ mod tests {
         assert_eq!(rows[0].holds, vec!["wait"]);
         assert_eq!(rows[0].lease_until, Some(17));
         assert_eq!(rows[1].holder, None);
-        let one = parse_show(r#"{"bead":{"bead_id":"sp-c","state":"LANDED","holds":["poison"]},"delivery":null}"#).unwrap().unwrap();
+        let one = parse_show(
+            r#"{"bead":{"bead_id":"sp-c","state":"LANDED","holds":["poison"]},"delivery":null}"#,
+        )
+        .unwrap()
+        .unwrap();
         assert!(one.terminal() && one.held("poison"));
         assert!(parse_rows("{}").is_err());
     }
@@ -609,7 +700,10 @@ mod tests {
     fn a_holds_column_that_does_not_parse_is_an_error_never_no_holds() {
         let bad = r#"[{"bead_id":"sp-a","state":"READY","holds":"cannot tell: deadline"}]"#;
         assert!(parse_rows(bad).is_err(), "{:?}", parse_rows(bad));
-        assert!(parse_show(r#"{"bead":{"bead_id":"sp-a","state":"READY","holds":{"poison":1}}}"#).is_err());
+        assert!(
+            parse_show(r#"{"bead":{"bead_id":"sp-a","state":"READY","holds":{"poison":1}}}"#)
+                .is_err()
+        );
         assert!(parse_rows(r#"[{"bead_id":"sp-a","state":"READY","holds":null},{"bead_id":"sp-b","state":"READY","holds":""}]"#).is_ok());
     }
 
@@ -626,7 +720,9 @@ mod tests {
     #[test]
     fn a_stack_or_lease_that_does_not_parse_is_an_error() {
         assert!(parse_rows(r#"[{"bead_id":"sp-a","state":"WORKING","stack":"[oops"}]"#).is_err());
-        assert!(parse_rows(r#"[{"bead_id":"sp-a","state":"WORKING","lease_until":"soon"}]"#).is_err());
+        assert!(
+            parse_rows(r#"[{"bead_id":"sp-a","state":"WORKING","lease_until":"soon"}]"#).is_err()
+        );
         assert!(parse_rows(r#"[{"bead_id":"sp-a","state":"WORKING","express":"maybe"}]"#).is_err());
     }
 
@@ -634,7 +730,9 @@ mod tests {
     #[test]
     fn the_typed_read_is_enums_and_cannot_tell_is_a_variant() {
         let ok = r#"{"bead":{"bead_id":"sp-a","state":"WORKING","holder":"d1","holds":"[\"poison\",\"wait\"]","dwarf_phase":"building","version":"7"},"delivery":null}"#;
-        let Lookup::Found(b) = bead_from(0, ok, "") else { panic!("{:?}", bead_from(0, ok, "")) };
+        let Lookup::Found(b) = bead_from(0, ok, "") else {
+            panic!("{:?}", bead_from(0, ok, ""))
+        };
         assert_eq!(b.state, BeadState::Working);
         assert_eq!(b.holds, vec![HoldKind::Poison, HoldKind::Wait]);
         assert_eq!(b.blocking_holds(), vec![HoldKind::Poison]);
@@ -642,16 +740,42 @@ mod tests {
         assert_eq!(b.version.as_deref(), Some("7"));
         assert_eq!(bead_from(1, "{}", ""), Lookup::NoRow);
         assert!(bead_from(2, "", "cannot tell: deadline").is_cannot_tell());
-        assert!(bead_from(0, "usage: spira-lc show <id>", "").is_cannot_tell(), "usage text is never a row");
-        assert!(bead_from(0, r#"{"bead":{"bead_id":"sp-a","state":"WEIRD"}}"#, "").is_cannot_tell(), "an unknown state is never a default");
-        assert!(bead_from(0, r#"{"bead":{"bead_id":"sp-a","state":"READY","holds":["frozen"]}}"#, "").is_cannot_tell(), "an unknown hold is never dropped");
+        assert!(
+            bead_from(0, "usage: spira-lc show <id>", "").is_cannot_tell(),
+            "usage text is never a row"
+        );
+        assert!(
+            bead_from(0, r#"{"bead":{"bead_id":"sp-a","state":"WEIRD"}}"#, "").is_cannot_tell(),
+            "an unknown state is never a default"
+        );
+        assert!(
+            bead_from(
+                0,
+                r#"{"bead":{"bead_id":"sp-a","state":"READY","holds":["frozen"]}}"#,
+                ""
+            )
+            .is_cannot_tell(),
+            "an unknown hold is never dropped"
+        );
         assert_eq!(hold_kind("operator"), Some(HoldKind::Manual));
         let a = HoldsAnswer::of(&b);
-        assert_eq!(serde_json::to_string(&a).unwrap(), r#"{"bead_id":"sp-a","state":"WORKING","holds":["poison","wait"]}"#);
-        assert_eq!(holds_answer_from(0, &serde_json::to_string(&a).unwrap(), ""), Lookup::Found((BeadState::Working, vec![HoldKind::Poison, HoldKind::Wait])));
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            r#"{"bead_id":"sp-a","state":"WORKING","holds":["poison","wait"]}"#
+        );
+        assert_eq!(
+            holds_answer_from(0, &serde_json::to_string(&a).unwrap(), ""),
+            Lookup::Found((BeadState::Working, vec![HoldKind::Poison, HoldKind::Wait]))
+        );
         assert_eq!(holds_answer_from(1, "", ""), Lookup::NoRow);
-        assert!(holds_answer_from(0, "poison\nwait", "").is_cannot_tell(), "the text form is never read as the typed one");
+        assert!(
+            holds_answer_from(0, "poison\nwait", "").is_cannot_tell(),
+            "the text form is never read as the typed one"
+        );
         assert!(holds_answer_from(2, "", "x").is_cannot_tell());
-        assert!(beads_of(r#"[{"bead_id":"sp-a","state":"READY"},{"bead_id":"sp-b","state":"NOPE"}]"#).is_err());
+        assert!(beads_of(
+            r#"[{"bead_id":"sp-a","state":"READY"},{"bead_id":"sp-b","state":"NOPE"}]"#
+        )
+        .is_err());
     }
 }

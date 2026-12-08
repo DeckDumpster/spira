@@ -66,9 +66,18 @@ fn on_sqlite_across_days(body: fn(&Store<SqliteBackend>)) {
     let commits = b.head().unwrap();
     let day_files = std::fs::read_dir(dir.path())
         .unwrap()
-        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("control.events-"))
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("control.events-")
+        })
         .count();
-    assert!(commits < 5 || day_files > 1, "{commits} commits left the events in {day_files} events file(s), not several");
+    assert!(
+        commits < 5 || day_files > 1,
+        "{commits} commits left the events in {day_files} events file(s), not several"
+    );
 }
 
 /// Each scenario once on the reference backend and once on SQLite, both on the virtual clock.
@@ -81,17 +90,50 @@ macro_rules! on_each_backend {
 }
 
 on_each_backend!(
-    #[test_id(tvsxi11)] #[test_id(tohw0o9)] #[test_id(trm6c67)] a_watch_resumed_from_a_revision_sees_every_later_change_exactly_once,
-    #[test_id(t2ojdvo)] #[test_id(tf19jao)] #[test_id(tr4bh4s)] after_history_is_forgotten_a_watch_answers_too_old_with_no_rows_and_the_revision_to_resume_from,
-    #[test_id(t6d6e12)] #[test_id(tlq87qb)] #[test_id(tbrcvpt)] history_lists_a_beads_changes_in_order_with_its_refusals_and_lost_races,
-    #[test_id(t7q36wp)] #[test_id(tqvmtel)] #[test_id(tjit989)] history_outlives_forgetting_revisions,
-    #[test_id(ts015jv)] #[test_id(t1s7qfs)] #[test_id(t5ns9a2)] event_seq_names_only_the_beads_with_an_applied_event_after_the_revision,
-    #[test_id(tiqdhhr)] #[test_id(ttfdr44)] #[test_id(tt567iq)] audits_answers_the_applied_and_refused_events_after_a_revision_in_pages,
-    #[test_id(txekrgw)] #[test_id(tzjwb90)] #[test_id(tcjdjjx)] a_watch_of_several_prefixes_delivers_each_and_nothing_else,
-    #[test_id(tuwfa4a)] #[test_id(tnv1j62)] #[test_id(t0ulz44)] store_usage_of_a_backend_that_keeps_no_history_still_pages_by_prefix,
-    #[test_id(ttl2nv3)] #[test_id(t3y6ert)] #[test_id(te7qxcx)] store_usage_answers_one_bounded_page_with_a_cursor_and_refuses_a_page_above_the_cap,
-    #[test_id(tr12lrv)] #[test_id(tmrhurf)] #[test_id(t4oux0v)] backfill_history_audits_rewrites_legacy_entries_and_leaves_history_unchanged,
-    #[test_id(trirgic)] #[test_id(t2su6l2)] #[test_id(tvg0eee)] backfill_history_audits_names_an_entry_whose_events_key_is_gone_and_leaves_it,
+    #[test_id(tvsxi11)]
+    #[test_id(tohw0o9)]
+    #[test_id(trm6c67)]
+    a_watch_resumed_from_a_revision_sees_every_later_change_exactly_once,
+    #[test_id(t2ojdvo)]
+    #[test_id(tf19jao)]
+    #[test_id(tr4bh4s)]
+    after_history_is_forgotten_a_watch_answers_too_old_with_no_rows_and_the_revision_to_resume_from,
+    #[test_id(t6d6e12)]
+    #[test_id(tlq87qb)]
+    #[test_id(tbrcvpt)]
+    history_lists_a_beads_changes_in_order_with_its_refusals_and_lost_races,
+    #[test_id(t7q36wp)]
+    #[test_id(tqvmtel)]
+    #[test_id(tjit989)]
+    history_outlives_forgetting_revisions,
+    #[test_id(ts015jv)]
+    #[test_id(t1s7qfs)]
+    #[test_id(t5ns9a2)]
+    event_seq_names_only_the_beads_with_an_applied_event_after_the_revision,
+    #[test_id(tiqdhhr)]
+    #[test_id(ttfdr44)]
+    #[test_id(tt567iq)]
+    audits_answers_the_applied_and_refused_events_after_a_revision_in_pages,
+    #[test_id(txekrgw)]
+    #[test_id(tzjwb90)]
+    #[test_id(tcjdjjx)]
+    a_watch_of_several_prefixes_delivers_each_and_nothing_else,
+    #[test_id(tuwfa4a)]
+    #[test_id(tnv1j62)]
+    #[test_id(t0ulz44)]
+    store_usage_of_a_backend_that_keeps_no_history_still_pages_by_prefix,
+    #[test_id(ttl2nv3)]
+    #[test_id(t3y6ert)]
+    #[test_id(te7qxcx)]
+    store_usage_answers_one_bounded_page_with_a_cursor_and_refuses_a_page_above_the_cap,
+    #[test_id(tr12lrv)]
+    #[test_id(tmrhurf)]
+    #[test_id(t4oux0v)]
+    backfill_history_audits_rewrites_legacy_entries_and_leaves_history_unchanged,
+    #[test_id(trirgic)]
+    #[test_id(t2su6l2)]
+    #[test_id(tvg0eee)]
+    backfill_history_audits_names_an_entry_whose_events_key_is_gone_and_leaves_it,
 );
 
 #[test_id(t3xghs3)]
@@ -107,9 +149,7 @@ fn a_sqlite_watch_above_the_head_answers_future_rev() {
 }
 
 /// A watch from a revision the history ring has turned past is `too_old`, and resumes from the head.
-fn once_the_ring_has_turned_a_watch_answers_too_old_with_no_rows_listed<B: Backend>(
-    s: &Store<B>,
-) {
+fn once_the_ring_has_turned_a_watch_answers_too_old_with_no_rows_listed<B: Backend>(s: &Store<B>) {
     create(s, "sp-a");
     let old = toggle(s, "sp-a", 1);
     for n in 2..80 {
@@ -118,7 +158,10 @@ fn once_the_ring_has_turned_a_watch_answers_too_old_with_no_rows_listed<B: Backe
     let w = watch(s, keys::LIFECYCLE, old);
     assert!(w["too_old"]["compacted"].as_u64().unwrap() > old, "{w}");
     assert_eq!(w["items"], serde_json::json!([]), "{w}");
-    assert_eq!(w["list_rev"].as_u64().unwrap(), s.contract().head().unwrap());
+    assert_eq!(
+        w["list_rev"].as_u64().unwrap(),
+        s.contract().head().unwrap()
+    );
 }
 
 #[test_id(tgtikq3)]
@@ -257,13 +300,29 @@ fn a_watch_above_the_head_answers_future_rev<B: Backend>(s: &Store<B>) {
     create(s, "sp-a");
     let head = s.contract().head().unwrap();
     let w = watch(s, keys::LIFECYCLE, head + 1);
-    assert_eq!(w["future_rev"], serde_json::json!({ "rev": head + 1, "head": head }), "{w}");
+    assert_eq!(
+        w["future_rev"],
+        serde_json::json!({ "rev": head + 1, "head": head }),
+        "{w}"
+    );
     assert_eq!(w["items"], serde_json::Value::Null, "{w}");
-    let (code, out) = verbs::run(s, &["watch".into(), keys::LIFECYCLE.into(), "--from-rev".into(), (head + 1).to_string(), "--wait-ms".into(), "0".into()]);
+    let (code, out) = verbs::run(
+        s,
+        &[
+            "watch".into(),
+            keys::LIFECYCLE.into(),
+            "--from-rev".into(),
+            (head + 1).to_string(),
+            "--wait-ms".into(),
+            "0".into(),
+        ],
+    );
     assert_eq!(code, 0, "{out}");
 }
 
-fn after_history_is_forgotten_a_watch_answers_too_old_with_no_rows_and_the_revision_to_resume_from<B: Backend>(
+fn after_history_is_forgotten_a_watch_answers_too_old_with_no_rows_and_the_revision_to_resume_from<
+    B: Backend,
+>(
     s: &Store<B>,
 ) {
     create(s, "sp-a");
@@ -273,7 +332,11 @@ fn after_history_is_forgotten_a_watch_answers_too_old_with_no_rows_and_the_revis
     s.contract().compact(compacted).unwrap();
     let w = watch(s, keys::LIFECYCLE, old);
     assert_eq!(w["too_old"]["compacted"], compacted, "{w}");
-    assert_eq!(w["items"], serde_json::json!([]), "a too_old answer reads no rows: {w}");
+    assert_eq!(
+        w["items"],
+        serde_json::json!([]),
+        "a too_old answer reads no rows: {w}"
+    );
     let list_rev = w["list_rev"].as_u64().unwrap();
     assert_eq!(list_rev, s.contract().head().unwrap());
     let later = toggle(s, "sp-a", 3);
@@ -303,7 +366,16 @@ fn history_lists_a_beads_changes_in_order_with_its_refusals_and_lost_races<B: Ba
     let mut row = stale.value.row.clone();
     row.version += 1;
     let Outcome::LostRace { rev } = s
-        .write("sp-a", &ev, &stale, &item, row, None, None, &req("sp-a-stale"))
+        .write(
+            "sp-a",
+            &ev,
+            &stale,
+            &item,
+            row,
+            None,
+            None,
+            &req("sp-a-stale"),
+        )
         .unwrap()
     else {
         panic!("the stale write applied")
@@ -391,26 +463,54 @@ fn history_reads_a_beads_keys_in_pages_and_their_events_in_chunks_at_one_revisio
         let head = s.contract().head().unwrap();
         s.contract()
             .backend()
-            .commit(head, &[Write::Put {
-                key: keys::history_entry("sp-a", 0, &format!("import-{n}")),
-                value: Object::new(serde_json::json!({ "seq": n + 1, "audit": audit })).encode(),
-                create_rev: Rev::new(head + 1, 0),
-                prev: None,
-            }])
+            .commit(
+                head,
+                &[Write::Put {
+                    key: keys::history_entry("sp-a", 0, &format!("import-{n}")),
+                    value: Object::new(serde_json::json!({ "seq": n + 1, "audit": audit }))
+                        .encode(),
+                    create_rev: Rev::new(head + 1, 0),
+                    prev: None,
+                }],
+            )
             .unwrap();
     }
-    let seqs = |h: &Value| -> Vec<u64> { h.as_array().unwrap().iter().map(|r| r["seq"].as_u64().unwrap()).collect() };
+    let seqs = |h: &Value| -> Vec<u64> {
+        h.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["seq"].as_u64().unwrap())
+            .collect()
+    };
     s.contract().backend().take();
     let h = call(&s, &["history", "sp-a"]);
     let reads = s.contract().backend().take();
     let history_keys = txns + 1 + imported;
     let bound = 1 + history_keys.div_ceil(RECORD_CHUNK);
-    assert!(reads.len() <= bound, "{} reads, over {bound}: {reads:?}", reads.len());
-    assert!(!reads.iter().any(|(_, key, _)| key.starts_with("events/")), "{reads:?}");
-    assert!(reads.iter().all(|(_, _, n)| *n <= RECORD_CHUNK), "{reads:?}");
+    assert!(
+        reads.len() <= bound,
+        "{} reads, over {bound}: {reads:?}",
+        reads.len()
+    );
+    assert!(
+        !reads.iter().any(|(_, key, _)| key.starts_with("events/")),
+        "{reads:?}"
+    );
+    assert!(
+        reads.iter().all(|(_, _, n)| *n <= RECORD_CHUNK),
+        "{reads:?}"
+    );
     let got = seqs(&h);
-    assert_eq!(got[..imported], [1, 2, 3], "the imported changes come first, at their old seqs");
-    assert_eq!(got[got.len() - txns..], revs[..], "then each txn's change in revision order");
+    assert_eq!(
+        got[..imported],
+        [1, 2, 3],
+        "the imported changes come first, at their old seqs"
+    );
+    assert_eq!(
+        got[got.len() - txns..],
+        revs[..],
+        "then each txn's change in revision order"
+    );
     assert_eq!(call(&s, &["history", "sp-a", "--machine", "bead"]), h);
 }
 
@@ -419,28 +519,40 @@ fn make_legacy<B: Backend>(s: &Store<B>, id: &str) -> usize {
     use state_store::{Selector, Write};
     let page = s
         .contract()
-        .list_page(&[keys::history(id).as_str()], &Selector::Everything, 1_000, None)
+        .list_page(
+            &[keys::history(id).as_str()],
+            &Selector::Everything,
+            1_000,
+            None,
+        )
         .unwrap();
     let mut n = 0;
     for it in page.items {
         let head = s.contract().head().unwrap();
-        let events = s.contract().get(&state_store::events_key(it.mod_rev.main)).unwrap().unwrap();
+        let events = s
+            .contract()
+            .get(&state_store::events_key(it.mod_rev.main))
+            .unwrap()
+            .unwrap();
         s.contract()
             .backend()
-            .commit(head, &[
-                Write::Put {
-                    key: it.key.clone(),
-                    value: state_store::Object::new(serde_json::json!({})).encode(),
-                    create_rev: it.create_rev,
-                    prev: Some(it.mod_rev),
-                },
-                Write::Put {
-                    key: state_store::events_key(head + 1),
-                    value: events.value.encode(),
-                    create_rev: state_store::Rev::new(head + 1, 0),
-                    prev: None,
-                },
-            ])
+            .commit(
+                head,
+                &[
+                    Write::Put {
+                        key: it.key.clone(),
+                        value: state_store::Object::new(serde_json::json!({})).encode(),
+                        create_rev: it.create_rev,
+                        prev: Some(it.mod_rev),
+                    },
+                    Write::Put {
+                        key: state_store::events_key(head + 1),
+                        value: events.value.encode(),
+                        create_rev: state_store::Rev::new(head + 1, 0),
+                        prev: None,
+                    },
+                ],
+            )
             .unwrap();
         n += 1;
     }
@@ -451,7 +563,11 @@ fn make_legacy<B: Backend>(s: &Store<B>, id: &str) -> usize {
 /// events key of `rev`, so a backlog above the backfill cap costs one write, not `n` applies.
 fn legacy_backlog<B: Backend>(s: &Store<B>, id: &str, rev: u64, n: usize) {
     use state_store::{Object, Rev, Write};
-    let events = s.contract().get(&state_store::events_key(rev)).unwrap().unwrap();
+    let events = s
+        .contract()
+        .get(&state_store::events_key(rev))
+        .unwrap()
+        .unwrap();
     let head = s.contract().head().unwrap();
     let mut writes: Vec<Write> = (0..n)
         .map(|k| Write::Put {
@@ -486,7 +602,13 @@ fn a_beads_history_outlives_the_events_day_file_that_held_its_changes() {
         for n in 0..150 {
             toggle(s, "sp-b", n);
         }
-        assert!(s.contract().get(&state_store::events_key(revs[0])).unwrap().is_none(), "the day file still holds the first change");
+        assert!(
+            s.contract()
+                .get(&state_store::events_key(revs[0]))
+                .unwrap()
+                .is_none(),
+            "the day file still holds the first change"
+        );
         let got: Vec<u64> = call(s, &["history", "sp-a"])
             .as_array()
             .unwrap()
@@ -497,7 +619,9 @@ fn a_beads_history_outlives_the_events_day_file_that_held_its_changes() {
     });
 }
 
-fn backfill_history_audits_rewrites_legacy_entries_and_leaves_history_unchanged<B: Backend>(s: &Store<B>) {
+fn backfill_history_audits_rewrites_legacy_entries_and_leaves_history_unchanged<B: Backend>(
+    s: &Store<B>,
+) {
     create(s, "sp-a");
     toggle(s, "sp-a", 1);
     refused(s, "sp-a", 2);
@@ -506,41 +630,75 @@ fn backfill_history_audits_rewrites_legacy_entries_and_leaves_history_unchanged<
     let legacy = make_legacy(s, "sp-a");
     let before = call(s, &["history", "sp-a"]);
     let unseq = |h: &Value| -> Vec<Value> {
-        h.as_array().unwrap().iter().map(|r| { let mut r = r.clone(); r.as_object_mut().unwrap().remove("seq"); r }).collect()
+        h.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r.as_object_mut().unwrap().remove("seq");
+                r
+            })
+            .collect()
     };
-    assert_eq!(unseq(&before), unseq(&inline), "the legacy path reads the same changes");
+    assert_eq!(
+        unseq(&before),
+        unseq(&inline),
+        "the legacy path reads the same changes"
+    );
 
     let head = s.contract().head().unwrap();
     let dry = backfill(s, "--dry-run");
     assert_eq!(dry, format!("backfill-history-audits: {legacy} would rewrite, 0 already inline, 0 lost (dry run; --apply to write)"));
-    assert_eq!(s.contract().head().unwrap(), head, "a dry run writes nothing");
+    assert_eq!(
+        s.contract().head().unwrap(),
+        head,
+        "a dry run writes nothing"
+    );
     let done = backfill(s, "--apply");
-    assert_eq!(done, format!("backfill-history-audits: {legacy} rewritten, 0 already inline, 0 lost"));
-    assert_eq!(call(s, &["history", "sp-a"]), before, "byte-identical after the rewrite");
+    assert_eq!(
+        done,
+        format!("backfill-history-audits: {legacy} rewritten, 0 already inline, 0 lost")
+    );
+    assert_eq!(
+        call(s, &["history", "sp-a"]),
+        before,
+        "byte-identical after the rewrite"
+    );
     let again = backfill(s, "--apply");
-    assert_eq!(again, format!("backfill-history-audits: 0 rewritten, {legacy} already inline, 0 lost"));
+    assert_eq!(
+        again,
+        format!("backfill-history-audits: 0 rewritten, {legacy} already inline, 0 lost")
+    );
 }
 
-fn backfill_history_audits_names_an_entry_whose_events_key_is_gone_and_leaves_it<B: Backend>(s: &Store<B>) {
+fn backfill_history_audits_names_an_entry_whose_events_key_is_gone_and_leaves_it<B: Backend>(
+    s: &Store<B>,
+) {
     use state_store::{Object, Rev, Write};
     create(s, "sp-a");
     let head = s.contract().head().unwrap();
     let key = keys::history_entry("sp-a", 1, "orphan");
     s.contract()
         .backend()
-        .commit(head, &[Write::Put {
-            key: key.clone(),
-            value: Object::new(serde_json::json!({})).encode(),
-            create_rev: Rev::new(head + 1, 0),
-            prev: None,
-        }])
+        .commit(
+            head,
+            &[Write::Put {
+                key: key.clone(),
+                value: Object::new(serde_json::json!({})).encode(),
+                create_rev: Rev::new(head + 1, 0),
+                prev: None,
+            }],
+        )
         .unwrap();
     let out = backfill(s, "--apply");
     assert_eq!(
         out,
         format!("lost {key}: its events key is gone\nbackfill-history-audits: 0 rewritten, 0 already inline, 1 lost")
     );
-    assert_eq!(s.contract().get(&key).unwrap().unwrap().value.data, serde_json::json!({}));
+    assert_eq!(
+        s.contract().get(&key).unwrap().unwrap().value.data,
+        serde_json::json!({})
+    );
 }
 
 #[test_id(txyxwwg)]
@@ -555,7 +713,10 @@ fn a_history_read_after_the_backfill_reads_no_events_key() {
     s.contract().backend().take();
     call(&s, &["history", "sp-a"]);
     let reads = s.contract().backend().take();
-    assert!(!reads.iter().any(|(_, key, _)| key.starts_with("events/")), "{reads:?}");
+    assert!(
+        !reads.iter().any(|(_, key, _)| key.starts_with("events/")),
+        "{reads:?}"
+    );
 }
 
 #[test_id(tnwyvpg)]
@@ -597,13 +758,23 @@ fn a_backfill_page_whose_entry_moved_since_it_was_read_writes_nothing() {
     make_legacy(&s, "sp-a");
     let page = s
         .contract()
-        .list_page(&[keys::history("sp-a").as_str()], &Selector::Everything, 100, None)
+        .list_page(
+            &[keys::history("sp-a").as_str()],
+            &Selector::Everything,
+            100,
+            None,
+        )
         .unwrap();
     let stale: Vec<&state_store::Item> = page.items.iter().collect();
     make_legacy(&s, "sp-a");
     let mut done = crate::control::feed::Backfill::default();
-    let err = s.backfill_page(&stale, s.contract().head().unwrap(), &mut done).unwrap_err();
-    assert!(err.to_string().contains("changed during the backfill"), "{err}");
+    let err = s
+        .backfill_page(&stale, s.contract().head().unwrap(), &mut done)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("changed during the backfill"),
+        "{err}"
+    );
     assert_eq!(done.rewritten, 0);
 }
 
@@ -617,19 +788,27 @@ fn history_naming_a_rev_with_no_events_key_is_refused_naming_the_rev() {
     let head = s.contract().head().unwrap();
     s.contract()
         .backend()
-        .commit(head, &[Write::Put {
-            key: keys::history_entry("sp-a", 1, "orphan"),
-            value: Object::new(serde_json::json!({})).encode(),
-            create_rev: Rev::new(head + 1, 0),
-            prev: None,
-        }])
+        .commit(
+            head,
+            &[Write::Put {
+                key: keys::history_entry("sp-a", 1, "orphan"),
+                value: Object::new(serde_json::json!({})).encode(),
+                create_rev: Rev::new(head + 1, 0),
+                prev: None,
+            }],
+        )
         .unwrap();
     let (code, out) = verbs::run(&s, &["history", "sp-a"].map(String::from));
     assert_ne!(code, 0, "{out}");
-    assert!(out.contains(&format!("names rev {}, which has no events key", head + 1)), "{out}");
+    assert!(
+        out.contains(&format!("names rev {}, which has no events key", head + 1)),
+        "{out}"
+    );
 }
 
-fn store_usage_answers_one_bounded_page_with_a_cursor_and_refuses_a_page_above_the_cap<B: Backend>(
+fn store_usage_answers_one_bounded_page_with_a_cursor_and_refuses_a_page_above_the_cap<
+    B: Backend,
+>(
     s: &Store<B>,
 ) {
     for id in ["sp-a", "sp-b", "sp-c"] {
@@ -645,7 +824,9 @@ fn store_usage_answers_one_bounded_page_with_a_cursor_and_refuses_a_page_above_t
     assert!(out.contains("10000"), "{out}");
 }
 
-fn audits_answers_the_applied_and_refused_events_after_a_revision_in_pages<B: Backend>(s: &Store<B>) {
+fn audits_answers_the_applied_and_refused_events_after_a_revision_in_pages<B: Backend>(
+    s: &Store<B>,
+) {
     create(s, "sp-a");
     let first = toggle(s, "sp-a", 1);
     let bad = refused(s, "sp-a", 2);
@@ -662,8 +843,15 @@ fn audits_answers_the_applied_and_refused_events_after_a_revision_in_pages<B: Ba
     let page = call(s, &["audits", "--after", &after, "--limit", "1"]);
     assert_eq!(page["rows"].as_array().unwrap().len(), 1);
     let head = last.to_string();
-    assert_eq!(call(s, &["audits", "--after", &head])["rows"], serde_json::json!([]));
-    assert_eq!(call(s, &["audits", "--newest"]), serde_json::json!({ "newest_at": null }), "audits stamped long ago are outside the window");
+    assert_eq!(
+        call(s, &["audits", "--after", &head])["rows"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        call(s, &["audits", "--newest"]),
+        serde_json::json!({ "newest_at": null }),
+        "audits stamped long ago are outside the window"
+    );
     let zero: Vec<String> = ["audits", "--limit", "0"].map(String::from).to_vec();
     assert_ne!(verbs::run(s, &zero).0, 0);
 }
@@ -675,16 +863,27 @@ fn audits_names_next_when_it_stops_inside_a_stretch_of_commits_with_no_audit() {
     create(&s, "sp-a");
     let first = s.contract().head().unwrap();
     for n in 0..5_000 {
-        let txn = state_store::Txn::new().put("pad/k", state_store::Object::new(serde_json::json!(n)));
+        let txn =
+            state_store::Txn::new().put("pad/k", state_store::Object::new(serde_json::json!(n)));
         s.contract().txn(&txn, &req(&format!("pad-{n}"))).unwrap();
     }
     let end_of_gap = s.contract().head().unwrap().to_string();
     toggle(&s, "sp-a", 1);
-    let got = call(&s, &["audits", "--after", &first.to_string(), "--limit", "100"]);
+    let got = call(
+        &s,
+        &["audits", "--after", &first.to_string(), "--limit", "100"],
+    );
     assert_eq!(got["rows"], serde_json::json!([]), "{got}");
     assert!(got["next"].as_u64().unwrap() > first, "{got}");
     let reached = call(&s, &["audits", "--after", &end_of_gap]);
-    assert_eq!((reached["rows"].as_array().unwrap().len(), reached.get("next")), (1, None), "{reached}");
+    assert_eq!(
+        (
+            reached["rows"].as_array().unwrap().len(),
+            reached.get("next")
+        ),
+        (1, None),
+        "{reached}"
+    );
 }
 
 #[test_id(tpk6pd9)]
@@ -694,30 +893,83 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
     use crate::journal::counting::Counting;
     const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
     let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let s = store(Counting::new(MemBackend::new(), counter.clone()), &VirtualClock::new(0));
+    let s = store(
+        Counting::new(MemBackend::new(), counter.clone()),
+        &VirtualClock::new(0),
+    );
     let now = crate::db::now_epoch();
-    let ev = |expect, version, kind, at| BeadEvent { expect, version, kind, actor: "ops".into(), at: Some(at) };
-    s.create("sp-l", Some("harness"), Some(TIP), now - 5_000, &req("c-l")).unwrap();
+    let ev = |expect, version, kind, at| BeadEvent {
+        expect,
+        version,
+        kind,
+        actor: "ops".into(),
+        at: Some(at),
+    };
+    s.create("sp-l", Some("harness"), Some(TIP), now - 5_000, &req("c-l"))
+        .unwrap();
     create(&s, "sp-a");
-    let gate = BeadEventKind::GatePass { tip: TIP.into(), gate_key: "k".into() };
-    s.apply("sp-l", &ev(BeadState::Submitted, 1, gate, now - 4_000), &req("g")).unwrap();
-    s.apply("sp-l", &ev(BeadState::Certified, 2, BeadEventKind::Deliver, now - 3_000), &req("d")).unwrap();
+    let gate = BeadEventKind::GatePass {
+        tip: TIP.into(),
+        gate_key: "k".into(),
+    };
+    s.apply(
+        "sp-l",
+        &ev(BeadState::Submitted, 1, gate, now - 4_000),
+        &req("g"),
+    )
+    .unwrap();
+    s.apply(
+        "sp-l",
+        &ev(BeadState::Certified, 2, BeadEventKind::Deliver, now - 3_000),
+        &req("d"),
+    )
+    .unwrap();
     long_log(&s, 1, 4 * CHUNK_REVS as u32, now - 2_000);
-    let landed = BeadEventKind::Delivered { merge_sha: TIP.into(), proof: "p".into() };
-    let out = s.apply("sp-l", &ev(BeadState::InDelivery, 3, landed, now - 10), &req("land")).unwrap();
+    let landed = BeadEventKind::Delivered {
+        merge_sha: TIP.into(),
+        proof: "p".into(),
+    };
+    let out = s
+        .apply(
+            "sp-l",
+            &ev(BeadState::InDelivery, 3, landed, now - 10),
+            &req("land"),
+        )
+        .unwrap();
     assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
 
     counter.store(0, Ordering::SeqCst);
-    assert_eq!(call(&s, &["audits", "--newest"]), serde_json::json!({ "newest_at": now - 10 }));
+    assert_eq!(
+        call(&s, &["audits", "--newest"]),
+        serde_json::json!({ "newest_at": now - 10 })
+    );
     let read = counter.load(Ordering::SeqCst);
-    assert!(read as u64 <= 2 * CHUNK_REVS, "--newest read {read} keys of a 400-audit log");
-    assert_eq!(call(&s, &["audits", "--newest", "--window", "5"]), serde_json::json!({ "newest_at": null }), "the window narrows the floor");
-    assert_eq!(call(&s, &["audits", "--newest", "--to-state", "DROPPED"]), serde_json::json!({ "newest_at": null }), "no audit moved into that state, and the walk went on past the newest chunk");
-    for bad in [&["audits", "--to-state", "LANDED"][..], &["audits", "--window", "5"], &["audits", "--newest", "--window", "x"]] {
+    assert!(
+        read as u64 <= 2 * CHUNK_REVS,
+        "--newest read {read} keys of a 400-audit log"
+    );
+    assert_eq!(
+        call(&s, &["audits", "--newest", "--window", "5"]),
+        serde_json::json!({ "newest_at": null }),
+        "the window narrows the floor"
+    );
+    assert_eq!(
+        call(&s, &["audits", "--newest", "--to-state", "DROPPED"]),
+        serde_json::json!({ "newest_at": null }),
+        "no audit moved into that state, and the walk went on past the newest chunk"
+    );
+    for bad in [
+        &["audits", "--to-state", "LANDED"][..],
+        &["audits", "--window", "5"],
+        &["audits", "--newest", "--window", "x"],
+    ] {
         let args: Vec<String> = bad.iter().map(|a| a.to_string()).collect();
         assert_ne!(verbs::run(&s, &args).0, 0, "{bad:?}");
     }
-    assert_eq!(call(&s, &["audits", "--newest", "--to-state", "LANDED"]), serde_json::json!({ "newest_at": now - 10, "lc_key": "sp-l" }));
+    assert_eq!(
+        call(&s, &["audits", "--newest", "--to-state", "LANDED"]),
+        serde_json::json!({ "newest_at": now - 10, "lc_key": "sp-l" })
+    );
 }
 
 /// Extends `sp-a`'s log to `to` revisions; every audit lies inside `--newest`'s default window.
@@ -727,8 +979,18 @@ fn long_log<B: Backend>(s: &Store<B>, from: u32, to: u32, at: i64) {
     }
     for n in from..to {
         let r = s.record("sp-a").unwrap().unwrap().value.row;
-        let kind = if r.express { BeadEventKind::Unexpress } else { BeadEventKind::Express };
-        let ev = BeadEvent { expect: BeadState::Ready, version: r.version, kind, actor: "ops".into(), at: Some(at) };
+        let kind = if r.express {
+            BeadEventKind::Unexpress
+        } else {
+            BeadEventKind::Express
+        };
+        let ev = BeadEvent {
+            expect: BeadState::Ready,
+            version: r.version,
+            kind,
+            actor: "ops".into(),
+            at: Some(at),
+        };
         let out = s.apply("sp-a", &ev, &req(&format!("t-{n}"))).unwrap();
         assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
     }
@@ -737,21 +999,44 @@ fn long_log<B: Backend>(s: &Store<B>, from: u32, to: u32, at: i64) {
 #[test_id(tw5v6zr)]
 #[test]
 fn watch_holds_one_page_of_the_log_however_long_it_is() {
-    let ports = Ports { watch_page: 50, ..Ports::virtual_clock(&VirtualClock::new(0)) };
-    let c = Contract::open(MemBackend::new(), ports, Config { min_lock_ttl_ms: FLOOR_MS }).unwrap();
+    let ports = Ports {
+        watch_page: 50,
+        ..Ports::virtual_clock(&VirtualClock::new(0))
+    };
+    let c = Contract::open(
+        MemBackend::new(),
+        ports,
+        Config {
+            min_lock_ttl_ms: FLOOR_MS,
+        },
+    )
+    .unwrap();
     let s = Store::new(c, FLOOR_MS);
     let at = crate::db::now_epoch() - 2_000;
-    let argv = ["watch", keys::LIFECYCLE, "--from-rev", "0", "--wait-ms", "0"];
+    let argv = [
+        "watch",
+        keys::LIFECYCLE,
+        "--from-rev",
+        "0",
+        "--wait-ms",
+        "0",
+    ];
     let mut peaks = Vec::new();
     for (from, to) in [(0, 110), (110, 220)] {
         long_log(&s, from, to, at);
         let (answer, peak) = crate::peak_alloc::peak_of(|| call(&s, &argv));
         let through = answer["through"].as_u64().unwrap();
-        assert!(through < s.contract().head().unwrap(), "{to} revisions: through {through} is not a page");
+        assert!(
+            through < s.contract().head().unwrap(),
+            "{to} revisions: through {through} is not a page"
+        );
         peaks.push(peak);
     }
     let (short, long) = (peaks[0], peaks[1]);
-    assert!(long < short * 3 / 2, "watch held {short} B at 110 revisions and {long} B at 220");
+    assert!(
+        long < short * 3 / 2,
+        "watch held {short} B at 110 revisions and {long} B at 220"
+    );
 }
 
 #[test_id(t5h0w6o)]
@@ -764,11 +1049,18 @@ fn audits_newest_walking_the_whole_window_holds_one_chunk() {
     for (from, to) in [(0, 200), (200, 800)] {
         long_log(&s, from, to, at);
         let (answer, peak) = crate::peak_alloc::peak_of(|| call(&s, &argv));
-        assert_eq!(answer, serde_json::json!({ "newest_at": null }), "{to} revisions: the walk must run to the end");
+        assert_eq!(
+            answer,
+            serde_json::json!({ "newest_at": null }),
+            "{to} revisions: the walk must run to the end"
+        );
         peaks.push(peak);
     }
     let (short, long) = (peaks[0], peaks[1]);
-    assert!(long < short * 3 / 2, "--newest held {short} B at 200 revisions and {long} B at 800");
+    assert!(
+        long < short * 3 / 2,
+        "--newest held {short} B at 200 revisions and {long} B at 800"
+    );
 }
 
 fn event_seq_names_only_the_beads_with_an_applied_event_after_the_revision<B: Backend>(
@@ -799,8 +1091,14 @@ fn event_seq_names_only_the_beads_with_an_applied_event_after_the_revision<B: Ba
         call(s, &["event-seq", "--head"]),
         serde_json::json!({ "seq": head, "keys": [] })
     );
-    let both: Vec<String> = ["event-seq", "--head", "--since", "1"].map(String::from).to_vec();
-    assert_ne!(verbs::run(s, &both).0, 0, "--head and --since together are refused");
+    let both: Vec<String> = ["event-seq", "--head", "--since", "1"]
+        .map(String::from)
+        .to_vec();
+    assert_ne!(
+        verbs::run(s, &both).0,
+        0,
+        "--head and --since together are refused"
+    );
 }
 
 /// A store carrying many beads' history answers `event-seq --since <recent>` from the events
@@ -828,7 +1126,10 @@ fn event_seq_since_a_recent_revision_reads_only_the_recent_events_of_a_loaded_st
     let e = call(&s, &["event-seq", "--since", &since.to_string()]);
     assert_eq!(e["keys"], serde_json::json!(["sp-7", "sp-9"]));
     let steps = b.take_read_steps();
-    assert!(steps < 5_000, "event-seq --since a recent revision stepped {steps} over a loaded store");
+    assert!(
+        steps < 5_000,
+        "event-seq --since a recent revision stepped {steps} over a loaded store"
+    );
 }
 
 #[test_id(tmygdpe)]
@@ -854,12 +1155,37 @@ fn event_seq_through_a_revision_answers_and_reads_that_slice_alone() {
     }
     let head = s.contract().head().unwrap();
     b.take_read_steps();
-    let e = call(&s, &["event-seq", "--since", &since.to_string(), "--through", &through.to_string()]);
-    assert_eq!(e, serde_json::json!({ "seq": through, "keys": ["sp-7", "sp-9"] }));
+    let e = call(
+        &s,
+        &[
+            "event-seq",
+            "--since",
+            &since.to_string(),
+            "--through",
+            &through.to_string(),
+        ],
+    );
+    assert_eq!(
+        e,
+        serde_json::json!({ "seq": through, "keys": ["sp-7", "sp-9"] })
+    );
     let steps = b.take_read_steps();
     assert!(steps < 5_000, "a two-revision slice stepped {steps}");
-    let past = call(&s, &["event-seq", "--since", &(head - 1).to_string(), "--through", &(head + 50).to_string()]);
-    assert_eq!(past, serde_json::json!({ "seq": head, "keys": ["sp-299"] }), "a slice past the head ends at the head");
+    let past = call(
+        &s,
+        &[
+            "event-seq",
+            "--since",
+            &(head - 1).to_string(),
+            "--through",
+            &(head + 50).to_string(),
+        ],
+    );
+    assert_eq!(
+        past,
+        serde_json::json!({ "seq": head, "keys": ["sp-299"] }),
+        "a slice past the head ends at the head"
+    );
 }
 
 /// Over-broad-scopes #10 (sp-ipwlic): one watch names several prefixes, so a watcher of three
@@ -869,12 +1195,42 @@ fn a_watch_of_several_prefixes_delivers_each_and_nothing_else<B: Backend>(s: &St
     let from = toggle(s, "sp-a", 1);
     let later = toggle(s, "sp-a", 2);
     let from_s = from.to_string();
-    let both = call(s, &["watch", keys::LIFECYCLE, "nothing/", "--from-rev", &from_s, "--wait-ms", "0"]);
-    let keys_seen: Vec<&str> = both["events"].as_array().unwrap().iter().map(|e| e["key"].as_str().unwrap()).collect();
+    let both = call(
+        s,
+        &[
+            "watch",
+            keys::LIFECYCLE,
+            "nothing/",
+            "--from-rev",
+            &from_s,
+            "--wait-ms",
+            "0",
+        ],
+    );
+    let keys_seen: Vec<&str> = both["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["key"].as_str().unwrap())
+        .collect();
     assert_eq!(keys_seen, [keys::lifecycle("sp-a")], "{both}");
     assert_eq!(both["through"], later);
-    let neither = call(s, &["watch", "nothing/", "elsewhere/", "--from-rev", &from_s, "--wait-ms", "0"]);
-    assert!(neither["progress_rev"].is_u64(), "no event under either prefix: {neither}");
+    let neither = call(
+        s,
+        &[
+            "watch",
+            "nothing/",
+            "elsewhere/",
+            "--from-rev",
+            &from_s,
+            "--wait-ms",
+            "0",
+        ],
+    );
+    assert!(
+        neither["progress_rev"].is_u64(),
+        "no event under either prefix: {neither}"
+    );
 }
 
 /// The scheduler's `journal turn` writes `runtime/` keys, and every audited txn appends an
@@ -882,22 +1238,55 @@ fn a_watch_of_several_prefixes_delivers_each_and_nothing_else<B: Backend>(s: &St
 fn a_journal_turn_does_not_answer_a_watch_that_leaves_out_events<B: Backend>(s: &Store<B>) {
     use crate::control::journal::{StateRow, Turn};
     const SCHEDULER: [&str; 13] = [
-        "batches/", "lifecycle/", "readiness/", "planning/", "history/", "gates/", "gh-closeout/", "intents/", "knobs/", "mendings/",
-        "telemetry/sections/", "work-request-index/", "work-requests/",
+        "batches/",
+        "lifecycle/",
+        "readiness/",
+        "planning/",
+        "history/",
+        "gates/",
+        "gh-closeout/",
+        "intents/",
+        "knobs/",
+        "mendings/",
+        "telemetry/sections/",
+        "work-request-index/",
+        "work-requests/",
     ];
     create(s, "sp-a");
     let from = s.contract().head().unwrap();
-    let state = vec![StateRow { task: "t".into(), skey: "k".into(), value: "v".into(), at: 9 }];
-    s.journal_turn(&Turn { state, ..Default::default() }, "runtime").unwrap();
+    let state = vec![StateRow {
+        task: "t".into(),
+        skey: "k".into(),
+        value: "v".into(),
+        at: 9,
+    }];
+    s.journal_turn(
+        &Turn {
+            state,
+            ..Default::default()
+        },
+        "runtime",
+    )
+    .unwrap();
     let head = s.contract().head().unwrap();
     assert!(head > from);
     let quiet = watch_rows(s, &SCHEDULER, from);
     assert_eq!(quiet["progress_rev"].as_u64(), Some(head), "{quiet}");
-    assert!(quiet.get("events").is_none_or(|e| e.as_array().is_some_and(Vec::is_empty)), "{quiet}");
+    assert!(
+        quiet
+            .get("events")
+            .is_none_or(|e| e.as_array().is_some_and(Vec::is_empty)),
+        "{quiet}"
+    );
     let mut with_events = SCHEDULER.to_vec();
     with_events.push("events/");
     let loud = watch_rows(s, &with_events, from);
-    let seen: Vec<&str> = loud["events"].as_array().unwrap().iter().map(|e| e["key"].as_str().unwrap()).collect();
+    let seen: Vec<&str> = loud["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["key"].as_str().unwrap())
+        .collect();
     assert_eq!(seen, [state_store::events_key(head)], "{loud}");
 }
 
@@ -914,13 +1303,17 @@ fn store_usage_of_a_backend_that_keeps_no_history_still_pages_by_prefix<B: Backe
     assert_eq!(code, 0, "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();
     assert!(v["next"].is_null(), "{out}");
-    assert!(v["prefixes"].as_object().is_some_and(|p| !p.is_empty()), "{out}");
+    assert!(
+        v["prefixes"].as_object().is_some_and(|p| !p.is_empty()),
+        "{out}"
+    );
 }
 
 #[test_id(tyne5wz)]
 #[test]
 fn store_usage_hot_and_file_are_served_on_sqlite_and_refused_elsewhere() {
-    let hot = |s: &Store<MemBackend>| verbs::run(s, &["store-usage", "--hot", "1"].map(String::from));
+    let hot =
+        |s: &Store<MemBackend>| verbs::run(s, &["store-usage", "--hot", "1"].map(String::from));
     let mem = store(MemBackend::new(), &VirtualClock::new(0));
     let (code, out) = hot(&mem);
     assert_eq!((code, out.starts_with("cannot tell: ")), (2, true), "{out}");
@@ -931,18 +1324,36 @@ fn store_usage_hot_and_file_are_served_on_sqlite_and_refused_elsewhere() {
     on_sqlite(|s| {
         create(s, "sp-a");
         toggle(s, "sp-a", 1);
-        let (code, out) = verbs::run(s, &["store-usage", "--hot", "1", "--revs", "50"].map(String::from));
+        let (code, out) = verbs::run(
+            s,
+            &["store-usage", "--hot", "1", "--revs", "50"].map(String::from),
+        );
         assert_eq!(code, 0, "{out}");
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["keys"].as_array().map(Vec::len), Some(1), "{out}");
-        let (code, out) = verbs::run(s, &["store-usage", "--hot", "1", "--revs", "999999"].map(String::from));
-        assert_eq!(code, 0, "a window wider than the ring counts what the ring holds: {out}");
-        let (code, out) = verbs::run(s, &["store-usage", "--versions", "--limit", "1"].map(String::from));
+        let (code, out) = verbs::run(
+            s,
+            &["store-usage", "--hot", "1", "--revs", "999999"].map(String::from),
+        );
+        assert_eq!(
+            code, 0,
+            "a window wider than the ring counts what the ring holds: {out}"
+        );
+        let (code, out) = verbs::run(
+            s,
+            &["store-usage", "--versions", "--limit", "1"].map(String::from),
+        );
         assert_eq!(code, 0, "{out}");
-        let (code, out) = verbs::run(s, &["store-usage", "--versions", "--after-key", "zzz"].map(String::from));
+        let (code, out) = verbs::run(
+            s,
+            &["store-usage", "--versions", "--after-key", "zzz"].map(String::from),
+        );
         assert_eq!(code, 2, "{out}");
         assert!(out.contains("--after-main"), "{out}");
-        let (code, out) = verbs::run(s, &["store-usage", "--versions", "--after-main", "1"].map(String::from));
+        let (code, out) = verbs::run(
+            s,
+            &["store-usage", "--versions", "--after-main", "1"].map(String::from),
+        );
         assert_eq!(code, 2, "{out}");
         assert!(out.contains("--after-key"), "{out}");
         let (code, out) = verbs::run(s, &["store-usage", "--file"].map(String::from));
@@ -967,41 +1378,118 @@ fn store_usage_families_names_each_family_file_size_and_mark_and_flags_the_file_
         ..Options::default()
     };
     let b = SqliteBackend::open(&dir.path().join("control.db"), opts).unwrap();
-    let plant = |name: String, bytes: usize| std::fs::write(dir.path().join(name), vec![0u8; bytes]).unwrap();
+    let plant = |name: String, bytes: usize| {
+        std::fs::write(dir.path().join(name), vec![0u8; bytes]).unwrap()
+    };
     plant(format!("control.receipts-{}.db", date_of(today - 2)), 10);
-    plant(format!("control.receipts-{}.db-wal", date_of(today - 2)), 20);
+    plant(
+        format!("control.receipts-{}.db-wal", date_of(today - 2)),
+        20,
+    );
     plant(format!("control.receipts-{}.db", date_of(today - 1)), 30);
     plant(format!("control.events-{}.db", date_of(today - 14)), 40);
     plant(format!("control.events-{}.db", date_of(today - 15)), 50);
     plant(format!("control.events-{}.db-shm", date_of(today - 15)), 60);
-    let (code, out) = verbs::run(&store(b, &clock), &["store-usage", "--families"].map(String::from));
+    let (code, out) = verbs::run(
+        &store(b, &clock),
+        &["store-usage", "--families"].map(String::from),
+    );
     assert_eq!(code, 0, "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();
-    let family = |name: &str| v["families"].as_array().unwrap().iter().find(|f| f["family"] == name).unwrap_or_else(|| panic!("{name} missing: {out}")).clone();
-    let file = |f: &Value, name: &str| f["files"].as_array().unwrap().iter().find(|x| x["file"] == name).unwrap_or_else(|| panic!("{name} missing: {out}")).clone();
+    let family = |name: &str| {
+        v["families"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["family"] == name)
+            .unwrap_or_else(|| panic!("{name} missing: {out}"))
+            .clone()
+    };
+    let file = |f: &Value, name: &str| {
+        f["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["file"] == name)
+            .unwrap_or_else(|| panic!("{name} missing: {out}"))
+            .clone()
+    };
     let main = family("main");
-    assert!(file(&main, "control.db")["bytes"].as_u64().unwrap() > 0, "{out}");
+    assert!(
+        file(&main, "control.db")["bytes"].as_u64().unwrap() > 0,
+        "{out}"
+    );
     let receipts = family("receipts");
-    assert_eq!((receipts["keep_days"].as_i64(), receipts["mark"].as_str()), (Some(2), Some(date_of(today - 1).as_str())), "{out}");
-    let old = file(&receipts, &format!("control.receipts-{}.db", date_of(today - 2)));
-    assert_eq!((old["bytes"].as_u64(), old["behind_mark"].as_bool()), (Some(10), Some(true)), "{out}");
-    let wal = file(&receipts, &format!("control.receipts-{}.db-wal", date_of(today - 2)));
-    assert_eq!((wal["bytes"].as_u64(), wal["behind_mark"].as_bool()), (Some(20), Some(true)), "{out}");
-    let kept = file(&receipts, &format!("control.receipts-{}.db", date_of(today - 1)));
-    assert_eq!((kept["bytes"].as_u64(), kept["behind_mark"].as_bool()), (Some(30), Some(false)), "{out}");
+    assert_eq!(
+        (receipts["keep_days"].as_i64(), receipts["mark"].as_str()),
+        (Some(2), Some(date_of(today - 1).as_str())),
+        "{out}"
+    );
+    let old = file(
+        &receipts,
+        &format!("control.receipts-{}.db", date_of(today - 2)),
+    );
+    assert_eq!(
+        (old["bytes"].as_u64(), old["behind_mark"].as_bool()),
+        (Some(10), Some(true)),
+        "{out}"
+    );
+    let wal = file(
+        &receipts,
+        &format!("control.receipts-{}.db-wal", date_of(today - 2)),
+    );
+    assert_eq!(
+        (wal["bytes"].as_u64(), wal["behind_mark"].as_bool()),
+        (Some(20), Some(true)),
+        "{out}"
+    );
+    let kept = file(
+        &receipts,
+        &format!("control.receipts-{}.db", date_of(today - 1)),
+    );
+    assert_eq!(
+        (kept["bytes"].as_u64(), kept["behind_mark"].as_bool()),
+        (Some(30), Some(false)),
+        "{out}"
+    );
     let events = family("events");
-    assert_eq!(events["mark"].as_str(), Some(date_of(today - 14).as_str()), "{out}");
-    assert_eq!(file(&events, &format!("control.events-{}.db", date_of(today - 14)))["behind_mark"], false, "{out}");
-    let shm = file(&events, &format!("control.events-{}.db-shm", date_of(today - 15)));
-    assert_eq!((shm["bytes"].as_u64(), shm["behind_mark"].as_bool()), (Some(60), Some(true)), "{out}");
+    assert_eq!(
+        events["mark"].as_str(),
+        Some(date_of(today - 14).as_str()),
+        "{out}"
+    );
+    assert_eq!(
+        file(
+            &events,
+            &format!("control.events-{}.db", date_of(today - 14))
+        )["behind_mark"],
+        false,
+        "{out}"
+    );
+    let shm = file(
+        &events,
+        &format!("control.events-{}.db-shm", date_of(today - 15)),
+    );
+    assert_eq!(
+        (shm["bytes"].as_u64(), shm["behind_mark"].as_bool()),
+        (Some(60), Some(true)),
+        "{out}"
+    );
 }
 
 fn watch_rows<B: Backend>(s: &Store<B>, prefixes: &[&str], from: u64) -> Value {
     let from = from.to_string();
-    let mut args: Vec<String> = std::iter::once("watch").chain(prefixes.iter().copied()).map(String::from).collect();
+    let mut args: Vec<String> = std::iter::once("watch")
+        .chain(prefixes.iter().copied())
+        .map(String::from)
+        .collect();
     args.extend(["--from-rev", &from, "--wait-ms", "0", "--rows"].map(String::from));
     let request = crate::control::served::call_request_id();
-    let call = crate::control::state::Call { now: 300, request: &request, inputs: &crate::control::claimable::FIXED };
+    let call = crate::control::state::Call {
+        now: 300,
+        request: &request,
+        inputs: &crate::control::claimable::FIXED,
+    };
     let (code, out) = verbs::run_with_rows(s, &args, &call);
     assert_eq!(code, 0, "{out}");
     serde_json::from_str(&out).unwrap()
@@ -1013,19 +1501,43 @@ fn a_watch_with_rows_carries_the_lifecycle_rows_its_events_name<B: Backend>(s: &
     let from = s.contract().head().unwrap();
     toggle(s, "sp-a", 1);
     let plain = watch(s, keys::LIFECYCLE, from);
-    assert!(plain.get("rows").is_none(), "without --rows the answer is as before: {plain}");
+    assert!(
+        plain.get("rows").is_none(),
+        "without --rows the answer is as before: {plain}"
+    );
     let w = watch_rows(s, &[keys::LIFECYCLE], from);
-    let ids: Vec<&str> = w["rows"].as_array().unwrap().iter().map(|r| r["bead_id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = w["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["bead_id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, ["sp-a"], "only the bead the events name: {w}");
     assert_eq!(w["events"], plain["events"]);
     let request = crate::control::served::call_request_id();
-    let call = crate::control::state::Call { now: 300, request: &request, inputs: &crate::control::claimable::FIXED };
-    let (_, listed) = crate::control::state::run(s, &["list".into(), "--ids".into(), "sp-a".into()], &call);
-    assert_eq!(w["rows"], serde_json::from_str::<Value>(&listed).unwrap(), "the control plane carries what `list --ids` composes, before the planning join: {w}");
+    let call = crate::control::state::Call {
+        now: 300,
+        request: &request,
+        inputs: &crate::control::claimable::FIXED,
+    };
+    let (_, listed) =
+        crate::control::state::run(s, &["list".into(), "--ids".into(), "sp-a".into()], &call);
+    assert_eq!(
+        w["rows"],
+        serde_json::from_str::<Value>(&listed).unwrap(),
+        "the control plane carries what `list --ids` composes, before the planning join: {w}"
+    );
     assert_eq!(w["rows"][0]["express"], "1");
-    assert!(w["rows"][0].get("claim_view").is_some(), "the claim verdict rides with it: {w}");
+    assert!(
+        w["rows"][0].get("claim_view").is_some(),
+        "the claim verdict rides with it: {w}"
+    );
     let head = s.contract().head().unwrap();
-    assert_eq!(watch_rows(s, &[keys::LIFECYCLE], head)["progress_rev"], head, "a quiet watch carries no rows");
+    assert_eq!(
+        watch_rows(s, &[keys::LIFECYCLE], head)["progress_rev"],
+        head,
+        "a quiet watch carries no rows"
+    );
 }
 
 #[test_id(tombj2i)]

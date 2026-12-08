@@ -20,7 +20,8 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
                 or(&rb.failure, "unknown")
             ));
             if rb.failure == "rebase-refused" {
-                p.lib.ask_rebase_refused(id, br, name, or(&rb.refused_reason, "unknown"));
+                p.lib
+                    .ask_rebase_refused(id, br, name, or(&rb.refused_reason, "unknown"));
             }
             return Flow::Next;
         }
@@ -32,13 +33,23 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
         let n = p.lib.requeues_of(id);
         let n_s = n.max(1).to_string();
         let path_s = path.to_string_lossy().into_owned();
-        let note = p.lib.conflict_note(&[&path_s, br, &w.base_fq, name, &rb.conflicts, "sentinel", &n_s]);
+        let note = p.lib.conflict_note(&[
+            &path_s,
+            br,
+            &w.base_fq,
+            name,
+            &rb.conflicts,
+            "sentinel",
+            &n_s,
+        ]);
         let others = p.lib.other_beads(path, br, &w.base_fq, &rb.conflicts);
         let rc = p.lib.recut(br, &w.base_fq, path, name);
         if !rc.ok {
             if rc.applied > 0 {
                 let conflicts = first_nonempty(&[&rc.conflicts, &rb.conflicts, "unknown"]);
-                p.lib.ask_rebase_loop(&[id, br, name, &n_s, conflicts, &others, &path_s, &w.base_fq]);
+                p.lib.ask_rebase_loop(&[
+                    id, br, name, &n_s, conflicts, &others, &path_s, &w.base_fq,
+                ]);
                 p.out.progress(&format!(
                     "escalated {id} — re-cut conflicted on {br} after {n_s} attempt(s); {} commit(s) moved to {}",
                     rc.applied, w.base
@@ -47,21 +58,41 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
                 // The main walk reopens even on escalation, or the ask is about a bead
                 // nothing can ever work.
                 p.lib.reopen(id, "rebase-conflict", &note);
-                p.lib.ask_rebase_loop(&[id, br, name, &n_s, or(&rb.conflicts, "unknown"), &others, &path_s, &w.base_fq]);
-                p.out.progress(&format!("escalated {id} — rebase conflict x{n} on {br}"));
+                p.lib.ask_rebase_loop(&[
+                    id,
+                    br,
+                    name,
+                    &n_s,
+                    or(&rb.conflicts, "unknown"),
+                    &others,
+                    &path_s,
+                    &w.base_fq,
+                ]);
+                p.out
+                    .progress(&format!("escalated {id} — rebase conflict x{n} on {br}"));
             } else {
                 p.lib.reopen(id, "rebase-conflict", &note);
-                p.out.progress(&format!("reopened {id} — does not rebase onto {}", w.base));
+                p.out
+                    .progress(&format!("reopened {id} — does not rebase onto {}", w.base));
                 p.lib.event(
                     "bead.reopened",
                     id,
-                    &format!("reopened {id} — {br} does not rebase onto {} in {name}", w.base),
-                    &format!("conflicts in {}; the next dwarf is handed the rebase", or(&rb.conflicts, "unknown")),
+                    &format!(
+                        "reopened {id} — {br} does not rebase onto {} in {name}",
+                        w.base
+                    ),
+                    &format!(
+                        "conflicts in {}; the next dwarf is handed the rebase",
+                        or(&rb.conflicts, "unknown")
+                    ),
                 );
             }
             return Flow::Next;
         }
-        p.out.log(&format!("CHECK6 {id}: re-cut {br} onto {} ({} commit(s)) — falling through to gate", w.base, rc.applied));
+        p.out.log(&format!(
+            "CHECK6 {id}: re-cut {br} onto {} ({} commit(s)) — falling through to gate",
+            w.base, rc.applied
+        ));
     }
     let tip = p.git.rev_parse(path, br).unwrap_or_default();
     w.judge(br);
@@ -70,13 +101,19 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
     let labels = bead.labels.join(" ");
     let (crc, cout) = p.tools.confine(id, br, path, &w.base_fq, &labels);
     if crc == 1 {
-        p.lib.reopen(id, "confine-fail", &format!("Reopened by sentinel: {cout}"));
-        p.out.progress(&format!("reopened {id} — spike branch is not confined to its document"));
+        p.lib
+            .reopen(id, "confine-fail", &format!("Reopened by sentinel: {cout}"));
+        p.out.progress(&format!(
+            "reopened {id} — spike branch is not confined to its document"
+        ));
         p.out.log(&format!("CHECK6 {id}: {}", head1(&cout)));
         w.unjudge(br);
         return Flow::Next;
     } else if crc != 0 {
-        p.out.log(&format!("CHECK6 {id}: {br} — confine.sh could not evaluate: {}", head1(&cout)));
+        p.out.log(&format!(
+            "CHECK6 {id}: {br} — confine.sh could not evaluate: {}",
+            head1(&cout)
+        ));
         return Flow::Next;
     }
 
@@ -86,7 +123,10 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
     let g = p.run_gate(name, br, id);
     if g.outcome != GateOutcome::Pass {
         let reason = g.reason_or("unspecified");
-        p.out.log(&format!("CHECK6 {id}: gate {} on {br} in {name} ({reason})", g.outcome.word()));
+        p.out.log(&format!(
+            "CHECK6 {id}: gate {} on {br} in {name} ({reason})",
+            g.outcome.word()
+        ));
         match g.outcome {
             GateOutcome::BaseFail => {
                 p.out.log(&format!(
@@ -95,7 +135,10 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
                 ));
                 p.base_fail(w, br, id, bead, &tip, &g);
             }
-            GateOutcome::NoVerdict => p.lib.noverdict(id, br, name, &reason, g.outcome.word(), &g.out),
+            GateOutcome::NoVerdict => {
+                p.lib
+                    .noverdict(id, br, name, &reason, g.outcome.word(), &g.out)
+            }
             _ => {
                 let (st_closed, st) = {
                     let st = p.bead_lc_state(id);
@@ -117,7 +160,12 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
                 }
                 p.lib.reopen(id, &cause, &note);
                 p.out.progress(&format!("reopened {id} — failed the gate"));
-                p.lib.event("bead.reopened", id, &format!("reopened {id} — {br} failed {name}'s landing gate"), &tail_lines(&g.out, 3));
+                p.lib.event(
+                    "bead.reopened",
+                    id,
+                    &format!("reopened {id} — {br} failed {name}'s landing gate"),
+                    &tail_lines(&g.out, 3),
+                );
                 w.unjudge(br);
             }
         }
@@ -129,7 +177,9 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
     p.files.clear_noverdict(br);
     let st = p.bead_lc_state(id);
     if !crate::model::handed_on(&st) {
-        p.out.log(&format!("CHECK6 {id}: bead is now {st} (was closed at scan time) — not landing {br}"));
+        p.out.log(&format!(
+            "CHECK6 {id}: bead is now {st} (was closed at scan time) — not landing {br}"
+        ));
         return Flow::Next;
     }
 
@@ -144,7 +194,10 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
                 ),
             );
         }
-        p.out.log(&format!("gated and held {br} in {name} — nothing here advances {}", w.base));
+        p.out.log(&format!(
+            "gated and held {br} in {name} — nothing here advances {}",
+            w.base
+        ));
         return Flow::Next;
     }
     land(p, w, br, id, tip);
@@ -167,13 +220,19 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
     let name = &repo.name;
     let path = &repo.path;
     if !p.git.tree_ok(&w.land) {
-        p.out.log(&format!("CHECK6 {id}: no landing worktree at {} — leaving {br} to the next pass", w.land.display()));
+        p.out.log(&format!(
+            "CHECK6 {id}: no landing worktree at {} — leaving {br} to the next pass",
+            w.land.display()
+        ));
         return;
     }
     // spira-lc is authoritative for the delivery this landing is, so an unreachable machine
     // refuses the landing rather than land it unrecorded.
     if let Err(why) = p.lc_ready() {
-        p.out.log(&crate::lifecycle::unreachable_line(&why, &format!("not landing {br} this pass")));
+        p.out.log(&crate::lifecycle::unreachable_line(
+            &why,
+            &format!("not landing {br} this pass"),
+        ));
         return;
     }
     let remote = repo.base_remote.clone().unwrap_or_default();
@@ -185,7 +244,10 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
             break;
         }
         let pre = p.git.tree_head(&w.land);
-        if let Err(files) = p.git.tree_merge(&w.land, &subject, br, &p.s.git_name, &p.s.git_email) {
+        if let Err(files) = p
+            .git
+            .tree_merge(&w.land, &subject, br, &p.s.git_name, &p.s.git_email)
+        {
             outcome = Landed::Conflict(files);
             break;
         }
@@ -194,16 +256,22 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
             outcome = Landed::Nothing;
             break;
         }
-        match p.lib.push(&w.land, &remote, &format!("landing:{}", repo.base_branch)) {
+        match p
+            .lib
+            .push(&w.land, &remote, &format!("landing:{}", repo.base_branch))
+        {
             Ok(()) => {
                 outcome = Landed::Pushed;
                 break;
             }
             Err(msg) => {
                 let first = or(head1(&msg), "unknown").to_string();
-                let race = msg.contains("non-fast-forward") || msg.contains("fetch first") || msg.contains("rejected");
+                let race = msg.contains("non-fast-forward")
+                    || msg.contains("fetch first")
+                    || msg.contains("rejected");
                 if !race {
-                    p.out.log(&format!("landing: push failed for {br}: {first}"));
+                    p.out
+                        .log(&format!("landing: push failed for {br}: {first}"));
                     outcome = Landed::MergedUnpushed { blocked: true };
                     break;
                 }
@@ -213,11 +281,17 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
                 p.git.fetch(path, &remote);
                 let after = p.git.rev_parse(path, &rref);
                 if before == after {
-                    p.out.log(&format!("landing: push failed for {br} — rejected but {} did not move ({first})", w.base));
+                    p.out.log(&format!(
+                        "landing: push failed for {br} — rejected but {} did not move ({first})",
+                        w.base
+                    ));
                     outcome = Landed::MergedUnpushed { blocked: true };
                     break;
                 }
-                p.out.log(&format!("landing: push rejected, {} moved — retry {attempt}", w.base));
+                p.out.log(&format!(
+                    "landing: push rejected, {} moved — retry {attempt}",
+                    w.base
+                ));
                 p.clock.sleep(attempt);
                 let rb = p.lib.rebase(br, &w.base_fq, path, name);
                 if !rb.ok {
