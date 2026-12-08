@@ -29,6 +29,9 @@ impl Marker {
     }
 }
 
+/// Ids each with whether its hold still stands, and the id the next page follows.
+type MarkedPage = (Vec<(String, bool)>, Option<String>);
+
 /// A row as the switch holds it, with what the same txn must also record.
 pub(super) struct Held {
     pub row: LifecycleRow,
@@ -131,12 +134,8 @@ impl<B: Backend> Store<B> {
         Ok(Some(on.value))
     }
 
-    /// One page of the unsettled holds the switch placed, by id after `after`, each with whether
-    /// it still stands; and the id the next page follows.
-    pub fn incoming_marked(
-        &self,
-        after: Option<&str>,
-    ) -> Result<(Vec<(String, bool)>, Option<String>)> {
+    /// One page of the unsettled holds the switch placed, by id after `after`.
+    pub fn incoming_marked(&self, after: Option<&str>) -> Result<MarkedPage> {
         let rev = self.contract.head()?;
         let after = after.map(keys::incoming_held);
         let page = self
