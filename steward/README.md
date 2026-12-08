@@ -27,8 +27,8 @@ answer, read from the fields of the ask record: state `ANSWERED` with a quote, c
 (`resolve --ask <ask-id> --chat-answer ...`). It exits 3 and changes nothing when the ask is not answered
 (open, withdrawn or defaulted), was closed by anyone else on any other channel, the brief fails the check
 against the landing ref's tree, or the commit would change any path but the brief. It also exits 3 unless
-`--item` names an item of that repository that is READY or REWORK, held by no live session, and whose
-`spira/<item-id>` has no commit off the landing ref; file an item for the ruling if none exists. Otherwise it
+`--item` names an item of that repository that is READY or REWORK, held by no live session and no lifecycle
+hold, and whose `spira/<item-id>` is checked out nowhere and has no commit off the landing ref; file an item for the ruling if none exists. Otherwise it
 builds one commit off the landing ref whose message quotes the ask id and the answer (for a chat answer, also
 saying so and naming the session that recorded it), on `spira/<item-id>`, and hands that branch to
 `queue submit`, so the repository's own landing path lands it. Exit 2 means it could not tell; if the queue

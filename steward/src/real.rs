@@ -58,8 +58,7 @@ impl Ports for Real {
                 reply.text()
             ));
         }
-        let Some(mut item) =
-            rule::parse_item(&reply.text(), id, testenv::batch::now_epoch() as i64)?
+        let Some(mut item) = rule::parse_item(&reply.out, id, testenv::batch::now_epoch() as i64)?
         else {
             return Ok(None);
         };
@@ -74,6 +73,10 @@ impl Ports for Real {
 
     fn foreign_commits(&self, item: &str) -> Result<usize, String> {
         self.git.foreign_commits(item)
+    }
+
+    fn checked_out(&self, item: &str) -> Result<Option<String>, String> {
+        self.git.checked_out(item)
     }
 
     fn prepare(&self, item: &str, brief: &str, message: &str) -> Result<Prepared, String> {

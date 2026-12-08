@@ -49,6 +49,20 @@ impl GitRepo {
         }
     }
 
+    pub fn checked_out(&self, item: &str) -> Result<Option<String>, String> {
+        let want = format!("branch refs/heads/{BRANCH_PREFIX}{item}");
+        let list = self.git(&["worktree", "list", "--porcelain"], &[])?;
+        let mut tree = "";
+        for line in list.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                tree = path;
+            } else if line == want && std::path::Path::new(tree).exists() {
+                return Ok(Some(tree.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
     fn beyond(&self, base: &str, tip: &str) -> Result<usize, String> {
         let n = self.git(&["rev-list", "--count", &format!("{base}..{tip}")], &[])?;
         n.parse().map_err(|e| format!("git rev-list: {n:?}: {e}"))

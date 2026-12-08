@@ -676,5 +676,8 @@ fn a_server_started_with_no_broker_serves_and_publishes_serve_spira_lc_when_one_
     server.create("sp-brd");
     broker.restart();
     let (topic, value) = next(&mut Subscriber::to(broker.socket(), &[SERVING]));
-    assert_eq!((topic.as_str(), &value["at"]), (SERVING, &json!(PINNED_NOW)));
+    assert_eq!(
+        (topic.as_str(), &value["at"]),
+        (SERVING, &json!(PINNED_NOW))
+    );
 }

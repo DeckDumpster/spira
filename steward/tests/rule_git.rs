@@ -70,10 +70,14 @@ impl Ports for World {
             repo: "demo".into(),
             state: "READY".into(),
             held_by: None,
+            holds: Vec::new(),
         }))
     }
     fn foreign_commits(&self, item: &str) -> Result<usize, String> {
         self.git.foreign_commits(item)
+    }
+    fn checked_out(&self, item: &str) -> Result<Option<String>, String> {
+        self.git.checked_out(item)
     }
     fn prepare(&self, item: &str, brief: &str, message: &str) -> Result<Prepared, String> {
         self.git.prepare(item, brief, message)
@@ -212,4 +216,131 @@ fn rule_without_an_item_prints_the_usage_line_and_exits_2() {
         said.starts_with("usage:") && said.contains("--item <item-id>"),
         "{said}"
     );
+}
+
+#[test_id(tr8mues)]
+#[test]
+fn an_item_branch_checked_out_in_a_worktree_is_refused_naming_it() {
+    let w = world("ANSWERED", "pat");
+    let dir = w.git.dir.as_path();
+    let tree = testkit::TempDir::new("steward-tree");
+    let at = tree.path().join("wt");
+    let at_text = at.to_str().unwrap();
+    git(
+        dir,
+        &["worktree", "add", "-q", "-b", "spira/sp-item1", at_text],
+    );
+    let before = git(dir, &["rev-parse", "spira/sp-item1"]);
+    git(dir, &["commit", "-q", "--allow-empty", "-m", "moved on"]);
+    match rule_on(&w, BRIEF) {
+        Err(Failure::Refused(r @ Refused::BranchCheckedOut { .. })) => {
+            let said = r.to_string();
+            assert!(said.contains(at_text) && said.contains("Exit:"), "{said}")
+        }
+        _ => panic!("expected the checked-out branch to be refused"),
+    }
+    assert_eq!(git(dir, &["rev-parse", "spira/sp-item1"]), before);
+    assert!(w.landed.borrow().is_empty());
+}
+
+#[test_id(t56oiix)]
+#[test]
+fn the_binary_reads_the_item_from_the_store_and_refuses_one_a_live_process_holds() {
+    let w = world("ANSWERED", "pat");
+    let repo = w.git.dir.as_path();
+    let dir = testkit::TempDir::new("steward-real");
+    let run = dir.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::create_dir_all(dir.join("release/bin")).unwrap();
+    let map = dir.join("repos");
+    std::fs::write(
+        &map,
+        format!("demo|{}|queue.local|main||\n", repo.display()),
+    )
+    .unwrap();
+    let toml = spira_config::process::fixture_toml(
+        &dir,
+        &[
+            ("SPIRA_WORKSPACES", &dir.display().to_string()),
+            ("SPIRA_RUN", &run.display().to_string()),
+            (
+                "SPIRA_LC_STORE_PATH",
+                &dir.join("control.db").display().to_string(),
+            ),
+            ("SPIRA_REPO_MAP", &map.display().to_string()),
+            ("SPIRA_OPERATOR_ACTOR", "pat"),
+            ("SPIRA_VICTORIALOGS_URL", "http://127.0.0.1:9"),
+        ],
+    );
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let run_bin = |name: &str, args: &[&str]| {
+        let out = Command::new(testkit::bin_exe(name))
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("SPIRA_TOML", &toml)
+            .env("SPIRA_HOME", &home)
+            .env("SPIRA_RELEASE", dir.join("release"))
+            .env("SPIRA_REPO_MAP", &map)
+            .env("SPIRA_LC_BIN", testkit::bin_exe("spira-lc"))
+            .env("HOME", dir.join("home"))
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code(), said)
+    };
+    for args in [
+        &["admin-create-store"][..],
+        &["create-bead", "sp-item1", "--ready", "--repo", "demo"],
+        &["create-ask", "sp-ask1"],
+        &[
+            "close-ask",
+            "sp-ask1",
+            "--exit",
+            "answered",
+            "--quote",
+            "yes",
+            "--actor",
+            "pat",
+            "--channel",
+            "pane",
+        ],
+    ] {
+        let (code, said) = run_bin("spira-lc", args);
+        assert_eq!(code, Some(0), "{args:?}: {said}");
+    }
+    let brief = dir.join("brief.md");
+    std::fs::write(&brief, "not a brief").unwrap();
+    let rule = || {
+        run_bin(
+            "steward",
+            &[
+                "rule",
+                "demo",
+                "--ask",
+                "sp-ask1",
+                "--item",
+                "sp-item1",
+                "--brief-file",
+                brief.to_str().unwrap(),
+            ],
+        )
+    };
+
+    let hold = run.join("hold-sp-item1.pid");
+    std::fs::write(&hold, std::process::id().to_string()).unwrap();
+    let (code, said) = rule();
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("held by a live session"), "{said}");
+
+    // Unheld, the same item passes every item check and the brief is judged next.
+    std::fs::remove_file(&hold).unwrap();
+    let (code, said) = rule();
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("brief-check"), "{said}");
+    assert_eq!(git(repo, &["branch", "--list", "spira/*"]), "");
 }

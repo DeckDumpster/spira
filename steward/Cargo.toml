@@ -14,6 +14,9 @@ test = false
 [features]
 integration = ["hel/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "testenv/integration", "spira-test-id/integration"]
 
+[package.metadata.spira]
+test-bins = ["spira-config", "spira-lc"]
+
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }

@@ -35,6 +35,8 @@ pub struct ItemRecord {
     pub state: String,
     /// Who holds it now: a lease not provably lapsed, a takeover or a live process.
     pub held_by: Option<String>,
+    /// Lifecycle holds (ask, wait, manual, poison): the queue certifies no held row.
+    pub holds: Vec<String>,
 }
 
 /// The item's row in `spira-lc list --ids`'s JSON.
@@ -52,6 +54,7 @@ pub fn parse_item(json: &str, id: &str, now: i64) -> Result<Option<ItemRecord>, 
         repo: v["repo"].as_str().unwrap_or_default().to_string(),
         state: row.state,
         held_by: v["takeover"]["by"].as_str().map(String::from).or(leased),
+        holds: row.holds,
     }))
 }
 
@@ -70,6 +73,8 @@ pub trait Ports {
     fn item(&self, id: &str) -> Result<Option<ItemRecord>, String>;
     /// How many commits the item's branch has that the landing ref does not; 0 with no branch.
     fn foreign_commits(&self, item: &str) -> Result<usize, String>;
+    /// The worktree that has the item's branch checked out.
+    fn checked_out(&self, item: &str) -> Result<Option<String>, String>;
     /// Commits `brief` as `.spira/product.md` on the item's branch off the landing ref; reports every path that commit changes.
     fn prepare(&self, item: &str, brief: &str, message: &str) -> Result<Prepared, String>;
     /// Puts the branch back where it was before `prepare`.
@@ -102,6 +107,14 @@ pub enum Refused {
         item: String,
         by: String,
     },
+    ItemOnHold {
+        item: String,
+        holds: Vec<String>,
+    },
+    BranchCheckedOut {
+        item: String,
+        worktree: String,
+    },
     BranchHasWork {
         item: String,
         repo: String,
@@ -126,6 +139,8 @@ impl fmt::Display for Refused {
             Refused::NoSuchItem { item, repo } => write!(f, "refused: {item} is not an item of {repo}, and only an item's branch can be certified and landed. Exit: name an open item of {repo} with `--item <item-id>`, filing one for this ruling if none exists"),
             Refused::ItemNotOpen { item, state } => write!(f, "refused: {item} is {state}, not READY or REWORK. Exit: name a READY or REWORK item with `--item <item-id>`, filing one for this ruling if none exists"),
             Refused::ItemHeld { item, by } => write!(f, "refused: {item} is held by a live session ({by}). Exit: run again once that session has ended or released it, or name another item with `--item <item-id>`"),
+            Refused::ItemOnHold { item, holds } => write!(f, "refused: {item} carries a hold ({}), and the queue certifies no held item. Exit: clear the hold where it was raised (answer its ask, or `spira-lc unhold`), or name another item with `--item <item-id>`", holds.join(", ")),
+            Refused::BranchCheckedOut { item, worktree } => write!(f, "refused: {BRANCH_PREFIX}{item} is checked out at {worktree}, and moving it would leave that tree showing the ruling undone. Exit: run `git -C {worktree} switch --detach` (its uncommitted changes stay), or name another item with `--item <item-id>`"),
             Refused::BranchHasWork { item, repo, commits } => write!(
                 f,
                 "refused: {BRANCH_PREFIX}{item} has {commits} commit(s) not on the landing ref, and a ruling never replaces another's work. Exit: if they are this ruling from an earlier run, run `queue submit {BRANCH_PREFIX}{item} {repo}`; otherwise name an item whose branch has none with `--item <item-id>`"
@@ -202,12 +217,24 @@ fn check_item(p: &dyn Ports, repo: &str, item: &str) -> Result<(), Failure> {
             by,
         });
     }
+    if !record.holds.is_empty() {
+        return refuse(Refused::ItemOnHold {
+            item: item.into(),
+            holds: record.holds,
+        });
+    }
     let commits = p.foreign_commits(item).map_err(Failure::CannotTell)?;
     if commits > 0 {
         return refuse(Refused::BranchHasWork {
             item: item.into(),
             repo: repo.into(),
             commits,
+        });
+    }
+    if let Some(worktree) = p.checked_out(item).map_err(Failure::CannotTell)? {
+        return refuse(Refused::BranchCheckedOut {
+            item: item.into(),
+            worktree,
         });
     }
     Ok(())
@@ -300,6 +327,7 @@ mod tests {
                     repo: "demo".into(),
                     state: "READY".into(),
                     held_by: None,
+                    holds: Vec::new(),
                 }),
                 foreign: 0,
                 queue_fails: false,
@@ -342,6 +370,9 @@ mod tests {
         }
         fn foreign_commits(&self, _: &str) -> Result<usize, String> {
             Ok(self.foreign)
+        }
+        fn checked_out(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
         }
         fn prepare(&self, item: &str, _: &str, message: &str) -> Result<Prepared, String> {
             self.log.borrow_mut().push(format!("prepare {message}"));
@@ -526,7 +557,9 @@ mod tests {
         };
         let mut elsewhere = Fake::answered();
         elsewhere.item.as_mut().unwrap().repo = "other".into();
-        let mut cases = vec![missing, elsewhere];
+        let mut on_hold = Fake::answered();
+        on_hold.item.as_mut().unwrap().holds = vec!["manual".into()];
+        let mut cases = vec![missing, elsewhere, on_hold];
         for state in ["WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY"] {
             cases.push(Fake::answered().item_in(state, None));
         }

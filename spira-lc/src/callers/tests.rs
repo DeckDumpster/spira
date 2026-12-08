@@ -71,6 +71,7 @@ impl Fake {
             "dwarf_phase": r.phase.map(|p| Value::String(p.as_str().into())).unwrap_or(Value::Null),
             "disposition": r.disposition.map(|d| Value::String(d.as_str().into())).unwrap_or(Value::Null),
             "disposition_note": opt(&r.disposition_note),
+            "ejected_red_tip": opt(&r.ejected_red_tip),
         })
     }
     fn state(&self, id: &str) -> &'static str {
@@ -4743,4 +4744,21 @@ fn only_the_owner_ends_a_takeover_and_ending_it_reopens_the_bead_to_pool_claims(
         APPLIED
     );
     assert_eq!(claim_as(&mut f, "sp-t", false), APPLIED);
+}
+
+#[test_id(t7hj9lt)]
+#[test]
+fn certify_by_queue_submit_walks_an_unclaimed_rework_bead_but_never_back_to_its_ejected_tip() {
+    let mut f = Fake::default();
+    let tip = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2";
+    f.bead("sp-rw", BeadState::Rework);
+    let a = go(&mut f, "certify", &["sp-rw", tip, "pass", "queue-submit"]);
+    assert_eq!(a.code, APPLIED, "{}", a.stderr);
+    assert_eq!(f.state("sp-rw"), "CERTIFIED");
+
+    f.bead("sp-ej", BeadState::Rework);
+    f.beads.get_mut("sp-ej").unwrap().ejected_red_tip = Some(tip.into());
+    let a = go(&mut f, "certify", &["sp-ej", tip, "pass", "queue-submit"]);
+    assert_eq!(a.code, REFUSED, "{}", a.stderr);
+    assert_eq!(f.state("sp-ej"), "REWORK");
 }
