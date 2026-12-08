@@ -433,6 +433,7 @@ pub trait World {
         lim: &crate::target::Limits,
         builder: Option<&Builder>,
         repo: &str,
+        path: &str,
     ) -> Result<TargetOutcome, String>;
     /// The newest `build-dir` fact of `bead` (its last `work submit`): the tip and the directory.
     fn lc_build_dir(&self, _bead: &str) -> Option<(String, PathBuf)> {

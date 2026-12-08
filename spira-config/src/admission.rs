@@ -367,10 +367,10 @@ pub struct Ended {
 }
 
 /// A directory's mutex: an exclusive flock on a lock file in it, held for one scan.
-pub(crate) struct Mutex(File);
+pub struct Mutex(File);
 
 impl Mutex {
-    pub(crate) fn lock(dir: &Path, name: &str) -> std::io::Result<Mutex> {
+    pub fn lock(dir: &Path, name: &str) -> std::io::Result<Mutex> {
         Mutex::lock_opened(dir, name, &mut || {})
     }
 

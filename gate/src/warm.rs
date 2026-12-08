@@ -1,7 +1,9 @@
-//! Warm unit builds: a finished gate hands its tmpfs `debug` build directory to a small pool
+//! Warm unit builds: a finished gate hands its `debug` build directory to a small pool
 //! and the next gate adopts one. Cargo fingerprints are workspace-relative, so mtimes are the
-//! only obstacle; [`normalize`] ages unchanged tracked files. Anything uncertain
-//! discards the directory: a cold build is slow, a wrongly warm one is a wrong verdict.
+//! only obstacle; [`normalize`] ages unchanged tracked files. Mtimes say nothing about a unit the
+//! donor never rebuilt, so the selective clean's record travels with the directory and drops each
+//! crate whose bytes differ from it. Anything uncertain discards the directory: a cold build is
+//! slow, a wrongly warm one is a wrong verdict.
 
 use spira_config::bounded::Counted as _;
 use std::fs;
@@ -16,6 +18,12 @@ pub const KEEP: usize = 2;
 const BUILT_FROM: &str = "built-from";
 const BUILT_AT: &str = "built-at";
 const BUILD_DIR: &str = "debug";
+/// What the selective clean keeps beside `debug` to say what the units there were built from.
+pub(crate) const RECORD: [&str; 2] = [
+    spira_config::build_dir::BUILT_RECORD,
+    spira_config::build_dir::BUILT_STAMP,
+];
+const ADOPT_LOCK: &str = ".adopt.lock";
 const AGED: Duration = Duration::from_secs(1_000_000_000);
 
 fn repo_pool(root: &Path, repo: &str) -> PathBuf {
@@ -38,6 +46,7 @@ fn entries(root: &Path, repo: &str) -> Vec<PathBuf> {
         .map(|rd| {
             rd.flatten()
                 .filter(|e| !e.file_name().to_string_lossy().contains(".claimed"))
+                .filter(|e| e.path().is_dir())
                 .map(|e| {
                     (
                         fs::metadata(e.path())
@@ -80,8 +89,10 @@ fn pooled_oldest_first(root: &Path, skip: Option<&Path>) -> Vec<PathBuf> {
                 .unwrap_or_default()
         })
         .filter(|p| {
-            !p.file_name()
-                .is_some_and(|n| n.to_string_lossy().contains(".claimed"))
+            p.is_dir()
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().contains(".claimed"))
         })
         .map(|p| {
             (
@@ -121,6 +132,11 @@ pub fn donate(root: &Path, repo: &str, dest: &Path, commit: &str, tree: &Path) -
     if fs::create_dir(&entry).is_err() || fs::rename(dest, entry.join(BUILD_DIR)).is_err() {
         let _ = fs::remove_dir_all(&entry);
         return false;
+    }
+    if let Some(beside) = dest.parent() {
+        for f in RECORD {
+            let _ = fs::rename(beside.join(f), entry.join(f));
+        }
     }
     if fs::write(entry.join(BUILT_FROM), commit).is_err()
         || fs::write(entry.join(BUILT_AT), tree.as_os_str().as_encoded_bytes()).is_err()
@@ -169,48 +185,106 @@ fn files_changed(tree: &Path, commit: &str) -> Option<usize> {
     })
 }
 
-/// Fill the empty directory `dest` from the pooled entry built nearest `tree`'s HEAD; the commit it was built from.
-/// None when `dest` holds anything already or the pool has nothing to give. Claiming renames the
-/// entry first, so two gates never take the same one. The commit and the tree path it was built in.
-pub fn adopt(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<(String, PathBuf)> {
+/// What [`adopt`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// `dest` holds the entry built from `commit` in the tree `built_in`; `kept` is the pooled
+    /// entry it was copied from, when it was the repository's last one.
+    Got {
+        commit: String,
+        built_in: PathBuf,
+        kept: Option<PathBuf>,
+    },
+    /// An entry was there and could not be trusted or read; it is removed.
+    Discarded(String),
+}
+
+/// Copy the directory `from` to `to`, mtimes and all: cargo judges freshness by them.
+fn copy_tree(from: &Path, to: &Path) -> bool {
+    Command::new("cp")
+        .arg("-a")
+        .arg("--reflink=auto")
+        .arg(from)
+        .arg(to)
+        .counted()
+        .status() // batch-job: copying a build directory, under the gate's own cap
+        .is_ok_and(|s| s.success())
+}
+
+/// Fill the empty directory `dest` from the pooled entry built nearest `tree`'s HEAD. None when
+/// `dest` holds anything already or the pool has nothing to give. The repository's last entry is
+/// copied rather than moved, so a gate that is still running leaves the next one something to adopt.
+pub fn adopt(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<Claim> {
     if fs::read_dir(dest).ok()?.next().is_some() {
         return None;
     }
+    let pool = repo_pool(root, repo);
+    if !pool.is_dir() {
+        return None;
+    }
+    let _one_claim = match spira_config::admission::Mutex::lock(&pool, ADOPT_LOCK) {
+        Ok(held) => held,
+        Err(e) => return Some(Claim::Discarded(format!("{}: {e}", pool.display()))),
+    };
+    let read = |p: &Path, f: &str| {
+        fs::read_to_string(p.join(f))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
     let pooled = entries(root, repo)
         .into_iter()
         .map(|p| {
-            let commit = fs::read_to_string(p.join(BUILT_FROM))
-                .unwrap_or_default()
-                .trim()
-                .to_string();
+            let commit = read(&p, BUILT_FROM);
             (p, commit)
         })
         .collect();
+    let mut untrusted = None;
     for entry in nearest_first(pooled, |c| files_changed(tree, c)) {
+        let commit = read(&entry, BUILT_FROM);
+        let at = read(&entry, BUILT_AT);
+        if commit.is_empty() || at.is_empty() {
+            let _ = fs::remove_dir_all(&entry);
+            untrusted = Some(format!(
+                "{}: no readable record of what it was built from",
+                entry.display()
+            ));
+            continue;
+        }
         let claimed = PathBuf::from(format!(
             "{}.claimed-{}",
             entry.display(),
             std::process::id()
         ));
-        if fs::rename(&entry, &claimed).is_err() {
-            continue;
-        }
-        let commit = fs::read_to_string(claimed.join(BUILT_FROM))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let at = fs::read_to_string(claimed.join(BUILT_AT)).unwrap_or_default();
-        let moved = !commit.is_empty()
-            && !at.is_empty()
+        let last = entries(root, repo).len() == 1;
+        let taken = if last {
+            // An eviction during the copy leaves a partial one.
+            copy_tree(&entry, &claimed) && entry.is_dir()
+        } else {
+            fs::rename(&entry, &claimed).is_ok()
+        };
+        let moved = taken
             && fs::remove_dir(dest).is_ok()
             && fs::rename(claimed.join(BUILD_DIR), dest).is_ok();
+        if moved {
+            if let Some(beside) = dest.parent() {
+                for f in RECORD {
+                    let _ = fs::remove_file(beside.join(f));
+                    let _ = fs::rename(claimed.join(f), beside.join(f));
+                }
+            }
+        }
         let _ = fs::remove_dir_all(&claimed);
         if moved {
-            return Some((commit, PathBuf::from(at)));
+            return Some(Claim::Got {
+                commit,
+                built_in: PathBuf::from(at),
+                kept: last.then_some(entry),
+            });
         }
         let _ = fs::create_dir_all(dest);
     }
-    None
+    untrusted.map(Claim::Discarded)
 }
 
 /// Remove every unit of `dir` (a `debug` build directory) whose compile read an environment
@@ -222,6 +296,29 @@ pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
     let home = built_in
         .file_name()
         .map(|n| format!("/{}/", n.to_string_lossy()));
+    purge_units(dir, |l| {
+        l.contains(&tree) || home.as_deref().is_some_and(|h| l.contains(h))
+    })
+}
+
+/// [`purge_path_bound_units`] for a directory whose builder's tree is not recorded: every unit
+/// that baked in a path of a sibling of `tree`, where the harness keeps its worktrees.
+pub fn purge_foreign_tree_units(dir: &Path, tree: &Path) -> usize {
+    let Some(trees) = tree.parent() else {
+        return 0;
+    };
+    let siblings = format!("{}/", trees.display());
+    let own = tree.to_string_lossy().into_owned();
+    purge_units(dir, |l| {
+        l.split_once('=').is_some_and(|(_, v)| {
+            v.strip_prefix(&siblings).is_some_and(|_| {
+                v != own && !v.strip_prefix(&own).is_some_and(|r| r.starts_with('/'))
+            })
+        })
+    })
+}
+
+fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
     let Ok(rd) = fs::read_dir(dir.join("deps")) else {
         return 0;
     };
@@ -237,7 +334,7 @@ pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
         let bound = text
             .lines()
             .filter(|l| l.starts_with("# env-dep:"))
-            .any(|l| l.contains(&tree) || home.as_deref().is_some_and(|h| l.contains(h)));
+            .any(&bound_by);
         if bound {
             if let Some(h) = path
                 .file_stem()
@@ -267,13 +364,50 @@ pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
     hashes.len()
 }
 
+/// Set the mtime of `p` itself: of a symlink, the link's.
+fn set_mtime(p: &Path, to: SystemTime) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let fail = |e: std::io::Error| format!("{}: {e}", p.display());
+    let since = to
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    let times = [
+        libc::timespec {
+            tv_sec: 0,
+            tv_nsec: libc::UTIME_OMIT,
+        },
+        libc::timespec {
+            tv_sec: since.as_secs() as libc::time_t,
+            tv_nsec: since.subsec_nanos() as _,
+        },
+    ];
+    let path = std::ffi::CString::new(p.as_os_str().as_bytes())
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    // SAFETY: a NUL-terminated path and an array of the two timespecs utimensat reads.
+    let rc = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(fail(std::io::Error::last_os_error()))
+    }
+}
+
 /// Age every tracked file of `tree` that is unchanged from `built_from` to HEAD, and every
 /// directory none of whose changes (or a descendant's) is in that diff: a build script's
 /// `rerun-if-changed` on a directory reads the directory's own mtime too.
 ///
 /// Every present file that differs from `built_from` is made newer than the adopted build: a
-/// changed file written before the donor compiled would read as fresh. A changed path that is
-/// neither a file nor gone cannot be proven newer, so it is an error. Returns `(aged, made newer)`.
+/// changed file written before the donor compiled would read as fresh. A tracked symlink is aged
+/// as a link; a changed one also makes its target newer, since cargo follows it. Anything else
+/// that is neither a file nor gone, and a changed link to anything but a file of this tree,
+/// cannot be proven newer, so it is an error. Returns `(aged, made newer)`.
 pub fn normalize(tree: &Path, built_from: &str) -> Result<(usize, usize), String> {
     let git = |args: &[&str]| -> Result<Vec<u8>, String> {
         let o = Command::new("git")
@@ -322,49 +456,55 @@ pub fn normalize(tree: &Path, built_from: &str) -> Result<(usize, usize), String
     let mut dirs = std::collections::BTreeSet::new();
     let now = SystemTime::now();
     let mut newer = 0;
-    for rel in changed.iter().filter(|r| !r.is_empty()) {
+    let real_tree = fs::canonicalize(tree).map_err(|e| format!("{}: {e}", tree.display()))?;
+    let at = |rel: &[u8]| {
         use std::os::unix::ffi::OsStrExt;
-        let p = tree.join(std::ffi::OsStr::from_bytes(rel));
+        tree.join(std::ffi::OsStr::from_bytes(rel))
+    };
+    let unprovable = |p: &Path| {
+        format!(
+            "{}: changed since {built_from} and not a regular file",
+            p.display()
+        )
+    };
+    // Files made newer through a changed link: never aged again below.
+    let mut followed = std::collections::HashSet::new();
+    for rel in changed.iter().filter(|r| !r.is_empty()) {
+        let p = at(rel);
         match fs::symlink_metadata(&p) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Ok(m) if m.is_file() => {}
-            _ => {
-                return Err(format!(
-                    "{}: changed since {built_from} and not a regular file",
-                    p.display()
-                ))
+            Ok(m) if m.is_file() => set_mtime(&p, now)?,
+            Ok(m) if m.file_type().is_symlink() => {
+                let target = fs::canonicalize(&p)
+                    .ok()
+                    .filter(|t| t.starts_with(&real_tree) && t.is_file())
+                    .ok_or_else(|| unprovable(&p))?;
+                set_mtime(&target, now)?;
+                set_mtime(&p, now)?;
+                followed.insert(target);
             }
+            _ => return Err(unprovable(&p)),
         }
-        let f = fs::File::options()
-            .read(true)
-            .open(&p)
-            .map_err(|e| format!("{}: {e}", p.display()))?;
-        f.set_modified(now)
-            .map_err(|e| format!("{}: {e}", p.display()))?;
         newer += 1;
     }
     for rel in tracked
         .split(|b| *b == 0)
         .filter(|r| !r.is_empty() && !changed.contains(r))
     {
-        use std::os::unix::ffi::OsStrExt;
-        let p = tree.join(std::ffi::OsStr::from_bytes(rel));
+        let p = at(rel);
         match fs::symlink_metadata(&p) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Ok(m) if m.is_file() => {}
-            _ => {
-                return Err(format!(
-                    "{}: changed since {built_from} and not a regular file",
-                    p.display()
-                ))
+            Ok(m) if m.is_file() || m.file_type().is_symlink() => {
+                if !followed.is_empty()
+                    && fs::canonicalize(&p).is_ok_and(|c| followed.contains(&c))
+                    && m.is_file()
+                {
+                    continue;
+                }
+                set_mtime(&p, old)?;
             }
+            _ => return Err(unprovable(&p)),
         }
-        let f = fs::File::options()
-            .read(true)
-            .open(&p)
-            .map_err(|e| format!("{}: {e}", p.display()))?;
-        f.set_modified(old)
-            .map_err(|e| format!("{}: {e}", p.display()))?;
         aged += 1;
         dirs.extend(
             ancestors(rel)
@@ -395,21 +535,48 @@ pub enum Adopted {
     Discarded,
 }
 
-/// The gate's side of adoption: fill `dest`, then age `tree`'s files. A failure empties `dest`.
+/// The gate's side of adoption: fill `dest`, age `tree`'s files, then `clean` the directory
+/// holding `dest` for `tree`. A failure empties `dest` and drops the entry it came from.
 /// `None` when nothing was there to adopt; otherwise what happened, with the line for the trial's log.
-pub fn warm_start(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<(Adopted, String)> {
-    let (commit, built_in) = adopt(root, repo, dest, tree)?;
-    match normalize(tree, &commit) {
-        Ok((n, newer)) => {
-            let bound = if built_in == tree {
-                0
-            } else {
-                purge_path_bound_units(dest, &built_in)
-            };
+pub fn warm_start(
+    root: &Path,
+    repo: &str,
+    dest: &Path,
+    tree: &Path,
+    clean: &dyn Fn(&Path) -> Result<(), String>,
+) -> Option<(Adopted, String)> {
+    let (commit, built_in, kept) = match adopt(root, repo, dest, tree)? {
+        Claim::Got {
+            commit,
+            built_in,
+            kept,
+        } => (commit, built_in, kept),
+        Claim::Discarded(why) => {
+            return Some((
+                Adopted::Discarded,
+                format!("gate: warm build directory discarded, {COLD_OPEN}{why})"),
+            ))
+        }
+    };
+    let aged = normalize(tree, &commit).and_then(|counts| {
+        let bound = if built_in == tree {
+            0
+        } else {
+            purge_path_bound_units(dest, &built_in)
+        };
+        let beside = dest.parent().ok_or("the build directory has no parent")?;
+        clean(beside)?;
+        Ok((counts, bound))
+    });
+    match aged {
+        Ok(((n, newer), bound)) => {
             let line = format!("{WARM_FROM}{commit} ({n} unchanged files aged, {bound} units rebuilt for their baked-in path, {newer} changed files made newer)");
             Some((Adopted::From(commit), line))
         }
         Err(e) => {
+            if let Some(entry) = kept {
+                let _ = fs::remove_dir_all(entry);
+            }
             let _ = fs::remove_dir_all(dest);
             let _ = fs::create_dir_all(dest);
             Some((
@@ -542,30 +709,39 @@ mod tests {
         assert!(!evict_oldest(root));
     }
 
-    #[test_id(tco6vnu)]
+    fn got(commit: &str, kept: Option<PathBuf>) -> Option<Claim> {
+        Some(Claim::Got {
+            commit: commit.into(),
+            built_in: "t".into(),
+            kept,
+        })
+    }
+
+    #[test_id(tkgjupb)]
     #[test]
-    fn a_donated_build_directory_is_adopted_by_the_next_empty_one_and_only_once() {
+    fn adoption_moves_an_entry_while_another_remains_and_copies_the_last_one() {
         let t = testkit::TempDir::new("gate-warm-adopt");
         let root = t.path();
-        let (a, b, c) = (
-            root.join("tree-a/debug"),
-            root.join("tree-b/debug"),
-            root.join("tree-c/debug"),
-        );
-        built(&a);
-        assert!(donate(root, "r", &a, "abc123", Path::new("t")));
-        assert!(!a.exists());
-        fs::create_dir_all(&b).unwrap();
+        let dirs = ["a", "b", "c", "d"].map(|n| root.join(format!("tree-{n}/debug")));
+        for (d, commit) in dirs.iter().zip(["c1", "c2"]) {
+            built(d);
+            assert!(donate(root, "r", d, commit, Path::new("t")));
+        }
+        for d in &dirs[2..] {
+            fs::create_dir_all(d).unwrap();
+        }
+        assert_eq!(adopt(root, "r", &dirs[2], Path::new("t")), got("c2", None));
+        let last = entries(root, "r").pop().unwrap();
         assert_eq!(
-            adopt(root, "r", &b, Path::new("t")),
-            Some(("abc123".to_string(), PathBuf::from("t")))
+            adopt(root, "r", &dirs[3], Path::new("t")),
+            got("c1", Some(last.clone()))
         );
-        assert!(b.join("deps/libx.rlib").is_file());
-        fs::create_dir_all(&c).unwrap();
+        assert!(dirs[3].join("deps/libx.rlib").is_file());
+        assert!(last.join("debug/deps/libx.rlib").is_file());
         assert_eq!(
-            adopt(root, "r", &c, Path::new("t")),
-            None,
-            "the entry was taken"
+            mtime(&last.join("debug/deps/libx.rlib")),
+            mtime(&dirs[3].join("deps/libx.rlib")),
+            "cargo judges the copy by mtime"
         );
     }
 
@@ -605,10 +781,8 @@ mod tests {
         fs::create_dir_all(&b).unwrap();
         assert_eq!(adopt(root, "b", &b, Path::new("t")), None);
         fs::create_dir_all(&a).unwrap();
-        assert_eq!(
-            adopt(root, "a", &a, Path::new("t")),
-            Some(("c1".to_string(), PathBuf::from("t")))
-        );
+        let last = entries(root, "a").pop();
+        assert_eq!(adopt(root, "a", &a, Path::new("t")), got("c1", last));
     }
 
     #[test_id(teom45d)]
@@ -682,8 +856,11 @@ mod tests {
         let entry = entries(root, "r").pop().unwrap();
         fs::remove_file(entry.join(BUILT_AT)).unwrap();
         fs::create_dir_all(&b).unwrap();
-        assert_eq!(adopt(root, "r", &b, Path::new("t")), None);
-        assert!(!b.join("deps/libx.rlib").exists());
+        assert!(matches!(
+            adopt(root, "r", &b, Path::new("t")),
+            Some(Claim::Discarded(_))
+        ));
+        assert!(!entry.exists() && !b.join("deps/libx.rlib").exists());
     }
 
     #[test_id(t81i9r0)]
@@ -792,7 +969,7 @@ mod tests {
         assert!(donate(&root, "r", &donor, a, tree));
         let dest = root.join("dest/debug");
         fs::create_dir_all(&dest).unwrap();
-        let (adopted, line) = warm_start(&root, "r", &dest, tree).unwrap();
+        let (adopted, line) = warm_start(&root, "r", &dest, tree, &|_| Ok(())).unwrap();
         assert_eq!(adopted, Adopted::From(a.to_string()), "{line}");
         assert!(line.contains("changed files made newer"), "{line}");
         dest
@@ -829,15 +1006,59 @@ mod tests {
         assert!(mtime(&tree.join("crate/src/new.rs")) > newest_in(&dest));
     }
 
-    #[test_id(tm4k8vc)]
+    #[test_id(tou19o7)]
     #[test]
-    fn a_changed_symlink_cannot_be_proven_newer_so_the_adopted_directory_is_discarded() {
-        let t = testkit::TempDir::new("gate-warm-changed-link");
+    fn a_changed_symlink_to_nothing_this_tree_holds_discards_the_adopted_directory() {
+        for target in ["../../../outside", "absent.rs", "."] {
+            let t = testkit::TempDir::new("gate-warm-changed-link");
+            fs::write(t.path().join("outside"), "1").unwrap();
+            let (tree, a) = two_commits(t.path(), |tree| {
+                std::os::unix::fs::symlink(target, tree.join("crate/src/link.rs")).unwrap()
+            });
+            let err = normalize(&tree, &a).unwrap_err();
+            assert!(err.contains("not a regular file"), "{target}: {err}");
+        }
+    }
+
+    #[test_id(t9ljnad)]
+    #[test]
+    fn a_changed_symlinks_target_is_made_newer_and_an_unchanged_link_is_aged() {
+        let t = testkit::TempDir::new("gate-warm-link");
         let (tree, a) = two_commits(t.path(), |tree| {
             std::os::unix::fs::symlink("same.rs", tree.join("crate/src/link.rs")).unwrap()
         });
-        let err = normalize(&tree, &a).unwrap_err();
-        assert!(err.contains("not a regular file"), "{err}");
+        let link = tree.join("crate/src/link.rs");
+        let own = |p: &Path| fs::symlink_metadata(p).unwrap().modified().unwrap();
+        normalize(&tree, &a).unwrap();
+        assert!(mtime(&tree.join("crate/src/same.rs")) != UNIX_EPOCH + AGED);
+        let b = git(&tree, &["rev-parse", "HEAD"]);
+        normalize(&tree, &b).unwrap();
+        assert_eq!(own(&link), UNIX_EPOCH + AGED);
+        assert_eq!(mtime(&tree.join("crate/src/same.rs")), UNIX_EPOCH + AGED);
+    }
+
+    #[test_id(ttt9aaw)]
+    #[test]
+    fn units_that_baked_in_a_sibling_worktrees_path_are_purged_and_this_trees_are_not() {
+        let t = testkit::TempDir::new("gate-warm-foreign");
+        let d = t.path().join("debug");
+        fs::create_dir_all(d.join("deps")).unwrap();
+        for (unit, env) in [
+            ("sib-aaaa", "CARGO_MANIFEST_DIR=/run/worktree/sp-a/x"),
+            ("own-bbbb", "CARGO_MANIFEST_DIR=/run/worktree/.gate.r/x"),
+            ("out-cccc", "OUT_DIR=/pool/1/debug/build/out"),
+            ("pre-dddd", "CARGO_MANIFEST_DIR=/run/worktree/.gate.r2/x"),
+        ] {
+            fs::write(
+                d.join(format!("deps/{unit}.d")),
+                format!("# env-dep:{env}\n"),
+            )
+            .unwrap();
+        }
+        let tree = Path::new("/run/worktree/.gate.r");
+        assert_eq!(purge_foreign_tree_units(&d, tree), 2);
+        assert!(d.join("deps/own-bbbb.d").exists() && d.join("deps/out-cccc.d").exists());
+        assert!(!d.join("deps/sib-aaaa.d").exists() && !d.join("deps/pre-dddd.d").exists());
     }
 
     #[test_id(t40f067)]
@@ -862,9 +1083,10 @@ mod tests {
         assert!(donate(root, "r", &far, &commits[0], &tree));
         let dest = root.join("dest/debug");
         fs::create_dir_all(&dest).unwrap();
-        assert_eq!(
-            adopt(root, "r", &dest, &tree).map(|a| a.0),
-            Some(commits[1].clone())
+        let got = adopt(root, "r", &dest, &tree);
+        assert!(
+            matches!(&got, Some(Claim::Got { commit, .. }) if *commit == commits[1]),
+            "{got:?}"
         );
     }
 
@@ -916,7 +1138,7 @@ mod tests {
             Path::new("t"),
         );
         fs::create_dir_all(&b).unwrap();
-        let (adopted, line) = warm_start(&root, "r", &b, &tree).unwrap();
+        let (adopted, line) = warm_start(&root, "r", &b, &tree, &|_| Ok(())).unwrap();
         assert_eq!(adopted, Adopted::Discarded, "{line}");
         assert!(line.contains("discarded"), "{line}");
         assert!(b.is_dir() && fs::read_dir(&b).unwrap().next().is_none());
@@ -1001,7 +1223,7 @@ mod tests {
         let adopted_into = |slot: &str| {
             let d = root.join(slot).join("debug");
             fs::create_dir_all(&d).unwrap();
-            let (adopted, line) = warm_start(&root, "r", &d, &tree).unwrap();
+            let (adopted, line) = warm_start(&root, "r", &d, &tree, &|_| Ok(())).unwrap();
             assert_eq!(adopted, Adopted::From(base.clone()), "{line}");
             assert!(line.starts_with(WARM_FROM), "{line}");
             (d, line)

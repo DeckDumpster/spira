@@ -266,13 +266,16 @@ The worktree's build directories are links into `SPIRA_GATE_TARGET_ROOT`. Direct
 removed, the least recently used unlocked ones are evicted past `SPIRA_GATE_TARGET_CAP_MIB`, and a build
 whose output shows a full filesystem or an exhausted quota is `NO_VERDICT reason=scratch-short`, never a red.
 
-A finished gate hands its `debug` build directory to a small pool with the commit it was built from. The next
-gate of the same repository whose own directory is empty adopts the newest and ages the modification time of
-every tracked file that did not change between that commit and its own, so cargo rebuilds only what differs.
-Anything uncertain (an unreadable commit, a path that cannot be resolved) discards the directory: a cold
-build is slow, a wrongly warm one is a wrong verdict. A unit gate for a bead also waits up to
+A finished gate hands its `debug` build directory to a small pool with the commit it was built from and the
+selective clean's record of that tree. The next gate of the same repository whose own directory is empty adopts
+the nearest one, ages the modification time of every tracked file that did not change between that commit and
+its own, and cleans each crate whose bytes differ from the record, so cargo rebuilds only what differs. The
+repository's last pooled directory is copied rather than moved, so gates running at once all start warm.
+Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
+directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit gate for a bead also waits up to
 `SPIRA_GATE_BUILDER_DIR_WAIT_SECS` for that bead's own session to release its build directory and then builds
-in it; when the directory cannot be used the gate says why and builds as it would without one.
+in it; a submitted session's directory is kept from other sessions for its gate. When the directory cannot be
+used the gate says why and builds as it would without one.
 
 With `--release-bins`, a PASS is followed by a release build of the whole workspace in the worktree, and the
 gate prints the `queue land-local … --worktree` command that ships it. The worktree holds the judged tree, so

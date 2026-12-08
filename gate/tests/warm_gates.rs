@@ -1,0 +1,179 @@
+//! Two gates of one repository, with real cargo and the real selective clean: the second builds
+//! in the first's directory and compiles only what its tree changed.
+
+use gate::ports::World;
+use gate::real::Real;
+use gate::target::Limits;
+use gate::telemetry::BuildDir;
+use spira_test_id::test_id;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn run(dir: &Path, program: &str, args: &[&str]) -> String {
+    let o = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{program} {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let named = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    run(dir, "git", &[&named[..], args].concat())
+}
+
+fn write(root: &Path, file: &str, text: &str) {
+    let p = root.join(file);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// `base`, `middle` on it and the leaf `top` on that, with a tracked symlink and a file outside
+/// every crate that `base` includes.
+fn workspace(repo: &Path) {
+    write(
+        repo,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"base\", \"middle\", \"top\"]\nresolver = \"2\"\n",
+    );
+    for (name, dep, body) in [
+        ("base", "", "pub const WORD: &str = include_str!(\"../../shared.txt\");\n"),
+        ("middle", "base", "pub use base::WORD;\n"),
+        ("top", "middle", "pub fn word() -> &'static str { middle::WORD }\n"),
+    ] {
+        let deps = if dep.is_empty() {
+            String::new()
+        } else {
+            format!("[dependencies]\n{dep} = {{ path = \"../{dep}\" }}\n")
+        };
+        write(
+            repo,
+            &format!("{name}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{deps}"),
+        );
+        write(repo, &format!("{name}/src/lib.rs"), body);
+    }
+    write(repo, "shared.txt", "one");
+    write(repo, ".gitignore", "target/\n");
+    std::os::unix::fs::symlink("shared.txt", repo.join("link.txt")).unwrap();
+    run(repo, "cargo", &["generate-lockfile", "--offline"]);
+    git(repo, &["init", "-q"]);
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-qm", "base"]);
+}
+
+/// One gate over `rev`: prepare, build, finish. How the directory was filled, and the crates compiled.
+fn gate(t: &Path, real: &Real, name: &str, rev: &str) -> (BuildDir, BTreeSet<String>) {
+    let tree = t.join("worktree").join(name);
+    git(
+        &t.join("repo"),
+        &["worktree", "add", "-q", "--detach", tree.to_str().unwrap(), rev],
+    );
+    let lim = Limits {
+        cap_mib: 1 << 20,
+        shed_free_mib: 0,
+    };
+    let path = std::env::var("PATH").unwrap();
+    let out = real
+        .target_on_tmpfs(
+            &tree,
+            t.join("root").to_str().unwrap(),
+            t.to_str().unwrap(),
+            &lim,
+            None,
+            "r",
+            &path,
+        )
+        .unwrap();
+    let built = run(
+        &tree,
+        "cargo",
+        &["build", "--offline", "--locked", "--message-format=json"],
+    );
+    let compiled = built
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["fresh"] == false)
+        .map(|m| m["target"]["name"].as_str().unwrap().to_string())
+        .collect();
+    real.release_target(&tree, false, true, lim.cap_mib, "r");
+    (out.build_dir, compiled)
+}
+
+#[test_id(tsg9m2u)]
+#[test]
+fn a_second_gate_compiles_only_the_leaf_crate_its_tree_changed() {
+    let t = testkit::TempDir::new("gate-two-gates");
+    let repo = t.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    workspace(&repo);
+    let first = git(&repo, &["rev-parse", "HEAD"]);
+    write(
+        &repo,
+        "top/src/lib.rs",
+        "pub fn word() -> &'static str { middle::WORD.trim() }\n",
+    );
+    git(&repo, &["commit", "-qam", "leaf"]);
+    let second = git(&repo, &["rev-parse", "HEAD"]);
+    let real = Real::new(testkit::manifest_dir().join("../spira"));
+
+    let (_, compiled) = gate(t.path(), &real, ".gate.r.first", &first);
+    assert_eq!(compiled.len(), 3, "{compiled:?}");
+
+    let (build_dir, compiled) = gate(t.path(), &real, ".gate.r.second", &second);
+    assert!(matches!(build_dir, BuildDir::Warm { .. }), "{build_dir:?}");
+    assert_eq!(compiled, BTreeSet::from(["top".to_string()]));
+}
+
+/// The donor never rebuilds a crate its tree changed: the next gate must not call the old unit fresh.
+#[test_id(t4wxnke)]
+#[test]
+fn a_crate_the_donating_gate_never_rebuilt_is_rebuilt_by_the_next() {
+    let t = testkit::TempDir::new("gate-stale-unit");
+    let repo = t.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    workspace(&repo);
+    let first = git(&repo, &["rev-parse", "HEAD"]);
+    write(&repo, "shared.txt", "two");
+    git(&repo, &["commit", "-qam", "included file"]);
+    let second = git(&repo, &["rev-parse", "HEAD"]);
+    let real = Real::new(testkit::manifest_dir().join("../spira"));
+    gate(t.path(), &real, ".gate.r.first", &first);
+
+    // A gate of `second` that is judged without building anything.
+    let tree = t.path().join("worktree/.gate.r.idle");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", tree.to_str().unwrap(), &second],
+    );
+    let lim = Limits {
+        cap_mib: 1 << 20,
+        shed_free_mib: 0,
+    };
+    let path = std::env::var("PATH").unwrap();
+    let root = t.path().join("root");
+    real.target_on_tmpfs(
+        &tree,
+        root.to_str().unwrap(),
+        t.path().to_str().unwrap(),
+        &lim,
+        None,
+        "r",
+        &path,
+    )
+    .unwrap();
+    real.release_target(&tree, false, true, lim.cap_mib, "r");
+
+    let (build_dir, compiled) = gate(t.path(), &real, ".gate.r.third", &second);
+    assert!(matches!(build_dir, BuildDir::Warm { .. }), "{build_dir:?}");
+    assert_eq!(compiled.len(), 3, "{compiled:?}");
+}

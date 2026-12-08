@@ -24,8 +24,9 @@
 //!   directory was last made consistent with. Any clean but a release's also drops each workspace
 //!   unit built after that last recorded run (`.unit-tests-built-stamp`): the record cannot name
 //!   what such a build was made from. A submitted builder's release reserves its folder
-//!   (`<n>.gate`, naming the bead) for that bead's gate: a reserved idle folder is taken only
-//!   when no unreserved one is idle, and any take or deletion removes the reservation. A release
+//!   (`<n>.gate`, naming the bead) for that bead's gate: for [`RESERVATION_HOLDS`] no
+//!   [`lease_for`] takes it and no release cuts or counts it as surplus, after which it is taken only when
+//!   no unreserved one is idle; any take or deletion removes the reservation. A release
 //!   judges every crate changed since that record by unit: a `.fingerprint` unit stamped after the
 //!   newest mtime and ctime of the crate's changed files is kept, any other is removed, and a crate
 //!   left with no kept unit (or with a deleted file) is cleaned, before the new record is written,
@@ -305,8 +306,8 @@ impl Lease {
         self.release_stamped()
     }
 
-    /// [`Lease::release`], leaving the folder reserved for `bead`'s gate: [`lease_for`] takes a
-    /// reserved idle folder only when no unreserved one is idle. The second value is the result of
+    /// [`Lease::release`], leaving the folder reserved for `bead`'s gate ([`reserved`]): only
+    /// [`lease_dir`] takes it while the reservation holds. The second value is the result of
     /// writing the reservation; the folder is released either way.
     pub fn release_reserved(self, bead: &str) -> (Released, std::io::Result<()>) {
         let reserved = std::fs::write(side(&self.dir, "gate"), bead);
@@ -388,6 +389,19 @@ impl std::fmt::Display for Deleted {
             Why::Surplus { keep } => write!(f, "back to repo:{repo}'s {keep} folders)"),
         }
     }
+}
+
+/// How long a reservation keeps its folder for the bead's gate: past it, the gate is not coming.
+pub const RESERVATION_HOLDS: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Whether `dir` is still kept for the gate of the bead that released it.
+fn reserved(dir: &Path, now: SystemTime) -> bool {
+    std::fs::metadata(side(dir, "gate"))
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| {
+            now.duration_since(at)
+                .is_ok_and(|age| age < RESERVATION_HOLDS)
+        })
 }
 
 /// The one [`Peaks`] version this build reads and writes.
@@ -509,7 +523,10 @@ fn delete_surplus(bases: &[PathBuf], repo: &str) -> Vec<Deleted> {
     let Some(keep) = most.map(|m| m.max(1)) else {
         return Vec::new();
     };
-    let folders = repo_folders(bases, repo);
+    // A reserved folder is its gate's: it is neither cut nor counted against the normal count.
+    let now = SystemTime::now();
+    let mut folders = repo_folders(bases, repo);
+    folders.retain(|d| !reserved(d, now));
     let mut surplus = folders.len().saturating_sub(keep);
     let mut by_age: Vec<(SystemTime, PathBuf)> =
         folders.into_iter().map(|d| (last_used(&d), d)).collect();
@@ -1164,7 +1181,7 @@ impl From<std::io::Error> for LeaseError {
 }
 
 /// Lease a build folder under `bases` for `who`, to build a tree of `repo`: the repository's most
-/// recently used idle folder (one reserved for a gate only after the others), else its next one,
+/// recently used idle folder (never one [`reserved`] for a gate), else its next one,
 /// on the base holding the fewest folders (the first listed on a tie). Refused when `ceiling` of
 /// the repository's folders are leased. Never waits for a live folder and never touches another
 /// repository's.
@@ -1207,6 +1224,7 @@ pub fn lease_for_profile(
         for n in slots(&repo_dir) {
             let dir = repo_dir.join(n.to_string());
             match probe(&dir) {
+                Probe::Idle(_) if reserved(&dir, SystemTime::now()) => {}
                 Probe::Idle(lock) => idle.push((
                     (
                         !side(&dir, "gate").exists(),
@@ -2322,8 +2340,8 @@ pub fn clean_series(
     out
 }
 
-const BUILT_RECORD: &str = ".unit-tests-built-manifest";
-const BUILT_STAMP: &str = ".unit-tests-built-stamp";
+pub const BUILT_RECORD: &str = ".unit-tests-built-manifest";
+pub const BUILT_STAMP: &str = ".unit-tests-built-stamp";
 /// Why [`BUILT_RECORD`] is gone; [`CLEAN_SCRIPT`] reads it into a `missing-record` act's inputs.
 const BUILT_GONE: &str = ".unit-tests-built-gone";
 
@@ -3020,9 +3038,10 @@ mod tests {
         );
     }
 
-    #[test_id(tplace1)]
+    #[test_id(tw9mfua)]
     #[test]
-    fn a_slot_reserved_for_a_gate_is_leased_after_an_older_warm_one_and_the_take_clears_it() {
+    fn a_slot_whose_gate_reservation_expired_is_leased_after_an_older_warm_one_and_the_take_clears_it(
+    ) {
         let d = testkit::TempDir::new("bdir-reserved");
         let bases = vec![d.path().join("base")];
         let (one, two) = (lease(&bases, "a").unwrap(), lease(&bases, "b").unwrap());
@@ -3039,13 +3058,43 @@ mod tests {
         let got = lease(&bases, "c").unwrap();
         assert_eq!(got.dir(), d2, "still idle and unreserved");
         let _held = got;
+        age_reservation(&d1, RESERVATION_HOLDS);
         let only = lease(&bases, "d").unwrap();
         assert_eq!(
             only.dir(),
             d1,
-            "a reserved slot is taken when nothing else is idle"
+            "an expired reservation is taken when nothing else is idle"
         );
         assert!(!side(&d1, "gate").exists());
+    }
+
+    fn age_reservation(dir: &Path, by: std::time::Duration) {
+        std::fs::File::options()
+            .write(true)
+            .open(side(dir, "gate"))
+            .unwrap()
+            .set_modified(SystemTime::now() - by)
+            .unwrap();
+    }
+
+    #[test_id(t5vloya)]
+    #[test]
+    fn a_lease_makes_a_new_folder_rather_than_take_one_just_reserved_for_a_gate() {
+        let d = testkit::TempDir::new("bdir-reserved-only");
+        let bases = vec![d.path().join("base")];
+        let one = lease(&bases, "a").unwrap();
+        let dir = one.dir().to_path_buf();
+        fill(&dir.join("x"), 8);
+        one.release_reserved("sp-a").1.unwrap();
+        let got = lease(&bases, "b").unwrap();
+        assert_ne!(got.dir(), dir);
+        assert!(side(&dir, "gate").exists());
+        let released = got.release();
+        assert!(
+            released.deleted.is_empty() && dir.join("x").exists(),
+            "a reserved folder is not cut as surplus: {:?}",
+            released.deleted
+        );
     }
 
     #[test_id(tkjsqrr)]

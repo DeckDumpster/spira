@@ -3021,6 +3021,7 @@ impl<'w, W: World> Trial<'w, W> {
             &lim,
             builder.as_ref(),
             &self.s.repo_name,
+            &self.s.path,
         ) {
             Ok(out) => {
                 w.eprint(&out.line);

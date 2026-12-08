@@ -1085,6 +1085,7 @@ impl World for Fake {
         _: &crate::target::Limits,
         builder: Option<&crate::ports::Builder>,
         repo: &str,
+        _: &str,
     ) -> Result<crate::ports::TargetOutcome, String> {
         use crate::telemetry::{BuildDir, BuilderMiss};
         self.target_repos.borrow_mut().push(repo.to_string());
