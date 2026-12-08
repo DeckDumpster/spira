@@ -184,7 +184,7 @@ pub struct Real {
     /// PATH it ran under: only such a directory is handed on.
     recorded: RefCell<std::collections::HashMap<PathBuf, String>>,
     /// Stands in for the configured build bases.
-    bases: Option<Vec<PathBuf>>,
+    pub bases: Option<Vec<PathBuf>>,
 }
 
 pub(crate) fn base_red_tune(e: &mut incident::intake::Env, repo: &str, test: &str) {

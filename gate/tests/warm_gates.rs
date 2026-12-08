@@ -73,6 +73,16 @@ fn workspace(repo: &Path) {
 
 /// One gate over `rev`: prepare, build, finish. How the directory was filled, and the crates compiled.
 fn gate(t: &Path, real: &Real, name: &str, rev: &str) -> (BuildDir, BTreeSet<String>) {
+    gate_with(t, real, name, rev, None)
+}
+
+fn gate_with(
+    t: &Path,
+    real: &Real,
+    name: &str,
+    rev: &str,
+    builder: Option<&gate::ports::Builder>,
+) -> (BuildDir, BTreeSet<String>) {
     let tree = t.join("worktree").join(name);
     git(
         &t.join("repo"),
@@ -89,7 +99,7 @@ fn gate(t: &Path, real: &Real, name: &str, rev: &str) -> (BuildDir, BTreeSet<Str
             t.join("root").to_str().unwrap(),
             t.to_str().unwrap(),
             &lim,
-            None,
+            builder,
             "r",
             &path,
         )
@@ -176,4 +186,65 @@ fn a_crate_the_donating_gate_never_rebuilt_is_rebuilt_by_the_next() {
     let (build_dir, compiled) = gate(t.path(), &real, ".gate.r.third", &second);
     assert!(matches!(build_dir, BuildDir::Warm { .. }), "{build_dir:?}");
     assert_eq!(compiled.len(), 3, "{compiled:?}");
+}
+
+/// A builder compiles in its own folder, outside its worktree; the gate links that folder into
+/// its tree and compiles only what the merged tree changed.
+#[test_id(tfgxrws)]
+#[test]
+fn a_gate_in_its_builders_directory_compiles_only_what_changed_since_the_submit() {
+    use spira_config::build_dir as bd;
+    let t = testkit::TempDir::new("gate-builder-warm");
+    let repo = t.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    workspace(&repo);
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+    let home = testkit::manifest_dir().join("../spira");
+    let path = std::env::var("PATH").unwrap();
+    let script = home.join(bd::CLEAN_SCRIPT);
+
+    let work = t.path().join("worktree/sp-a");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", work.to_str().unwrap(), &tip],
+    );
+    let bases = vec![t.path().join("pool")];
+    let mut lease = bd::lease_for(&bases, "sp-a", "r", 4, bd::HolderKind::Hand).unwrap();
+    let folder = lease.dir().to_path_buf();
+    bd::clean(&script, &work, &folder, &path, false, "sp-a", None).unwrap();
+    run(
+        &work,
+        "cargo",
+        &[
+            "build",
+            "--offline",
+            "--locked",
+            "--target-dir",
+            folder.to_str().unwrap(),
+        ],
+    );
+    lease.note_root(&work);
+    bd::clean(&script, &work, &folder, &path, true, "sp-a", None).unwrap();
+    lease.release_reserved("sp-a").1.unwrap();
+
+    write(
+        &repo,
+        "top/src/lib.rs",
+        "pub fn word() -> &'static str { middle::WORD.trim() }\n",
+    );
+    git(&repo, &["commit", "-qam", "landed meanwhile"]);
+    let merged = git(&repo, &["rev-parse", "HEAD"]);
+
+    let mut real = Real::new(home);
+    real.bases = Some(bases);
+    let builder = gate::ports::Builder {
+        bead: "sp-a".into(),
+        tip,
+        dir: folder,
+        wait: std::time::Duration::ZERO,
+        path,
+    };
+    let (build_dir, compiled) = gate_with(t.path(), &real, ".gate.r.a", &merged, Some(&builder));
+    assert_eq!(build_dir, BuildDir::Builder);
+    assert_eq!(compiled, BTreeSet::from(["top".to_string()]));
 }
