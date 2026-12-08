@@ -896,4 +896,23 @@ fn no_row_is_woken_by_a_file_moved_through_the_gate_queue() {
             .any(|f| f.ends_with("round-progress.json")),
         "no row declares the progress file"
     );
+    let woken_by = |topic: &str| -> Vec<&str> {
+        spira_runtime::tasks::all()
+            .filter(|t| {
+                t.topics
+                    .iter()
+                    .any(|f| spira_pub::topics::filter_selects(f, topic))
+            })
+            .map(|t| t.name)
+            .collect()
+    };
+    for row in [
+        "gate.worker",
+        "batcher.local",
+        "watch.tower",
+        "watch.transitions",
+    ] {
+        assert!(woken_by("gate/spira/sp-a").contains(&row), "{row}");
+    }
+    assert!(woken_by("round/spira/r-1").contains(&"watch.transitions"));
 }
