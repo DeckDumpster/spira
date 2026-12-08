@@ -399,7 +399,7 @@ mod bounded_tests {
 }
 
 #[cfg(test)]
-mod overrides_tests {
+pub(crate) mod overrides_tests {
     use super::overrides_apply as apply;
 
     fn overrides_apply(dir: &std::path::Path) -> Result<String, String> {
@@ -419,21 +419,21 @@ mod overrides_tests {
 
     /// A home repository, config and release a pass can be held against, with one override declared
     /// and an `overrides.sh` stub that logs each start.
-    struct Holdable {
+    pub(crate) struct Holdable {
         tree: testkit::TempDir,
         _env: testkit::EnvGuard,
     }
 
     impl Holdable {
-        fn new(also: &str) -> Self {
+        pub(crate) fn new(also: &str) -> Self {
             let tree = testkit::TempDir::new("overrides-held");
             let repo = tree.join("repo");
             std::fs::create_dir_all(tree.join("release")).unwrap();
             std::fs::create_dir_all(tree.join("declared")).unwrap();
-            std::fs::create_dir_all(&repo).unwrap();
-            testkit::git(&repo, &["init", "-q"]);
-            testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
-            testkit::git(&repo, &["branch", "local/main"]);
+            std::fs::create_dir_all(repo.join(".git/refs/heads/local")).unwrap();
+            std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/local/main\n").unwrap();
+            let sha = format!("{}\n", "a".repeat(40));
+            std::fs::write(repo.join(".git/refs/heads/local/main"), sha).unwrap();
             let map = tree.join("repos.map");
             std::fs::write(&map, format!("planted|{}|push|main||\n", repo.display())).unwrap();
             let toml = spira_config::process::fixture_toml(
@@ -462,7 +462,7 @@ mod overrides_tests {
             Self { tree, _env: env }
         }
 
-        fn pass(&self, held: &crate::wiki_git::Held) -> String {
+        pub(crate) fn pass(&self, held: &crate::wiki_git::Held) -> String {
             crate::wiki_git::apply_with(
                 &self.tree.join("overrides-stub"),
                 &self.tree.join("declared"),

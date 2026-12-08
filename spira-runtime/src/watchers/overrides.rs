@@ -582,9 +582,11 @@ mod tests {
     #[test_id(t1a3dsa)]
     #[test]
     fn a_held_pass_is_not_looked_at_again_however_long_nothing_changes() {
+        let fx = crate::wiki_git::overrides_tests::Holdable::new("");
+        let held = fx.pass(&Default::default());
         let mut rig =
             crate::watchers::due_rig(Overrides { interval_ms: 1000 }.registration(), 1000)
-                .double(APPLY, |_| Ok("applied".into()));
+                .double(APPLY, move |_| Ok(held.clone()));
         let (_, stream, kind) = Overrides::boot();
         rig.tick(stream, kind).unwrap();
         rig.advance(86_400_000).unwrap();
