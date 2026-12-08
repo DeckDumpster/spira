@@ -43,6 +43,7 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
         "blocked" => cmd_blocked(bead_id, rest),
         "file-followup" => cmd_file(bead_id, rest, "file-followup"),
         "split" => cmd_file(bead_id, rest, "split"),
+        "verdict" => cmd_verdict(bead_id, rest),
         "superseded-by" => match crate::cutover::row_prefix() {
             Ok(prefix) => cmd_superseded_by(&prefix, bead_id, rest),
             Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
@@ -1508,6 +1509,25 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(None) => {}
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     }
+    // A steward dispatch reads git and files through bead.sh, which lc-serve cannot start.
+    if actor != "groomer" && crate::plan::serving() {
+        match owes_a_steward_dispatch(bead_id) {
+            Ok(false) => {}
+            Ok(true) => {
+                let call = split_reserved(args);
+                let mut argv = vec!["work".to_string(), bead_id.to_string(), "done".to_string()];
+                argv.extend(call.args);
+                return record_argv(
+                    bead_id,
+                    &actor,
+                    &argv,
+                    call.stdin.as_deref(),
+                    exec_bound_ms("done"),
+                );
+            }
+            Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
+        }
+    }
     if actor != "groomer" {
         if let Err(refusal) = record_target_verdict(bead_id, "done", args) {
             return refusal;
@@ -1530,12 +1550,71 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
                 ),
             );
         }
+        if let Some(refusal) = steward_done_refusal(bead_id) {
+            return refusal;
+        }
     }
     let delivers = match flag(args, "--after-ask") {
         Some(settled) => format!("{delivers} (after ask: {settled})"),
         None => delivers,
     };
     crate::plane::apply(bead_id, &actor, BeadEventKind::Done { delivers })
+}
+
+fn cmd_verdict(bead_id: &str, rest: &[String]) -> (i32, String) {
+    let call = split_reserved(rest);
+    match crate::steward_pass::verdict(
+        bead_id,
+        &call.args,
+        call.stdin.as_deref(),
+        &mut crate::steward_pass::Live,
+    ) {
+        Ok(text) => (0, text),
+        Err(refusal) => refusal,
+    }
+}
+
+/// Whether this Done will file a steward pass: a Skuld request for a repository, holding a draft
+/// the steward has not judged and no follow-up takes as its body.
+fn owes_a_steward_dispatch(bead_id: &str) -> Result<bool, String> {
+    let labels = crate::bd::labels(bead_id)?;
+    if !labels.contains(&spira_config::process::cfg("SPIRA_SKULD_LABEL")?)
+        || !labels.iter().any(|l| l.starts_with("repo:"))
+    {
+        return Ok(false);
+    }
+    let reviewed: Vec<String> = crate::bd::blocked_dependents(bead_id)?
+        .into_iter()
+        .map(|d| d.title.trim().to_string())
+        .collect();
+    Ok(
+        ::bead::steward::unjudged(&crate::bd::notes(bead_id)?, &crate::bd::metadata(bead_id)?)
+            .iter()
+            .any(|title| !reviewed.contains(title)),
+    )
+}
+
+/// What a Done owes the steward: a Skuld request with a brief dispatches its pass first, and a
+/// pass ends only with every verdict recorded.
+fn steward_done_refusal(bead_id: &str) -> Option<(i32, String)> {
+    let read = crate::bd::labels(bead_id).and_then(|l| {
+        Ok((
+            l,
+            spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
+            spira_config::process::cfg("SPIRA_STEWARD_LABEL")?,
+        ))
+    });
+    let (labels, skuld, steward) = match read {
+        Ok(r) => r,
+        Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
+    };
+    if labels.contains(&skuld) {
+        return crate::steward_pass::dispatch(bead_id, &mut crate::steward_pass::Live).err();
+    }
+    if labels.contains(&steward) {
+        return crate::steward_pass::unjudged(bead_id, &crate::steward_pass::Live);
+    }
+    None
 }
 
 /// A bead leaves WORKING only by an exit its claiming rune declares (`RUNE_WORKING_EXITS`);
@@ -3031,6 +3110,7 @@ const BOUND_VERBS: &[&str] = &[
     "ack",
     "logs",
     "cite-check",
+    "verdict",
 ];
 
 /// The tool verbs: `work <verb> <sub> ...` runs `<program> <sub> ...` — a harness tool that
@@ -3062,7 +3142,10 @@ pub fn is_tool(verb: &str) -> bool {
 pub fn brokers_tool(verb: &str) -> bool {
     is_tool(verb)
         || LANE_VERBS.contains(&verb)
-        || matches!(verb, "file-followup" | "split" | "submit" | "ack")
+        || matches!(
+            verb,
+            "file-followup" | "split" | "submit" | "ack" | "verdict"
+        )
 }
 
 /// The brokered verbs that start no program in the scheduler: a content read, a config lookup, or a note or label write the service makes itself.
@@ -3278,6 +3361,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("ack", ANY),
     ("logs", ANY),
     ("cite-check", ANY),
+    ("verdict", &["steward"]),
     // Reads and the operator mailbox.
     ("ask", ANY),
     ("read", ANY),
@@ -3444,6 +3528,12 @@ fn gate(verb: &str, rest: &[String]) -> Result<(), (i32, String)> {
     let call = split_reserved(rest);
     if call.actors > 1 {
         return Err((REFUSED, format!("refused: work {verb}: more than one --actor — the persona is the client's to send, never the caller's")));
+    }
+    if call.actor.as_deref() == Some(::bead::steward::RUNE)
+        && matches!(verb, "file" | "file-followup" | "split")
+    {
+        crate::bd::record_event("spira_steward_filing_refusals", "work");
+        return Err((REFUSED, format!("refused: work {verb}: a steward session cannot file work; record a verdict with `work verdict`, or put the question to the operator with `work ask`")));
     }
     let op = op_key(verb, &call.args);
     permitted(&op, call.actor.as_deref())
@@ -7994,6 +8084,22 @@ mod tests {
         let run = dir.path().to_path_buf();
         let never = |_: &str, _: u64| -> (i32, String) { panic!("nothing to run") };
         assert!(proof_refusal(&run, "sp-a", TIP, &[], 60, &never).is_none());
+    }
+
+    #[test_id(t4bcr1p)]
+    #[test]
+    fn a_steward_is_in_no_filing_row_and_every_filing_verb_refuses_it() {
+        assert!(ALLOW
+            .iter()
+            .any(|(op, who)| *op == "verdict" && who.contains(&::bead::steward::RUNE)));
+        assert!(ALLOW
+            .iter()
+            .any(|(op, who)| *op == "file" && !who.contains(&::bead::steward::RUNE)));
+        for verb in ["file", "file-followup", "split"] {
+            let (code, why) = gate(verb, &["--actor".into(), "steward".into()]).unwrap_err();
+            assert_eq!(code, REFUSED, "{verb}");
+            assert!(why.contains("a steward session cannot file"), "{why}");
+        }
     }
 
     #[test_id(tr1ciu7)]

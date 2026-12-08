@@ -2,7 +2,8 @@
 //! retained condition on `watch/skuld-drafts/<request>` until none is unfiled. Each tick asks the
 //! store which records had an event since the carried revision; the decision over what it reads
 //! is `decide`, which does no IO. The first pass takes the head as its baseline, so requests that
-//! were DONE before it ran are not raised.
+//! were DONE before it ran are not raised. While drafts wait on a steward the condition says so,
+//! and says they are overdue once the pass's deadline is behind it.
 
 use runtime::event::*;
 use runtime::rows::Part;
@@ -51,6 +52,16 @@ pub struct Request {
     pub done: bool,
     pub drafts: usize,
     pub unfiled: usize,
+    /// Set while a dispatched steward pass owes verdicts.
+    #[serde(default)]
+    pub steward: Option<Owed>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owed {
+    pub pass: String,
+    pub drafts: usize,
+    pub due_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,8 +88,16 @@ fn plain(title: &str) -> String {
         .join(" ")
 }
 
-fn line(r: &Request) -> String {
+fn line(r: &Request, now_ms: u64) -> String {
     let (id, title, n) = (&r.id, plain(&r.title), r.priority);
+    if let Some(owed) = &r.steward {
+        let (waiting, pass) = (owed.drafts, &owed.pass);
+        return if now_ms >= owed.due_ms {
+            format!("Skuld request {id} \"{title}\" P{n} — OVERDUE: no steward verdict on {waiting} draft(s) by the pass's deadline (pass {pass}); they stay unfileable")
+        } else {
+            format!("Skuld request {id} \"{title}\" P{n} — {waiting} draft(s) await the steward's verdict (pass {pass}); file after it")
+        };
+    }
     format!(
         "Skuld request {id} \"{title}\" P{n} — {} drafts, {} unfiled — file: skuld-file.sh {id} {n}; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"",
         r.drafts, r.unfiled
@@ -102,7 +121,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Option<Eff
         .map(|r| Standing {
             id: r.id.clone(),
             subject: r.id.clone(),
-            line: line(r),
+            line: line(r, now_ms),
         })
         .collect();
     held.extend(
@@ -183,8 +202,17 @@ impl Handler for SkuldDrafts {
         let (next, effect) = decide(&carry, &snap, ev.at);
         ctx.event()
             .set("skuld_drafts.held", next.watch.held.len() as u64);
+        // A steward that never runs changes nothing in the store, so the deadline is its own wake.
+        let due = snap
+            .requests
+            .iter()
+            .filter_map(|r| r.steward.as_ref())
+            .map(|o| o.due_ms)
+            .filter(|at| *at > ev.at)
+            .min()
+            .map(|at| Command::Due { at });
         if next == carry {
-            return vec![];
+            return due.into_iter().collect();
         }
         let state = EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default());
         // Only a pass that moved the conditions, or the baseline, is journaled: any other write here would move the head the next read sees, and never stop.
@@ -196,6 +224,7 @@ impl Handler for SkuldDrafts {
         std::iter::once(kept)
             .chain(effect.map(Command::Effect))
             .chain(Self::catch_up(&carry, &next, ev))
+            .chain(due)
             .collect()
     }
 }
@@ -212,6 +241,7 @@ mod tests {
             done,
             drafts,
             unfiled,
+            steward: None,
         }
     }
 
@@ -233,6 +263,90 @@ mod tests {
             [s] => s,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test_id(tifwj7o)]
+    #[test]
+    fn a_request_with_no_verdict_by_the_passs_deadline_is_reported_overdue_and_stays_held() {
+        let due_ms = 1_800_000_000_000;
+        let mut r = request(true, 2, 2);
+        r.steward = Some(Owed {
+            pass: "sp-pass".into(),
+            drafts: 2,
+            due_ms,
+        });
+        let at = |carry: &Carry, now| {
+            let snap = Snapshot {
+                through: Some(5),
+                requests: vec![r.clone()],
+                unreadable: vec![],
+            };
+            decide(carry, &snap, now)
+        };
+        let (c, _) = at(&Carry::default(), due_ms - 1);
+        let waiting = &only_standing(&c).line;
+        assert!(
+            waiting.contains("await the steward's verdict") && !waiting.contains("skuld-file.sh"),
+            "{waiting}"
+        );
+        let (c, effect) = at(&c, due_ms);
+        let overdue = &only_standing(&c).line;
+        assert!(
+            overdue.contains("OVERDUE") && overdue.contains("sp-pass"),
+            "{overdue}"
+        );
+        assert!(effect.is_some(), "the change is published");
+    }
+
+    #[test_id(ttuu74a)]
+    #[test]
+    fn a_look_that_finds_a_verdict_still_owed_arms_a_wake_at_the_deadline() {
+        let mut r = request(true, 1, 1);
+        r.steward = Some(Owed {
+            pass: "sp-pass".into(),
+            drafts: 1,
+            due_ms: 9_000,
+        });
+        let snap = Snapshot {
+            through: Some(5),
+            requests: vec![r],
+            unreadable: vec![],
+        };
+        let mut view = Projection::default();
+        let mut at = |id: &str, at: u64, kind: EventKind, cause: Option<&str>| {
+            let ev = Event {
+                id: EventId(id.into()),
+                stream: StreamKey(STREAM.into()),
+                kind,
+                at,
+                cause: cause.map(|c| EventId(c.into())),
+                correlation: CorrelationId(id.into()),
+            };
+            view.push(&ev);
+            (ev, view.clone())
+        };
+        let (tick, seen) = at("t", 1_000, EventKind::new(TICK, ""), None);
+        let ctx = Ctx::new(0, 0);
+        let [Command::Probe(observe), _] = &SkuldDrafts.handle(&ctx, &seen, &tick)[..] else {
+            panic!("one look and the next tick")
+        };
+        let body = serde_json::json!({ "spec": observe, "deadline_at": 2 }).to_string();
+        let (req, _) = at(
+            "r",
+            1_000,
+            EventKind::new(EFFECT_REQUESTED, &body),
+            Some("t"),
+        );
+        let (answer, seen) = at(
+            "o",
+            1_001,
+            EventKind::new(EFFECT_SUCCEEDED, &serde_json::to_string(&snap).unwrap()),
+            Some(&req.id.0),
+        );
+        let commands = SkuldDrafts.handle(&ctx, &seen, &answer);
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c, Command::Due { at: 9_000 })));
     }
 
     #[test_id(tnlnw4r)]
@@ -318,6 +432,6 @@ mod tests {
         let mut r = request(true, 1, 1);
         r.title = "fix P0 outage".into();
         r.priority = 3;
-        assert_eq!(spira_pub::report::level(&line(&r)), "P3");
+        assert_eq!(spira_pub::report::level(&line(&r, 0)), "P3");
     }
 }

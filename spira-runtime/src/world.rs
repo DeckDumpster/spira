@@ -1330,7 +1330,7 @@ impl World {
     /// The skuld-drafts look: with no revision only the head, and no request. Otherwise the requests among the
     /// records with an event in one slice after it, and those already held, each read as DONE or not, and its drafts counted.
     pub fn skuld_drafts_snapshot(&self, input: &str) -> Result<String, String> {
-        use crate::watchers::skuld_drafts::{Asked, Request, Snapshot};
+        use crate::watchers::skuld_drafts::{Asked, Owed, Request, Snapshot};
         let asked: Asked =
             serde_json::from_str(input).map_err(|e| format!("skuld-drafts input: {e}"))?;
         let seen = match asked.through {
@@ -1414,6 +1414,19 @@ impl World {
                 .iter()
                 .filter(|(_, d)| matches!(d, bead::Disposition::Unfiled))
                 .count();
+            let steward = match bead::steward::Called::recorded(&metadata) {
+                Some(called) => {
+                    let waiting = bead::steward::unjudged(notes, &metadata).len();
+                    let allowed =
+                        spira_config::process::cfg_parse::<u64>("SPIRA_STEWARD_DEADLINE_SECS")?;
+                    (waiting > 0).then(|| Owed {
+                        pass: called.pass,
+                        drafts: waiting,
+                        due_ms: (called.ready.max(0) as u64 + allowed) * 1000,
+                    })
+                }
+                None => None,
+            };
             let priority = row["priority"].as_u64().map_or(2, |p| p.min(3) as u8);
             snap.requests.push(Request {
                 id: id.clone(),
@@ -1422,6 +1435,7 @@ impl World {
                 done: true,
                 drafts: drafts.len(),
                 unfiled,
+                steward,
             });
         }
         serde_json::to_string(&snap).map_err(|e| e.to_string())

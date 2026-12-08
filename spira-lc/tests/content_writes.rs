@@ -2939,6 +2939,171 @@ fn state_of(lc: &Lc, id: &str) -> String {
     lc.run(&["show", id], None).1.to_uppercase()
 }
 
+/// A `deck` checkout whose `main` holds `files`, and the repo map naming it.
+fn deck_map(store: &Store, files: &[(&str, &str)]) -> String {
+    let root = store.dir.join("deck");
+    std::fs::create_dir_all(root.join(".spira")).unwrap();
+    for (path, text) in files {
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "--allow-empty", "-m", "fixture"]);
+    let map = store.dir.join("deck.repos");
+    std::fs::write(&map, format!("deck|{}|push|main\n", root.display())).unwrap();
+    map.display().to_string()
+}
+
+#[test_id(tt4hd8p)]
+#[test]
+fn a_skuld_request_done_with_drafts_dispatches_a_steward_only_where_the_repo_has_a_brief() {
+    let Some(store) = Store::up() else { return };
+    for (name, files, dispatched) in [
+        (
+            "briefed",
+            &[(".spira/product.md", "## Purpose\n")][..],
+            true,
+        ),
+        ("bare", &[][..], false),
+    ] {
+        std::fs::remove_dir_all(store.dir.join("deck")).ok();
+        let map = deck_map(&store, files);
+        let lc = writer_lc_with(&store, name, &[("SPIRA_REPO_MAP", &map)]);
+        let filed = lc.dir.join("filed");
+        testkit::write_exe(
+            lc.dir.join("release/bin/bead.sh"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncat >/dev/null\necho sp-pass\n",
+                filed.display()
+            ),
+        );
+        let write = |args: &[&str], stdin: Option<&str>| {
+            let (rc, out) = lc.settled(args, stdin);
+            assert_eq!(rc, 0, "{args:?}: {out}");
+            first_line(&out)
+        };
+        let request = write(
+            &[
+                "content",
+                "create",
+                "the ask",
+                "--silent",
+                "--labels",
+                "draft,repo:deck",
+            ],
+            None,
+        );
+        write(&["create-bead", &request, "--ready"], None);
+        write(
+            &["content", "note", &request, "--stdin"],
+            Some("### Draft: A\n\n## Build\nthe A thing\n\nDepends: none\n"),
+        );
+        write(
+            &[
+                "event",
+                "bead",
+                &request,
+                "--expect",
+                "READY",
+                "--version",
+                "0",
+                "--actor",
+                "test",
+                "--kind",
+                r#"{"Claim":{"holder":"skuld-1","lease_until":4102444800,"persona":"skuld"}}"#,
+            ],
+            None,
+        );
+        let (rc, said) = lc.settled(
+            &[
+                "work",
+                &request,
+                "done",
+                "--delivers",
+                "1 draft",
+                "--actor",
+                "skuld",
+            ],
+            None,
+        );
+        let (rc, out) = lc.finished(rc, said);
+        assert_eq!(rc, 0, "{name}: {out}");
+        assert!(state_of(&lc, &request).contains("DONE"), "{name}: {out}");
+        let calls = std::fs::read_to_string(&filed).unwrap_or_default();
+        assert_eq!(
+            calls.contains(&format!(
+                "file Steward pass: {request} --for steward --repo deck"
+            )),
+            dispatched,
+            "{name}: {calls}"
+        );
+        assert_eq!(
+            lc.shows(&request).contains("sp-pass@"),
+            dispatched,
+            "{name}"
+        );
+        if !dispatched {
+            continue;
+        }
+        let pass = write(
+            &[
+                "content",
+                "create",
+                "Steward pass",
+                "--silent",
+                "--labels",
+                "steward,repo:deck",
+                "-d",
+                &format!("Request: {request}\nRepo: deck\nReady: 1\n"),
+            ],
+            None,
+        );
+        let say = |args: &[&str]| {
+            let mut argv = vec!["work", &pass, "verdict"];
+            argv.extend(args);
+            argv.extend(["--actor", "steward"]);
+            let (rc, said) = lc.settled(&argv, None);
+            lc.finished(rc, said)
+        };
+        let (rc, out) = say(&["A", "return", "--quote", "the A thing", "--stdin", "no"]);
+        assert_eq!(rc, 3, "{out}");
+        assert!(out.contains("cites none"), "{out}");
+        let (rc, out) = say(&[
+            "A",
+            "return",
+            "--quote",
+            "the A thing",
+            "--stdin",
+            "brief: \"## Purpose\"",
+        ]);
+        assert_eq!(rc, 0, "{out}");
+        let calls = std::fs::read_to_string(&filed).unwrap_or_default();
+        assert!(
+            calls.contains("file Redraft: A --for skuld --repo deck --priority"),
+            "{calls}"
+        );
+        let held = lc.shows(&request);
+        assert!(
+            held.contains("skuld_declined.") && held.contains("steward_verdict."),
+            "{held}"
+        );
+    }
+}
+
 #[test_id(t9m3e3p)]
 #[test]
 fn work_done_on_a_review_replaces_the_followups_body_and_notes_its_open_line_in_process() {

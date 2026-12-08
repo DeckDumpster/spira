@@ -17,6 +17,7 @@ pub mod guard;
 pub mod identity;
 pub mod lc;
 pub mod statute;
+pub mod steward;
 pub mod verdicts;
 
 use std::collections::{BTreeMap, HashMap};
@@ -687,6 +688,8 @@ pub fn draft_body(notes: &str, title: &str) -> Option<Draft> {
 pub enum DraftMark {
     Filed,
     Declined,
+    /// The steward's verdict on the draft.
+    Verdict,
 }
 
 /// The request-metadata key that records `mark` for the draft titled `title`.
@@ -697,6 +700,7 @@ pub fn draft_key(kind: DraftMark, title: &str) -> String {
     let prefix = match kind {
         DraftMark::Filed => "skuld_filed",
         DraftMark::Declined => "skuld_declined",
+        DraftMark::Verdict => "steward_verdict",
     };
     format!("{prefix}.{h}")
 }
