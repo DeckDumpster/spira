@@ -24,7 +24,7 @@
 //! [`reset_at`] keeps the same discipline on the other side of the same contract: a
 //! session that died to a capacity refusal with a missing or unparseable `resetsAt` is
 //! still a refusal (`Some(0)`, not `None` — `None` means "not a refusal at all", which
-//! would let the bead be charged an attempt it should never pay). [`pause_set`] then
+//! would let the bead be charged an attempt it should never pay). [`pause_set_in`] then
 //! treats that `0` the same way the bash version's `${at:-0}` guard did: not "no limit",
 //! but "fall back to `SPIRA_CAPACITY_BACKOFF`" — paused regardless.
 

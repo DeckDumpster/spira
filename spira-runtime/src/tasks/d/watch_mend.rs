@@ -6,7 +6,7 @@
 //!
 //! ## Tick
 //!
-//! - No period. A tick runs when a store key under `mendings/`, `mends/` or `history/` changes, when `scoped-stops/` changes, and at the time the answer names: the earliest future MENDING deadline, or the time a bead over the daily cap sheds its oldest counted mend.
+//! - No period. A tick runs when a store key under `mendings/`, `mends/` or `history/` changes, on a `stop/<scope>` message, and at the time the answer names: the earliest future MENDING deadline, or the time a bead over the daily cap sheds its oldest counted mend.
 //! - Single-flight: a tick while the observe is in flight re-arms only.
 //!
 //! ## Observe

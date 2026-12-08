@@ -4,7 +4,7 @@
 //!
 //! ## Tick
 //!
-//! - No period. It lints at boot and when `world.halted` appears or goes. The shelf has no event source, so a shelf that changes with the world not halted is read at the next of those.
+//! - No period. It lints at boot and on each `world/state` message. The shelf has no event source, so a shelf that changes between those is read at the next one.
 //! - Single-flight.
 //! - **World halt.** Today `world guard` exits 1 when the halt stamp is present (`spira-world/src/bin/world.rs:1098-1107`), so the pass is skipped. The task instead reads the halt as a snapshot field and decides nothing while the world is halted.
 //!
