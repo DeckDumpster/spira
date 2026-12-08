@@ -6,13 +6,15 @@ edition = "2021"
 description = "spira-store — the lifecycle store client: LcClient, typed state reads, row writes, planning-write recognition."
 
 [features]
-integration = ["lifecycle/integration", "spira-config/integration", "testkit/integration", "spira-test-id/integration", "ports/integration"]
+integration = ["lifecycle/integration", "spira-config/integration", "testkit/integration", "spira-test-id/integration", "ports/integration", "spira-otel/integration", "system-paths/integration"]
 [dependencies]
 spira-config = { path = "../spira-config" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 lifecycle = { path = "../lifecycle" }
 ports = { path = "../ports" }
+spira-otel = { path = "../spira-otel" }
+system-paths = { path = "../system-paths" }
 sha2 = { version = "0.10", features = ["compress"] }
 
 [dev-dependencies]

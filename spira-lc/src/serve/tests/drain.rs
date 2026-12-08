@@ -517,3 +517,111 @@ fn the_stop_lines_are_stamped_and_carry_the_drain_milliseconds() {
     );
     assert!(spira_lc::sections::rfc3339(0).starts_with("1970-01-01T00:00:00"));
 }
+
+fn door_of(work: super::Work, deadline: std::time::Duration) -> super::Door {
+    super::Door {
+        ledger: super::Ledger::new(std::time::Duration::from_secs(60)),
+        work,
+        deadlines: super::super::Deadlines {
+            default: deadline,
+            ..three_seconds()
+        },
+        task_reads: None,
+    }
+}
+
+/// The slow-log lines of one `list-duties` that took 1500 ms, called and counted around `between`.
+fn slow_call_lines(between: impl FnOnce()) -> String {
+    let dir = testkit::TempDir::new("lc-restart-mark");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let work: super::Work =
+        std::sync::Arc::new(|_| crate::callers::Answer::out(0, String::new()));
+    let door = door_of(work, std::time::Duration::from_secs(3));
+    let now = std::time::Instant::now();
+    let req = super::Request {
+        argv: vec!["list-duties".into()],
+        stdin: None,
+        caller: Default::default(),
+        task: None,
+        request_id: None,
+    };
+    let peer = super::Peer {
+        pid: None,
+        uid: None,
+    };
+    let called = super::call_request(req, peer, &door, now, now);
+    between();
+    super::count_answer(&called, std::time::Duration::from_millis(1500));
+    std::fs::read_to_string(&log).unwrap()
+}
+
+#[test_id(tnjgdor)]
+#[test]
+fn a_slow_request_made_before_ready_is_marked_as_a_restarts_even_if_it_ends_after() {
+    crate::slow::set_restarting(true);
+    let got = slow_call_lines(|| super::notify_ready(None).unwrap());
+    assert!(got.contains("\tREQUEST\t"), "{got}");
+    assert!(got.trim_end().ends_with("\trestart=1"), "{got}");
+}
+
+#[test_id(twduf9f)]
+#[test]
+fn a_slow_request_made_after_ready_carries_no_restart_mark() {
+    crate::slow::set_restarting(true);
+    super::notify_ready(None).unwrap();
+    let got = slow_call_lines(|| {});
+    assert!(got.contains("\tREQUEST\t"), "{got}");
+    assert!(!got.contains("restart="), "{got}");
+}
+
+#[test_id(tly8ple)]
+#[test]
+fn a_request_the_drain_refuses_at_its_bound_is_logged_cut_with_the_restart_mark() {
+    use std::sync::{mpsc, Arc, Mutex};
+    let dir = testkit::TempDir::new("lc-drain-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let (hold, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let (began_tx, began) = mpsc::channel::<()>();
+    let began_tx = Mutex::new(began_tx);
+    let work: super::Work = Arc::new(move |_| {
+        began_tx.lock().unwrap().send(()).unwrap();
+        let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let door = door_of(work, std::time::Duration::from_secs(30));
+    let Serving {
+        flights,
+        stop,
+        finished,
+        asked,
+        _dir,
+    } = serving(&["list-duties"], move |stream| {
+        super::serve_one(stream, None, std::time::Instant::now(), &door)
+    });
+    began.recv_timeout(CAP).unwrap();
+    stop.signal();
+    let got = super::drain(
+        &flights,
+        &stop,
+        &finished,
+        std::time::Duration::from_millis(50),
+        || {},
+    );
+    assert_eq!(got, (1, 1));
+    assert!(asked.join().unwrap().1.contains("stopped for a restart"));
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let fields: Vec<&str> = text.trim_end().split('\t').collect();
+    assert_eq!(
+        (fields.get(1), fields.get(4), fields.last()),
+        (
+            Some(&"list-duties"),
+            Some(&"REQUEST-CUT"),
+            Some(&"restart=1")
+        ),
+        "{text}"
+    );
+    drop(hold);
+}

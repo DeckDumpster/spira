@@ -18,6 +18,8 @@ use ports::{Dial, Stream};
 
 mod message;
 pub use message::{Exchange, UnixDial, UnixPort};
+mod spent;
+pub use spent::{name_caller_with, SERIES as BUDGET_SPENT_SERIES};
 
 pub const LC_TIMEOUT: Duration = Duration::from_secs(15); // batch-job: spira-lc requests queue behind a loaded Dolt in the round VM
 
@@ -498,9 +500,15 @@ fn attempts(
             return Err(gave_up(tried, elapsed, &last, ""));
         };
         let total = ceiling.map_or(p.budget, |c| c.min(p.budget));
-        let spent = ", the retry budget spent";
+        let spent = |elapsed: Duration| {
+            // A caller's shorter ceiling ending the call leaves the budget unspent.
+            if elapsed >= p.budget {
+                spent::report(&verb, tried, elapsed, &last);
+            }
+            gave_up(tried, elapsed, &last, ", the retry budget spent")
+        };
         if elapsed >= total {
-            return Err(gave_up(tried, elapsed, &last, spent));
+            return Err(spent(elapsed));
         }
         let mut pause = next.min(p.backoff_max).min(total - elapsed);
         if absent_capped {
@@ -509,7 +517,7 @@ fn attempts(
         pace.sleep(pause);
         next = next.saturating_mul(2).min(p.backoff_max);
         if since() >= total {
-            return Err(gave_up(tried, since(), &last, spent));
+            return Err(spent(since()));
         }
     }
 }

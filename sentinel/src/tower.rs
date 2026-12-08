@@ -288,7 +288,9 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
                     run.join("slow-queries.quiet-since"),
                 ])
                 .value(reg("SPIRA_SLOW_QUERY_MS")?)
-                .due(HOLD_SECS)
+                .value(reg("SPIRA_METRICS_ENDPOINT")?)
+                // A spent retry budget arrives in the metrics store, which no file shows.
+                .due(60)
         }
         "dolt-drop-check" => {
             let log = getenv("SPIRA_DOLT_LOG")
@@ -500,6 +502,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
                 &reg("SPIRA_DB")?,
                 &reg("SPIRA_HOME_REPO")?,
                 threshold_ms,
+                &reg("SPIRA_METRICS_ENDPOINT")?,
             );
         }
         "dolt-drop-check" => {

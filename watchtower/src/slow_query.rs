@@ -4,9 +4,12 @@
 //! `REQUEST-CUT` like that stays a cut and is named a stall. Only lines past the saved
 //! offset are read, so new slow lines are reported on the pass that sees them; the incident
 //! reference is fixed, so one slow store is one incident however many statements it slows.
+//! A `restart=1` line is a restart's accepted downtime and is not read. A caller whose retry budget
+//! ran out says so over OTLP ([`BUDGET_SPENT_SERIES`]), and is part of the same incident.
 
 use crate::incident::{self, Finding};
 use crate::log::log;
+use spira_store::lc_call::BUDGET_SPENT_SERIES;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -39,6 +42,9 @@ pub fn group(text: &str) -> Vec<Shape> {
     let mut by: BTreeMap<String, Shape> = BTreeMap::new();
     for l in text.lines() {
         let f: Vec<&str> = l.split('\t').collect();
+        if f.contains(&"restart=1") {
+            continue;
+        }
         let (verb, caller, ms, shape) = match f[..] {
             [_, verb, caller, ms, shape, ..] if ms.parse::<u64>().is_ok() => {
                 (verb, caller, ms, shape)
@@ -159,6 +165,68 @@ fn quiet_for(since: &Path, now: i64) -> i64 {
     }
 }
 
+/// A point younger than this is left for the next pass: the metrics store may not show it yet.
+const SETTLE_SECS: i64 = 30;
+
+struct Spent {
+    verb: String,
+    caller: String,
+    attempts: String,
+    millis: u64,
+    last: String,
+}
+
+/// The budgets spent since the saved mark, and the mark to save once they are filed. `Err` is a
+/// store that could not be read, which says nothing either way; no endpoint is no metrics stack.
+fn spent_since(now: i64, mark: &Path, endpoint: &str) -> Result<(Vec<Spent>, i64), String> {
+    let upto = (now - SETTLE_SECS) * 1000;
+    if endpoint.trim().is_empty() {
+        return Ok((Vec::new(), upto));
+    }
+    let after = std::fs::read_to_string(mark)
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or((now - QUIET_SECS) * 1000);
+    let series = spira_otel::query::Store::new(Some(endpoint))
+        .and_then(|s| s.export(BUDGET_SPENT_SERIES, (after / 1000).max(0) as u64))
+        .map_err(|e| e.to_string())?;
+    let mut spent = Vec::new();
+    for s in series {
+        let label = |k: &str| s.labels.get(k).cloned().unwrap_or_else(|| "-".into());
+        for (_, millis) in s.samples.iter().filter(|(at, _)| *at > after && *at <= upto) {
+            spent.push(Spent {
+                verb: label("verb"),
+                caller: label("caller"),
+                attempts: label("attempts"),
+                millis: *millis as u64,
+                last: label("last"),
+            });
+        }
+    }
+    Ok((spent, upto.max(after)))
+}
+
+fn spent_lines(spent: &[Spent]) -> String {
+    let mut out = String::from(
+        "Callers gave up: their retry budget ran out with no answer, whether or not the store was restarting.\n",
+    );
+    for s in spent {
+        out.push_str(&format!(
+            "verb: {}, caller: {}, attempts: {}, spent: {}ms, the last: {}\n",
+            s.verb, s.caller, s.attempts, s.millis, s.last
+        ));
+    }
+    out.push('\n');
+    out
+}
+
+fn spent_title(first: &Spent, count: usize) -> String {
+    format!(
+        "RETRY BUDGET SPENT: {} by {} after {} attempt(s) over {}ms; {count} call(s) given up in window",
+        first.verb, first.caller, first.attempts, first.millis
+    )
+}
+
 pub fn run(
     now: i64,
     run_dir: &Path,
@@ -166,11 +234,24 @@ pub fn run(
     db: &str,
     home_repo: &str,
     threshold_ms: u64,
+    metrics: &str,
 ) {
-    let Ok(bytes) = std::fs::read(log_path) else {
+    let mark = run_dir.join("slow-queries.spent-upto");
+    let (spent, upto, unread) = match spent_since(now, &mark, metrics) {
+        Ok((spent, upto)) => (spent, Some(upto), false),
+        Err(e) => {
+            log(&format!(
+                "watchtower: slow-query-check — spent retry budgets unread: {e}"
+            ));
+            (Vec::new(), None, true)
+        }
+    };
+    let bytes = std::fs::read(log_path);
+    if bytes.is_err() && spent.is_empty() {
         log("watchtower: slow-query-check — no slow-query log");
         return;
-    };
+    }
+    let bytes = bytes.unwrap_or_default();
     let stamp = run_dir.join("slow-queries.offset");
     let mut off: usize = std::fs::read_to_string(&stamp)
         .ok()
@@ -187,8 +268,14 @@ pub fn run(
     let text = String::from_utf8_lossy(&bytes[off..end]).into_owned();
     let shapes = group(&text);
     let quiet = run_dir.join("slow-queries.quiet-since");
-    if shapes.is_empty() {
-        if quiet_for(&quiet, now) >= QUIET_SECS {
+    let save_mark = || {
+        if let Some(upto) = upto {
+            let _ = std::fs::write(&mark, upto.to_string());
+        }
+    };
+    if shapes.is_empty() && spent.is_empty() {
+        save_mark();
+        if !unread && quiet_for(&quiet, now) >= QUIET_SECS {
             incident::clear_ended(run_dir, |r| r == "incident:slow-query");
         }
         return;
@@ -338,6 +425,16 @@ pub fn run(
             "DEADLINE CUT: {verbs} abandoned at the request deadline; {cuts} call(s) cut in window"
         )
     };
+    let (title, body) = match spent.first() {
+        None => (title, body),
+        Some(first) if shapes.is_empty() => {
+            (spent_title(first, spent.len()), spent_lines(&spent))
+        }
+        Some(_) => (
+            format!("{title}; {} retry budget(s) spent", spent.len()),
+            format!("{}{body}", spent_lines(&spent)),
+        ),
+    };
     let f = Finding::new(db, home_repo, &title, &body)
         .priority(1)
         .reference("incident:slow-query".to_string())
@@ -345,6 +442,7 @@ pub fn run(
     incident::alarm(&f);
     log(&format!("watchtower: slow-query-check filed one incident for {} shape(s) ({hits} hit(s), max {worst}ms, contended: {contended})", shapes.len()));
     let _ = std::fs::write(&stamp, end.to_string());
+    save_mark();
 }
 
 #[cfg(test)]
@@ -358,7 +456,7 @@ mod tests {
         incident::recorder::start();
         let log_path = d.join("slow-queries.log");
         std::fs::write(&log_path, "").unwrap();
-        run(0, &d, &log_path, "db", "spira", 1000);
+        run(0, &d, &log_path, "db", "spira", 1000, "");
         assert!(incident::recorder::calls().is_empty());
     }
 
@@ -381,7 +479,7 @@ mod tests {
             "1\tlist\tc\t1300\tSELECT a\n2\tshow\td\t1100\tSELECT b\n",
         )
         .unwrap();
-        run(0, &d, &log_path, "db", "spira", 1000);
+        run(0, &d, &log_path, "db", "spira", 1000, "");
         let got = incident::recorder::raised_text();
         let first = got.lines().next().unwrap();
         for want in [
@@ -413,7 +511,7 @@ mod tests {
             "1\tlist-probe\tc\t40\tWAL-RESET-ENDED\n2\tclaim\tc\t3\tWAL-OVER-LINE\n",
         )
         .unwrap();
-        run(0, &d, &log_path, "db", "spira", 1000);
+        run(0, &d, &log_path, "db", "spira", 1000, "");
         let got = incident::recorder::raised_text();
         for want in [
             "incident:slow-query",
@@ -440,7 +538,7 @@ mod tests {
             ("SPIRA_RELEASE", release.to_str()),
         ]);
         std::fs::write(&log_path, lines).unwrap();
-        run(0, &d, &log_path, "db", "spira", 1000);
+        run(0, &d, &log_path, "db", "spira", 1000, "");
         incident::recorder::raised_text()
     }
 
@@ -672,7 +770,7 @@ mod tests {
         .unwrap();
         let log_path = d.join("slow-queries.log");
         std::fs::write(&log_path, "").unwrap();
-        let pass = |now| run(now, &d, &log_path, "db", "spira", 1000);
+        let pass = |now| run(now, &d, &log_path, "db", "spira", 1000, "");
         pass(100);
         pass(100 + QUIET_SECS - 1);
         assert!(
@@ -704,10 +802,121 @@ mod tests {
         ]);
         std::fs::write(&log_path, "").unwrap();
         crate::log::capture::start();
-        run(0, &d, &log_path, "db", "spira", 1000);
+        run(0, &d, &log_path, "db", "spira", 1000, "");
         assert_eq!(crate::log::capture::take(), Vec::<String>::new());
         std::fs::write(&log_path, "1\tlist\tc\t1300\tSELECT a\n").unwrap();
-        run(1, &d, &log_path, "db", "spira", 1000);
+        run(1, &d, &log_path, "db", "spira", 1000, "");
         assert_eq!(crate::log::capture::take(), ["watchtower: slow-query-check filed one incident for 1 shape(s) (1 hit(s), max 1300ms, contended: false)"]);
+    }
+
+    #[test_id(tbmdf91)]
+    #[test]
+    fn a_window_of_only_restart_lines_raises_and_files_nothing() {
+        let got = filed_for("1\tlist-duties\tspira-runtime\t1000\tREQUEST-CUT\twaited_ms=1000\trestart=1\n2\tlist-duties\tspira-runtime\t1391\tREQUEST\twaited_ms=1390\trestart=1\n");
+        assert_eq!(got, "");
+    }
+
+    #[test_id(to5bjgg)]
+    #[test]
+    fn a_restart_line_is_left_out_of_the_title_and_counts_of_the_incident_beside_it() {
+        let got = filed_for("1\tlist-duties\tspira-runtime\t1900\tREQUEST-CUT\trestart=1\n2\tshow\td\t1100\tSELECT b\n");
+        for want in [
+            "SLOW STORE: show by d 1100ms over 1000ms; 1 call(s) over in window\n",
+            "count: 1\n",
+        ] {
+            assert!(got.contains(want), "{want} missing from {got}");
+        }
+        for never in ["list-duties", "cut at the deadline", "REQUEST-CUT"] {
+            assert!(!got.contains(never), "{never} in {got}");
+        }
+    }
+
+    /// The whole path of a spent budget: the client's call against a socket that never answers,
+    /// the OTLP push to a stand-in metrics store, and the check that reads it back.
+    #[test_id(tpatfxm)]
+    #[test]
+    fn a_caller_whose_retry_budget_ran_out_raises_the_slow_store_alarm_naming_it() {
+        let d = testkit::TempDir::new("wt-slow-spent");
+        let store = spira_otel::fixture::FakeStore::start();
+        let socket = d.join("never-answers.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let toml = spira_config::process::fixture_toml(
+            &d,
+            &[
+                ("SPIRA_METRICS_ENDPOINT", store.addr()),
+                ("SPIRA_LC_RETRY_BUDGET_MS", "60"),
+                ("SPIRA_LC_RETRY_BACKOFF_MS", "10"),
+                ("SPIRA_LC_RETRY_BACKOFF_MAX_MS", "20"),
+            ],
+        );
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+        ]);
+        spira_config::process::with_fresh(|| {
+            spira_store::lc_call::LcClient::socket(&socket)
+                .within(std::time::Duration::from_millis(20))
+                .call(&["list-duties"])
+                .unwrap_err();
+            incident::recorder::start();
+            let log_path = d.join("slow-queries.log");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+                + 120;
+            let pass = || run(now, &d, &log_path, "db", "spira", 1000, store.addr());
+            pass();
+            let got = incident::recorder::raised_text();
+            let comm = std::fs::read_to_string("/proc/self/comm").unwrap();
+            let named = format!(
+                "RETRY BUDGET SPENT: list-duties by {} after ",
+                comm.trim()
+            );
+            for want in [
+                "incident:slow-query",
+                named.as_str(),
+                "attempt(s) over ",
+                "the last: cannot tell: the lifecycle service took the request",
+            ] {
+                assert!(got.contains(want), "{want} missing from {got}");
+            }
+            pass();
+            assert_eq!(
+                incident::recorder::calls().len(),
+                1,
+                "a spent budget is raised once"
+            );
+        })
+        .expect("the fixture resolves");
+    }
+
+    #[test_id(twh9uxn)]
+    #[test]
+    fn a_metrics_store_that_cannot_be_read_ends_no_held_alarm() {
+        let d = testkit::TempDir::new("wt-slow-unread");
+        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+        ]);
+        incident::recorder::start();
+        std::fs::write(
+            d.join("incident-alarms.tsv"),
+            "incident:slow-query\t1\t1\tslow\n",
+        )
+        .unwrap();
+        let log_path = d.join("slow-queries.log");
+        std::fs::write(&log_path, "").unwrap();
+        let pass = |now| run(now, &d, &log_path, "db", "spira", 1000, "127.0.0.1:1");
+        pass(100);
+        pass(100 + QUIET_SECS);
+        assert!(incident::recorder::calls().is_empty());
     }
 }

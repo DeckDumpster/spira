@@ -8,11 +8,12 @@
 //! open at the cut, when one was. A cut while waiting for the store's writer goes on with
 //! `held_by=`, the job holding it (`-` for none), and a hold of the writer past the threshold is
 //! its own line, shape `WRITER-HOLD`, naming the holder. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
+//! Any line of a service that was starting or draining ends `restart=1`, which raises no alarm.
 //! `stats_json` is the per-verb and per-caller counter of what this process has served.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -276,6 +277,19 @@ pub fn push_gate_waits(sink: &spira_otel::metrics::MetricsSink) {
     }
 }
 
+/// Whether this process is a service not yet ready, or one draining for its stop. A process that
+/// serves nothing is never either.
+static RESTARTING: AtomicBool = AtomicBool::new(false);
+
+/// Only atomics: the SIGTERM handler calls this.
+pub fn set_restarting(restarting: bool) {
+    RESTARTING.store(restarting, Ordering::SeqCst);
+}
+
+pub fn restarting() -> bool {
+    RESTARTING.load(Ordering::SeqCst)
+}
+
 /// What a request's slow-log line says beyond what the request is counted under.
 #[derive(Default)]
 pub struct Ending<'a> {
@@ -289,6 +303,8 @@ pub struct Ending<'a> {
     pub holder: Option<WriterHold>,
     /// How much of the request's time passed before its work began.
     pub waited: Option<Duration>,
+    /// The service was starting or draining when the request was made.
+    pub restart: bool,
 }
 
 pub fn request_done(
@@ -344,13 +360,27 @@ pub fn request_done(
         };
         // The threshold does not apply: the time starts after the deadline's own clock does, so a cut can read under it.
         let cut = line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT);
-        write_line(&format!(
-            "{}{held_by}{waited}\n",
-            cut.trim_end_matches('\n')
-        ));
+        write_stamped(
+            &format!("{}{held_by}{waited}", cut.trim_end_matches('\n')),
+            ending.restart,
+        );
     } else {
-        append_with(took, &logged, &caller, "REQUEST", &waited);
+        append_with(took, &logged, &caller, "REQUEST", &waited, ending.restart);
     }
+}
+
+/// The line of a request the drain refused at its bound, whose worker never gets to log it.
+pub fn drain_cut(logged: &str, caller: &str, took: Duration) {
+    write_stamped(
+        &line(
+            crate::db::now_epoch(),
+            logged,
+            &clean(caller),
+            took,
+            REQUEST_CUT,
+        ),
+        true,
+    );
 }
 
 const ANSWER_KEY: &str = "SPIRA_LC_ANSWER_MS";
@@ -964,10 +994,17 @@ pub fn record(took: Duration, sql: &str) {
 }
 
 fn append(took: Duration, verb: &str, caller: &str, sql: &str) {
-    append_with(took, verb, caller, sql, "");
+    append_with(took, verb, caller, sql, "", false);
 }
 
-fn append_with(took: Duration, verb: &str, caller: &str, sql: &str, fields: &str) {
+fn append_with(
+    took: Duration,
+    verb: &str,
+    caller: &str,
+    sql: &str,
+    fields: &str,
+    made_restarting: bool,
+) {
     let limit = match threshold() {
         Ok(t) => t,
         Err(e) => {
@@ -979,12 +1016,24 @@ fn append_with(took: Duration, verb: &str, caller: &str, sql: &str, fields: &str
         return;
     }
     let l = line(crate::db::now_epoch(), verb, caller, took, sql);
-    write_line(&format!("{}{fields}\n", l.trim_end_matches('\n')));
+    write_stamped(
+        &format!("{}{fields}", l.trim_end_matches('\n')),
+        made_restarting,
+    );
 }
 
 fn write_line(l: &str) {
+    write_stamped(l, false);
+}
+
+fn write_stamped(l: &str, made_restarting: bool) {
     let Some(path) = log_path() else { return };
-    crate::disk::log_line(&path, l.to_string());
+    let mark = if made_restarting || restarting() {
+        "\trestart=1"
+    } else {
+        ""
+    };
+    crate::disk::log_line(&path, format!("{}{mark}\n", l.trim_end_matches('\n')));
 }
 
 /// Shape of a request answered "cannot tell: deadline" because the deadline passed with its work unfinished.
@@ -2073,6 +2122,7 @@ mod tests {
             open,
             holder,
             waited: None,
+            restart: false,
         };
         request_done(
             "journal",
