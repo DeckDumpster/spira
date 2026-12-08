@@ -45,7 +45,8 @@ fn literal_children(line: &str) -> Vec<String> {
 /// `(line number, child)` of every unmarked banned spawn in `src`.
 fn unmarked(src: &str) -> Vec<(usize, String)> {
     let code = src.split("#[cfg(test)]").next().unwrap_or("");
-    let lines: Vec<&str> = code.lines().collect();
+    let joined = testkit::rejoined_calls(code);
+    let lines: Vec<&str> = joined.lines().collect();
     let mut found = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if line.trim_start().starts_with("//") {

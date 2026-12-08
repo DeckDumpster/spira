@@ -37,7 +37,8 @@ fn spawned(lines: &[&str], i: usize) -> Option<&'static str> {
 
 /// Every unmarked banned spawn in `text`, as `line: program`.
 fn unmarked(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
+    let joined = testkit::rejoined_calls(text);
+    let lines: Vec<&str> = joined.lines().collect();
     (0..lines.len())
         .filter_map(|i| {
             let b = spawned(&lines, i)?;

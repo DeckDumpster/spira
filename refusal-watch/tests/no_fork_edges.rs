@@ -22,6 +22,7 @@ fn spawned(line: &str) -> Option<String> {
 /// Every `file:line` in `text` (before its test module) that spawns anything but an external
 /// program with no `FORK-EDGE:` mark on the line or the two above it.
 fn unmarked(file: &str, text: &str) -> Vec<String> {
+    let text = testkit::rejoined_calls(text);
     let lines: Vec<&str> = text.lines().take_while(|l| !l.trim_start().starts_with("#[cfg(test)]")).collect();
     let mut hits = Vec::new();
     for (i, line) in lines.iter().enumerate() {

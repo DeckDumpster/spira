@@ -191,6 +191,7 @@ mod door_tests {
         let src = include_str!("seam.rs");
         let at = src.find("    fn note(&self, id: &str, text: &str) {").expect("fn note");
         let body = &src[at..at + src[at..].find("\n    }\n").expect("end of fn note")];
-        assert!(!body.contains("self.lib(") && body.contains("\"content\", \"note\""), "{body}");
+        let body = testkit::unwrapped_source(body);
+        assert!(!body.contains("self.lib(") && body.contains("\"content\",\"note\""), "{body}");
     }
 }

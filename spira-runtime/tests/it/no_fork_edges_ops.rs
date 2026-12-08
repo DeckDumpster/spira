@@ -20,7 +20,8 @@ const SPAWNERS: &[&str] = &["Command::new(\"", "bounded(\"", "bounded_for(\""];
 
 /// Every `file:line` that spawns a banned program without a `FORK-EDGE:` mark.
 fn unmarked(name: &str, text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
+    let joined = testkit::rejoined_calls(text);
+    let lines: Vec<&str> = joined.lines().collect();
     let mut found = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if line.trim_start().starts_with("//") {

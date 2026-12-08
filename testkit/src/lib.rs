@@ -4,7 +4,9 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod broker;
+mod source_text;
 pub mod stall;
+pub use source_text::{rejoined_calls, unwrapped_source};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -425,17 +427,6 @@ pub fn manifest_dir() -> PathBuf {
     run_time_var("CARGO_MANIFEST_DIR")
 }
 
-/// Rust source with comment lines, whitespace and trailing commas removed, so that a test which
-/// searches source text for a call finds it however the call is wrapped.
-pub fn unwrapped_source(src: &str) -> String {
-    let code: String = src
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .flat_map(str::split_whitespace)
-        .collect();
-    code.replace(",)", ")").replace(",]", "]")
-}
-
 /// Where the built binary `name` sits relative to a test executable in `<target>/<profile>/deps/`.
 fn bin_beside(test_exe: &Path, name: &str) -> PathBuf {
     let profile = test_exe.parent().and_then(Path::parent);
@@ -775,6 +766,16 @@ mod tests {
     fn unwrapped_source_reads_a_wrapped_call_as_the_unwrapped_one() {
         let wrapped = "f(&[\n    \"list\",\n    // why\n    \"--all\",\n]);";
         assert_eq!(unwrapped_source(wrapped), unwrapped_source("f(&[\"list\", \"--all\"]);"));
+    }
+
+    #[test_id(tfdcagl)]
+    #[test]
+    fn rejoined_calls_puts_a_wrapped_call_on_its_first_line_and_keeps_line_numbers() {
+        let src = "let _ =\n    Command::new(\n        \"bd\",\n    )\n    .arg(x);\n// a.\n.b();";
+        assert_eq!(
+            rejoined_calls(src),
+            "let _ = Command::new(\"bd\").arg(x);\n\n\n\n\n// a.\n.b();"
+        );
     }
 
     fn crate_with(manifest: &str, bins: &[&str]) -> TempDir {

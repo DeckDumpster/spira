@@ -245,6 +245,7 @@ mod tests {
         // LANDED through the lifecycle record alone.
         let src = testkit::unwrapped_source(include_str!("close_on_land.rs"));
         let needle = ["landing-pass", "\"mark\""].join("\",");
+        assert!(testkit::unwrapped_source("x(&[\n    \"landing-pass\",\n    \"mark\",\n])").contains(&needle));
         assert!(!src.contains(&needle), "close-on-land shells to the retired landstate writer again");
     }
 }
