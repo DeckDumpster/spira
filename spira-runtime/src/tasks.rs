@@ -511,7 +511,7 @@ pub static CORE: &[Task] = &[
         e.watch_track(if asked.watch.is_empty() { &s.input } else { &asked.watch });
         e.world.skuld_drafts_snapshot(&s.input)
     })], keys: &[&["SPIRA_SKULD_LABEL", "SPIRA_STEWARD_DEADLINE_SECS"]], build: |_| skuld_drafts::SkuldDrafts.registration() },
-    Task { name: steward_change::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["locks/lifecycle/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: steward_change::StewardChange::boot, cadence_ms: |_| steward_change::CADENCE_MS, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[steward_change::OBSERVE, steward_change::ACT, WATCH_PUBLISH], runners: &[(steward_change::OBSERVE, |e, _, s| {
+    Task { name: steward_change::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "facts/"], looks: &["locks/lifecycle/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: steward_change::StewardChange::boot, cadence_ms: |_| steward_change::CADENCE_MS, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[steward_change::OBSERVE, steward_change::ACT, WATCH_PUBLISH], runners: &[(steward_change::OBSERVE, |e, _, s| {
         let asked: steward_change::Asked = serde_json::from_str(&s.input).unwrap_or_default();
         e.watch_track(if asked.watch.is_empty() { &s.input } else { &asked.watch });
         e.world.steward_change_observe(&asked)
@@ -530,7 +530,7 @@ pub static CORE: &[Task] = &[
     })], keys: &[&["SPIRA_RUNTIME_PUBLISH_BACKLOG_SECS", "SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS", "SPIRA_LOCAL_BACKLOG_COUNT", "SPIRA_LOCAL_BACKLOG_AGE"]], build: |s| s.publish_backlog.clone().registration() },
     Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, files: overrides_files, units: |_| vec![a::sentinel_pass::LANDING_RUN_UNIT.to_string()], forge: &[], topics: &[], period: None, effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
     Task { name: readiness_dependents::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["planning/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
-    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |_| 0, files: |s| reconciler_files(s).into_iter().chain(crate::row_host::files(s)).collect(), units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], topics: &[LAND_REF_TOPICS, SPIRA_BRANCH_TOPICS], period: Some(Period::new(Duty::Backstop, "finds what a lost or unpublished event hid, including free disk and untagged images, which no event reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_rows::PASS], runners: &[(reconciler_rows::PASS, |e, _, s| e.reconciler_rows_pass(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS, ::reconciler_engine::table::EngineConfig::KEYS], build: |s| reconciler_rows::hosting(s) },
+    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/", "facts/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |_| 0, files: |s| reconciler_files(s).into_iter().chain(crate::row_host::files(s)).collect(), units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], topics: &[LAND_REF_TOPICS, SPIRA_BRANCH_TOPICS], period: Some(Period::new(Duty::Backstop, "finds what a lost or unpublished event hid, including free disk and untagged images, which no event reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_rows::PASS], runners: &[(reconciler_rows::PASS, |e, _, s| e.reconciler_rows_pass(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS, ::reconciler_engine::table::EngineConfig::KEYS], build: |s| reconciler_rows::hosting(s) },
     Task { name: standing::hold_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/", "history/", "deliveries/", "asks/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::hold_sweep::HoldSweep::boot, cadence_ms: |_| 0, files: |s| vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)], units: |_| vec![], forge: &[], topics: &[SPIRA_BRANCH_TOPICS], period: None, effects: &[standing::hold_sweep::OBSERVE, standing::hold_sweep::RECORD], runners: &[(standing::hold_sweep::OBSERVE, |e, _, s| e.hold_sweep_observe(&s.input)), (standing::hold_sweep::RECORD, |e, _, s| e.hold_sweep_record(&s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::hold_sweep::HoldSweep { values: s.reconciler.values.clone() }.registration() },
     Task { name: standing::suspension_reminders::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["deliveries/", "readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::suspension_reminders::SuspensionReminders::boot, cadence_ms: |_| 0, files: |s| s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from).into_iter().collect(), units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[standing::suspension_reminders::OBSERVE, standing::suspension_reminders::MAIL], runners: &[(standing::suspension_reminders::OBSERVE, |e, _, s| e.suspension_reminders_observe(&s.input)), (standing::suspension_reminders::MAIL, |e, k, s| e.suspension_reminder_mail(k, &s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::suspension_reminders::SuspensionReminders { values: s.reconciler.values.clone() }.registration() },
     // Wakes on its store prefixes and file, and on the deadlines each look arms; each look appends one backlog sample to the baseline.
@@ -1970,7 +1970,7 @@ mod tests {
                 "gates/",
                 "deliveries/",
             ],
-            &["locks/lifecycle/", "history/"],
+            &["locks/lifecycle/", "history/", "facts/"],
         );
         pin("incident.alarms", &["telemetry/sections/"], &[]);
         pin(
@@ -2644,6 +2644,24 @@ mod tests {
         assert!(reaches("telemetry/sections/Round/a"));
         assert!(!reaches("events/00000000000000000001"));
         assert!(!reaches("facts/sp-x/r1/0000"));
+    }
+
+    #[test_id(tqojuex)]
+    #[test]
+    fn an_item_facts_change_wakes_the_steward_change_which_judges_from_it_and_not_the_reconciler() {
+        let rows = crate::registrations(&crate::settings::fixture());
+        let woken = |name: &str| {
+            let wake = rows
+                .iter()
+                .find(|r| r.name == name)
+                .and_then(|r| r.wake.as_ref())
+                .unwrap_or_else(|| panic!("{name} is woken by its reads"));
+            wake.reads
+                .iter()
+                .any(|p| "facts/sp-x/r1/0000".starts_with(*p))
+        };
+        assert!(woken(steward_change::NAME));
+        assert!(!woken(reconciler::NAME));
     }
 
     #[test_id(tn4audp)]
