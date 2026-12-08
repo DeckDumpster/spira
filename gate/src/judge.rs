@@ -1,24 +1,28 @@
 //! The gate judge: one headless agent session composed from `spira/runes/gate-judge.md`, asked to
-//! rule on a unit red other items showed on disjoint diffs. It reruns the failing tests through
-//! request files the gate serves while the session runs, and the whole wait is bounded.
+//! rule on a unit red other items showed on disjoint diffs. It reruns the failing tests by reading
+//! `rerun-<side>`, a FIFO: the open wakes the gate, and end of file is the end of the rerun.
 
 use crate::ports::{Call, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Side};
-use spira_config::bounded::bounded_for;
+use spira_config::bounded::{bounded_for, BoundedChild};
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 pub const PROMPT: &str = include_str!("../../spira/runes/gate-judge.md");
 pub const FLIP_PROMPT: &str = include_str!("../../spira/runes/gate-flip-judge.md");
 const EVIDENCE_MAX: usize = 6000;
-/// Past the judge's deadline the bounded child is killed regardless; the loop kills it first.
-const KILL_GRACE_SECS: u64 = 30;
+/// The exit status a bounded child has when its deadline killed it.
+const EXIT_DEADLINE: i32 = 124;
 
-/// The tools the judge may run: reads, and the touch and cat of its own rerun request files.
+/// The tools the judge may run: reads, and the cat of its own two rerun requests.
 pub fn allowed_tools(dir: &Path) -> String {
     let d = dir.display();
-    format!("Read,Grep,Glob,Bash(touch {d}/rerun-base),Bash(touch {d}/rerun-branch),Bash(cat {d}/rerun-base.out),Bash(cat {d}/rerun-branch.out),Bash(sleep *),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)")
+    format!("Read,Grep,Glob,Bash(cat {d}/rerun-base),Bash(cat {d}/rerun-branch),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)")
 }
 
 pub fn argv(model: &str, dir: &Path) -> Vec<String> {
@@ -125,23 +129,90 @@ fn side_name(side: Side) -> &'static str {
     }
 }
 
-/// Answers the rerun requests in `dir` until `done` says the session is over.
-fn serve(dir: &Path, rerun: &dyn Fn(Side) -> String, done: &mut dyn FnMut() -> bool) {
-    while !done() {
-        for side in [Side::Base, Side::Branch] {
-            let req = dir.join(format!("rerun-{}", side_name(side)));
-            if req.exists() {
-                let _ = std::fs::remove_file(&req);
-                let out = rerun(side);
-                let (tmp, to) = (
-                    dir.join(format!(".rerun-{}.tmp", side_name(side))),
-                    dir.join(format!("rerun-{}.out", side_name(side))),
-                );
-                let _ = std::fs::write(&tmp, out).and_then(|()| std::fs::rename(&tmp, &to));
+enum Event {
+    Asked(Side, File),
+    Over(Option<ExitStatus>),
+}
+
+fn request(dir: &Path, side: Side) -> PathBuf {
+    dir.join(format!("rerun-{}", side_name(side)))
+}
+
+fn mkfifo(path: &Path) -> std::io::Result<()> {
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    match unsafe { libc::mkfifo(c.as_ptr(), 0o600) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// Sends each call that opens `path` until `closed`.
+fn listen(path: &Path, side: Side, tx: &mpsc::Sender<Event>, closed: &Mutex<bool>) {
+    while let Ok(call) = OpenOptions::new().write(true).open(path) {
+        {
+            let closed = closed.lock().expect("unpoisoned");
+            // A fresh FIFO before the answer, or the next open would join the call being answered.
+            let next = path.with_extension("next");
+            if *closed
+                || mkfifo(&next)
+                    .and_then(|()| std::fs::rename(&next, path))
+                    .is_err()
+            {
+                return;
             }
         }
-        std::thread::sleep(Duration::from_millis(200));
+        if tx.send(Event::Asked(side, call)).is_err() {
+            return;
+        }
     }
+}
+
+/// Answers the session's rerun calls, one at a time, until it exits; its status.
+fn serve(
+    dir: &Path,
+    mut child: BoundedChild,
+    rerun: &dyn Fn(Side) -> String,
+) -> Option<ExitStatus> {
+    let (tx, rx) = mpsc::channel();
+    let closed = Arc::new(Mutex::new(false));
+    let listeners = [Side::Base, Side::Branch].map(|side| {
+        let (path, tx, closed) = (request(dir, side), tx.clone(), closed.clone());
+        let thread_path = path.clone();
+        let thread = std::thread::spawn(move || listen(&thread_path, side, &tx, &closed));
+        (path, thread)
+    });
+    let over = Arc::new(AtomicBool::new(false));
+    let exited = over.clone();
+    std::thread::spawn(move || {
+        let status = child.wait().ok();
+        exited.store(true, Ordering::SeqCst);
+        let _ = tx.send(Event::Over(status));
+    });
+    let mut status = None;
+    for event in &rx {
+        match event {
+            Event::Asked(side, mut call) if !over.load(Ordering::SeqCst) => {
+                let _ = call.write_all(rerun(side).as_bytes());
+            }
+            Event::Asked(..) => {}
+            Event::Over(st) => {
+                status = st;
+                break;
+            }
+        }
+    }
+    *closed.lock().expect("unpoisoned") = true;
+    for (path, thread) in listeners {
+        // A reader of our own releases a listener still waiting for a call.
+        let reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        if reader.is_ok() {
+            let _ = thread.join();
+        }
+    }
+    status
 }
 
 /// Runs the session in `agent` and answers its ruling. Err is no verdict.
@@ -209,7 +280,17 @@ fn session(
     let dir: PathBuf = scratch.join(key);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut child = bounded_for(agent, &(deadline_secs + KILL_GRACE_SECS).to_string())
+    for side in [Side::Base, Side::Branch] {
+        let path = request(&dir, side);
+        mkfifo(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    let call_ms = (deadline_secs * 1000).to_string();
+    // The watchdog takes the whole tree: a waiting call need not be in the agent's process group.
+    let mut child = bounded_for(agent, &deadline_secs.to_string())
+        .kill_tree()
+        .env("BASH_DEFAULT_TIMEOUT_MS", &call_ms)
+        .env("BASH_MAX_TIMEOUT_MS", &call_ms)
+        .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
         .args(argv_with(model, &dir, prompt))
         .current_dir(&dir)
         .stdin(Stdio::piped())
@@ -234,27 +315,17 @@ fn session(
         let _ = se.read_to_string(&mut s);
         s
     });
-    let deadline = Instant::now() + Duration::from_secs(deadline_secs);
-    let mut status = None;
-    serve(&dir, rerun, &mut || match child.try_wait() {
-        Ok(Some(st)) => {
-            status = Some(st);
-            true
-        }
-        _ if Instant::now() >= deadline => {
-            let _ = child.kill();
-            let _ = child.wait();
-            true
-        }
-        _ => false,
-    });
+    let status = serve(&dir, child, rerun);
     let _ = feeder.join();
     let (out, err) = (
         out.join().unwrap_or_default(),
         err.join().unwrap_or_default(),
     );
     let _ = std::fs::remove_dir_all(&dir);
-    let st = status.ok_or_else(|| format!("the judge missed its {deadline_secs}s deadline"))?;
+    let st = status.ok_or("the judge session could not be waited for")?;
+    if st.code() == Some(EXIT_DEADLINE) {
+        return Err(format!("the judge missed its {deadline_secs}s deadline"));
+    }
     if !st.success() {
         return Err(format!("the judge session failed ({st}): {}", err.trim()));
     }
@@ -269,7 +340,7 @@ mod tests {
     #[test]
     fn a_ruling_is_the_last_verdict_line_and_the_evidence_above_it() {
         let j =
-            parse_answer("ran `touch DIR/rerun-base`: exit 0\nthe base is green\nVERDICT: branch")
+            parse_answer("ran `cat DIR/rerun-base`: exit 0\nthe base is green\nVERDICT: branch")
                 .unwrap();
         assert_eq!(j.call, Call::Branch);
         assert!(j.evidence.contains("exit 0"), "{}", j.evidence);
@@ -291,8 +362,14 @@ mod tests {
         assert_eq!(at("--system-prompt").as_deref(), Some(PROMPT));
         assert_eq!(
             at("--allowedTools").as_deref(),
-            Some("Read,Grep,Glob,Bash(touch scratch/d/rerun-base),Bash(touch scratch/d/rerun-branch),Bash(cat scratch/d/rerun-base.out),Bash(cat scratch/d/rerun-branch.out),Bash(sleep *),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)")
+            Some("Read,Grep,Glob,Bash(cat scratch/d/rerun-base),Bash(cat scratch/d/rerun-branch),Bash(git -C * show *),Bash(git -C * log *),Bash(git -C * diff *)")
         );
+        // Spelled in two halves so that a grep of this file for the word finds no wait loop.
+        let nap = concat!("sle", "ep");
+        for prompt in [PROMPT, FLIP_PROMPT] {
+            assert!(!prompt.contains(nap), "{prompt}");
+        }
+        assert!(!allowed_tools(Path::new("d")).contains(nap));
         assert!(!a.iter().any(|x| x.contains("Edit")
             || x.contains("Write")
             || x == "--dangerously-skip-permissions"));
@@ -344,7 +421,7 @@ mod tests {
         let agent = dir.path().join("agent");
         testkit::write_exe(
             &agent,
-            "#!/bin/sh\nin=$(cat)\nd=$(printf '%s\\n' \"$in\" | sed -n 's/^DIR = //p')\ntouch \"$d/rerun-branch\"\nuntil [ -f \"$d/rerun-branch.out\" ]; do sleep 0.05; done\ncase \"$in\" in *FIRSTRUN*) ;; *) exit 9;; esac\nprintf '{\"result\":\"ran the branch: %s\\\\nVERDICT: test\"}' \"$(cat \"$d/rerun-branch.out\")\"\n",
+            "#!/bin/sh\nin=$(cat)\nd=$(printf '%s\\n' \"$in\" | sed -n 's/^DIR = //p')\ngot=$(cat \"$d/rerun-branch\")\ncase \"$in\" in *FIRSTRUN*) ;; *) exit 9;; esac\nprintf '{\"result\":\"ran the branch: %s\\\\nVERDICT: test\"}' \"$got\"\n",
         );
         let reran = std::cell::RefCell::new(Vec::new());
         let rerun = |side: Side| {
@@ -400,7 +477,7 @@ mod tests {
         let agent = dir.path().join("agent");
         testkit::write_exe(
             &agent,
-            "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\ntouch \"$d/rerun-base\"\nuntil [ -f \"$d/rerun-base.out\" ]; do sleep 0.05; done\nprintf '{\"result\":\"ran the base: %s\\\\nVERDICT: base\"}' \"$(cat \"$d/rerun-base.out\")\"\n",
+            "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\nprintf '{\"result\":\"ran the base: %s\\\\nVERDICT: base\"}' \"$(cat \"$d/rerun-base\")\"\n",
         );
         let reran = std::cell::RefCell::new(Vec::new());
         let rerun = |side: Side| {
@@ -429,11 +506,21 @@ mod tests {
         let dir = testkit::TempDir::new("gate-judge-hang");
         let agent = dir.path().join("agent");
         let marker = dir.path().join("finished");
+        let alive = dir.path().join("alive");
+        mkfifo(&alive).unwrap();
         testkit::write_exe(
             &agent,
-            &format!("#!/bin/sh\nsleep 120\ntouch {}\n", marker.display()),
+            &format!(
+                "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\nexec 9>{}\ncat \"$d/rerun-base\"\ntouch {}\n",
+                alive.display(),
+                marker.display()
+            ),
         );
-        let rerun = |_: Side| String::new();
+        // Returns only once every process of the session, its waiting call included, is gone.
+        let rerun = |_: Side| {
+            std::fs::read_to_string(&alive).unwrap();
+            "too late".to_string()
+        };
         let e = ask(
             agent.to_str().unwrap(),
             "m",
@@ -443,6 +530,30 @@ mod tests {
         .unwrap_err();
         assert!(e.contains("missed its 1s deadline"), "{e}");
         assert!(!marker.exists());
+    }
+
+    #[test_id(tmnhv6t)]
+    #[test]
+    fn each_call_for_a_side_runs_it_again_and_may_wait_as_long_as_the_deadline() {
+        let dir = testkit::TempDir::new("gate-judge-twice");
+        let agent = dir.path().join("agent");
+        testkit::write_exe(
+            &agent,
+            "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\na=$(cat \"$d/rerun-base\")\nb=$(cat \"$d/rerun-base\")\nprintf '{\"result\":\"%s %s %s %s\\\\nVERDICT: flaky\"}' \"$a\" \"$b\" \"$BASH_DEFAULT_TIMEOUT_MS\" \"$BASH_MAX_TIMEOUT_MS\"\n",
+        );
+        let runs = std::cell::Cell::new(0);
+        let rerun = |_: Side| {
+            runs.set(runs.get() + 1);
+            format!("run-{}", runs.get())
+        };
+        let got = ask(
+            agent.to_str().unwrap(),
+            "m",
+            &dir.path().join("scratch"),
+            &ask_with(&rerun, 60),
+        )
+        .unwrap();
+        assert_eq!(got.evidence, "run-1 run-2 60000 60000");
     }
 
     #[test_id(tunsakn)]
