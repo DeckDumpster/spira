@@ -26,7 +26,8 @@ The program is `rebase-stale`.
 | 2 | the gate is red at the new tip; the branch is restored and the bead reopened with the gate's output |
 | 3 | not attempted: busy, held by someone, or the gate gave no verdict |
 
-`rebase-branch` exits 0, 1 or 2 and on failure prints three lines: the failure, the conflicting files and
+`rebase-branch` exits 0, 1, 2 (usage) or 3 (no scratch worktree could be taken, so the branch was not judged)
+and on failure prints three lines: the failure, the conflicting files and
 the reason for a refusal. `recut-onto` prints the count of commits applied and the conflicts, or one of the
 words `no-base`, `no-branch`, `no-worktree`, `no-merge-base`.
 
@@ -83,7 +84,7 @@ The witnesses are also asked about the worktree directory's own name when it dif
 because a child bead's directory can hold its parent's branch. A registration that points at a directory
 that no longer exists counts as no holder.
 
-The main form never creates a worktree named after a bead, never removes a worktree and never checks out
+The main form never creates a worktree named after a bead, never removes any worktree but its own scratch and never checks out
 `spira/<id>`. All of its work happens on a detached head in the scratch worktree, and the branch then moves
 by a compare-and-swap `git update-ref` from the old tip to the new one. So no second worktree ever holds a
 bead's branch, and a branch that moved during the rebase is left alone. The holder is classified a second
@@ -147,6 +148,7 @@ On exit 0 stdout carries one line, either `... already contains <landing ref> â€
 
 A caller reads exit 3, and any exit outside 0 to 3, as "not attempted" and applies its own fallback.
 | 1 from `rebase-branch` | three lines naming the failure, the files and the refusal | the caller decides |
+| 3 from `rebase-branch` | `no-worktree`; stderr says why | a later call retries |
 
 A regenerated file that fails to generate, or a `conf.sh` that fails `bash -n`, falls back to a real
 conflict rather than a guess.

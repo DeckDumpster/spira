@@ -52,13 +52,15 @@ fn branch_config() -> Result<BranchConfig, String> {
         git_name: cfg("SPIRA_GIT_NAME")?,
         git_email: cfg("SPIRA_GIT_EMAIL")?,
         format_timeout: Duration::from_secs(format_timeout),
+        lock_wait: Duration::from_secs(60),
     })
 }
 
 /// `rebase-branch <branch> <onto> <repo> <name> [<format-cmd>]` — lib.sh `rebase_branch`'s
 /// shim target. On failure prints exactly 3 lines (failure, conflicts, refused_reason — any
 /// may be empty) for the shim to fold back into `$REBASE_FAILURE`/`$REBASE_CONFLICTS`/
-/// `$REBASE_REFUSED_REASON`; on success prints nothing. Exit 0 ok, 1 failure (named), 2 usage.
+/// `$REBASE_REFUSED_REASON`; on success prints nothing. Exit 0 ok, 1 failure (named), 2 usage,
+/// 3 no scratch tree (no verdict on the branch).
 fn cmd_rebase_branch(args: Vec<String>) -> ExitCode {
     if args.len() != 4 && args.len() != 5 {
         return die2("rebase-branch <branch> <onto> <repo> <name> [<format-cmd>]");
@@ -73,10 +75,11 @@ fn cmd_rebase_branch(args: Vec<String>) -> ExitCode {
     if r.ok {
         return ExitCode::from(0);
     }
+    let code = r.exit_code();
     println!("{}", r.failure.map(|f| f.as_str()).unwrap_or(""));
     println!("{}", r.conflicts);
     println!("{}", r.refused_reason);
-    ExitCode::from(1)
+    ExitCode::from(code)
 }
 
 /// The repository a detached run's bead is in, by name and checkout.

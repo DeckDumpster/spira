@@ -22,8 +22,6 @@ use std::time::Duration;
 use crate::engine::{lock, Lock};
 use crate::git::{fresh_scratch, Git};
 
-const LOCK_WAIT: Duration = Duration::from_secs(60);
-
 #[derive(Clone, Debug)]
 pub struct BranchConfig {
     /// `$SPIRA_RUN` — the scratch tree lives at `<run>/worktree/.rebase.<repo-basename>`.
@@ -35,6 +33,7 @@ pub struct BranchConfig {
     pub git_email: String,
     /// `${SPIRA_FORMAT_TIMEOUT:-300}`.
     pub format_timeout: Duration,
+    pub lock_wait: Duration,
 }
 
 /// `$REBASE_FAILURE`. `Display`/`as_str` render lib.sh's own words byte for byte — callers
@@ -70,6 +69,16 @@ pub struct RebaseResult {
 }
 
 impl RebaseResult {
+    /// 1 is a verdict on the branch, which a caller may send back to rework; 3 says no scratch
+    /// tree could be taken, so nothing was judged.
+    pub fn exit_code(&self) -> u8 {
+        match self.failure {
+            _ if self.ok => 0,
+            Some(RebaseFailure::NoWorktree) => 3,
+            _ => 1,
+        }
+    }
+
     fn ok() -> RebaseResult {
         RebaseResult {
             ok: true,
@@ -107,7 +116,7 @@ fn scratch_path(run: &Path, repo: &Path) -> PathBuf {
 fn take_scratch(cfg: &BranchConfig, repo: &Git, onto: &str) -> Option<(Lock, Git)> {
     let held = cfg.run.join(format!("rebase.{}.lock", basename(&repo.dir)));
     let scratch = scratch_path(&cfg.run, &repo.dir);
-    lock(&held, LOCK_WAIT)
+    lock(&held, cfg.lock_wait)
         .and_then(|l| Ok((l, fresh_scratch(repo, &scratch, onto)?)))
         .map_err(|e| eprintln!("rebase-stale: {e}"))
         .ok()
@@ -392,6 +401,7 @@ mod tests {
             git_name: "t".into(),
             git_email: "t@example.invalid".into(),
             format_timeout: Duration::from_secs(1),
+            lock_wait: Duration::ZERO,
         };
         let scratch = scratch_path(&cfg.run, &dir);
         std::fs::create_dir_all(scratch.parent().unwrap()).unwrap();
@@ -414,6 +424,35 @@ mod tests {
 
         assert_eq!(r, RebaseResult::ok());
         assert!(g.is_ancestor("main", "member"));
+    }
+
+    #[test_id(tsymy40)]
+    #[test]
+    fn a_branch_a_dead_run_left_checked_out_in_the_scratch_is_still_rebased() {
+        let tmp = testkit::TempDir::new("rebase-branch-held");
+        let (g, cfg) = behind_with_a_locked_scratch(&tmp);
+        let scratch = Git::new(scratch_path(&cfg.run, &g.dir), "t", "t@example.invalid");
+        let lock = scratch.git_path("index").unwrap().with_extension("lock");
+        std::fs::remove_file(&lock).unwrap();
+        assert!(scratch.run(["checkout", "-q", "member"]).ok);
+        std::fs::write(&lock, "").unwrap();
+
+        let r = rebase_branch(&cfg, &g.dir, "member", "main", "repo", "");
+
+        assert_eq!(r, RebaseResult::ok());
+        assert!(g.is_ancestor("main", "member"));
+    }
+
+    #[test_id(ticfpfm)]
+    #[test]
+    fn a_scratch_another_run_holds_is_no_verdict_on_the_branch() {
+        let tmp = testkit::TempDir::new("rebase-branch-busy");
+        let (g, cfg) = behind_with_a_locked_scratch(&tmp);
+        let _other = lock(&cfg.run.join("rebase.repo.lock"), Duration::ZERO).unwrap();
+
+        let r = rebase_branch(&cfg, &g.dir, "member", "main", "repo", "");
+
+        assert_eq!(r.exit_code(), 3, "{r:?}");
     }
 
     #[test_id(t8mgiqs)]
