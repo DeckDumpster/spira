@@ -28,7 +28,7 @@ the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit.en
 
 | Route | Serves | Data from |
 |---|---|---|
-| `/` | The overview: the state pipeline, live rounds with one progress bar each, dwarves, and folded sections below. With `?fragment` it returns the same content as JSON for in-place refresh. | The cockpit document; `<run>/round-progress.json` read fresh; `cockpit.env` and the scheduler's status for work in flight; the held units reading. |
+| `/` | The overview: the state pipeline, live rounds with one progress bar each, dwarves, and folded sections below. With `?fragment` it returns the same content as JSON for in-place refresh. | The cockpit document; the progress retained on the `round/` topics; `cockpit.env` and the scheduler's status for work in flight; the held units reading. |
 | `/stuck`, `/api/stuck` | One row per bead that moved in the last 24 h or is past its state's 95th-percentile dwell, a bar per state, stuck rows first. | Store reads `ops-transitions`, `ops-view ops_dwell`, `ops-view ops_dwell_p95`. |
 | `/beads/<id>` | One bead's timeline and the rounds it was in; for an id that is an ask, the ask and its text. | Store read `ops-bead <id>`; the cockpit document for rounds; for an ask, `show-ask <id>` and the program call `spira-lc content show <id> --json`. |
 | `/rounds` | Rounds of the harness repository in the last 24 h, then the batches of the other repositories: each one's open batch and its five newest closed ones. | `list --batches --window 86400` (projection, else store); for other repositories, the directories under `<run>/queue/`, the projection's open and ended batch views, `closed-pr*` archive files and `local-verdict` in the repository's queue directory. |

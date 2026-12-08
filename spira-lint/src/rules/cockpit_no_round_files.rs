@@ -25,10 +25,7 @@ const NAME: &str = "cockpit-no-round-files";
 fn pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(
-            r#"round-progress|round_progress|batch-results|rounds/[^\s"']*\.(running|result)"#,
-        )
-        .expect("static regex")
+        Regex::new(r#"batch-results|rounds/[^\s"']*\.(running|result)"#).expect("static regex")
     })
 }
 
@@ -107,13 +104,13 @@ mod tests {
         let t = TempDir::new("cnrf");
         t.write(
             "cockpit/ops/src/c.rs",
-            "let p = run.join(\"round-progress.json\");\n",
+            "let p = run.join(\"batch-results\");\n",
         );
         t.write(
             "cockpit-collect/src/b.rs",
             "let r = dir.join(\"rounds/b1.running\");\n",
         );
-        t.write("cockpit/x.sh", "cat \"$SPIRA_RUN/round-progress.json\"\n");
+        t.write("cockpit/x.sh", "cat \"$SPIRA_RUN/rounds/b1.result\"\n");
         let got = run(
             &t,
             &[
@@ -132,9 +129,9 @@ mod tests {
         let t = TempDir::new("cnrf-ok");
         t.write(
             "cockpit/a.rs",
-            "// round-progress.json is retired\nlet c = Command::new(\"spira-lc\");\n",
+            "// batch-results is retired\nlet c = Command::new(\"spira-lc\");\n",
         );
-        t.write("round-vm/y.rs", "let p = \"round-progress.json\";\n");
+        t.write("round-vm/y.rs", "let p = \"batch-results\";\n");
         assert_eq!(
             run(&t, &["cockpit/a.rs", "round-vm/y.rs"]).unwrap(),
             Vec::<String>::new()
@@ -145,7 +142,7 @@ mod tests {
     #[test]
     fn nothing_in_scope_refuses() {
         let t = TempDir::new("cnrf-none");
-        t.write("spira/y.sh", "round-progress\n");
+        t.write("spira/y.sh", "batch-results\n");
         assert!(run(&t, &["spira/y.sh"]).is_err());
     }
 }

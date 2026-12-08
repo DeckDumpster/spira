@@ -1,5 +1,4 @@
-//! The running pass's live progress, `<run>/round-progress.json`: rewritten atomically on every
-//! finished suite and at each phase change, whoever drives the pass. Each write is also said,
+//! The running pass's live progress: said on every finished suite and at each phase change,
 //! beside the round's event, on its retained `round/<repo>/<batch>` ([`spira_pub::round`]).
 
 use spira_config::bounded::Counted as _;
@@ -11,9 +10,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::spool::write_atomic;
-
-pub const FILE: &str = "round-progress.json";
 pub const UNIT_FILE: &str = "unit-progress";
 pub const INTEGRATION_FILE: &str = "integration-progress";
 pub const UNIT_BUILD_FILE: &str = "unit-build";
@@ -132,7 +128,6 @@ impl Marks {
 
 pub struct Progress {
     marks: Marks,
-    path: PathBuf,
     round: String,
     pass: String,
     total: usize,
@@ -203,7 +198,6 @@ fn total_done(fresh: &[(String, String)], total: usize) -> bool {
 impl Progress {
     /// Results already in `results_dir` belong to an earlier pass and are not counted.
     pub fn start(
-        run_dir: &Path,
         results_dir: &Path,
         round: &str,
         pass: &str,
@@ -212,7 +206,6 @@ impl Progress {
         budgets: Budgets,
     ) -> Progress {
         Self::start_with_clock(
-            run_dir,
             results_dir,
             round,
             pass,
@@ -225,7 +218,6 @@ impl Progress {
 
     #[allow(clippy::too_many_arguments)]
     pub fn start_with_clock(
-        run_dir: &Path,
         results_dir: &Path,
         round: &str,
         pass: &str,
@@ -242,7 +234,6 @@ impl Progress {
         marks.with(|m| m.started = t0);
         let mut p = Progress {
             marks,
-            path: run_dir.join(FILE),
             round: round.to_string(),
             pass: pass.to_string(),
             total,
@@ -292,7 +283,7 @@ impl Progress {
         self
     }
 
-    /// `say` is handed the body written last, and each one written from now on.
+    /// `say` is handed the newest body, and each one made from now on.
     pub fn saying(mut self, say: impl Fn(&Value) + Send + 'static) -> Progress {
         if let Some(Ok(body)) = self.unpublished.as_deref().map(serde_json::from_str) {
             say(&body);
@@ -479,9 +470,6 @@ impl Progress {
         }
         self.last = Some(body.clone());
         body["updated_at"] = json!(now);
-        if let Err(e) = write_atomic(&self.path, &format!("{body}\n")) {
-            eprintln!("round-vm run: progress: {e}");
-        }
         self.unpublished = Some(body.to_string());
         if let Some(say) = &self.said {
             say(&body);
@@ -520,21 +508,31 @@ pub fn verdict_for(rc: i32) -> &'static str {
     }
 }
 
-/// A run cut by a signal: whatever the file last said becomes `done` with verdict `killed`.
-/// Answers the body written, if one was.
-pub fn mark_killed(run_dir: &Path) -> Option<Value> {
-    let path = run_dir.join(FILE);
-    let mut v = fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())?;
-    if v["phase"] == "done" {
-        return None;
+/// The body last said, so that a run cut by a signal can still end its round's progress.
+#[derive(Clone, Default)]
+pub struct LastSaid(Arc<Mutex<Option<Value>>>);
+
+impl LastSaid {
+    /// `say`, remembering what it is handed.
+    pub fn hearing(&self, say: Say) -> Say {
+        let last = self.0.clone();
+        Arc::new(move |batch, body| {
+            *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(body.clone());
+            say(batch, body)
+        })
     }
-    v["phase"] = json!("done");
-    v["verdict"] = json!("killed");
-    v["updated_at"] = json!(now_secs());
-    write_atomic(&path, &format!("{v}\n")).ok()?;
-    Some(v)
+
+    /// The last body as `done` with verdict `killed`; none if nothing was said or it was done.
+    pub fn killed(&self) -> Option<Value> {
+        let mut v = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        if v["phase"] == "done" {
+            return None;
+        }
+        v["phase"] = json!("done");
+        v["verdict"] = json!("killed");
+        v["updated_at"] = json!(now_secs());
+        Some(v)
+    }
 }
 
 #[cfg(test)]
@@ -547,43 +545,64 @@ mod tests {
         build: 600,
     };
 
-    fn read(p: &Path) -> Value {
-        serde_json::from_str(&fs::read_to_string(p.join(FILE)).unwrap()).unwrap()
+    #[derive(Clone, Default)]
+    struct Heard(Arc<Mutex<Vec<Value>>>);
+
+    impl Heard {
+        fn to(&self, p: Progress) -> Progress {
+            let into = self.0.clone();
+            p.saying(move |body| into.lock().unwrap().push(body.clone()))
+        }
+
+        fn last(&self) -> Value {
+            self.0
+                .lock()
+                .unwrap()
+                .last()
+                .expect("a body was said")
+                .clone()
+        }
+    }
+
+    fn started(res: &Path, round: &str, pass: &str, total: usize, cap: u64) -> (Progress, Heard) {
+        let heard = Heard::default();
+        let p = heard.to(Progress::start(res, round, pass, total, cap, BUDGETS));
+        (p, heard)
     }
 
     #[test_id(tfb2yoq)]
     #[test]
-    fn the_file_names_where_the_pass_was_leased_once_it_is() {
+    fn the_progress_names_where_the_pass_was_leased_once_it_is() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
-        let mut p = Progress::start(&run, &res, "r1", "p1", 3, 777, BUDGETS);
-        assert!(read(&run)["place"].is_null());
+        let (mut p, heard) = started(&res, "r1", "p1", 3, 777);
+        assert!(heard.last()["place"].is_null());
         p.place(&res, "proxmox");
-        assert_eq!(read(&run)["place"], "proxmox");
+        assert_eq!(heard.last()["place"], "proxmox");
     }
 
     #[test_id(t9hlxk0)]
     #[test]
-    fn the_file_names_the_driver_process_so_a_watchdog_can_tell_it_is_gone() {
+    fn the_progress_names_the_driver_process_so_a_watchdog_can_tell_it_is_gone() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
-        Progress::start(&run, &res, "r1", "p1", 3, 777, BUDGETS);
-        assert_eq!(read(&run)["pid"], std::process::id());
+        let (_p, heard) = started(&res, "r1", "p1", 3, 777);
+        assert_eq!(heard.last()["pid"], std::process::id());
     }
 
     #[test_id(t523so8)]
     #[test]
-    fn the_file_follows_the_pass_through_build_suites_and_done() {
+    fn the_progress_follows_the_pass_through_build_suites_and_done() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
         fs::write(res.join("test-old.sh.result"), "red 1 5 - p e 1\n").unwrap();
-        let mut p = Progress::start(&run, &res, "r1", "p1", 3, 777, BUDGETS);
-        assert_eq!(read(&run)["phase"], "vm");
+        let (mut p, heard) = started(&res, "r1", "p1", 3, 777);
+        assert_eq!(heard.last()["phase"], "vm");
         p.enter(&res, "build", None);
-        let v = read(&run);
+        let v = heard.last();
         assert_eq!(
             (
                 v["phase"].as_str(),
@@ -597,7 +616,7 @@ mod tests {
 
         fs::write(res.join("runner.meta"), "build_wall_s=90\n").unwrap();
         p.update(&res);
-        let v = read(&run);
+        let v = heard.last();
         assert_eq!(v["phase"], "suites");
         assert!(v["suites_started"].as_u64().unwrap() > 0);
         assert_eq!(
@@ -608,7 +627,7 @@ mod tests {
         fs::write(res.join("test-a.sh.result"), "ok 1 30 - p e 0\n").unwrap();
         fs::write(res.join("test-b.sh.result"), "red 1 12 fp p e 1\n").unwrap();
         p.update(&res);
-        let v = read(&run);
+        let v = heard.last();
         assert_eq!(
             (v["done"].as_u64(), v["red"].clone()),
             (Some(2), json!(["test-b.sh"])),
@@ -616,13 +635,13 @@ mod tests {
         );
 
         fs::write(res.join("test-c.sh.result"), "ok 1 3 - p e 0\n").unwrap();
-        let mut p3 = Progress::start(&run, &res, "r1", "p1", 3, 777, BUDGETS);
+        let mut p3 = heard.to(Progress::start(&res, "r1", "p1", 3, 777, BUDGETS));
         fs::write(res.join(UNIT_FILE), "1 4 alpha\n").unwrap();
         fs::write(res.join(INTEGRATION_FILE), "1 4 beta\n").unwrap();
         p3.enter(&res, "build", None);
         p3.baseline.clear();
         p3.update(&res);
-        let v = read(&run);
+        let v = heard.last();
         assert_eq!(
             v["phase"], "unit-tests",
             "suites all in, unit binaries still running"
@@ -650,21 +669,21 @@ mod tests {
         );
 
         p.finish(&res, 1);
-        let v = read(&run);
+        let v = heard.last();
         assert_eq!(
             (v["phase"].as_str(), v["verdict"].as_str()),
             (Some("done"), Some("red"))
         );
-        assert_eq!(read(&run)["round"], "r1");
+        assert_eq!(heard.last()["round"], "r1");
     }
 
     #[test_id(tqrbm9a)]
     #[test]
     fn a_pass_first_seen_past_its_build_in_salvage_still_began_its_suites() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
-        let mut p = Progress::start(&run, &res, "r1", "p1", 1, 777, BUDGETS);
+        let mut p = Progress::start(&res, "r1", "p1", 1, 777, BUDGETS);
         p.enter(&res, "build", None);
         assert!(!p.take_suites_began());
         fs::write(res.join("test-a.sh.result"), "ok 1 3 - p e 0\n").unwrap();
@@ -704,7 +723,7 @@ mod tests {
         });
         let mut next = || -> Value { serde_json::from_slice(&sub.recv().payload).unwrap() };
 
-        let mut p = Progress::start(&run, &res, "head", "tree", 2, 9, BUDGETS)
+        let mut p = Progress::start(&res, "head", "tree", 2, 9, BUDGETS)
             .saying(move |body| say("r-1", body));
         let v = next();
         assert_eq!(
@@ -743,18 +762,25 @@ mod tests {
     #[test]
     fn a_killed_run_is_left_done_with_its_verdict() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
-        let _p = Progress::start(&run, &res, "r", "p", 1, 9, BUDGETS);
-        assert_eq!(read(&run)["phase"], "vm", "seen not-done first");
-        mark_killed(&run);
-        let v = read(&run);
+        let heard = Heard::default();
+        let into = heard.0.clone();
+        let last = LastSaid::default();
+        assert_eq!(last.killed(), None, "nothing said, nothing to end");
+        let say = last.hearing(Arc::new(move |_, body| {
+            into.lock().unwrap().push(body.clone())
+        }));
+        let to = say.clone();
+        let _p = Progress::start(&res, "r", "p", 1, 9, BUDGETS).saying(move |body| to("b", body));
+        assert_eq!(heard.last()["phase"], "vm", "seen not-done first");
+        say("b", &last.killed().expect("a running pass is ended"));
+        let v = heard.last();
         assert_eq!(
             (v["phase"].as_str(), v["verdict"].as_str()),
             (Some("done"), Some("killed"))
         );
-        mark_killed(&run);
-        assert_eq!(read(&run)["verdict"], "killed");
+        assert_eq!(last.killed(), None);
     }
 
     #[test_id(tlu3r0u)]
@@ -771,11 +797,10 @@ mod tests {
         );
     }
 
-    fn clocked(run: &Path, res: &Path) -> (Progress, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+    fn clocked(res: &Path) -> (Progress, Arc<std::sync::atomic::AtomicU64>, Heard) {
         let t = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000));
         let c = t.clone();
         let p = Progress::start_with_clock(
-            run,
             res,
             "r",
             "p",
@@ -784,7 +809,8 @@ mod tests {
             BUDGETS,
             Box::new(move || c.load(std::sync::atomic::Ordering::SeqCst)),
         );
-        (p, t)
+        let heard = Heard::default();
+        (heard.to(p), t, heard)
     }
 
     fn at(t: &std::sync::atomic::AtomicU64, v: u64) {
@@ -795,21 +821,21 @@ mod tests {
     #[test]
     fn every_phase_of_a_pass_carries_its_own_start() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
-        let (mut p, t) = clocked(&run, &res);
+        let (mut p, t, heard) = clocked(&res);
         assert_eq!(
             (
-                read(&run)["phase"].as_str(),
-                read(&run)["phase_started"].as_u64()
+                heard.last()["phase"].as_str(),
+                heard.last()["phase_started"].as_u64()
             ),
             (Some("vm"), Some(1000))
         );
         at(&t, 1040);
         p.detail(&res, "provisioning VM 109".into());
-        assert_eq!(read(&run)["detail"], "provisioning VM 109");
+        assert_eq!(heard.last()["detail"], "provisioning VM 109");
         assert_eq!(
-            read(&run)["phase_started"],
+            heard.last()["phase_started"],
             1000,
             "a detail is not a new phase"
         );
@@ -817,8 +843,8 @@ mod tests {
         p.enter(&res, "build", None);
         assert_eq!(
             (
-                read(&run)["phase"].as_str(),
-                read(&run)["phase_started"].as_u64()
+                heard.last()["phase"].as_str(),
+                heard.last()["phase_started"].as_u64()
             ),
             (Some("build"), Some(1100))
         );
@@ -827,8 +853,8 @@ mod tests {
         p.update(&res);
         assert_eq!(
             (
-                read(&run)["phase"].as_str(),
-                read(&run)["phase_started"].as_u64()
+                heard.last()["phase"].as_str(),
+                heard.last()["phase_started"].as_u64()
             ),
             (Some("unit-build"), Some(1200))
         );
@@ -838,8 +864,8 @@ mod tests {
         p.update(&res);
         assert_eq!(
             (
-                read(&run)["phase"].as_str(),
-                read(&run)["phase_started"].as_u64()
+                heard.last()["phase"].as_str(),
+                heard.last()["phase_started"].as_u64()
             ),
             (Some("suites"), Some(1300))
         );
@@ -850,8 +876,8 @@ mod tests {
         p.update(&res);
         assert_eq!(
             (
-                read(&run)["phase"].as_str(),
-                read(&run)["phase_started"].as_u64()
+                heard.last()["phase"].as_str(),
+                heard.last()["phase_started"].as_u64()
             ),
             (Some("unit-tests"), Some(1400))
         );
@@ -859,14 +885,14 @@ mod tests {
         p.enter(&res, "salvage", None);
         assert_eq!(
             (
-                read(&run)["phase"].as_str(),
-                read(&run)["phase_started"].as_u64()
+                heard.last()["phase"].as_str(),
+                heard.last()["phase_started"].as_u64()
             ),
             (Some("salvage"), Some(1500))
         );
         at(&t, 1600);
         p.finish(&res, 0);
-        let v = read(&run);
+        let v = heard.last();
         assert_eq!(
             (v["phase"].as_str(), v["phase_started"].as_u64()),
             (Some("done"), Some(1600))
@@ -895,27 +921,27 @@ mod tests {
     #[test]
     fn a_wedged_vm_phase_reports_stalled_when_its_budget_runs_out() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
-        let (mut p, t) = clocked(&run, &res);
+        let (mut p, t, heard) = clocked(&res);
         p.detail(&res, "provisioning VM 109".into());
         at(&t, 1299);
         p.tick(&res);
         assert_eq!(
-            read(&run)["detail"],
+            heard.last()["detail"],
             "provisioning VM 109",
             "inside its budget"
         );
         at(&t, 1300);
         p.tick(&res);
-        let d = read(&run)["detail"].as_str().unwrap().to_string();
+        let d = heard.last()["detail"].as_str().unwrap().to_string();
         assert_eq!(
             d,
             "stalled: no progress in 300s (last: provisioning VM 109)"
         );
         p.detail(&res, "VM 109 ready".into());
         assert_eq!(
-            read(&run)["detail"],
+            heard.last()["detail"],
             "VM 109 ready",
             "a new detail is progress"
         );
@@ -925,44 +951,44 @@ mod tests {
     #[test]
     fn a_wedged_build_reports_stalled_on_its_own_budget() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
-        let (mut p, t) = clocked(&run, &res);
+        let (mut p, t, heard) = clocked(&res);
         p.enter(&res, "build", None);
         at(&t, 1599);
         p.tick(&res);
-        assert!(read(&run)["detail"].is_null());
+        assert!(heard.last()["detail"].is_null());
         at(&t, 1600);
         p.tick(&res);
-        assert_eq!(read(&run)["detail"], "stalled: no progress in 600s");
+        assert_eq!(heard.last()["detail"], "stalled: no progress in 600s");
     }
 
     #[test_id(tm8umhl)]
     #[test]
-    fn no_suite_count_is_written_before_the_suites_phase() {
+    fn no_suite_count_is_said_before_the_suites_phase() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
-        let (mut p, t) = clocked(&run, &res);
+        let (mut p, t, heard) = clocked(&res);
         let counts = |v: &Value| (v["done"].clone(), v["total"].clone());
-        assert_eq!(counts(&read(&run)), (Value::Null, Value::Null), "leasing");
+        assert_eq!(counts(&heard.last()), (Value::Null, Value::Null), "leasing");
         at(&t, 1100);
         p.enter(&res, "build", None);
         assert_eq!(
-            (read(&run)["phase"].as_str(), counts(&read(&run))),
+            (heard.last()["phase"].as_str(), counts(&heard.last())),
             (Some("build"), (Value::Null, Value::Null))
         );
         fs::write(res.join(UNIT_BUILD_FILE), "building\n").unwrap();
         at(&t, 1200);
         p.update(&res);
         assert_eq!(
-            (read(&run)["phase"].as_str(), counts(&read(&run))),
+            (heard.last()["phase"].as_str(), counts(&heard.last())),
             (Some("unit-build"), (Value::Null, Value::Null))
         );
         fs::write(res.join("runner.meta"), "build_wall_s=9\n").unwrap();
         at(&t, 1300);
         p.update(&res);
-        let v = read(&run);
+        let v = heard.last();
         assert_eq!(
             (v["phase"].as_str(), v["done"].as_u64(), v["total"].as_u64()),
             (Some("suites"), Some(0), Some(2))
@@ -970,8 +996,8 @@ mod tests {
         fs::write(res.join("test-a.sh.result"), "ok 1 3 - p e 0\n").unwrap();
         at(&t, 1310);
         p.update(&res);
-        assert_eq!(read(&run)["done"], 1);
-        let starts: Vec<u64> = read(&run)["phases"]
+        assert_eq!(heard.last()["done"], 1);
+        let starts: Vec<u64> = heard.last()["phases"]
             .as_array()
             .unwrap()
             .iter()
@@ -984,14 +1010,14 @@ mod tests {
     #[test]
     fn the_unit_tier_is_unit_tests_with_no_suite_count_and_the_tests_count_waits_for_both_files() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
-        let (mut p, t) = clocked(&run, &res);
+        let (mut p, t, heard) = clocked(&res);
         p.enter(&res, "build", None);
         fs::write(res.join(UNIT_FILE), "30 100\n").unwrap();
         at(&t, 5000);
         p.update(&res);
-        let v = read(&run);
+        let v = heard.last();
         assert_eq!(v["phase"], "unit-tests");
         assert!(
             v["suites_started"].is_null() && v["done"].is_null() && v["tests"].is_null(),
@@ -1003,7 +1029,7 @@ mod tests {
         );
         fs::write(res.join(INTEGRATION_FILE), "0 6\n").unwrap();
         p.update(&res);
-        let v = read(&run);
+        let v = heard.last();
         assert_eq!(
             (v["tests"]["done"].as_u64(), v["tests"]["total"].as_u64()),
             (Some(30), Some(108)),
@@ -1016,23 +1042,23 @@ mod tests {
     #[test]
     fn a_torn_progress_file_keeps_the_last_reading_and_earlier_passes_files_are_ignored() {
         let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        let res = d.path().join("res");
         fs::create_dir_all(&res).unwrap();
         fs::write(res.join(UNIT_FILE), "99 99\n").unwrap();
         fs::write(res.join(INTEGRATION_FILE), "9 9\n").unwrap();
-        let (mut p, _t) = clocked(&run, &res);
+        let (mut p, _t, heard) = clocked(&res);
         assert!(
-            read(&run)["tests"].is_null(),
+            heard.last()["tests"].is_null(),
             "leftovers are deleted at start"
         );
         fs::write(res.join(UNIT_FILE), "30 100\n").unwrap();
         fs::write(res.join(INTEGRATION_FILE), "1 6\n").unwrap();
         p.update(&res);
-        assert_eq!(read(&run)["tests"]["done"], 31);
+        assert_eq!(heard.last()["tests"]["done"], 31);
         for torn in ["", "31 1"] {
             fs::write(res.join(UNIT_FILE), torn).unwrap();
             p.update(&res);
-            assert_eq!(read(&run)["tests"]["done"], 31, "{torn:?}");
+            assert_eq!(heard.last()["tests"]["done"], 31, "{torn:?}");
         }
     }
 }

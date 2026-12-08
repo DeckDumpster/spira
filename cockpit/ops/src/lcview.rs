@@ -1279,7 +1279,7 @@ impl RepoRound {
     }
 }
 
-/// A certification pass's live progress, from the progress file the cert path writes.
+/// A certification pass's live progress.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PassProgress {
     pub round: String,
@@ -1302,10 +1302,8 @@ pub struct PassProgress {
 }
 
 impl PassProgress {
-    /// Read the progress file in either writer's shape. round-vm (sp-3feiym) writes `round`
-    /// as the head sha, `pass` as a sha and `verdict: null`; the Concierge's interim writer
-    /// wrote a round name and a pass number. A strict parse of the one shape dropped the
-    /// other, and the pass row vanished whenever round-vm had written last (2026-10-09).
+    /// Lenient: `pass` and `verdict` differ in type between writers (a sha or a number, null or
+    /// text), and a strict parse drops the pass row.
     pub fn from_json(v: &serde_json::Value) -> Option<PassProgress> {
         let n = |k: &str| v[k].as_i64();
         let counted = |k: &str| v["tests"][k].as_i64();

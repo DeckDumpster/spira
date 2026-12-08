@@ -98,7 +98,6 @@ Under `<run>`:
 |---|---|
 | `host-round/`, `host-round-foreign/` | the home a host round runs under, kept so the build target stays warm |
 | `host-round*/round-pass.group`, `round-entry.cid` | the process group of the pass running in that home and who started it; the container id of a foreign entry |
-| `round-progress.json` | the running pass's live progress, rewritten at each finished suite and phase change |
 | `tsd/` | time-series rows merged from the machine, each tagged with the machine, its vcpus and its slots |
 | `tsd/cert-pass.jsonl` | one row per pass that names a round, however the pass ends: where it ran, its waits and phase seconds, its verdict |
 | the results directory | `<suite>.result` files, `runner.meta`, `runner.place`, phase records, timings, fault evidence |
