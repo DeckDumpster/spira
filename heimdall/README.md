@@ -16,7 +16,7 @@ Library entry points, all used by the `heimdall.watch` task:
 | `hosted::classify(&Readings, &Thresholds) -> Vec<Firing>` | The firing causes for one pass, sorted by key. |
 | `hosted::step(...)` | One pass of the debounce machine over the firing set, counters saturated. |
 | `reconcile::step_keys`, `reconcile::Step`, `reconcile::Trigger` | The debounce machine and its per-key outcome. |
-| `streak::find`, `streak::find_noverdict`, `streak::hold` | The gate streak rules. |
+| `streak::find`, `streak::find_noverdict`, `streak::find_cold`, `streak::hold`, `streak::hold_cold` | The gate streak rules. |
 | `gather::gate_runs(&LcClient)` | Reads each repository's newest gate rows from the `Gate/gate` section. |
 | `conditions::Conditions`, `conditions::LcConditions` | The port for `condition set`, `clear` and `list` on the store. |
 | `alerts::alert_write`, `alerts::body_with`, `alerts::clear_reason_with` | The text and write of one alert. |
@@ -31,13 +31,15 @@ The alert causes `classify` can produce:
 | `sentinel-stale` | The sentinel task is not armed in the scheduler, or last fired longer ago than `pass_stale`. Not judged while the world is halted or draining. |
 | `gate-red-streak/<repo>` | The newest N gates since the last PASS all failed `branch-red` on N different beads at one unit and one line. |
 | `gate-noverdict-streak/<repo>` | Since the last PASS, N different beads ended `NO_VERDICT` for the same reason. |
+| `gate-cold-streak/<repo>` | The newest N gates that prepared a build directory all built it cold. Raised, it stands until one builds `builder` or `warm`. |
 | `builder-still:<bead>` | A live builder's command tree has written nothing for longer than `still_secs`. |
 | `broker-down` | The broker refused or timed out a connect on two passes running (handled in `broker`, not `classify`). |
 
 Config keys are read by the task, not by this crate: `SPIRA_HEIMDALL_CONFIRM`, `SPIRA_HEIMDALL_CLEAR`,
 `SPIRA_HEIMDALL_REFRESH`, `SPIRA_HEIMDALL_PASS_STALE`,
-`SPIRA_HEIMDALL_RED_STREAK`, `SPIRA_HEIMDALL_NOVERDICT_STREAK`, `SPIRA_HEIMDALL_STILL_SECS`, and the cadence
-key `SPIRA_RUNTIME_HEIMDALL_WATCH_SECS`.
+`SPIRA_HEIMDALL_RED_STREAK`, `SPIRA_HEIMDALL_NOVERDICT_STREAK`, `SPIRA_HEIMDALL_COLD_STREAK` (the cold run's
+length; 0 turns the check off), `SPIRA_HEIMDALL_STILL_SECS`, and the cadence key
+`SPIRA_RUNTIME_HEIMDALL_WATCH_SECS`.
 
 Topics published: one retained value per firing key on `alarm/<key>` (the key passed through
 `spira_pub::segment`), as publisher `heimdall`. The broker check connects as `heimdall-check` so its coming
@@ -87,7 +89,9 @@ set whenever the publisher reconnects. `alarm::delivered` forgets only the clear
 The streak rules read gate rows newest first and stop at the repository's last PASS. A red streak needs N
 consecutive `FAIL` rows with reason `branch-red`, the same `red_unit` and `red_line`, and N distinct beads.
 A no-verdict streak walks the `NO_VERDICT` rows that share the newest one's reason, skipping `FAIL` rows,
-until N distinct beads are seen. When the gate rows cannot be read, `streak::hold` keeps an already raised
+until N distinct beads are seen. A cold streak reads only the rows with a `build_dir`, and `streak::hold_cold`
+keeps a raised one while the section shows no `builder` or `warm` row, since cold rows age out of its window.
+When the gate rows cannot be read, `streak::hold` keeps an already raised
 streak firing rather than clearing it on a failed read.
 
 The broker check is separate because its alert cannot travel through the broker. `broker::step` records the

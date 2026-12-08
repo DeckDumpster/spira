@@ -94,6 +94,7 @@ detector acts and what every other observer does. Four words mark an observer th
 | CI job queued with no runner | `reconciler` `queue-stranded-runs`: re-runs the workflow; woken by a job's queued delivery and a deadline `SPIRA_STRANDED_RUNNER_MIN_AGE` after it, which a started or completed delivery disarms, and it reads the forge at no other time | none |
 | Base ref red | `reconciler` `main-health`: runs the lint and lifecycle fences on the landing ref and hands a red one to Ops. `heimdall` `gate-red-streak/<repo>`: condition and alarm when several beads fail at one line. The gate and landing crates file the round-red incident themselves | none |
 | Gate producing no verdicts | `heimdall` `gate-noverdict-streak/<repo>`: condition and alarm. `watchtower` sweep: alarm for a silent or slow gate | none |
+| Gates building cold | `heimdall` `gate-cold-streak/<repo>`: condition and alarm | none |
 | Sentinel not running | `heimdall` `sentinel-stale`: condition and alarm. `strand` `<task>-silent`: operator mail. `flow.watch` `flow:sentinel-overrun`: Concierge mail on pass duration | none |
 | Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition |
 | Slow store reads | `perf-watch`: alarm per probe over budget. `watchtower` `slow-query`: alarm from the server's slow log | none |

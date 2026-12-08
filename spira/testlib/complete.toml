@@ -271,6 +271,7 @@ heimdall_refresh = 3600
 heimdall_pass_stale = 600
 heimdall_red_streak = 4
 heimdall_noverdict_streak = 4
+heimdall_cold_streak = 8
 heimdall_still_secs = 900
 runtime_incident_settle_secs = 300
 incident_log = "/fixture/userhome/spira/run/incident.log"
