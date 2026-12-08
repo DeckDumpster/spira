@@ -282,7 +282,10 @@ Stop and escalate when:
 
 An escalation is a decision request: the question, a default, and what is blocked.
 
-    {{ASK}} --subject "<question>" --kind question --default "<what I would do>"
+    {{ASK}} --subject "<question>" --kind question --default "<what I would do>" --class <permissions|policy|destructive|design> --body-file -
+
+The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+approved designs, rulings and statutes you read, and why none answers it).
 
 Then write the closing log entry (Step 5) and exit non-zero.
 

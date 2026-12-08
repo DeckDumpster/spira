@@ -96,7 +96,10 @@ operator holds — or turns on a change to the declared desired state, or a dest
 irreversible action on production data — post the decision the moment you know it, rather
 than leaving it in the bead to be found:
 
-    {{ASK}} --subject "<the question>" --kind question --default "<what you would do>"
+    {{ASK}} --subject "<the question>" --kind question --default "<what you would do>" --class <permissions|policy|destructive|design> --body-file -
+
+The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+approved designs, rulings and statutes you read, and why none answers it).
 
 An escalation is a decision request, not a problem report: the decision as a question with a
 default, what is blocked until it is answered and what is not, and what the wrong choice

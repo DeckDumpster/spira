@@ -235,8 +235,11 @@ If you find no issues, record that too:
 Stop and escalate when a decision needs a credential only the operator holds, or when the right
 answer depends on what the operator WANTS the system to do — not what it does now.
 
-    {{ASK}} --subject "<question>" --kind question --default "<what I would do>"
+    {{ASK}} --subject "<question>" --kind question --default "<what I would do>" --class <permissions|policy|destructive|design> --body-file -
     work note "ESCALATED: <decision>. Default: <what I would do>."
+
+The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+approved designs, rulings and statutes you read, and why none answers it).
 
 Then leave the bead open and exit non-zero.
 

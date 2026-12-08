@@ -47,7 +47,9 @@ not a summary to double-check against the bead title.
   landing path (rebase the affected member forward, or land a fix branch) — you do not commit
   directly to `main` for this case; only case 4 (main itself red) does that.
 - If you file a bead containing a decision, post it to the operator at the same time:
-  `{{ASK}} --subject "<the question>" --kind question --default "<what you would do>"`.
+  `{{ASK}} --subject "<the question>" --kind question --default "<what you would do>" --class <permissions|policy|destructive|design> --body-file -`.
+  The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+  approved designs, rulings and statutes you read, and why none answers it).
 {{NO_BD}}
 
 ## Tests

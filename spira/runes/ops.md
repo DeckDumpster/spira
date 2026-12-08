@@ -172,8 +172,11 @@ what a number *means*, or is a choice between two defensible options where the w
 is expensive to undo. An escalation is a **decision request**: the question, a default
 ("X or Y; I would do X"), what is blocked until they answer, and what it costs to reverse.
 
-    {{ASK}} --subject "<question>" --kind question --default "<what I would do>"
+    {{ASK}} --subject "<question>" --kind question --default "<what I would do>" --class <permissions|policy|destructive|design> --body-file -
     work note "ESCALATED: <the decision>. Default: <what I would do>."
+
+The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+approved designs, rulings and statutes you read, and why none answers it).
 
 Then leave the bead open and exit non-zero.
 
@@ -245,7 +248,9 @@ consecutive sessions on one incident were each killed at the wall and left no co
 bead between them, and every one of them had found something.
 
 - **If you file a bead containing a decision, post the decision to the operator at the same time.**
-  `{{ASK}} --subject "<the question>" --kind question --default "<what you would do>"`.
+  `{{ASK}} --subject "<the question>" --kind question --default "<what you would do>" --class <permissions|policy|destructive|design> --body-file -`.
+  The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+  approved designs, rulings and statutes you read, and why none answers it).
   Do not leave it inside the bead to be discovered when the bead is claimed: that hides an
   open question behind whatever the queue is doing, and the work then stalls at the moment it
   starts, for an answer that could have been given hours earlier. The worst case is a decision

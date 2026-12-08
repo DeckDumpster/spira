@@ -106,7 +106,7 @@ impl Candidate {
         }
         if let Some(class) = &self.class {
             b.push_str(&format!(
-                "\n## What was read\nlaw-escalate-decisions-not-problems and the runbook entries above: the steps tried did not clear the condition, and neither says which answer this one takes.\n\n## Class basis\nThe {} section's kind escalates its pages as {class}.\n",
+                "\n## What was read\nlaw-escalate-decisions-not-problems and the runbook entries above: the condition is still open, and neither says which answer this one takes.\n\n## Class basis\nThe {} section's kind escalates its pages as {class}.\n",
                 self.section
             ));
         }
