@@ -150,18 +150,22 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-/// The directory fence checkouts are kept in between runs. A compiling fence reuses its build
-/// only from the same path, with the unchanged files' times as they were.
-pub const TREES_ENV: &str = "SPIRA_FENCE_TREES";
+/// Where a caller with a build directory of its own keeps checkouts between runs: a compiling
+/// fence reuses its build only from the same path, with the unchanged files' times as they were.
+/// A relative directory is none, being read from inside the checkout.
+pub(crate) fn kept_trees(build_dir: Option<&str>) -> Option<PathBuf> {
+    let dir = Path::new(build_dir?);
+    dir.is_absolute().then(|| dir.join("fence-tree"))
+}
 
 /// `gate fence-run <name> --repo <root> --tip <sha> --base <ref>`: one fence of the tip's own
-/// `gate.steps`, run in a clone at the tip, thrown away unless [`TREES_ENV`] keeps it. A bin the fence reads is the installed
+/// `gate.steps`, run in a clone at the tip, thrown away unless `CARGO_TARGET_DIR` keeps it ([`kept_trees`]). A bin the fence reads is the installed
 /// one by bare name, except the gate itself; the round, which builds the tree's own, is what
 /// finally judges. Exit 0 the
 /// fence passed, 1 it failed, 2 it could not be run (unknown name, no checkout, or the fence
 /// itself refusing with 75).
 pub fn run_main(args: &[String]) -> i32 {
-    let trees = std::env::var_os(TREES_ENV).map(PathBuf::from);
+    let trees = kept_trees(std::env::var("CARGO_TARGET_DIR").ok().as_deref());
     match spira_config::release_env::child_path_env_for_process() {
         Ok(envs) => run_with(args, &envs, trees.as_deref()),
         Err(e) => {

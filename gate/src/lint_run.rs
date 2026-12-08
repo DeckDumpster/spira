@@ -128,7 +128,7 @@ pub fn run(args: &[String], cwd: &Path, env: &Env) -> (i32, String) {
     let built = lint.is_none();
     let lint = match lint {
         Some(l) => l,
-        None => match build(&tree, env) {
+        None => match build(&tree, env, &target(&tree, env)) {
             Ok(l) => l,
             Err(e) => return (crate::engine::NOVERDICT, format!("gate lint-run: {e}\n")),
         },
@@ -328,13 +328,13 @@ fn on_base(
     };
     let fork = git(&["merge-base", base, "HEAD"])?;
     // A kept checkout, so the base's linter is not rebuilt for the same sources at a new path.
-    let kept = var(step.env, crate::fences::TREES_ENV)
+    let kept = crate::fences::kept_trees(var(step.env, "CARGO_TARGET_DIR"))
         .map(|trees| {
             crate::fences::Checkout::of(
                 &tree.display().to_string(),
                 &fork,
                 "lint-base",
-                Some(Path::new(trees)),
+                Some(&trees),
             )
         })
         .transpose()?;
@@ -357,7 +357,7 @@ fn on_base(
                     .display()
                     .to_string(),
             ));
-            build(&dir, &env)?
+            build(&dir, &env, &target(tree, step.env))?
         } else {
             lint.to_string()
         };
@@ -392,7 +392,7 @@ fn target(tree: &Path, env: &Env) -> PathBuf {
     var(env, "CARGO_TARGET_DIR").map_or_else(|| tree.join("target"), |t| tree.join(t))
 }
 
-fn build(tree: &Path, env: &Env) -> Result<String, String> {
+fn build(tree: &Path, env: &Env, ledger: &Path) -> Result<String, String> {
     // batch-job: a cargo build, bounded by the caller
     let status = std::process::Command::new("cargo")
         .args(["build", "-q", "--message-format=json-render-diagnostics"])
@@ -410,10 +410,7 @@ fn build(tree: &Path, env: &Env) -> Result<String, String> {
         .counted()
         .output()
         .map_err(|e| format!("cannot run cargo: {e}"))?;
-    crate::units::record(
-        var(env, crate::units::ROW_UNITS_ENV).map(Path::new),
-        &String::from_utf8_lossy(&status.stdout),
-    );
+    crate::units::record(ledger, &String::from_utf8_lossy(&status.stdout));
     if !status.status.success() {
         return Err(format!(
             "this tree's {} did not build: {}",

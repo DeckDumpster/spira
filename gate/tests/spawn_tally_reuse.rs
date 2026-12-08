@@ -98,7 +98,6 @@ fn tally(f: &Fixture) -> (i32, String, Vec<String>) {
         .env("CARGO_HOME", d.join("cargo-home"))
         .env("CARGO_TARGET_DIR", d.join("target"))
         .env("CARGO_NET_OFFLINE", "true")
-        .env("SPIRA_FENCE_TREES", d.join("target/fence-tree"))
         .env("TMPDIR", d)
         .env("SPIRA_TOML", toml)
         .env(

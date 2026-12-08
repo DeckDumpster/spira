@@ -228,9 +228,8 @@ fn conf_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(conf)
 }
 
-fn target(tree: &Path, caller: Option<std::ffi::OsString>) -> PathBuf {
+fn build_dir(tree: &Path, caller: Option<std::ffi::OsString>) -> PathBuf {
     tree.join(caller.map_or_else(|| PathBuf::from("target"), PathBuf::from))
-        .join(TARGET)
 }
 
 fn clippy(tree: &Path, conf: &Path, target: &Path, scope: &[String]) -> Command {
@@ -290,7 +289,8 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         "gate {FENCE}: cargo clippy --lib over {} crates",
         scope.len()
     );
-    let target = target(tree, std::env::var_os("CARGO_TARGET_DIR"));
+    let callers = build_dir(tree, std::env::var_os("CARGO_TARGET_DIR"));
+    let target = callers.join(TARGET);
     crate::units::forget_unlinted(&target, "spira-linted", &scope)
         .map_err(|e| format!("{}: {e}", target.display()))?;
     // batch-job: a compile of the scoped crates
@@ -298,8 +298,7 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         .counted()
         .output()
         .map_err(|e| format!("cargo clippy: {e}"))?;
-    let record = std::env::var_os(crate::units::ROW_UNITS_ENV).map(PathBuf::from);
-    crate::units::record(record.as_deref(), &String::from_utf8_lossy(&run.stdout));
+    crate::units::record(&callers, &String::from_utf8_lossy(&run.stdout));
     Ok(judge(
         run.status.code(),
         &String::from_utf8_lossy(&run.stdout),

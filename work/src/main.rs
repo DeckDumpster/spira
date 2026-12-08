@@ -1106,9 +1106,8 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
             &none
         };
         let record_file = log.record_file(&row.name);
-        let units_file = units_file(&record_file);
         let _ = std::fs::remove_file(&record_file);
-        let _ = std::fs::remove_file(&units_file);
+        log.open_ledger();
         let started = std::time::Instant::now();
         let argv = work::check_argv(&row.run, scope, &branch, &record_file);
         let Some(argv) = argv else {
@@ -1144,23 +1143,21 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         };
         let dirs = work::row_dirs(shell, work::trusted::process_dirs(false));
         let exe = match &row.build {
-            Some(pkg) => {
-                match build_from_worktree(root, pkg, &dirs, shell, row.budget_ms, &units_file) {
-                    Ok(path) => {
-                        println!("built from worktree: {}", path.display());
-                        path
-                    }
-                    Err(e) => {
-                        println!(
-                            "-- {}: FAIL (cannot build {pkg} from this worktree: {e})",
-                            row.name
-                        );
-                        failed.push(row.name.clone());
-                        log.row(row, None, started.elapsed().as_secs(), &record_file);
-                        continue;
-                    }
+            Some(pkg) => match build_from_worktree(root, pkg, &dirs, shell, row.budget_ms) {
+                Ok(path) => {
+                    println!("built from worktree: {}", path.display());
+                    path
                 }
-            }
+                Err(e) => {
+                    println!(
+                        "-- {}: FAIL (cannot build {pkg} from this worktree: {e})",
+                        row.name
+                    );
+                    failed.push(row.name.clone());
+                    log.row(row, None, started.elapsed().as_secs(), &record_file);
+                    continue;
+                }
+            },
             None => match work::row_program(root, prog, shell, &dirs) {
                 Ok(p) => {
                     println!("resolved: {}", p.display());
@@ -1183,20 +1180,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         }
         let ran_from = std::time::Instant::now();
         let path_env = work::trusted::join_path(&dirs);
-        let mut shell_vars = work::row_vars(shell, &log.bead);
-        shell_vars.push((
-            gate::units::ROW_UNITS_ENV.to_string(),
-            units_file.to_string_lossy().into_owned(),
-        ));
-        // Only under a build directory of the session's own: a tree kept inside the worktree
-        // would read the worktree's cargo config on top of its own.
-        if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
-            let trees = std::path::Path::new(&target).join("fence-tree");
-            shell_vars.push((
-                gate::fences::TREES_ENV.to_string(),
-                trees.to_string_lossy().into_owned(),
-            ));
-        }
+        let shell_vars = work::row_vars(shell, &log.bead);
         let out = if prog == "cargo" {
             let timeout = work::trusted::resolve("timeout", &work::trusted::process_dirs(false))
                 .unwrap_or_else(|| std::path::PathBuf::from("timeout"));
@@ -1214,7 +1198,7 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                     .env("PATH", &path_env)
                     .current_dir(root)
                     .output()?;
-                gate::units::record(Some(&units_file), &String::from_utf8_lossy(&out.stdout));
+                gate::units::record(&log.target, &String::from_utf8_lossy(&out.stdout));
                 Ok::<_, std::io::Error>(out)
             };
             run_cargo_row(root, row, &argv, scope, cargo)
@@ -1309,13 +1293,6 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
     }
 }
 
-/// Where the compiling steps of a row leave cargo's artifact lines.
-fn units_file(record_file: &std::path::Path) -> std::path::PathBuf {
-    let mut name = record_file.as_os_str().to_os_string();
-    name.push(".units");
-    name.into()
-}
-
 /// A cargo row's run: as declared, except that a clippy row that fixes and has already run in this
 /// build directory reuses what it holds ([`work::reuse`]).
 fn run_cargo_row(
@@ -1348,6 +1325,8 @@ fn run_cargo_row(
 struct RowLog {
     via: String,
     git_dir: std::path::PathBuf,
+    /// The build directory, whose ledger the row's compiling steps append to.
+    target: std::path::PathBuf,
     run: Option<std::path::PathBuf>,
     repo: String,
     branch: String,
@@ -1370,6 +1349,7 @@ impl RowLog {
         RowLog {
             via: via.into(),
             git_dir,
+            target: work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root),
             run: spira_config::resolve::run_dir_for_process().ok(),
             repo,
             branch: git_line(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "-".into()),
@@ -1381,6 +1361,12 @@ impl RowLog {
                 "work",
             ),
         }
+    }
+
+    /// An empty ledger for the row about to run.
+    fn open_ledger(&self) {
+        let _ = std::fs::create_dir_all(&self.target)
+            .and_then(|()| std::fs::write(self.target.join(gate::units::LEDGER), ""));
     }
 
     fn record_file(&self, row: &str) -> std::path::PathBuf {
@@ -1405,9 +1391,12 @@ impl RowLog {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let ts = tsd::iso_utc(now);
-        let units = std::fs::read_to_string(units_file(record_file))
+        let ledger = self.target.join(gate::units::LEDGER);
+        let units = std::fs::read_to_string(&ledger)
             .ok()
+            .filter(|t| !t.is_empty())
             .map(|t| gate::units::units(&t));
+        let _ = std::fs::remove_file(ledger);
         let line = work::checks_log_line(&work::CheckLine {
             ts: &ts,
             repo: &self.repo,
@@ -1562,7 +1551,6 @@ fn build_from_worktree(
     dirs: &[std::path::PathBuf],
     shell: Option<&repo_contract::shell::ShellEnv>,
     budget_ms: u64,
-    units_file: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
     let target = work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root);
     let secs = budget_ms.div_ceil(1000).max(900).to_string();
@@ -1582,7 +1570,7 @@ fn build_from_worktree(
         .current_dir(root)
         .output()
         .map_err(|e| format!("cannot run cargo: {e}"))?;
-    gate::units::record(Some(units_file), &String::from_utf8_lossy(&built.stdout));
+    gate::units::record(&target, &String::from_utf8_lossy(&built.stdout));
     if !built.status.success() {
         let err = String::from_utf8_lossy(&built.stderr);
         return Err(format!(

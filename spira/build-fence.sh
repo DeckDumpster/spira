@@ -155,7 +155,7 @@ errs="$CARGO_TARGET_DIR/build-fence.$$.err"
 trap 'rm -f "$stream" "$errs"' EXIT
 "$CARGO_BIN" check -j "$(nproc)" "${scope[@]}" --locked --config profile.dev.incremental=false --message-format=json >"$stream" 2>"$errs"; rc=$?
 # `work checks` reads from it what this row recompiled.
-[ -z "${SPIRA_ROW_UNITS:-}" ] || cat "$stream" >> "$SPIRA_ROW_UNITS"
+[ ! -f "$CARGO_TARGET_DIR/spira-row-units" ] || cat "$stream" >> "$CARGO_TARGET_DIR/spira-row-units"
 if [ "$rc" -ne 0 ]; then
     printf 'build-fence: cargo check FAILED (rc=%s) — RED certification, not a suite failure\n' "$rc" >&2
     jq -r 'select(.reason=="compiler-message") | .message.rendered // empty' "$stream" >&2 2>/dev/null

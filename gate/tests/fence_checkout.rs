@@ -209,10 +209,11 @@ fn a_kept_tree_takes_the_new_tip_and_leaves_an_unchanged_files_time_alone() {
     std::fs::write(f.repo.join("moved"), "one\n").unwrap();
     git(&f.repo, &["add", "moved"]);
     git(&f.repo, &["commit", "-q", "-m", "one"]);
-    let trees = f.dir.join("trees");
+    let build = f.dir.join("build");
+    let trees = build.join("fence-tree");
     let run = || {
         let out = fence_run(&f, &f.repo, "HEAD", "main")
-            .env("SPIRA_FENCE_TREES", &trees)
+            .env("CARGO_TARGET_DIR", &build)
             .output()
             .unwrap();
         assert!(
@@ -256,7 +257,8 @@ fn a_red_lint_run_judges_the_base_in_the_kept_checkout() {
             f.dir.join("ran-in").display()
         ),
     );
-    let trees = f.dir.join("trees");
+    let build = f.dir.join("build");
+    let trees = build.join("fence-tree");
     let out = fence_run(&f, &f.repo, "HEAD", "main");
     let envs: Vec<_> = out.get_envs().collect();
     let out = Command::new(testkit::bin_exe("gate"))
@@ -266,7 +268,7 @@ fn a_red_lint_run_judges_the_base_in_the_kept_checkout() {
         .env_clear()
         .envs(envs.into_iter().filter_map(|(k, v)| Some((k, v?))))
         .env(spira_config::RELEASE_ENV, &release)
-        .env("SPIRA_FENCE_TREES", &trees)
+        .env("CARGO_TARGET_DIR", &build)
         .output()
         .unwrap();
 

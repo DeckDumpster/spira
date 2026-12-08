@@ -6,21 +6,21 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
-/// The file a compiling step of a `work checks` row appends cargo's JSON artifact lines to.
-pub const ROW_UNITS_ENV: &str = "SPIRA_ROW_UNITS";
+/// The file in a build directory that the compiling steps of a `work checks` row append cargo's
+/// JSON artifact lines to. `work` makes it for the row; with none there, nothing is recorded.
+pub const LEDGER: &str = "spira-row-units";
 
-/// Appends `stdout`'s artifact lines to `file`. A record that cannot be written changes no verdict.
-pub fn record(file: Option<&Path>, stdout: &str) {
-    let Some(file) = file else { return };
+/// Appends `stdout`'s artifact lines to `target`'s ledger. A record that cannot be written changes
+/// no verdict.
+pub fn record(target: &Path, stdout: &str) {
     let lines: String = stdout
         .lines()
         .filter(|l| l.contains("\"compiler-artifact\""))
         .map(|l| format!("{l}\n"))
         .collect();
     let _ = std::fs::OpenOptions::new()
-        .create(true)
         .append(true)
-        .open(file)
+        .open(target.join(LEDGER))
         .and_then(|mut f| f.write_all(lines.as_bytes()));
 }
 
