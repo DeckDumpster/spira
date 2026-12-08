@@ -5,11 +5,16 @@
 extern crate spira_test_id;
 
 use design_review::{run, Outcome, Ports};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
 use margin_client::FakeMargin;
-use runtime::ports::VirtualClock;
+use runtime::ports::{SeededRng, VirtualClock, WallClock};
 use serde_json::Value;
 use spira_lc::door::MemoryDoor;
-use spira_pub::report::Bus;
+use spira_pub::review::Say;
+use spira_pub::{Class, Options, Publisher};
 use spira_store::lc_call::LcClient;
 use state_store_sqlite::SqliteBackend;
 use testkit::broker::Broker;
@@ -17,6 +22,23 @@ use testkit::broker::Broker;
 const PAGE: &str = "wiki/projects/p/designs/d.md";
 const TOPIC: &str = "review/wiki__projects__p__designs__d.md";
 const DOC: &str = "https://claude.ai/artifact/abc";
+/// A loaded host can starve one connect or flush past the shipped deadlines, which these
+/// verbs' outcomes do not depend on.
+const FAILSAFE: Duration = Duration::from_secs(30);
+
+fn say_on(socket: PathBuf) -> Say {
+    Box::new(move |topic, value| {
+        let seed = runtime::ports::os_seed()?;
+        let mut options =
+            Options::new(&socket, Arc::new(WallClock), Box::new(SeededRng::new(seed)));
+        options.connect_deadline = FAILSAFE;
+        let publisher = Publisher::with("design-review", options).map_err(|e| e.to_string())?;
+        publisher
+            .publish(Class::State, topic, value)
+            .and_then(|()| publisher.flush(FAILSAFE))
+            .map_err(|e| e.to_string())
+    })
+}
 
 struct Fx {
     dir: testkit::TempDir,
@@ -45,7 +67,7 @@ impl Fx {
             margin: Box::new(FakeMargin::default()),
             clock: Box::new(VirtualClock::new(7_000)),
             stdin: stdin.into(),
-            say: spira_pub::review::say_on(Bus::At(self.broker.socket().into()), "design-review"),
+            say: say_on(self.broker.socket().into()),
             store: Ok(LcClient::socket(self.dir.path().join("lc.sock"))),
         };
         run(
