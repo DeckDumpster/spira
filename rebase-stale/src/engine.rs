@@ -7,7 +7,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::git::Git;
+use crate::git::{fresh_scratch, Git};
 use crate::holder::{classify, Holder};
 use crate::record::{Exit, LogRecord, Outcome};
 use crate::resolve::{resolve_stop, ConflictFile, Rules};
@@ -70,43 +70,6 @@ fn basename(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "repo".into())
-}
-
-/// The private scratch tree: detached, clean, at `at`. Created with `--force` so a
-/// registration left dangling by a crash does not block it.
-fn scratch_at(repo: &Git, scratch: &Path, at: &str) -> Result<Git, String> {
-    let sg = Git::new(scratch, &repo.name, &repo.email);
-    if !scratch.join(".git").exists() {
-        if let Some(d) = scratch.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let r = repo.run([
-            "worktree".as_ref(),
-            "add".as_ref(),
-            "-q".as_ref(),
-            "-f".as_ref(),
-            "--detach".as_ref(),
-            scratch.as_os_str(),
-            at.as_ref(),
-        ]);
-        if !r.ok {
-            return Err(format!(
-                "cannot create scratch worktree: {}",
-                r.stderr.trim()
-            ));
-        }
-    }
-    if sg.mid_rebase() {
-        let _ = sg.run(["rebase", "--abort"]);
-    }
-    if sg.out(["symbolic-ref", "-q", "HEAD"]).is_some() {
-        // Never ours to leave on a branch; detaching is the safe direction.
-        let _ = sg.run(["checkout", "-q", "--detach"]);
-    }
-    if !sg.ok(["checkout", "-q", "-f", "--detach", at]) || !sg.ok(["clean", "-qfd"]) {
-        return Err("cannot reset the scratch worktree".into());
-    }
-    Ok(sg)
 }
 
 enum RebaseEnd {
@@ -251,7 +214,7 @@ pub fn run(
         .run
         .join("worktree")
         .join(format!(".rebase-stale.{tag}"));
-    let sg = match scratch_at(&repo, &scratch, &old_tip) {
+    let sg = match fresh_scratch(&repo, &scratch, &old_tip) {
         Ok(g) => g,
         Err(e) => {
             log(Outcome::Error, &e);
@@ -415,6 +378,136 @@ mod tests {
         commit(main_text, "main test");
         assert!(g.run(["checkout", "-q", "branch"]).ok);
         g
+    }
+
+    struct Fake(PathBuf);
+
+    impl Seam for Fake {
+        fn home_repo(&self) -> Result<String, String> {
+            Ok("r".into())
+        }
+        fn repo(&self, name: &str) -> Result<crate::seam::RepoInfo, String> {
+            Ok(crate::seam::RepoInfo {
+                name: name.into(),
+                path: self.0.clone(),
+                landref: "main".into(),
+            })
+        }
+        fn bead_status(&self, _: &str) -> crate::seam::BeadStatus {
+            crate::seam::BeadStatus::Known("DONE".into())
+        }
+        fn reopen(&self, _: &str, _: &str, _: &str) {}
+        fn bump_requeue(&self, _: &str, _: &str) {}
+        fn note(&self, _: &str, _: &str) {}
+        fn submit(&self, _: &str, _: &str) -> (Gate, String) {
+            (Gate::Green, String::new())
+        }
+    }
+
+    /// A repository whose `spira/sp-x` is behind `main` and rebases cleanly, with the scratch
+    /// worktree an earlier run created.
+    fn behind(tmp: &testkit::TempDir) -> (Git, Config, PathBuf) {
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = Git::new(&dir, "t", "t@example.invalid");
+        let commit = |file: &str| {
+            std::fs::write(dir.join(file), file).unwrap();
+            assert!(g.run(["add", file]).ok);
+            assert!(g.run(["commit", "-q", "-m", file]).ok);
+        };
+        assert!(g.run(["init", "-q", "-b", "main"]).ok);
+        commit("base");
+        assert!(g.run(["checkout", "-q", "-b", "spira/sp-x"]).ok);
+        commit("theirs");
+        assert!(g.run(["checkout", "-q", "main"]).ok);
+        commit("ours");
+        let run_dir = tmp.path().join("run");
+        let cfg = Config {
+            log: run_dir.join("rebase-stale.log"),
+            run: run_dir.clone(),
+            git_name: "t".into(),
+            git_email: "t@example.invalid".into(),
+            lock_wait: Duration::ZERO,
+        };
+        let scratch = run_dir.join("worktree/.rebase-stale.repo");
+        std::fs::create_dir_all(run_dir.join("worktree")).unwrap();
+        let path = scratch.to_str().unwrap();
+        assert!(g.run(["worktree", "add", "-q", "--detach", path, "main"]).ok);
+        (g, cfg, scratch)
+    }
+
+    fn admin_dir(scratch: &Path) -> PathBuf {
+        Git::new(scratch, "t", "t@example.invalid")
+            .git_path("index")
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    }
+
+    fn assert_rebases_after(leftover: impl FnOnce(&Path, &Path)) {
+        let tmp = testkit::TempDir::new("rebase-stale-leftover");
+        let (g, cfg, scratch) = behind(&tmp);
+        leftover(&scratch, &admin_dir(&scratch));
+
+        let r = run(
+            "sp-x",
+            None,
+            &cfg,
+            &Fake(g.dir.clone()),
+            &Rules::standard(None),
+        );
+
+        let log = std::fs::read_to_string(&cfg.log).unwrap();
+        assert!(log.contains("outcome=clean"), "{log} {r:?}");
+        assert!(g.is_ancestor("main", "spira/sp-x"));
+    }
+
+    #[test_id(t7z4bb0)]
+    #[test]
+    fn an_index_lock_a_dead_run_left_in_the_scratch_worktree_does_not_stop_the_rebase() {
+        assert_rebases_after(|_, admin| std::fs::write(admin.join("index.lock"), "").unwrap());
+    }
+
+    #[test_id(t9tob44)]
+    #[test]
+    fn a_registration_a_killed_worktree_add_left_locked_with_no_directory_is_replaced() {
+        assert_rebases_after(|scratch, admin| {
+            std::fs::write(admin.join("locked"), "initializing").unwrap();
+            std::fs::remove_dir_all(scratch).unwrap();
+        });
+    }
+
+    #[test_id(ts2txib)]
+    #[test]
+    fn a_scratch_worktree_whose_git_file_names_nothing_is_replaced() {
+        assert_rebases_after(|scratch, _| {
+            std::fs::write(scratch.join(".git"), "gitdir: /nonexistent\n").unwrap()
+        });
+    }
+
+    #[test_id(tc5fn97)]
+    #[test]
+    fn a_scratch_reset_that_still_fails_reports_gits_own_words() {
+        let tmp = testkit::TempDir::new("rebase-stale-unresettable");
+        let (g, cfg, _) = behind(&tmp);
+        std::fs::write(g.dir.join(".git/info/attributes"), "* filter=broken\n").unwrap();
+        assert!(g.run(["config", "filter.broken.smudge", "false"]).ok);
+        assert!(g.run(["config", "filter.broken.required", "true"]).ok);
+
+        let r = run(
+            "sp-x",
+            None,
+            &cfg,
+            &Fake(g.dir.clone()),
+            &Rules::standard(None),
+        );
+
+        assert_eq!(r.exit, Exit::NotAttempted);
+        let log = std::fs::read_to_string(&cfg.log).unwrap();
+        for said in [log, r.stderr.unwrap()] {
+            assert!(said.contains("smudge filter broken failed"), "{said}");
+        }
     }
 
     #[test_id(tdk4i1x)]
