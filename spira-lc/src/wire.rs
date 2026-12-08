@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use crate::db::ScriptFailure;
+use crate::reach::Reach;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(12); // batch-job: spira-lc requests queue behind a loaded Dolt in the round VM
 const IDLE_PING_AFTER: Duration = Duration::from_secs(30);
@@ -65,14 +66,20 @@ impl Wire {
         password: &str,
         database: Option<&str>,
         io: Duration,
+        reach: &Reach,
     ) -> Result<Self, ScriptFailure> {
+        // No socket is the store unreachable; a greeting this client cannot read is not.
+        let gone = |e: ScriptFailure| {
+            reach.lost();
+            e
+        };
         let addr = (host, port)
             .to_socket_addrs()
-            .map_err(|e| cannot(format!("resolving {host}:{port}: {e}")))?
+            .map_err(|e| gone(cannot(format!("resolving {host}:{port}: {e}"))))?
             .next()
-            .ok_or_else(|| cannot(format!("{host}:{port} resolves to nothing")))?;
+            .ok_or_else(|| gone(cannot(format!("{host}:{port} resolves to nothing"))))?;
         let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)
-            .map_err(|e| cannot(format!("connecting to {host}:{port}: {e}")))?;
+            .map_err(|e| gone(cannot(format!("connecting to {host}:{port}: {e}"))))?;
         stream.set_read_timeout(Some(io)).map_err(cannot)?;
         stream.set_write_timeout(Some(io)).map_err(cannot)?;
         let _ = stream.set_nodelay(true);
@@ -83,7 +90,13 @@ impl Wire {
             last_used: Instant::now(),
             lost: false,
         };
-        wire.handshake(user, password, database)?;
+        wire.handshake(user, password, database).map_err(|e| {
+            let silent = matches!(&e, ScriptFailure::CannotTell(m) if m == crate::db::DEADLINE_MESSAGE);
+            if wire.lost || silent {
+                reach.lost();
+            }
+            e
+        })?;
         Ok(wire)
     }
 

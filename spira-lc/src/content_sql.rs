@@ -50,12 +50,19 @@ type Res<T> = Result<T, Failure>;
 /// Where a query is sent. The live one is a read-only connection to the beads database.
 pub trait Sql {
     fn rows(&self, sql: &str) -> Res<Vec<Value>>;
+    /// Marks this thread's request as doing content work, a wait for another's query included.
+    fn working(&self) -> Option<crate::reach::Working<'_>> {
+        None
+    }
 }
 
 impl Sql for Conn {
     fn rows(&self, sql: &str) -> Res<Vec<Value>> {
         self.query(sql)
             .map_err(|e| Failure::Store(format!("{e:?}")))
+    }
+    fn working(&self) -> Option<crate::reach::Working<'_>> {
+        Some(Conn::working(self))
     }
 }
 
@@ -1179,6 +1186,7 @@ impl Reader {
 
     /// `Ok` when the columns of `tables` are all present; the refusal naming the missing ones otherwise.
     fn layout_of(&self, tables: &[&str]) -> Res<()> {
+        let _working = self.sql.working();
         let mut held = self.verdict.lock().unwrap_or_else(|p| p.into_inner());
         let stale = held.as_ref().is_some_and(|(at, gaps)| {
             !gaps_in(gaps, tables).is_empty() && at.elapsed() >= self.recheck

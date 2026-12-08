@@ -80,11 +80,15 @@ fn refused_for_good(e: &ScriptFailure) -> bool {
     matches!(e, ScriptFailure::CannotTell(m) if m.starts_with("Error 1049 ") || m.starts_with("Error 1045 "))
 }
 
+fn is_error_packet(message: &str) -> bool {
+    message.starts_with("Error ")
+}
+
 /// The failure is the server's own error packet or its refusal of a transaction.
 fn server_answered(e: &ScriptFailure) -> bool {
     match e {
         ScriptFailure::LostRace => true,
-        ScriptFailure::CannotTell(m) => m.starts_with("Error "),
+        ScriptFailure::CannotTell(m) => is_error_packet(m),
     }
 }
 
@@ -120,7 +124,7 @@ impl DbError {
     /// The failure is the server's own error packet, so the server was reached.
     pub(crate) fn server_answered(&self) -> bool {
         let DbError::CannotTell(m) = self;
-        m.starts_with("Error ")
+        is_error_packet(m)
     }
 }
 
@@ -240,6 +244,10 @@ impl Conn {
         }
     }
 
+    pub(crate) fn working(&self) -> crate::reach::Working<'_> {
+        self.sessions.reach.working()
+    }
+
     fn database(&self) -> Option<&str> {
         Some(self.database.as_str()).filter(|d| !d.is_empty())
     }
@@ -253,12 +261,7 @@ impl Conn {
             match self.connect_once() {
                 Ok(w) => return Ok(w),
                 Err(e) if refused_for_good(&e) => return Err(e),
-                Err(e) => {
-                    if !server_answered(&e) {
-                        self.sessions.reach.lost();
-                    }
-                    failure = Some(e);
-                }
+                Err(e) => failure = Some(e),
             }
         }
         Err(failure.expect("CONNECT_ATTEMPTS is at least one"))
@@ -280,6 +283,7 @@ impl Conn {
             &current,
             self.database(),
             self.io_timeout,
+            &self.sessions.reach,
         );
         match (&first, self.password_file.as_deref()) {
             (Err(e), Some(file)) if refused_login(e) => {
@@ -294,6 +298,7 @@ impl Conn {
                     &fresh,
                     self.database(),
                     self.io_timeout,
+                    &self.sessions.reach,
                 );
                 if retry.is_ok() {
                     *self.password.lock().unwrap_or_else(|e| e.into_inner()) = fresh;
@@ -498,7 +503,9 @@ impl<S: Session> Sessions<S> {
         #[allow(clippy::manual_filter)]
         let ready = slot.session.take().and_then(|mut s| {
             if s.idle_too_long() && !s.ping() {
-                self.reach.lost();
+                if s.lost() {
+                    self.reach.lost();
+                }
                 None
             } else {
                 Some(s)
@@ -1017,5 +1024,174 @@ mod session_pool_tests {
         );
         rig.read("fast").recv_timeout(BOUND).unwrap();
         assert_eq!(rig.opens.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+    use state_store::phases::{track_scoped, Recorder};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn packet(seq: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = (body.len() as u32).to_le_bytes()[..3].to_vec();
+        out.push(seq);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn greeting() -> Vec<u8> {
+        let mut g = vec![10, b'x', 0];
+        g.extend_from_slice(&[0; 4 + 8 + 1]);
+        g.extend_from_slice(&[0xff, 0xff, 45, 0, 0, 0xff, 0xff, 21]);
+        g.extend_from_slice(&[0; 10 + 13]);
+        g
+    }
+
+    /// A server that sends `hello`, logs the client in, then hangs up on its first statement.
+    fn hangs_up(hello: Vec<u8>) -> Conn {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut client in listener.incoming().flatten() {
+                let mut got = [0u8; 4096];
+                let _ = client.write_all(&packet(0, &hello));
+                if client.read(&mut got).unwrap_or(0) > 0 {
+                    let _ = client.write_all(&packet(2, &[0, 0, 0, 2, 0, 0, 0]));
+                    let _ = client.read(&mut got);
+                }
+            }
+        });
+        Conn::administrator("127.0.0.1", port, "u", String::new())
+    }
+
+    fn marked_by(work: impl FnOnce()) -> bool {
+        let rec = Arc::new(Recorder::default());
+        let _tracking = track_scoped(rec.clone());
+        work();
+        rec.content_unreachable()
+    }
+
+    #[test_id(t2wot6z)]
+    #[test]
+    fn a_read_whose_connection_is_lost_mid_query_is_marked() {
+        let conn = hangs_up(greeting());
+        assert!(marked_by(|| assert!(conn.query("SELECT 1").is_err())));
+    }
+
+    #[test_id(tdwe2pu)]
+    #[test]
+    fn a_write_whose_connection_is_lost_mid_statement_is_marked() {
+        let conn = hangs_up(greeting());
+        assert!(marked_by(|| {
+            let sent = conn.transaction(|tx| tx.send("UPDATE t SET a = 1").is_err());
+            assert_eq!(sent, Ok(true));
+        }));
+    }
+
+    #[test_id(tnea14v)]
+    #[test]
+    fn a_server_that_answers_in_a_protocol_not_understood_is_not_unreachable() {
+        let conn = hangs_up(vec![9]);
+        assert!(!marked_by(|| assert!(conn.query("SELECT 1").is_err())));
+    }
+
+    /// A store whose first query is held until released, behind a window already open.
+    struct Held {
+        reach: crate::reach::Reach,
+        asked: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl crate::content_sql::Sql for Arc<Held> {
+        fn rows(&self, _: &str) -> Result<Vec<Value>, crate::content_sql::Failure> {
+            let _ = self.release.lock().unwrap().recv();
+            Err(crate::content_sql::Failure::Store("gone".into()))
+        }
+        fn working(&self) -> Option<crate::reach::Working<'_>> {
+            let working = self.reach.working();
+            let _ = self.asked.send(());
+            Some(working)
+        }
+    }
+
+    #[test_id(tmpjzjy)]
+    #[test]
+    fn a_read_queued_behind_the_layout_check_of_an_unreachable_store_is_marked() {
+        let (asked, was_asked) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let store = Arc::new(Held {
+            reach: Default::default(),
+            asked,
+            release: Mutex::new(released),
+        });
+        store.reach.lost();
+        let reader = Arc::new(crate::content_sql::Reader::new(
+            Box::new(store.clone()),
+            "`d`".into(),
+        ));
+        let (first_rec, queued_rec) = (
+            Arc::new(Recorder::default()),
+            Arc::new(Recorder::default()),
+        );
+        let ask = |rec: Arc<Recorder>| {
+            let reader = reader.clone();
+            std::thread::spawn(move || {
+                let _tracking = track_scoped(rec);
+                assert!(reader.layout().is_err());
+            })
+        };
+        let limit = std::time::Duration::from_secs(30);
+        let first = ask(first_rec);
+        was_asked.recv_timeout(limit).unwrap();
+        let queued = ask(queued_rec.clone());
+        was_asked
+            .recv_timeout(limit)
+            .expect("the queued read says it is working before it waits");
+        assert!(queued_rec.content_unreachable());
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        first.join().unwrap();
+        queued.join().unwrap();
+    }
+
+    /// A session long idle whose ping goes unanswered, its socket still up or not.
+    struct Stale {
+        socket_gone: bool,
+    }
+
+    impl Session for Stale {
+        fn exec(&mut self, _: &str) -> Result<Vec<Vec<Value>>, ScriptFailure> {
+            Ok(vec![])
+        }
+        fn limit(&mut self, _: Option<Instant>) -> bool {
+            true
+        }
+        fn idle_too_long(&self) -> bool {
+            true
+        }
+        fn ping(&mut self) -> bool {
+            false
+        }
+        fn lost(&self) -> bool {
+            self.socket_gone
+        }
+    }
+
+    fn marked_after_a_failed_ping(socket_gone: bool) -> bool {
+        let pool: Sessions<Stale> = Sessions::new(1);
+        let open = || Ok(Stale { socket_gone });
+        let _ = pool.with_session(open, |_| ((), true));
+        marked_by(|| {
+            let _ = pool.with_session(open, |_| ((), true));
+        })
+    }
+
+    #[test_id(teymy1w)]
+    #[test]
+    fn a_ping_that_only_times_out_marks_nothing_and_one_that_finds_the_socket_gone_does() {
+        assert!(!marked_after_a_failed_ping(false));
+        assert!(marked_after_a_failed_ping(true));
     }
 }

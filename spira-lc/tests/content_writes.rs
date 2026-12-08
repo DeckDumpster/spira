@@ -5,6 +5,9 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod shared;
+use shared::{tool, Gate, Store};
+
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,26 +19,6 @@ use spira_otel::fixture::{spans_in, Collector, Post};
 /// The re-sends of one request before it is reported as never answered.
 const MOST_SENDS: usize = 5000;
 
-/// The tool on this process's PATH, else on the harness's declared tool path (`spira.path`) or
-/// the round VM's `~/spira-env/bin`. A tool found nowhere is `None`: the caller skips, as the
-/// other real-tool integration tests do when their binary is absent.
-fn tool(name: &str) -> Option<String> {
-    let on = |dirs: &str| {
-        dirs.split(':')
-            .filter(|d| !d.is_empty())
-            .map(|d| Path::new(d).join(name))
-            .find(|p| p.is_file())
-    };
-    let declared = spira_config::process::cfg("SPIRA_PATH").unwrap_or_default();
-    let env_bin = std::env::var("HOME")
-        .map(|h| format!("{h}/spira-env/bin"))
-        .unwrap_or_default();
-    let found = on(&std::env::var("PATH").unwrap_or_default())
-        .or_else(|| on(&declared))
-        .or_else(|| on(&env_bin));
-    found.map(|p| p.display().to_string())
-}
-
 fn fresh_request_id() -> String {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     format!(
@@ -43,166 +26,6 @@ fn fresh_request_id() -> String {
         std::process::id(),
         N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )
-}
-
-fn report(text: &str, key: &str) -> String {
-    text.lines()
-        .find_map(|l| l.strip_prefix(&format!("{key}=")))
-        .unwrap_or_default()
-        .to_string()
-}
-
-struct Store {
-    dir: testkit::TempDir,
-    fixture: String,
-    db: String,
-    port: String,
-    seeded: std::sync::atomic::AtomicU64,
-}
-
-impl Store {
-    fn up() -> Option<Store> {
-        Store::loading(&testkit::manifest_dir().join("beads-schema.sql"))
-    }
-
-    /// A private server holding no beads store: only the one empty database testdb makes.
-    fn empty() -> Option<Store> {
-        let dir = testkit::TempDir::new("lcw-empty");
-        let schema = dir.join("empty.sql");
-        std::fs::write(&schema, "SELECT 1;\n").unwrap();
-        Store::loading(&schema)
-    }
-
-    fn loading(schema: &Path) -> Option<Store> {
-        let dir = testkit::TempDir::new("lcw");
-        let Some(dolt) = std::env::var("TESTDB_DOLT")
-            .ok()
-            .filter(|b| !b.is_empty())
-            .or_else(|| tool("dolt"))
-        else {
-            eprintln!("SKIP: no dolt on PATH, spira.path or ~/spira-env/bin");
-            return None;
-        };
-        let mut up = Command::new(testkit::bin_exe("testenv"));
-        up.args(["testdb", "up", "--tag", "content-writes", "--dolt", &dolt])
-            .arg("--schema")
-            .arg(schema);
-        let root = std::env::var("TESTDB_ROOT")
-            .ok()
-            .filter(|r| !r.is_empty())
-            .unwrap_or_else(|| dir.join("db").display().to_string());
-        up.args(["--root", &root]);
-        let out = up.output().expect("testenv runs");
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(
-            out.status.success(),
-            "testdb up: {text}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        Some(Store {
-            dir,
-            fixture: report(&text, "TESTDB_FIXTURE"),
-            db: report(&text, "TESTDB_DIR"),
-            port: report(&text, "TESTDB_SERVER_PORT"),
-            seeded: Default::default(),
-        })
-    }
-
-    /// A statement on the fixture's server as its root user: how a test plants state the writer
-    /// never writes, such as a stale `is_blocked` flag, and settles it into a Dolt commit.
-    /// `run_committer` commits this branch concurrently, so a test-side commit passes `--allow-empty`.
-    fn sql(&self, statement: &str) {
-        self.sql_said(statement);
-    }
-
-    fn sql_said(&self, statement: &str) -> String {
-        self.dolt_sql(statement, &[])
-    }
-
-    fn dolt_sql(&self, statement: &str, format: &[&str]) -> String {
-        let dolt = std::env::var("TESTDB_DOLT")
-            .ok()
-            .filter(|b| !b.is_empty())
-            .or_else(|| tool("dolt"))
-            .expect("dolt, as the store came up with it");
-        let out = Command::new(dolt)
-            .args([
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &self.port,
-                "--no-tls",
-                "-u",
-                "root",
-                "-p",
-                "",
-                "--use-db",
-                "sptest",
-                "sql",
-            ])
-            .args(format)
-            .args(["-q", statement])
-            .output()
-            .expect("dolt runs");
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(out.status.success(), "{statement}: {said}");
-        said
-    }
-
-    /// Whether the store holds `id` as blocked: its flag, as every ready query reads it.
-    fn is_blocked(&self, id: &str) -> bool {
-        let said = self.dolt_sql(
-            &format!("SELECT is_blocked FROM issues WHERE id = '{id}'"),
-            &["-r", "csv"],
-        );
-        match said.lines().nth(1).map(str::trim) {
-            Some("1") => true,
-            Some("0") => false,
-            _ => panic!("no flag for {id}: {said}"),
-        }
-    }
-
-    /// A bead the writes land on, planted as a row: the writer under test is never its author.
-    fn create_bead(&self) -> String {
-        self.create_bead_under("sp")
-    }
-
-    fn create_bead_under(&self, prefix: &str) -> String {
-        let id = format!(
-            "{prefix}-seed{}",
-            self.seeded
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        self.sql(&format!("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes) VALUES ('{id}', 'a bead the writes land on', '', '', '', '')"));
-        id
-    }
-
-    /// A gate bead holding `blocked`, planted as the rows a gate leaves.
-    fn gate(&self, blocked: &str, await_type: &str, await_id: &str, timeout_ns: u64) -> String {
-        let id = format!(
-            "sp-gate{}",
-            self.seeded
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        self.sql(&format!(
-            "INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, issue_type, await_type, await_id, timeout_ns, created_at) VALUES ('{id}', 'a gate', '', '', '', '', 'gate', '{await_type}', '{await_id}', {timeout_ns}, UTC_TIMESTAMP()); \
-             INSERT INTO dependencies (id, issue_id, type, created_by, depends_on_issue_id) VALUES (UUID(), '{blocked}', 'blocks', 'test', '{id}'); \
-             UPDATE issues SET is_blocked = 1 WHERE id = '{blocked}'"
-        ));
-        id
-    }
-}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        let _ = Command::new(testkit::bin_exe("testenv"))
-            .args(["testdb", "down", "--fixture", &self.fixture])
-            .output();
-    }
 }
 
 /// A guard step gets a quarter of the request deadline; at the shipped one a cold policy load
@@ -2661,67 +2484,6 @@ fn a_fully_provisioned_writer_says_nothing_and_pages_nobody_at_start() {
     assert_eq!(verdict["missing"], serde_json::json!([]));
     assert!(verdict["error"].is_null());
     assert_eq!(store.sql_said("SHOW GRANTS FOR 'spira_lc'@'%'"), before);
-}
-
-/// A port in front of the store that refuses every connection until it is opened.
-struct Gate {
-    port: u16,
-    store: String,
-    open: Option<(
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-        std::thread::JoinHandle<()>,
-    )>,
-}
-
-impl Gate {
-    fn shut(store: &Store) -> Gate {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        Gate {
-            port,
-            store: format!("127.0.0.1:{}", store.port),
-            open: None,
-        }
-    }
-
-    fn open(&mut self) {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", self.port)).unwrap();
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (stopped, store) = (stop.clone(), self.store.clone());
-        let accepting = std::thread::spawn(move || {
-            for client in listener.incoming() {
-                if stopped.load(std::sync::atomic::Ordering::SeqCst) {
-                    return;
-                }
-                let (client, server) = (
-                    client.unwrap(),
-                    std::net::TcpStream::connect(&store).unwrap(),
-                );
-                for (mut from, mut to) in [
-                    (client.try_clone().unwrap(), server.try_clone().unwrap()),
-                    (server, client),
-                ] {
-                    std::thread::spawn(move || {
-                        let _ = std::io::copy(&mut from, &mut to);
-                        let _ = to.shutdown(std::net::Shutdown::Both);
-                    });
-                }
-            }
-        });
-        self.open = Some((stop, accepting));
-    }
-
-    fn close(&mut self) {
-        let Some((stop, accepting)) = self.open.take() else {
-            return;
-        };
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
-        accepting.join().unwrap();
-    }
 }
 
 #[test_id(to5saz1)]

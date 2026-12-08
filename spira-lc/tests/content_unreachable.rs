@@ -5,183 +5,16 @@
 #[macro_use]
 extern crate spira_test_id;
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+mod shared;
+
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
+use shared::{Gate, Store};
 use spira_otel::fixture::{spans_in, Collector, Post};
-
-/// The tool on this process's PATH, else on the harness's declared tool path (`spira.path`) or
-/// the round VM's `~/spira-env/bin`. A tool found nowhere is `None`: the caller skips, as the
-/// other real-tool integration tests do when their binary is absent.
-fn tool(name: &str) -> Option<String> {
-    let on = |dirs: &str| {
-        dirs.split(':')
-            .filter(|d| !d.is_empty())
-            .map(|d| Path::new(d).join(name))
-            .find(|p| p.is_file())
-    };
-    let declared = spira_config::process::cfg("SPIRA_PATH").unwrap_or_default();
-    let env_bin = std::env::var("HOME")
-        .map(|h| format!("{h}/spira-env/bin"))
-        .unwrap_or_default();
-    let found = on(&std::env::var("PATH").unwrap_or_default())
-        .or_else(|| on(&declared))
-        .or_else(|| on(&env_bin));
-    found.map(|p| p.display().to_string())
-}
-
-fn report(text: &str, key: &str) -> String {
-    text.lines()
-        .find_map(|l| l.strip_prefix(&format!("{key}=")))
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// A private Dolt server holding the beads schema.
-struct Store {
-    dir: testkit::TempDir,
-    fixture: String,
-    db: String,
-    port: String,
-    dolt: String,
-}
-
-impl Store {
-    fn up() -> Option<Store> {
-        let dir = testkit::TempDir::new("lcu");
-        let Some(dolt) = std::env::var("TESTDB_DOLT")
-            .ok()
-            .filter(|b| !b.is_empty())
-            .or_else(|| tool("dolt"))
-        else {
-            eprintln!("SKIP: no dolt on PATH, spira.path or ~/spira-env/bin");
-            return None;
-        };
-        let root = std::env::var("TESTDB_ROOT")
-            .ok()
-            .filter(|r| !r.is_empty())
-            .unwrap_or_else(|| dir.join("db").display().to_string());
-        let out = Command::new(testkit::bin_exe("testenv"))
-            .args([
-                "testdb",
-                "up",
-                "--tag",
-                "content-unreachable",
-                "--dolt",
-                &dolt,
-            ])
-            .arg("--schema")
-            .arg(testkit::manifest_dir().join("beads-schema.sql"))
-            .args(["--root", &root])
-            .output()
-            .expect("testenv runs");
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(
-            out.status.success(),
-            "testdb up: {text}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        Some(Store {
-            dir,
-            fixture: report(&text, "TESTDB_FIXTURE"),
-            db: report(&text, "TESTDB_DIR"),
-            port: report(&text, "TESTDB_SERVER_PORT"),
-            dolt,
-        })
-    }
-
-    fn create_bead(&self) -> &'static str {
-        let out = Command::new(&self.dolt)
-            .args(["--host", "127.0.0.1", "--port", &self.port, "--no-tls"])
-            .args(["-u", "root", "-p", "", "--use-db", "sptest", "sql", "-q"])
-            .arg("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes) VALUES ('sp-seed0', 'a bead to list', '', '', '', '')")
-            .output()
-            .expect("dolt runs");
-        assert!(out.status.success(), "{out:?}");
-        "sp-seed0"
-    }
-}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        let _ = Command::new(testkit::bin_exe("testenv"))
-            .args(["testdb", "down", "--fixture", &self.fixture])
-            .output();
-    }
-}
-
-/// A port in front of the store that refuses every connection until it is opened.
-struct Gate {
-    port: u16,
-    store: String,
-    /// How long each piece of the store's answers is held before it is passed on.
-    slow_ms: Arc<AtomicU64>,
-    open: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
-}
-
-impl Gate {
-    fn shut(store: &Store) -> Gate {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        Gate {
-            port,
-            store: format!("127.0.0.1:{}", store.port),
-            slow_ms: Default::default(),
-            open: None,
-        }
-    }
-
-    fn open(&mut self) {
-        let listener = TcpListener::bind(("127.0.0.1", self.port)).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (stopped, store, slow_ms) = (stop.clone(), self.store.clone(), self.slow_ms.clone());
-        let accepting = std::thread::spawn(move || {
-            for client in listener.incoming() {
-                if stopped.load(SeqCst) {
-                    return;
-                }
-                let (client, server) = (client.unwrap(), TcpStream::connect(&store).unwrap());
-                let answers = (
-                    server.try_clone().unwrap(),
-                    client.try_clone().unwrap(),
-                    slow_ms.clone(),
-                );
-                for (from, to, slow) in [(client, server, Default::default()), answers] {
-                    std::thread::spawn(move || pass_on(from, to, &slow));
-                }
-            }
-        });
-        self.open = Some((stop, accepting));
-    }
-
-    fn close(&mut self) {
-        let Some((stop, accepting)) = self.open.take() else {
-            return;
-        };
-        stop.store(true, SeqCst);
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
-        accepting.join().unwrap();
-    }
-}
-
-fn pass_on(mut from: TcpStream, mut to: TcpStream, slow_ms: &AtomicU64) {
-    let mut piece = [0u8; 8192];
-    while let Ok(n @ 1..) = from.read(&mut piece) {
-        std::thread::sleep(Duration::from_millis(slow_ms.load(SeqCst))); // clock-safe: the slow server under test, not a wait for one
-        if to.write_all(&piece[..n]).is_err() {
-            break;
-        }
-    }
-    let _ = to.shutdown(std::net::Shutdown::Both);
-}
 
 struct Lc {
     toml: PathBuf,
@@ -407,7 +240,7 @@ fn a_content_read_cut_while_the_store_refuses_is_answered_by_the_retry_and_raise
     )
     .unwrap_or_else(|_| panic!("the retry was not answered"));
     assert_eq!(answer.code, 0, "{}{}", answer.out, answer.err);
-    assert!(answer.out.contains(id), "{}", answer.out);
+    assert!(answer.out.contains(&id), "{}", answer.out);
     assert!(cuts >= 1, "no attempt was cut");
     let log = slow_log_after(&lc, sends);
     let cut = cut_lines(&log);
@@ -422,22 +255,26 @@ fn a_content_read_cut_while_the_store_refuses_is_answered_by_the_retry_and_raise
 
 #[test_id(t7t94v6)]
 #[test]
-fn a_content_read_cut_on_a_store_that_answers_slowly_is_unmarked_and_still_alarms() {
+fn a_slow_read_once_an_unreachable_store_has_answered_again_is_unmarked_and_alarms() {
     use spira_store::lc_call::DEADLINE_ANSWER;
     let Some(store) = Store::up() else { return };
     let mut gate = Gate::shut(&store);
-    let (lc, _broker) = lc_behind(&store, &mut gate, true, &[]);
-    let mut sends = 1;
+    let (lc, _broker) = lc_behind(&store, &mut gate, false, &[]);
+    let refused = sent_once(&lc).unwrap_or_else(|_| panic!("no reply"));
+    assert_eq!(refused.text(), DEADLINE_ANSWER);
+    gate.open();
+    let mut sends = 2;
     while sent_once(&lc).unwrap_or_else(|_| panic!("no reply")).code != 0 {
         sends += 1;
     }
     let before = cut_lines(&slow_log_after(&lc, sends)).len();
-    gate.slow_ms.store(700, std::sync::atomic::Ordering::SeqCst);
+    gate.slow_ms.store(700, SeqCst);
     let got = sent_once(&lc).unwrap_or_else(|_| panic!("no reply"));
     assert_eq!(got.text(), DEADLINE_ANSWER);
     let log = slow_log_after(&lc, sends + 1);
     assert_eq!(cut_lines(&log).len(), before + 1, "{log}");
-    assert!(!log.contains("content_store_unreachable"), "{log}");
+    let last = cut_lines(&log).pop().unwrap_or_default();
+    assert!(!last.contains("content_store_unreachable"), "{log}");
     let noted = slow_query_check(&lc, "");
     assert!(noted.contains("DEADLINE CUT: content:list"), "{noted}");
 }

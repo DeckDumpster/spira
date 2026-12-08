@@ -1029,8 +1029,10 @@ pub fn record(took: Duration, sql: &str) {
     record_statement(took, sql, false);
 }
 
-/// A statement's line; `unreachable` when its connection was lost under it.
-pub fn record_statement(took: Duration, sql: &str, unreachable: bool) {
+/// A statement's line; `lost` when its connection was lost under it.
+pub fn record_statement(took: Duration, sql: &str, lost: bool) {
+    let unreachable =
+        lost || state_store::phases::tracked().is_some_and(|r| r.content_unreachable());
     let verb = VERB.with(|v| v.borrow().clone());
     if limits().is_some_and(|l| l.waits(&verb)) {
         return;
@@ -1417,6 +1419,25 @@ mod tests {
             "ops-view",
             "an unknown argument is no new label"
         );
+    }
+
+    #[test_id(tuv9a62)]
+    #[test]
+    fn a_slow_statement_of_a_request_marked_unreachable_carries_the_mark() {
+        let dir = testkit::TempDir::new("slow-marked-statement");
+        let log = dir.join("slow.log");
+        let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+        let rec = std::sync::Arc::new(state_store::phases::Recorder::default());
+        let _tracking = state_store::phases::track_scoped(rec.clone());
+        record(Duration::from_millis(3000), "SELECT 1");
+        rec.note_content_unreachable();
+        record(Duration::from_millis(3000), "SELECT 2");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let marked: Vec<bool> = text
+            .lines()
+            .map(|l| l.ends_with("\tcontent_store_unreachable=1"))
+            .collect();
+        assert_eq!(marked, [false, true], "{text}");
     }
 
     #[test_id(tg0jzvd)]
