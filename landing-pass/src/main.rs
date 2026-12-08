@@ -177,6 +177,7 @@ fn pr() -> i32 {
         },
         s: s.clone(),
         beads: beads.clone(),
+        bus: Default::default(),
     };
     let land_tools = RealTools::new(s.home.clone(), s.queue_bin.clone(), None, None);
     let refs = spira_pub::refs::RefBus::configured("landing-refs");
@@ -266,6 +267,7 @@ fn land() -> i32 {
         },
         s: s.clone(),
         beads: beads.clone(),
+        bus: Default::default(),
     };
     let tools = RealTools::new(
         s.home.clone(),
@@ -294,6 +296,7 @@ fn land() -> i32 {
         out: &out,
         gate_say: landing_pass::gateq::say_on(|| spira_pub::Publisher::new("landing-pass")),
         files: Files::new(&s.run),
+        bus: Default::default(),
         start,
         pid,
         swept: Cell::new(0),
@@ -427,6 +430,7 @@ fn noverdict_cmd(id: &str, branch: &str, repo: &str, reason: &str, outcome: &str
         },
         s: s.clone(),
         beads,
+        bus: Default::default(),
     };
     let mut gate_out = String::new();
     let _ = std::io::stdin().read_to_string(&mut gate_out);
@@ -465,6 +469,7 @@ fn ask_rebase_loop_cmd(args: &[String]) -> i32 {
         },
         s: s.clone(),
         beads,
+        bus: Default::default(),
     };
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     lib.ask_rebase_loop(&refs);

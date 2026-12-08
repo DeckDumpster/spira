@@ -4,6 +4,7 @@ use crate::model::{RunRecord, StatusFile};
 use crate::ports::Git;
 use crate::util::atomic_write;
 use spira_config::branch_key::branch_key;
+use spira_pub::report::Bus;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -305,11 +306,15 @@ impl Files {
     }
 
     /// A PASS clears the machinery-fault counters for this branch.
-    pub fn clear_noverdict(&self, branch: &str) {
+    pub fn clear_noverdict(&self, bus: &Bus, repo: &str, bead: &str, branch: &str) {
         let _ = fs::remove_file(self.backoff_file(branch));
         let _ = fs::remove_file(self.dead_file(branch));
         let _ = fs::remove_file(self.exhaust_file(branch));
-        spira_config::branch_key::clear_noverdict(&self.run, branch);
+        let to = spira_pub::report::Reporter {
+            bus: bus.clone(),
+            name: "landing-pass".into(),
+        };
+        spira_pub::noverdict::clear(&to, &self.run, || Some(repo.to_string()), bead, branch);
     }
 
     fn exhaust_file(&self, branch: &str) -> PathBuf {
@@ -826,7 +831,7 @@ mod tests {
         assert!(f.backing_off("spira/sp-a", "t1", "b0", 399));
         assert!(!f.backing_off("spira/sp-a", "t1", "b0", 400));
         assert!(!f.backing_off("spira/sp-a", "t2", "b0", 150));
-        f.clear_noverdict("spira/sp-a");
+        f.clear_noverdict(&Bus::Off, "spira", "sp-a", "spira/sp-a");
         assert!(!f.backing_off("spira/sp-a", "t1", "b0", 150));
     }
 
@@ -907,7 +912,7 @@ mod tests {
         for n in ["spira-sp-a-conflict", "spira-sp-ab-conflict"] {
             fs::write(d.join("noverdict").join(n), "2").unwrap();
         }
-        f.clear_noverdict("spira/sp-a");
+        f.clear_noverdict(&Bus::Off, "spira", "sp-a", "spira/sp-a");
         assert!(!d.join("noverdict/spira-sp-a-conflict").exists());
         assert!(d.join("noverdict/spira-sp-ab-conflict").exists());
     }

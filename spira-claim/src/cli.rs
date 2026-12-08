@@ -2011,7 +2011,8 @@ fn cmd_lapse_record(a: &Args, env: &Env) -> Outcome {
         [b, q, l, t] => (b.clone(), q.clone(), l.clone(), t.clone()),
         _ => return Outcome::usage("lapse-record: expected <bead> <quiet-s> <last-action> <tip>"),
     };
-    counters::write_lapse_record(&resolved_run_dir(env), &bead, &quiet, &last, &tip);
+    let to = spira_pub::report::Reporter::new("spira-claim");
+    counters::write_lapse_record(&to, &resolved_run_dir(env), &bead, &quiet, &last, &tip);
     Outcome::ok(String::new())
 }
 

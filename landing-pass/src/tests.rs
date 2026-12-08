@@ -726,6 +726,7 @@ struct H {
     /// What the gate queue said, in order.
     said: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
     refs: spira_pub::refs::RefBus,
+    bus: spira_pub::report::Bus,
 }
 
 fn repo_row(dir: &Path, name: &str, mode: LandMode) -> RepoRow {
@@ -788,6 +789,7 @@ impl H {
             out,
             said: Default::default(),
             refs: spira_pub::refs::RefBus::off(),
+            bus: spira_pub::report::Bus::Off,
         }
     }
     fn bead(&self, id: &str, status: &str, labels: &[&str]) -> BeadRow {
@@ -841,6 +843,7 @@ impl H {
             gate_say: self.gate_say(),
             refs: &self.refs,
             files: Files::new(&self.s.run),
+            bus: self.bus.clone(),
             start: 1000,
             pid: 4242,
             swept: Cell::new(0),
@@ -2731,6 +2734,33 @@ fn a_push_landing_publishes_the_base_refs_old_and_new_commit_retained() {
             serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/main", "old": "base0", "new": "head1"})
         ]
     );
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tnivzl3)]
+#[test]
+fn a_pass_that_lifts_a_branchs_no_verdict_streak_publishes_it_empty() {
+    let broker = testkit::broker::Broker::up();
+    let mut h = H::new(LandMode::Push);
+    h.bus = spira_pub::report::Bus::At(broker.socket().to_path_buf());
+    h.git.tree.set(true);
+    h.closed("sp-a", "t1");
+    fs::create_dir_all(h.s.run.join("noverdict")).unwrap();
+    fs::write(h.s.run.join("noverdict/spira-sp-a-conflict"), "2").unwrap();
+    testkit::broker::retain(
+        broker.socket(),
+        &[("gate/spira/sp-a/noverdict".into(), "{}".into())],
+    );
+    assert_eq!(
+        broker.retained("gate/+/+/noverdict").len(),
+        1,
+        "positive control"
+    );
+
+    h.run();
+
+    assert!(!h.s.run.join("noverdict/spira-sp-a-conflict").exists());
+    assert_eq!(broker.retained("gate/+/+/noverdict"), []);
 }
 
 #[cfg(feature = "integration")]

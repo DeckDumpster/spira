@@ -52,6 +52,10 @@ pub fn published_files(s: &Settings) -> Vec<std::path::PathBuf> {
             "capacity-pause.d",
             "holds",
             "scoped-stops",
+            "gate-yield",
+            "noverdict",
+            "queue-throttled",
+            "lapsed",
         ]
         .map(|f| run.join(f)),
     );

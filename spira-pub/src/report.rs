@@ -92,6 +92,17 @@ impl Reporter {
         retain_on(&self.bus.publisher(&self.name)?, topic, value)
     }
 
+    /// [`Reporter::retain`] for a writer whose file is authoritative: a publish that fails is
+    /// logged and changes nothing, and a writer on no broker says nothing.
+    pub fn say(&self, topic: &str, value: Option<&serde_json::Value>) {
+        if self.bus == Bus::Off {
+            return;
+        }
+        if let Err(e) = self.retain(topic, value) {
+            eprintln!("{}: {topic} not delivered: {e}", self.name);
+        }
+    }
+
     /// One report as chatter on `watch/<name>/event`. `Err` is a report the broker did not take;
     /// it is already logged.
     pub fn report(&self, text: &str, at: u64) -> Result<(), String> {
