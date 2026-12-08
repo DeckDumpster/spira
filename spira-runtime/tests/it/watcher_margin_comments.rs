@@ -96,7 +96,7 @@ fn a_four_minute_outage_holds_one_page_until_it_ends_and_a_second_outage_pages_a
 
 #[test_id(tva8o2l)]
 #[test]
-fn a_comment_in_the_recovering_answer_requests_one_delivery() {
+fn a_comment_in_the_recovering_answer_requests_one_publish() {
     let mut r = rig();
     down(&mut r, "x");
     r.advance(4 * MIN).unwrap();

@@ -220,6 +220,11 @@ path = "tests/batcher_image_build.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "margin_review_topic"
+path = "tests/margin_review_topic.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "watch_topics"
 path = "tests/watch_topics.rs"
 required-features = ["integration"]

@@ -288,6 +288,7 @@ pub fn components() -> Vec<Component> {
         component("engine sink", crate::sink::declared()),
         component("reconciler rows (row host)", crate::row_host::declared()),
         component("ref topic publisher", refs_declared()),
+        component("review topic publisher", reviews_declared()),
         component("pr topic publishers", crate::pr_topics::declared()),
         component(
             "issue topic publisher",
@@ -369,6 +370,24 @@ fn refs_declared() -> Vec<Declared> {
         delivers: Delivery::Topic {
             family: "ref/+/#",
             sample: "ref/probe/refs/heads/probe",
+        },
+        drive,
+    }]
+}
+
+/// A comment the Margin source read reaches the broker.
+fn reviews_declared() -> Vec<Declared> {
+    let drive = |hosted: &Hosted, _: &Drive| {
+        crate::review_topics::say(
+            &hosted.effects.dial,
+            "review/probe",
+            &serde_json::json!({ "kind": "comment" }),
+        )
+    };
+    vec![Declared {
+        delivers: Delivery::Topic {
+            family: "review/+",
+            sample: "review/probe",
         },
         drive,
     }]
