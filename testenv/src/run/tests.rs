@@ -230,8 +230,11 @@ mod admission_wait {
             suite_cap: num!("SPIRA_TESTENV_SUITE_CAP").unwrap_or(900),
             gate_cap: num!("SPIRA_TESTENV_GATE_CAP").unwrap_or(300),
             build_hang_secs: num!("SPIRA_TESTENV_BUILD_HANG_SECS").unwrap_or(1800),
-            unit_deadline: (60, 2),
-            integration_deadline: (60, 2),
+            unit_deadline: (num!("SPIRA_UNIT_TEST_DEADLINE_SECS").unwrap_or(60), 2),
+            integration_deadline: (
+                num!("SPIRA_INTEGRATION_TEST_DEADLINE_SECS").unwrap_or(60),
+                2,
+            ),
             load_max_pct: num!("SPIRA_TESTENV_LOAD_MAX_PCT").unwrap_or(0),
             load_wait: num!("SPIRA_TESTENV_LOAD_WAIT").unwrap_or(0),
             slot_wait: num!("SPIRA_TESTENV_SLOT_WAIT").unwrap_or(600),
@@ -2455,6 +2458,50 @@ fn tests_that_outlive_the_suite_cap_after_the_compile_are_still_over_cap() {
         lines
             .iter()
             .any(|l| l.contains("was still running at the 5s cap (suite cap)")),
+        "{lines:?}"
+    );
+}
+
+#[test_id(tcxab8j)]
+#[test]
+fn a_sandbox_run_leaves_the_script_the_nextest_tiers_under_the_configured_deadlines() {
+    let kept = testkit::TempDir::new("testenv-sandbox-plan");
+    let stub = format!(
+        "cp \"$tree/target/unit-tests.run\" \"$tree/target/unit-tests.wrapper\" \"$tree/{}\" {}",
+        gate::compose::NEXTEST_CONFIG,
+        kept.path().display()
+    );
+    let keys = [
+        ("RUST_TEST_THREADS", "7"),
+        ("SPIRA_UNIT_TEST_DEADLINE_SECS", "13"),
+        ("SPIRA_INTEGRATION_TEST_DEADLINE_SECS", "17"),
+    ];
+    let (lines, _) = sandboxed_unit_run(&keys, &stub);
+    let read = |name: &str| {
+        fs::read_to_string(kept.path().join(name))
+            .unwrap_or_else(|e| panic!("{name}: {e}: {lines:?}"))
+    };
+    let run = read("unit-tests.run");
+    assert!(
+        run.contains("cargo nextest run ") && run.contains("--test-threads=7 -- \"$@\""),
+        "{run}"
+    );
+    assert!(read("unit-tests.wrapper").contains("stall-capture\n"));
+    let config = read("gate-unit-nextest.toml");
+    assert!(
+        config.contains("period = \"13s\"") && config.contains("period = \"17s\""),
+        "{config}"
+    );
+}
+
+#[test_id(tw579qz)]
+#[test]
+fn a_sandbox_that_could_not_start_nextest_is_a_fault_and_no_red_branch() {
+    let stub = format!("exit {}", gate::compose::NO_NEXTEST_RC);
+    let (lines, _) = sandboxed_unit_run(&[], &stub);
+    let last = lines.last().unwrap();
+    assert!(
+        last.starts_with("VERDICT FAULT rc=2 ") && last.contains(" reason=unit-no-nextest "),
         "{lines:?}"
     );
 }

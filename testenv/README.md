@@ -289,11 +289,16 @@ refill. It removes containers whose owner file names a dead pid, and ownerless o
 
 Rust tests. `--suites unit-tests` is how the harness's own tests run through this program. The host works
 out the crates the diff affects and writes the crate list, the binaries their tests launch, any name filters
-and the deny list into files under `target/`; `spira/unit-tests.sh` then builds and runs
-`cargo test -p <crate>... --features integration`, which covers both the crates' unit tests and their
-`tests/` targets. It runs in the container or in the sandbox, which has a read-only root, a temporary home,
-no network and its own namespaces. The tests run with no release, config file or harness home declared, so a
-test that depends on the fixture's installed harness fails here.
+and the deny list into files under `target/`; `spira/unit-tests.sh` then builds and runs the tests, with
+`--features integration`, both the crates' unit tests and their `tests/` targets. It runs in the container
+or in the sandbox, which has a read-only root, a temporary home, no network and its own namespaces. The
+tests run with no release, config file or declared harness home, so a test that depends on the fixture's
+installed harness fails here.
+
+A sandbox run gives each test what a round gives it: the gate's two nextest tiers, one process per test,
+under the `SPIRA_UNIT_TEST_DEADLINE_*` and `SPIRA_INTEGRATION_TEST_DEADLINE_*` per-test deadlines, with no
+doctests. A sandbox that cannot start nextest ends `reason=unit-no-nextest`. The container runs
+`cargo test`, where the tests of one binary share a process, so its verdict can differ from a round's.
 
 The sandbox is used only when the unit tier is the whole selection and the runner setting or `--runner` asks
 for it. The file `testenv/container-tests.txt` lists the tests that need a running system: an unfiltered
