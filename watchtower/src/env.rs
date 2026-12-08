@@ -1,4 +1,4 @@
-//! The sweep's `SP_*`/`YIELD_*` key-value map. `SP_*` is read from `cockpit.env`, plain
+//! The sweep's `SP_*`/`YIELD_*` key-value map. `SP_*` is read from the cockpit snapshot, plain
 //! `KEY=value` lines and never full shell syntax, so parsing is a per-line prefix match, not
 //! `eval`; `YIELD_*` is set from `strand::yield_report`. `g()` is the bash helper of the same
 //! name: an absent or empty key renders `?`, never `0` (law-absence-needs-a-positive-control).

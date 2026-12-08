@@ -120,7 +120,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Clear**: removing a retained topic value by publishing an empty retained message.
   [spira-pub](../spira-pub/README.md)
 - **Cockpit**: the terminal layout and tools the operator reads and types into. [cockpit](components/cockpit.md)
-- **`cockpit.env`**: the merged `KEY='value'` snapshot of all collector tiers under `<run>`.
+- **`cockpit/snapshot`**: the merged `KEY='value'` snapshot of all collector tiers, retained on the broker.
   [cockpit-collect](../cockpit-collect/README.md)
 - **Command**: what a handler returns: an emitted event, an effect or probe request, a timer or a note.
   [runtime](../runtime/README.md)

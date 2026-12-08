@@ -48,9 +48,11 @@ pub struct Config {
     pub cache: Duration,
     /// Where the server listens.
     pub addr: String,
-    /// The runtime directory holding cockpit.env and the world stamps.
+    /// The runtime directory holding the world stamps.
     /// From `SPIRA_RUN`. Empty means no ops endpoint data.
     pub run: String,
+    /// The broker whose `cockpit/snapshot` the ops, dwarves and goodput pages read.
+    pub broker_socket: String,
     /// The scheduler's control socket, whose status says whether the cockpit is being written.
     /// Empty reads as no answer: the cockpit is shown stale.
     pub scheduler_socket: String,
@@ -88,6 +90,7 @@ impl Config {
             cache: Duration::from_secs(cfg_parse::<u64>("SPIRA_LOOM_CACHE_S").map_err(|e| format!("loom: {e}"))?),
             addr: cfg("SPIRA_LOOM_ADDR").map_err(|e| format!("loom: {e}"))?,
             run: cfg("SPIRA_RUN").map_err(|e| format!("loom: {e}"))?,
+            broker_socket: spira_pub::configured_socket(&cfg).map_err(|e| format!("loom: {e}"))?,
             scheduler_socket: cfg("SPIRA_RUNTIME_SOCKET").map_err(|e| format!("loom: {e}"))?,
             runtime_dir: env.get("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).cloned().ok_or("loom: XDG_RUNTIME_DIR is unset; refusing to start without the runtime directory the cockpit document is read from")?,
             instance: spira_config::resolve::resolve_instance(&env, &home).map_err(|e| format!("loom: {e}"))?,
@@ -128,6 +131,7 @@ impl Config {
             format!("SPIRA_PATH={}\n", self.path),
             format!("SPIRA_RUN={}\n", self.run),
             format!("SPIRA_RUNTIME_SOCKET={}\n", self.scheduler_socket),
+            format!("SPIRA_BROKER_SOCKET={}\n", self.broker_socket),
             format!("SPIRA_INSTANCE={}\n", self.instance),
             format!("SPIRA_SYSTEMCTL={}\n", self.systemctl),
             format!(
@@ -427,6 +431,7 @@ impl Loom {
             let reply = scheduler_reply(&self.cfg).await;
             let snap = OpsSnapshot::take(
                 &self.cfg.run,
+                &self.cfg.broker_socket,
                 &self.cfg.instance,
                 host_units(),
                 reply.as_deref(),
@@ -498,13 +503,22 @@ async fn scheduler_reply(cfg: &Config) -> Option<String> {
     .flatten()
 }
 
-/// Work in flight, read from the collector's `cockpit.env` through the same `Flight` the pane
-/// uses. A missing or unparsable file is the unreadable view (`?`), never an idle one.
+/// The collector's snapshot as the broker retains it.
+pub(crate) async fn cockpit_snapshot(broker_socket: &str) -> Result<String, String> {
+    let socket = std::path::PathBuf::from(broker_socket);
+    tokio::task::spawn_blocking(move || spira_pub::cockpit::read(&socket))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("cannot read {}: {e}", spira_pub::topics::COCKPIT_SNAPSHOT))
+}
+
+/// Work in flight, read from the collector's snapshot through the same `Flight` the pane
+/// uses. A missing snapshot is the unreadable view (`?`), never an idle one.
 async fn inflight(loom: &Loom) -> cockpit_ops::health::inflight::Flight {
     use cockpit_ops::health::{inflight::Flight, model::Snapshot};
-    let text =
-        std::fs::read_to_string(std::path::Path::new(&loom.config().run).join("cockpit.env"))
-            .unwrap_or_default();
+    let text = cockpit_snapshot(&loom.config().broker_socket)
+        .await
+        .unwrap_or_default();
     let reply = scheduler_reply(loom.config()).await;
     let writer_age =
         spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now_s());
@@ -1007,9 +1021,7 @@ async fn dwarves_data(
     ),
     String,
 > {
-    let path = std::path::Path::new(&loom.config().run).join("cockpit.env");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text = cockpit_snapshot(&loom.config().broker_socket).await?;
     let (working, note) = working_rows(loom).await;
     Ok((
         cockpit_ops::health::model::Snapshot::parse_at(&text, now_s()),
@@ -1019,9 +1031,7 @@ async fn dwarves_data(
 }
 
 async fn goodput_data(loom: &Loom) -> Result<(cockpit_ops::health::model::Snapshot, i64), String> {
-    let path = std::path::Path::new(&loom.config().run).join("cockpit.env");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text = cockpit_snapshot(&loom.config().broker_socket).await?;
     Ok((cockpit_ops::health::model::Snapshot::parse(&text), now_s()))
 }
 
@@ -1711,8 +1721,24 @@ pub(crate) mod in_process_tests {
         assert!(e.contains("exited 3") && e.contains("no such ask"), "{e}");
     }
 
+    /// A throwaway broker retaining `body` as the cockpit snapshot.
+    pub(crate) fn retaining(body: &str) -> testkit::broker::Broker {
+        let broker = testkit::broker::Broker::up();
+        let socket = broker.socket().to_path_buf();
+        let held = [(
+            spira_pub::topics::COCKPIT_SNAPSHOT.to_string(),
+            spira_pub::cockpit::payload(body).to_string(),
+        )];
+        // The blocking client cannot be driven from inside a test's async runtime.
+        std::thread::spawn(move || testkit::broker::retain(&socket, &held))
+            .join()
+            .unwrap();
+        broker
+    }
+
     pub(crate) fn test_config() -> Config {
         Config {
+            broker_socket: "nonexistent-broker".into(),
             lc: "spira-lc".into(),
             path: String::new(),
             budget: Duration::from_secs(2),
@@ -2212,12 +2238,13 @@ pub(crate) mod in_process_tests {
     #[tokio::test]
     async fn api_ops_claimable_keys_follow_the_claim_view_and_go_unknown_when_it_is_stale() {
         let d = testkit::TempDir::new("loom-serve-ops");
+        let broker = retaining("SP_NEXT_N='1'\nSP_READY='1'\nSP_NEXT0='P0 a sp-z t'\nSP_NEXT1='P0 a sp-y t'\nSP_NEXT7='P0 a sp-x t'\nSP_NEXTRA='keep'\n");
         let cfg = Config {
             run: d.path().to_str().unwrap().into(),
             runtime_dir: d.path().to_str().unwrap().into(),
+            broker_socket: broker.socket().display().to_string(),
             ..test_config()
         };
-        std::fs::write(d.join("cockpit.env"), "SP_NEXT_N='1'\nSP_READY='1'\nSP_NEXT0='P0 a sp-z t'\nSP_NEXT1='P0 a sp-y t'\nSP_NEXT7='P0 a sp-x t'\nSP_NEXTRA='keep'\n").unwrap();
         async fn served(cfg: &Config) -> Value {
             let loom = Loom::with_limits(cfg.clone(), Arc::new(|_| Ok(Default::default())));
             serde_json::from_str(&loom.serve_ops().await.1).unwrap()
@@ -2225,6 +2252,7 @@ pub(crate) mod in_process_tests {
 
         serve_claim_snapshot(d.path(), &["sp-a", "sp-b", "sp-c", "sp-d"], now_s());
         let four = served(&cfg).await;
+        assert!(four["cockpit_env_error"].is_null(), "{four}");
         assert_eq!(
             (four["SP_NEXT_N"].as_str(), four["SP_READY"].as_str()),
             (Some("4"), Some("4"))
@@ -2332,10 +2360,12 @@ pub(crate) mod in_process_tests {
     #[tokio::test]
     async fn no_page_links_to_a_retired_path_and_the_retired_paths_are_not_found() {
         let d = testkit::TempDir::new("loom-no-retired-links");
+        let broker = retaining("SP_AT='1'\n");
         let loom = Arc::new(Loom::with_limits(
             Config {
                 run: d.path().to_str().unwrap().into(),
                 runtime_dir: d.path().to_str().unwrap().into(),
+                broker_socket: broker.socket().display().to_string(),
                 ..test_config()
             },
             Arc::new(|_| Ok(Default::default())),
@@ -2361,7 +2391,6 @@ pub(crate) mod in_process_tests {
             members: vec![("sp-a".into(), "abc".into())],
             ..Default::default()
         };
-        std::fs::write(d.join("cockpit.env"), "SP_AT='1'\n").unwrap();
         let (units_loom, _) = counting_loom();
         let at = now_s() - 7200;
         let stuck_rows = stuck::build(
@@ -2903,11 +2932,12 @@ pub(crate) mod in_process_tests {
         snapshot: Option<&str>,
     ) -> ((StatusCode, String), (StatusCode, String)) {
         let run = testkit::TempDir::new("loom-goodput");
-        if let Some(text) = snapshot {
-            std::fs::write(run.join("cockpit.env"), text).unwrap();
-        }
+        let broker = snapshot.map(retaining);
         let mut cfg = test_config();
         cfg.run = run.path().to_string_lossy().into_owned();
+        if let Some(broker) = &broker {
+            cfg.broker_socket = broker.socket().display().to_string();
+        }
         let loom = Arc::new(Loom::new(cfg));
         let read = |res: Response| async move {
             let status = res.status();
@@ -2953,7 +2983,7 @@ pub(crate) mod in_process_tests {
     async fn work_in_flight_is_fresh_by_the_writers_last_fire_and_the_dwarves_page_reads_ages() {
         let run = testkit::TempDir::new("loom-writer");
         let now = now_s();
-        std::fs::write(run.join("cockpit.env"), format!("SP_AT='1000000000'\nSP_INFLIGHT_WORLD='running'\nSP_INFLIGHT_SEG='1 dwarf'\nSP_DWARF_N='1'\nSP_DWARF0_BEAD='sp-a'\nSP_DWARF0_MIN='{}'\n", now - 600)).unwrap();
+        let broker = retaining(&format!("SP_AT='1000000000'\nSP_INFLIGHT_WORLD='running'\nSP_INFLIGHT_SEG='1 dwarf'\nSP_DWARF_N='1'\nSP_DWARF0_BEAD='sp-a'\nSP_DWARF0_MIN='{}'\n", now - 600));
         let socket = run.join("c.sock");
         scheduler_saying(
             &socket,
@@ -2965,6 +2995,7 @@ pub(crate) mod in_process_tests {
         let with = |scheduler_socket: String| {
             Loom::new(Config {
                 run: run.path().to_string_lossy().into_owned(),
+                broker_socket: broker.socket().display().to_string(),
                 scheduler_socket,
                 ..test_config()
             })

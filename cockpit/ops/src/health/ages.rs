@@ -15,7 +15,7 @@ pub const LOOP_PULSE: [(&str, &str); 3] = [
     ("SP_HEIMDALL_AGE", "heimdall.watch"),
 ];
 
-/// `content` (a `cockpit.env` body) with [`LOOP_PULSE`]'s times from a `scheduler tasks`
+/// `content` (a cockpit snapshot body) with [`LOOP_PULSE`]'s times from a `scheduler tasks`
 /// reply; a task the reply does not time, or no reply, is `?`.
 pub fn with_loop_pulse(content: &str, reply: Option<&str>) -> String {
     let ours = |line: &str| {
@@ -46,7 +46,7 @@ pub fn reply_tasks() -> Vec<&'static str> {
 }
 
 /// What a live view takes from one `scheduler tasks` reply of [`reply_tasks`] (`None`: no answer) over a
-/// `cockpit.env` body: the body with the loop times, and how far the cockpit writer's owed wake
+/// cockpit snapshot body: the body with the loop times, and how far the cockpit writer's owed wake
 /// is overdue at `now`.
 pub fn with_scheduler(content: &str, reply: Option<&str>, now: i64) -> (String, Option<i64>) {
     (

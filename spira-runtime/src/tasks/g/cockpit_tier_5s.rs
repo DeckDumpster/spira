@@ -33,10 +33,10 @@
 //! |---|---|---|---|---|
 //! | `cockpit-tier-5s.publish` | host | 1 s | digest of the merged `Kv` | not the supervised instance (`may_write`) |
 //!
-//! One effect: the merged snapshot written atomically to `run/cockpit.env`,
-//! the pane's read contract. The three tiers publish into one `Kv` and one writer merges.
-//! `publish` is skipped when the digest is unchanged, and asked again after it fails or its
-//! files are gone. The snapshot stores the times ages count from; readers compute the ages.
+//! One effect: the merged snapshot published retained on `cockpit/snapshot`,
+//! the readers' contract. The three tiers publish into one `Kv` and one writer merges.
+//! `publish` is skipped when the digest is unchanged, and asked again after it fails, its
+//! tier file is gone or the process has restarted. The snapshot stores the times ages count from; readers compute the ages.
 //! The ops document and the status line files are kept up by the observe, on every pass.
 //!
 //! # Silence

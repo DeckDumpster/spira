@@ -101,6 +101,9 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
         ask_label: reg("SPIRA_ASK_LABEL")?,
         snap_stale_s: reg_i64("SPIRA_SNAP_STALE_S")?,
         scheduler_socket: PathBuf::from(reg("SPIRA_RUNTIME_SOCKET")?.trim()),
+        broker_socket: PathBuf::from(
+            spira_pub::configured_socket(&spira_config::process::cfg).map_err(|e| e.to_string())?,
+        ),
         gate_window_s: getenv_i64("SPIRA_WATCH_GATE_WINDOW", 21600),
         gate_silence_window_s: getenv_i64("SPIRA_WATCH_GATE_SILENCE_WINDOW", 3600),
         gate_deadline_s: reg_i64("SPIRA_GATE_DEADLINE")?,

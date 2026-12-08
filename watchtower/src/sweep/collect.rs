@@ -286,18 +286,15 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         cpu_throttle::summarize(&cpu_rows, cfg.cpu_throttle_warn_pct);
     let failed_unit_names = failed_units.as_deref().unwrap_or(&[]).join(" ");
 
-    // COCKPIT.ENV SNAPSHOT ---------------------------------------------------------------
+    // COCKPIT SNAPSHOT -------------------------------------------------------------------
     let mut env = Env::new();
-    let envf_a = run.join("cockpit/cockpit.env");
-    let envf_b = run.join("cockpit.env");
-    let envf = if envf_a.is_file() {
-        Some(envf_a)
-    } else if envf_b.is_file() {
-        Some(envf_b)
-    } else {
-        None
-    };
-    let (snap_age, no_reply) = read_snapshot(&mut env, envf.as_deref(), &cfg.scheduler_socket, now);
+    let snapshot = spira_pub::cockpit::read(&cfg.broker_socket).ok();
+    let (snap_age, no_reply) = read_snapshot(
+        &mut env,
+        snapshot.as_deref(),
+        &cfg.scheduler_socket,
+        now,
+    );
     env.set(
         "SP_READY",
         claim_ready(cfg.cockpit_view_dir.as_deref(), now),
@@ -696,11 +693,11 @@ fn idle_while_ready_hits(
 /// whether a snapshot was there that the scheduler gave no answer for.
 fn read_snapshot(
     env: &mut Env,
-    file: Option<&std::path::Path>,
+    snapshot: Option<&str>,
     scheduler_socket: &std::path::Path,
     now: i64,
 ) -> (Option<i64>, bool) {
-    let Some(text) = file.and_then(|f| std::fs::read_to_string(f).ok()) else {
+    let Some(text) = snapshot else {
         return (None, false);
     };
     let reply = (!scheduler_socket.as_os_str().is_empty())
@@ -712,7 +709,7 @@ fn read_snapshot(
             .ok()
         })
         .flatten();
-    let (content, age) = cockpit_ops::health::ages::with_scheduler(&text, reply.as_deref(), now);
+    let (content, age) = cockpit_ops::health::ages::with_scheduler(text, reply.as_deref(), now);
     env.merge_lines(&content, "SP_");
     env.age_forms(now);
     (age, age.is_none())
@@ -727,19 +724,23 @@ mod tests {
     fn the_snapshots_times_are_read_as_ages_and_its_staleness_is_the_cockpit_writers_last_fire() {
         const NOW: i64 = 1_900_000_000;
         let d = testkit::TempDir::new("wt-snap");
-        let file = d.path().join("cockpit.env");
-        std::fs::write(
-            &file,
-            format!(
-                "SP_AT='1000000000'
+        let broker = testkit::broker::Broker::up();
+        let body = format!(
+            "SP_AT='1000000000'
 SP_AWAITING_AGE='{}'
 SP_UNSENT_OLDEST_H='{}'
 ",
-                NOW - 7_200,
-                NOW - 90_000
-            ),
-        )
-        .unwrap();
+            NOW - 7_200,
+            NOW - 90_000
+        );
+        testkit::broker::retain(
+            broker.socket(),
+            &[(
+                "cockpit/snapshot".into(),
+                spira_pub::cockpit::payload(&body).to_string(),
+            )],
+        );
+        let snapshot = spira_pub::cockpit::read(broker.socket()).unwrap();
         let socket = d.path().join("c.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let fired = |task: &str, ago: i64| {
@@ -763,7 +764,7 @@ SP_UNSENT_OLDEST_H='{}'
 
         let mut env = Env::new();
         assert_eq!(
-            read_snapshot(&mut env, Some(&file), &socket, NOW),
+            read_snapshot(&mut env, Some(&snapshot), &socket, NOW),
             (Some(4), false),
             "fresh by the writer, however old SP_AT is"
         );
@@ -779,13 +780,45 @@ SP_UNSENT_OLDEST_H='{}'
 
         let mut env = Env::new();
         assert_eq!(
-            read_snapshot(&mut env, Some(&file), &d.path().join("no.sock"), NOW),
+            read_snapshot(&mut env, Some(&snapshot), &d.path().join("no.sock"), NOW),
             (None, true),
             "no reply is stale"
         );
         assert_eq!(
             (env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE")),
             ("25", "?")
+        );
+    }
+
+    #[test_id(tgghqfy)]
+    #[test]
+    fn the_sweep_reads_the_retained_snapshot_with_no_snapshot_file() {
+        const NOW: i64 = 1_900_000_000;
+        let d = testkit::TempDir::new("wt-sweep-topic");
+        let broker = testkit::broker::Broker::up();
+        let body = format!("SP_UNSENT_OLDEST_H='{}'\n", NOW - 90_000);
+        testkit::broker::retain(
+            broker.socket(),
+            &[(
+                "cockpit/snapshot".into(),
+                spira_pub::cockpit::payload(&body).to_string(),
+            )],
+        );
+        let socket = d.path().join("c.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let reply = format!(
+            r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}}]}}"#,
+            (NOW - 4) * 1000
+        );
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|_| Ok(reply.clone())));
+        let mut cfg = Cfg::fixture(d.path());
+        cfg.broker_socket = broker.socket().to_path_buf();
+        cfg.scheduler_socket = socket;
+
+        let read = collect(NOW, &cfg);
+        assert_eq!(
+            (read.snap_age, read.env.g("SP_UNSENT_OLDEST_H")),
+            (Some(4), "25")
         );
     }
 

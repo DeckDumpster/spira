@@ -59,7 +59,7 @@ Library entry points used by other crates:
 | `layout::Conf` | `spira-runtime` (`cockpit.ensure`) | The cockpit's configuration, as `layout` resolves it |
 | `resolve` (`run`, `Closer`, `work_beads`) | `spira-runtime` (`asks.moot`) | Closing an ask whose condition cleared |
 | `lcio` (`answer`, `client`) | `spira-runtime` | Reads from the store over its socket |
-| `health::{ages, goodput, inflight, model}` | `loom`, `watchtower` | Parsing and ageing `cockpit.env` |
+| `health::{ages, goodput, inflight, model}` | `loom`, `watchtower` | Parsing and ageing the cockpit snapshot |
 
 Configuration keys read:
 
@@ -225,7 +225,7 @@ page both draw the same tree over the same `View`, and `sections::violations` re
 one surface and not the other.
 
 The claimable queue is answered from this document too: `claim_keys` produces the `SP_NEXT*`, `SP_READY` and
-`SP_SLOTS_READY` keys, and `with_claim_keys` replaces any copy of them in a `cockpit.env` body. A document
+`SP_SLOTS_READY` keys, and `with_claim_keys` replaces any copy of them in a cockpit snapshot body. A document
 older than 60 seconds yields no claim keys, so a reader shows `?`.
 
 ### reply

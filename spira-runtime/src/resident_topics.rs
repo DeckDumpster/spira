@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::Value;
-use spira_pub::{Class, Publisher};
+use spira_pub::{Class, PubError, Publisher};
 
 /// Topic to payload.
 pub type Topics = BTreeMap<String, Value>;
@@ -63,6 +63,18 @@ impl ResidentTopics {
         // Held only after the publishes: the connect hook takes this lock while they wait.
         lock(&self.held).extend(topics);
         Ok(format!("published {sent} of {total} topic(s)"))
+    }
+
+    /// Publishes one topic. A broker that cannot be reached is handed it on reconnect; a message
+    /// that will never go is the caller's failure, and is not held.
+    pub fn publish_one(&self, topic: &str, payload: &Value) -> Result<(), String> {
+        match self.publisher.publish(Class::State, topic, payload) {
+            Ok(()) | Err(PubError::Unreachable { .. } | PubError::Timeout) => {
+                lock(&self.held).insert(topic.to_string(), payload.clone());
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// Waits for the broker to take what is queued.

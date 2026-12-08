@@ -28,7 +28,6 @@ impl Rig {
             projects: self.dir.join("projects"),
             run: self.dir.join("run"),
             status: self.dir.join("run"),
-            scheduler_socket: self.dir.join("c.sock"),
             idle: 1800,
         }
     }
@@ -55,29 +54,6 @@ impl Rig {
             .unwrap()
             .write_all(text.as_bytes())
             .unwrap();
-    }
-    /// A control socket whose every reply says the cockpit's writer is owed a wake since `due`, or none.
-    fn writer_owed(&self, due: Option<i64>) {
-        use std::io::{BufRead, Write};
-        let reply = format!(
-            r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":1000,"next_due_at":{}}}]}}"#,
-            due.map_or("null".to_string(), |at| (at * 1000).to_string())
-        );
-        let listener = std::os::unix::net::UnixListener::bind(self.dir.join("c.sock")).unwrap();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                std::io::BufReader::new(&stream)
-                    .read_line(&mut String::new())
-                    .unwrap();
-                write!(
-                    stream,
-                    "{{\"exit_code\":0,\"len\":{}}}\n{reply}",
-                    reply.len()
-                )
-                .unwrap();
-            }
-        });
     }
     fn tp(&self) -> String {
         self.dir.join(TP).display().to_string()
@@ -108,7 +84,7 @@ impl Rig {
         let cfg = self.cfg();
         for sid in status::sessions(&cfg.status) {
             self.at_now(&status::sessions_dir(&cfg.status).join(format!("{sid}.json")));
-            status::refresh_session(&cfg, NOW, &sid);
+            status::refresh_session(&cfg, &sid);
             self.at_now(&status::status_dir(&cfg.status).join(format!("{sid}.json")));
         }
     }
@@ -394,60 +370,16 @@ fn a_leftover_archivist_state_file_adds_no_segment_to_the_line() {
 
 // ---- work in flight ----------------------------------------------------------------------
 
-/// `snapshot` is the text of `cockpit.env`, last written long ago, and when its writer last fired.
-fn inflight(snapshot: Option<(&str, Option<i64>)>) -> String {
+#[test_id(tsewv6j)]
+#[test]
+fn a_first_status_carries_no_in_flight_segment_whatever_a_snapshot_file_says() {
     let rig = Rig::new();
-    rig.put(TP, &transcript(&[100, 200]));
-    if let Some((text, fired)) = snapshot {
-        rig.put("run/cockpit.env", text)
-            .touch("run/cockpit.env", NOW - 86_400);
-        rig.writer_owed(fired);
-    }
-    lined(&rig, Some(5000))
-        .strip_prefix("\x1b[32m▁ ctx 5k\x1b[0m \x1b[2m/2t\x1b[0m")
-        .unwrap()
-        .to_string()
-}
-
-#[test_id(t71chs5)]
-#[test]
-fn the_in_flight_segment_is_the_collectors_snapshot_while_its_writer_runs() {
+    rig.put(TP, &transcript(&[100, 200]))
+        .put("run/cockpit.env", "SP_INFLIGHT_SEG='3 in flight'\n");
     assert_eq!(
-        inflight(Some(("SP_INFLIGHT_SEG='3 in flight'\n", Some(NOW - 5)))),
-        " \x1b[2m3 in flight\x1b[0m"
+        lined(&rig, Some(5000)),
+        format!("\x1b[32m▁ ctx 5k\x1b[0m \x1b[2m/2t\x1b[0m{INFLIGHT_BAD}")
     );
-    assert_eq!(
-        inflight(Some(("SP_INFLIGHT_SEG='x'\n", Some(NOW - 60)))),
-        " \x1b[2mx\x1b[0m"
-    );
-    assert_eq!(
-        inflight(Some(("SP_INFLIGHT_SEG=abc\n", Some(NOW)))),
-        " \x1b[2mabc\x1b[0m"
-    );
-    assert_eq!(
-        inflight(Some(("SP_INFLIGHT_SEG='?x'\n", Some(NOW)))),
-        " \x1b[31m?x\x1b[0m"
-    );
-    assert_eq!(
-        inflight(Some(("SP_INFLIGHT_SEG='idle'\n", None))),
-        " \x1b[2midle\x1b[0m",
-        "a writer owed no wake is idle, not late"
-    );
-}
-
-#[test_id(tifgnpm)]
-#[test]
-fn a_missing_stale_or_empty_in_flight_snapshot_is_a_red_question_never_idle() {
-    assert_eq!(inflight(None), INFLIGHT_BAD);
-    assert_eq!(
-        inflight(Some(("SP_INFLIGHT_SEG='x'\n", Some(NOW - 61)))),
-        INFLIGHT_BAD
-    );
-    assert_eq!(
-        inflight(Some(("SP_INFLIGHT_SEG=''\n", Some(NOW)))),
-        INFLIGHT_BAD
-    );
-    assert_eq!(inflight(Some(("OTHER=1\n", Some(NOW)))), INFLIGHT_BAD);
 }
 
 // ---- the three files the refresh reads --------------------------------------------------
@@ -903,8 +835,6 @@ fn env_prints_a_full_window_as_full_now_and_dashes_or_question_marks_never_zero(
 #[test]
 fn the_line_with_a_projection_on_screen_stays_within_110_columns() {
     let rig = Rig::new();
-    rig.put("run/cockpit.env", "SP_INFLIGHT_SEG='3 in flight'\n")
-        .touch("run/cockpit.env", NOW);
     let (reset5, reset7) = (NOW + 86_400, NOW + 600_000);
     rig.put(
         "run/limits.samples",

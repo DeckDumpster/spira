@@ -96,8 +96,8 @@ pub trait World {
     fn spira_unit(&self, kind: &str, subkind: &str) -> String;
 
     // ---- snapshot freshness ----
-    /// Seconds since `p`'s mtime, or None if it does not exist / cannot be read.
-    fn file_age_secs(&self, p: &Path) -> Option<u64>;
+    /// Whether `cockpit/snapshot` holds a snapshot, or why it cannot be said to.
+    fn cockpit_snapshot(&self) -> Result<(), String>;
 
     /// The scheduler's `scheduler status` reply, or None when it gives none.
     fn scheduler_status(&self) -> Option<String>;

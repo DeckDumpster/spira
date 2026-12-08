@@ -29,8 +29,6 @@ pub struct Config {
     pub limit: i64,
     pub projects: PathBuf,
     pub run: PathBuf,
-    /// The scheduler's control socket, which says when the cockpit's writer last ran.
-    pub scheduler_socket: PathBuf,
     /// The directory the status line's session records live under; empty names none.
     pub status: PathBuf,
     /// Seconds before a session record counts as gone.
@@ -48,7 +46,6 @@ impl Config {
             limit: num("SPIRA_CTX_LIMIT")?,
             projects: get("SPIRA_TOKEN_PROJECTS")?.into(),
             run: get("SPIRA_RUN")?.into(),
-            scheduler_socket: get("SPIRA_RUNTIME_SOCKET")?.into(),
             status: PathBuf::new(),
             idle: num("SPIRA_CTX_IDLE")?,
         })

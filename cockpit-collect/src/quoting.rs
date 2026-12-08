@@ -74,10 +74,10 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// The one shell-quoting layer `cockpit.env` itself carries: every value is wrapped in
+/// The one shell-quoting layer the cockpit snapshot carries: every value is wrapped in
 /// single quotes, with an embedded `'` escaped as `'\''` (close-quote, backslash-quote,
-/// open-quote — the standard POSIX idiom), so the file sources safely with no parser.
-/// Applied exactly once, when the snapshot is written.
+/// open-quote — the standard POSIX idiom), so it sources safely with no parser.
+/// Applied exactly once, when the snapshot is built.
 pub fn self_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }

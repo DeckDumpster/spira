@@ -52,6 +52,9 @@ pub fn stop(scope: &str) -> String {
     format!("stop/{}", crate::segment(scope))
 }
 
+/// The cockpit collector's merged snapshot, retained: its `KEY='VALUE'` lines as one JSON string.
+pub const COCKPIT_SNAPSHOT: &str = "cockpit/snapshot";
+
 /// Every bead's lifecycle state, retained: `{state, from, actor, at}`.
 pub const BEAD_STATES: &str = "bead/+/state";
 

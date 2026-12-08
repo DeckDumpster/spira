@@ -101,7 +101,7 @@ In the tables below, "install" means `SPIRA_DOCTOR_INSTALLING` is set and "fixtu
 | systemd units: failed | User units matching `spira-*` in the failed state. | `FAIL <unit> is a failed systemd unit`, `systemctl --user status <unit>`; `warn` during install. |
 | systemd units: start path | The `ExecStart` path of every installed unit, skipping transient and `spira-dwarf-*` units. | `FAIL` when a path is outside `SPIRA_RELEASES`: the unit runs unreleased code. |
 | systemd units: mail server | When a `dovecot.service` exists: its ordering drop-in file. | `warn`: `sudo spira-install --system-user`. |
-| the cockpit | The scheduler's last firing of the cockpit writer task, against `SPIRA_SNAP_STALE_S` (default 60 seconds). | `FAIL cockpit snapshot stale` when older or unknown; `warn` when `<run>/cockpit.env` does not exist. |
+| the cockpit | The scheduler's last firing of the cockpit writer task, against `SPIRA_SNAP_STALE_S` (default 60 seconds). | `FAIL cockpit snapshot stale` when older or unknown; `warn` when the broker holds no snapshot on `cockpit/snapshot` or cannot be read. |
 | operator channel | `inotifywait`; `hunk` when `COCKPIT_SESSIONS` lists it. | `FAIL` per missing program with an install hint; `warn` on a fixture. Notes when `SPIRA_MAIL_MUTE` is on. |
 | concierge: singleton | Processes holding the operator session's name outside the managed session. | `FAIL a second concierge is live`, with the process ids. `warn` when the session script is not found. |
 | concierge: channel admitted | The agent client's managed settings file. | `FAIL ... does not admit the spira-sub channel`, with how to admit it; `warn` during install. |

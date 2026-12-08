@@ -4,7 +4,7 @@ area = "cockpit-observability"
 [[use_case]]
 id = "UC-cockpit-observability-01"
 tier = "T1"
-statement = "The scheduler's cockpit tier tasks are the only writer of `cockpit.env`, and a tier refuses to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off (`may_write`)"
+statement = "The scheduler's cockpit tier tasks are the only publisher of `cockpit/snapshot`, and a tier refuses to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off (`may_write`)"
 
 [[use_case]]
 id = "UC-cockpit-observability-02"
@@ -89,7 +89,7 @@ bead = "sp-v62vn"
 [[use_case]]
 id = "UC-cockpit-observability-32"
 tier = "T1"
-statement = "Loom `/api/ops` decodes `cockpit.env` shell quoting exactly, exposes only `SP_` keys, leaves absent keys absent, errors on an unreadable file, and reports `halted` and `cockpit_env_age_s`"
+statement = "Loom `/api/ops` decodes the snapshot's shell quoting exactly, exposes only `SP_` keys, leaves absent keys absent, errors on an unreadable snapshot, and reports `halted` and `cockpit_env_age_s`"
 
 [use_case.uncovered]
 reason = "test-cockpit-rust.sh deleted (per Ryan 2026-10-05: no suite invokes cargo). These are the loom crate's own #[test]s, which the round now runs once as the workspace unit-test step (round-vm run: UNIT-TESTS). The --ignored real-bd contract (loom/tests/endpoint.rs) is not run by that step."
