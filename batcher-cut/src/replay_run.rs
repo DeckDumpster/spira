@@ -329,7 +329,7 @@ impl crate::endpass::Menders for Saved {
     fn rows(&mut self) -> Result<Vec<crate::endpass::Row>, String> {
         Ok(self.0.clone())
     }
-    fn sweep(&mut self, _: i64) -> Result<(), String> {
+    fn sweep(&mut self) -> Result<(), String> {
         Ok(())
     }
 }

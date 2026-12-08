@@ -60,9 +60,6 @@ pub struct MendingRow {
     pub deadline: Option<i64>,
     pub triage_ended_at: Option<i64>,
     pub diagnosis: Option<String>,
-    /// The open ask a mend waits on; while set no deadline can return the failure.
-    #[serde(default)]
-    pub awaiting_ask: Option<String>,
     /// The round members the mender's return sends back; empty for a deadline expiry.
     #[serde(default)]
     pub returned: Vec<String>,
@@ -226,7 +223,6 @@ impl MendingRow {
             deadline: None,
             triage_ended_at: None,
             diagnosis: None,
-            awaiting_ask: None,
             returned: Vec::new(),
             probes: Vec::new(),
             expired: false,
@@ -239,10 +235,10 @@ impl MendingRow {
         key(&self.batch_id, self.pass, &self.suite)
     }
 
-    /// The deadline running on this row. Only a MENDING row not waiting on an ask has one.
+    /// The deadline running on this row. Only a MENDING row has one.
     pub fn live_deadline(&self) -> Option<i64> {
         self.deadline
-            .filter(|_| self.state == MendingState::Mending && self.awaiting_ask.is_none())
+            .filter(|_| self.state == MendingState::Mending)
     }
 
     pub fn overdue(&self, now: i64) -> bool {
@@ -288,7 +284,7 @@ pub enum MendingEventKind {
         #[serde(default)]
         members: Vec<String>,
     },
-    /// While MENDING: the mend waits on `ask`; the deadline stops binding until `Resume`.
+    /// Retired: decoded from history, never applied.
     Await {
         ask: String,
     },
@@ -296,8 +292,7 @@ pub enum MendingEventKind {
     Probe {
         record: ProbeRecord,
     },
-    /// The machine's own, once the awaited ask is closed: a fresh deadline of `at + deadline_s`
-    /// to record the mend the answer allowed; with none recorded the failure expires.
+    /// Retired: decoded from history, never applied.
     Resume {
         at: i64,
         deadline_s: u64,
@@ -361,10 +356,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
     let kind = &ev.kind;
     let mut new = row.clone();
     new.version += 1;
-    let past_deadline = |at: i64| {
-        row.deadline
-            .filter(|&d| at >= d && row.awaiting_ask.is_none())
-    };
+    let past_deadline = |at: i64| row.deadline.filter(|&d| at >= d);
     let settle = |mut new: MendingRow, state: MendingState, at: i64| match past_deadline(at) {
         Some(deadline) => Outcome::refuse(row.clone(), Refusal::DeadlinePassed { deadline, at }),
         None => {
@@ -427,21 +419,8 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
                 }
             }
         }
-        (MendingState::Mending, MendingEventKind::Await { ask })
-            if row.awaiting_ask.is_none() && !ask.is_empty() =>
-        {
-            new.awaiting_ask = Some(ask.clone());
-            Outcome::applied(new)
-        }
         (MendingState::Mending, MendingEventKind::Probe { record }) => {
             new.probes.push(record.clone());
-            Outcome::applied(new)
-        }
-        (MendingState::Mending, MendingEventKind::Resume { at, deadline_s })
-            if row.awaiting_ask.is_some() =>
-        {
-            new.awaiting_ask = None;
-            new.deadline = Some(at.saturating_add(i64::try_from(*deadline_s).unwrap_or(i64::MAX)));
             Outcome::applied(new)
         }
         (MendingState::Mending, MendingEventKind::Diagnosis { text }) => {
@@ -571,26 +550,23 @@ pub fn event_names() -> Vec<&'static str> {
 pub fn legal_edges() -> Vec<LegalEdge> {
     let mut edges = std::collections::BTreeSet::new();
     for state in STATES {
-        for awaiting_ask in [None, Some("sp-ask".to_string())] {
-            let mut row = MendingRow::failed("b-edge", 1, "suite");
-            row.state = state;
-            row.deadline = Some(PROBE_DEADLINE);
-            row.awaiting_ask = awaiting_ask;
-            for kind in event_probes() {
-                let ev = MendingEvent {
-                    expect: state,
-                    version: row.version,
-                    kind,
-                    actor: "concierge".into(),
-                };
-                let out = apply(&row, &ev);
-                if out.applied && out.row.state != state {
-                    edges.insert(LegalEdge {
-                        from: state,
-                        event: kind_name(&ev.kind),
-                        to: out.row.state,
-                    });
-                }
+        let mut row = MendingRow::failed("b-edge", 1, "suite");
+        row.state = state;
+        row.deadline = Some(PROBE_DEADLINE);
+        for kind in event_probes() {
+            let ev = MendingEvent {
+                expect: state,
+                version: row.version,
+                kind,
+                actor: "concierge".into(),
+            };
+            let out = apply(&row, &ev);
+            if out.applied && out.row.state != state {
+                edges.insert(LegalEdge {
+                    from: state,
+                    event: kind_name(&ev.kind),
+                    to: out.row.state,
+                });
             }
         }
     }
@@ -653,7 +629,6 @@ pub struct MendFacts {
     pub required_checks: Vec<String>,
     /// The checks the mender recorded green.
     pub checked: Vec<String>,
-    pub ask: Option<String>,
     /// Required when the failure no mender picked is settled by hand.
     #[serde(default)]
     pub hand: Option<HandFix>,
@@ -979,40 +954,44 @@ mod tests {
         out.refusal.unwrap()
     }
 
-    #[test_id(tcqet93)]
+    const HELD_ROW: &str = r#"{"batch_id":"b1","pass":1,"suite":"s","state":"Mending","picked_at":1000,"deadline":1300,"triage_ended_at":null,"diagnosis":null,"awaiting_ask":"a-1","version":2}"#;
+
+    #[test_id(tfjk1m1)]
     #[test]
-    fn a_mend_awaiting_its_ask_outlives_the_deadline_and_resumes_with_a_fresh_one() {
-        let r = step(&picked(1000), MendingEventKind::Await { ask: "a-1".into() });
-        assert!(!r.overdue(5000));
-        assert!(matches!(
-            refusal(&r, MendingEventKind::Expire { at: 5000 }),
-            Refusal::IllegalTransition { .. }
-        ));
-        let r = step(
-            &r,
+    fn a_row_and_events_stored_by_the_ask_wait_still_load_with_the_deadline_from_before_it() {
+        let events: Vec<MendingEventKind> = serde_json::from_str(
+            r#"[{"Pickup":{"at":1000,"deadline_s":300}},{"Await":{"ask":"a-1"}},{"Resume":{"at":5000,"deadline_s":300}}]"#,
+        )
+        .unwrap();
+        assert_eq!(events.len(), 3);
+        let row: MendingRow = serde_json::from_str(HELD_ROW).unwrap();
+        assert_eq!(
+            (row.state, row.deadline),
+            (MendingState::Mending, Some(1300))
+        );
+    }
+
+    #[test_id(tzgnr48)]
+    #[test]
+    fn nothing_holds_or_moves_a_mending_rows_deadline_not_even_a_stored_ask_wait() {
+        let r = picked(1000);
+        for kind in [
+            MendingEventKind::Await { ask: "a-1".into() },
             MendingEventKind::Resume {
                 at: 5000,
                 deadline_s: 300,
             },
-        );
-        assert_eq!((r.awaiting_ask.as_deref(), r.deadline), (None, Some(5300)));
+        ] {
+            assert!(matches!(
+                refusal(&r, kind),
+                Refusal::IllegalTransition { .. }
+            ));
+        }
+        let held: MendingRow = serde_json::from_str(HELD_ROW).unwrap();
+        assert!(held.overdue(1300));
         assert_eq!(
-            step(&r, MendingEventKind::Mended { at: 5100 }).state,
-            MendingState::Mended
-        );
-        assert_eq!(
-            step(&r, MendingEventKind::Expire { at: 5300 }).state,
+            step(&held, MendingEventKind::Expire { at: 1300 }).state,
             MendingState::Returned
-        );
-    }
-
-    #[test_id(tny76dj)]
-    #[test]
-    fn a_mend_settles_past_the_deadline_while_its_ask_is_open() {
-        let r = step(&picked(1000), MendingEventKind::Await { ask: "a-1".into() });
-        assert_eq!(
-            step(&r, MendingEventKind::Mended { at: 9999 }).state,
-            MendingState::Mended
         );
     }
 
@@ -1355,11 +1334,10 @@ mod tests {
 
     #[test_id(thkx4rh)]
     #[test]
-    fn a_tip_without_its_green_checks_is_refused_even_with_an_ask() {
+    fn a_tip_without_its_green_checks_is_refused() {
         let mut f = facts(vec![ch("queue/src/lib.rs", 1, 0)]);
         f.required_checks = vec!["crate:queue".into(), "suite:spira/test-a.sh".into()];
         f.checked = vec!["crate:queue".into()];
-        f.ask = Some("ask-1".into());
         let Err(Refusal::MendRefused { reasons }) = assess(&f, &fences()) else {
             panic!("missing check accepted")
         };

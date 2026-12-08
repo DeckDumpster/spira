@@ -944,7 +944,6 @@ mod expired_mend {
             deadline: Some(at + 300),
             diagnosis: String::new(),
             returned: vec![],
-            ask_open: false,
             picked_at: Some(at),
             expired: true,
         }
@@ -987,9 +986,9 @@ mod expired_mend {
 
     #[test_id(tuye1fk)]
     #[test]
-    fn a_late_commit_that_needs_an_ask_or_leaves_the_round_tip_behind_is_not_taken() {
+    fn a_late_commit_that_would_be_reported_or_leaves_the_round_tip_behind_is_not_taken() {
         let _env = testkit::env_read();
-        let dir = testkit::TempDir::new("expired-mend-ask");
+        let dir = testkit::TempDir::new("expired-mend-reportable");
         let d = dir.path();
         let (base, m) = round(d);
         mend(d, "elsewhere.rs");

@@ -301,7 +301,6 @@ pub fn run(w: &World, r: &Round) -> i32 {
             repo,
             tips,
             checked,
-            ask,
             reason,
             by,
             evidence,
@@ -315,7 +314,6 @@ pub fn run(w: &World, r: &Round) -> i32 {
             repo.as_deref(),
             tips,
             checked,
-            ask.as_deref(),
             reason,
             members,
             super::mend::HandArgs {

@@ -10,7 +10,7 @@ use std::process::Command;
 use mender::probe::{ProbeAnswer, ProbeRequest};
 use mender::verbs::{self, World};
 
-const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--ask <id>] [--member <bead>]... (diagnosis on stdin)";
+const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--member <bead>]... (diagnosis on stdin)";
 
 struct Real;
 
@@ -96,10 +96,10 @@ fn stdin() -> String {
     s
 }
 
-type Flags<'a> = (Option<&'a str>, Option<&'a str>, Vec<&'a str>);
+type Flags<'a> = (Option<&'a str>, Vec<&'a str>);
 
 fn outcome_flags<'a>(flags: &[&'a str]) -> Result<Flags<'a>, String> {
-    let (mut checks, mut ask, mut members) = (None, None, Vec::new());
+    let (mut checks, mut members) = (None, Vec::new());
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         let value = |it: &mut std::slice::Iter<'_, &'a str>| -> Result<&'a str, String> {
@@ -113,12 +113,11 @@ fn outcome_flags<'a>(flags: &[&'a str]) -> Result<Flags<'a>, String> {
         };
         match *flag {
             "--checks" => checks = Some(value(&mut it)?),
-            "--ask" => ask = Some(value(&mut it)?),
             "--member" => members.push(value(&mut it)?),
             other => return Err(format!("outcome: unknown flag {other:?}; usage: {USAGE}")),
         }
     }
-    Ok((checks, ask, members))
+    Ok((checks, members))
 }
 
 fn run(args: &[String]) -> Result<String, String> {
@@ -162,8 +161,8 @@ fn run(args: &[String]) -> Result<String, String> {
         ["triaged", spec] => verbs::triaged(&w, spec),
         ["diagnose", spec] => verbs::diagnose(&w, spec, &stdin()),
         ["outcome", spec, kind, flags @ ..] => {
-            let (checks, ask, members) = outcome_flags(flags)?;
-            verbs::finish(&w, spec, kind, &stdin(), checks, ask, &members)
+            let (checks, members) = outcome_flags(flags)?;
+            verbs::finish(&w, spec, kind, &stdin(), checks, &members)
         }
         _ => Err(format!("usage: {USAGE}")),
     }
@@ -194,27 +193,13 @@ fn main() {
 mod tests {
     use super::outcome_flags;
 
-    #[test_id(tho231t)]
-    #[test]
-    fn outcome_flags_take_checks_and_ask_in_either_order() {
-        assert_eq!(
-            outcome_flags(&["--checks", "crate:x", "--ask", "a1"]).unwrap(),
-            (Some("crate:x"), Some("a1"), vec![])
-        );
-        assert_eq!(
-            outcome_flags(&["--ask", "a1", "--checks", "crate:x"]).unwrap(),
-            (Some("crate:x"), Some("a1"), vec![])
-        );
-        assert_eq!(outcome_flags(&[]).unwrap(), (None, None, vec![]));
-    }
-
     #[test_id(tbwp7rv)]
     #[test]
     fn outcome_flags_collect_each_member() {
         assert_eq!(
             outcome_flags(&["--member", "sp-a", "--member", "sp-b"])
                 .unwrap()
-                .2,
+                .1,
             vec!["sp-a", "sp-b"]
         );
     }
@@ -222,8 +207,9 @@ mod tests {
     #[test_id(tnjiz85)]
     #[test]
     fn outcome_flags_refuse_a_missing_or_empty_value_and_an_unknown_flag() {
-        assert!(outcome_flags(&["--ask"]).is_err());
-        assert!(outcome_flags(&["--ask", " "]).is_err());
+        assert!(outcome_flags(&["--checks"]).is_err());
+        assert!(outcome_flags(&["--checks", " "]).is_err());
+        assert!(outcome_flags(&["--ask", "a1"]).is_err());
         assert!(outcome_flags(&["--tips", "x"]).is_err());
     }
 }

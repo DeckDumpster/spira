@@ -95,7 +95,7 @@ fn list_asks_reads_only_the_open_asks_and_all_reads_every_one() {
 }
 
 /// law: a list reads the live set. `mending list --live` over many returned rows ranges the
-/// WAITING and MENDING state indexes only, and reads one ask per live row at most.
+/// WAITING and MENDING state indexes only, and reads no ask.
 #[test_id(tz3xcw0)]
 #[test]
 fn mending_list_live_reads_only_the_waiting_and_mending_rows() {
@@ -111,35 +111,23 @@ fn mending_list_live_reads_only_the_waiting_and_mending_rows() {
         rec.row.state = MendingState::Returned;
         seed(&r, &keys::mending(&rec.row.key()), &rec);
     }
-    let mut waiting =
-        crate::control::store::mending::MendingRecord::failed("b-1", 1, "unit", 2_000);
-    waiting.row.awaiting_ask = Some("a-1".into());
+    let waiting = crate::control::store::mending::MendingRecord::failed("b-1", 1, "unit", 2_000);
     seed(&r, &keys::mending(&waiting.row.key()), &waiting);
     let mut mending =
         crate::control::store::mending::MendingRecord::failed("b-1", 1, "lint", 3_000);
     mending.row.state = MendingState::Mending;
     seed(&r, &keys::mending(&mending.row.key()), &mending);
-    seed(
-        &r,
-        &keys::ask("a-1"),
-        &ask_rec("a-1", lifecycle::ask::AskState::Open, 1),
-    );
     reads_of(&r);
     let (rc, out) = r.lc(&["mending", "list", "--live"]);
     assert_eq!(rc, 0, "{out}");
     let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let got: Vec<(&str, bool)> = rows
+    let got: Vec<&str> = rows
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| {
-            (
-                m["suite"].as_str().unwrap(),
-                m["ask_open"].as_bool().unwrap(),
-            )
-        })
+        .map(|m| m["suite"].as_str().unwrap())
         .collect();
-    assert_eq!(got, [("unit", true), ("lint", false)]);
+    assert_eq!(got, ["unit", "lint"]);
     let reads = reads_of(&r);
     assert!(
         !reads
@@ -155,7 +143,7 @@ fn mending_list_live_reads_only_the_waiting_and_mending_rows() {
         "{reads:?}"
     );
     assert!(
-        reads.iter().filter(|(_, p)| p.starts_with("asks/")).count() <= 2,
+        !reads.iter().any(|(_, p)| p.starts_with("asks/")),
         "{reads:?}"
     );
 }
