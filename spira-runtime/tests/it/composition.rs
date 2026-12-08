@@ -90,14 +90,13 @@ impl Doubles {
     fn edges(&self) -> Edges {
         let socket = self.broker.socket().to_path_buf();
         let dial = Dial::new(move |name| {
-            Publisher::with(
-                name,
-                Options::new(
-                    &socket,
-                    Arc::new(VirtualClock::new(0)),
-                    Box::new(SeededRng::new(1)),
-                ),
-            )
+            let mut options = Options::new(
+                &socket,
+                Arc::new(VirtualClock::new(0)),
+                Box::new(SeededRng::new(1)),
+            );
+            options.connect_deadline = Duration::from_secs(30);
+            Publisher::with(name, options)
         });
         Edges {
             dial,

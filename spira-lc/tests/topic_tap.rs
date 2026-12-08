@@ -421,11 +421,12 @@ fn a_librarys_resident_publisher_and_the_cli_are_listed_by_name_and_only_the_fir
     let server = Server::start(&home, &broker, PINNED_NOW);
     server.wait_said(SUBSCRIBED, 1);
 
-    let options = spira_pub::Options::new(
+    let mut options = spira_pub::Options::new(
         broker.socket(),
         Arc::new(VirtualClock::new(0)),
         Box::new(SeededRng::new(1)),
     );
+    options.connect_deadline = FAILSAFE;
     let t = spira_pub::Publisher::with("t", options).unwrap();
     t.resident();
     t.publish(spira_pub::Class::State, "nosuch/sp-a", &json!({}))
@@ -501,11 +502,12 @@ fn the_store_bridge_is_listed_as_the_resident_publisher_of_bead_topics() {
 }
 
 fn pr_source(broker: &Broker) -> spira_pub::Publisher {
-    let options = spira_pub::Options::new(
+    let mut options = spira_pub::Options::new(
         broker.socket(),
         Arc::new(VirtualClock::new(0)),
         Box::new(SeededRng::new(7)),
     );
+    options.connect_deadline = FAILSAFE;
     let source = spira_pub::Publisher::with("spira-runtime", options).unwrap();
     source.resident_for(&["pr/+/+"]);
     source.connect().unwrap();
