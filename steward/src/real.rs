@@ -33,7 +33,7 @@ impl Ports for Real {
             .call(&["show-ask", id])
             .map_err(|e| format!("show-ask {id}: {e:?}"))?;
         match reply.code {
-            0 => rule::parse_ask(&reply.text()).map(Some),
+            0 => rule::parse_ask(&reply.out).map(Some),
             1 => Ok(None),
             code => Err(format!("show-ask {id} exited {code}: {}", reply.text())),
         }
