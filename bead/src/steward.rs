@@ -4,11 +4,13 @@
 
 use std::path::Path;
 
-pub use drafts::{digest, recorded, unjudged, Call, Called, Verdict, PASS_KEY};
+pub use drafts::{digest, recorded, unjudged, Call, Called, Overrule, Verdict, PASS_KEY};
 
 pub const RUNE: &str = "steward";
 /// The task that files the pass on a submitted tip.
 pub const DISPATCHER: &str = "steward-change";
+/// `steward overrule`, which files the item its brief ruling lands on.
+pub const OVERRULER: &str = "steward-overrule";
 const FITS_HEADING: &str = "## Fits with";
 
 pub fn with_section(body: &str, section: &str) -> String {
@@ -40,7 +42,10 @@ pub fn admit(
     request: &str,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Option<String>, String> {
-    let exit = format!("it files once the steward gives it fits or fits-with (the pass dispatched for {request}), or on the operator's overrule");
+    if Overrule::recorded(metadata, title).is_some_and(|o| o.draft == digest(body)) {
+        return Ok(None);
+    }
+    let exit = format!("it files once the steward gives it fits or fits-with (the pass dispatched for {request}), or, for a return, on the operator's overrule (`steward overrule {request} \"<why>\"`)");
     let Some(v) = recorded(metadata, title) else {
         return Err(format!(
             "\"{title}\" has no steward verdict, and its repository has a product brief; {exit}"

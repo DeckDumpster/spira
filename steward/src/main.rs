@@ -1,8 +1,8 @@
-//! `steward brief-check <checkout>` | `steward look <repo> <branch> <screen>...` | `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>`.
+//! `steward brief-check <checkout>` | `steward look <repo> <branch> <screen>...` | `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` | `steward overrule <item> "<why>"`.
 
-use steward::{brief, cli, rule};
+use steward::{brief, cli, overrule, rule};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <branch> <screen>... | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <branch> <screen>... | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward overrule <item> \"<why>\" [--ask <ask-id>] [--draft <title>] [--ruling-item <item-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -54,6 +54,49 @@ fn rule_verb(args: &[String]) -> i32 {
         }
         Err(f) => {
             eprintln!("steward rule: {f}");
+            f.exit()
+        }
+    }
+}
+
+fn overrule_verb(args: &[String]) -> i32 {
+    let [item, why, rest @ ..] = args else {
+        eprintln!("{USAGE}");
+        return rule::CANNOT_TELL;
+    };
+    let known = ["--ask", "--draft", "--ruling-item"];
+    if item.starts_with("--")
+        || rest.len() % 2 != 0
+        || rest.iter().step_by(2).any(|f| !known.contains(&f.as_str()))
+    {
+        eprintln!("{USAGE}");
+        return rule::CANNOT_TELL;
+    }
+    let real =
+        match steward::real::repo_of(item).and_then(|repo| steward::real::Real::for_repo(&repo)) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("steward overrule: cannot tell: {e}");
+                return rule::CANNOT_TELL;
+            }
+        };
+    let request = overrule::Request {
+        item,
+        why,
+        ask: flag(rest, "--ask"),
+        draft: flag(rest, "--draft"),
+        ruling_item: flag(rest, "--ruling-item"),
+    };
+    match overrule::run(&real, &real.repo, request) {
+        Ok(branch) => {
+            println!(
+                "overruled: {item} is admitted; the ruling is submitted on {branch} to the queue of {}",
+                real.repo
+            );
+            0
+        }
+        Err(f) => {
+            eprintln!("steward overrule: {f}");
             f.exit()
         }
     }
@@ -116,6 +159,7 @@ fn main() {
         Some("brief-check") => brief_check(&args[1..]),
         Some("look") => look_verb(&args[1..]),
         Some("rule") => rule_verb(&args[1..]),
+        Some("overrule") => overrule_verb(&args[1..]),
         Some("machinery") => cli::run(&args[1..]),
         _ => {
             eprintln!("{USAGE}");

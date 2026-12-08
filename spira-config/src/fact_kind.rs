@@ -44,6 +44,7 @@ kinds! {
     STEWARD_WANTED = "steward-wanted",
     STEWARD_SKIPPED = "steward-skipped",
     STEWARD_LANDED = "steward-landed",
+    STEWARD_OVERRULE = "steward-overrule",
 }
 
 impl FactKind {
@@ -65,6 +66,7 @@ impl FactKind {
                 | REJECTION
                 | CHECK_WAIVED_DISABLED
                 | STEWARD_VERDICT
+                | STEWARD_OVERRULE
         )
     }
 }
@@ -109,7 +111,7 @@ mod tests {
 
     #[test_id(tjtvm32)]
     #[test]
-    fn the_long_kinds_are_the_digests_the_disabled_test_waiver_and_a_stewards_verdict() {
+    fn the_long_kinds_are_the_digests_the_disabled_test_waiver_and_the_stewards_records() {
         let long: Vec<&str> = ALL
             .iter()
             .filter(|k| k.is_long())
@@ -123,7 +125,8 @@ mod tests {
                 "send-back",
                 "rejection",
                 "check-waived-disabled",
-                "steward-verdict"
+                "steward-verdict",
+                "steward-overrule"
             ]
         );
     }

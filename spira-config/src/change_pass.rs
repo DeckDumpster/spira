@@ -16,12 +16,13 @@ pub const FILED_WITH_ITEM: &str = "express";
 /// One fact of an item, as `(kind, cause)`, oldest first.
 pub type Facts = Vec<(String, String)>;
 
-pub const KINDS: [FactKind; 5] = [
+pub const KINDS: [FactKind; 6] = [
     fact_kind::STEWARD_VERDICT,
     fact_kind::STEWARD_PASS,
     fact_kind::STEWARD_WANTED,
     fact_kind::STEWARD_SKIPPED,
     fact_kind::STEWARD_LANDED,
+    fact_kind::STEWARD_OVERRULE,
 ];
 
 /// A screen the diff touched, and the screens the brief names as its siblings.
@@ -178,16 +179,22 @@ pub fn verdict_at<'a>(facts: &'a Facts, tip: &str) -> Option<&'a str> {
     at(facts, fact_kind::STEWARD_VERDICT, tip).and_then(|r| r.split_whitespace().next())
 }
 
+/// The newest steward verdict on any tip, as `(tip, call)`.
+pub fn last_verdict(facts: &Facts) -> Option<(&str, &str)> {
+    facts.iter().rev().find_map(|(kind, cause)| {
+        let mut words = cause.split_whitespace();
+        (kind == fact_kind::STEWARD_VERDICT.as_str()).then(|| words.next().zip(words.next()))?
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admission {
     /// No brief, or nothing it lists was touched.
     Unselected,
+    /// A fits at this tip, or the operator's overrule of the return at it.
     Fits,
     /// Selected with no fits at this tip: it does not land on this rule.
-    Held {
-        selection: Selection,
-        facts: Facts,
-    },
+    Held { selection: Selection, facts: Facts },
 }
 
 /// The admission of `tip`. `brief` is the brief in the tip's own tree. A read that fails is an
@@ -205,7 +212,8 @@ pub fn admit(
         return Ok(Admission::Unselected);
     };
     let facts = facts()?;
-    Ok(if verdict_at(&facts, tip) == Some(FITS) {
+    let overruled = at(&facts, fact_kind::STEWARD_OVERRULE, tip).is_some();
+    Ok(if overruled || verdict_at(&facts, tip) == Some(FITS) {
         Admission::Fits
     } else {
         Admission::Held { selection, facts }
