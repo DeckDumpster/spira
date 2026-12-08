@@ -342,5 +342,55 @@ fn the_binary_reads_the_item_from_the_store_and_refuses_one_a_live_process_holds
     let (code, said) = rule();
     assert_eq!(code, Some(3), "{said}");
     assert!(said.contains("brief-check"), "{said}");
+
+    let event = |kind: &str| {
+        let (code, shown) = run_bin("spira-lc", &["show", "sp-item1"]);
+        assert_eq!(code, Some(0), "{shown}");
+        let row = serde_json::Deserializer::from_str(&shown)
+            .into_iter::<serde_json::Value>()
+            .next()
+            .unwrap()
+            .unwrap();
+        let version = row["bead"]["version"].to_string();
+        let (code, said) = run_bin(
+            "spira-lc",
+            &[
+                "event",
+                "bead",
+                "sp-item1",
+                "--expect",
+                "READY",
+                "--version",
+                version.trim_matches('"'),
+                "--actor",
+                "pat",
+                "--kind",
+                kind,
+            ],
+        );
+        assert_eq!(code, Some(0), "{kind}: {said}");
+    };
+    event(r#"{"Takeover":{"by":"concierge","owner":"s1"}}"#);
+    let (code, said) = rule();
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("live session (concierge)"), "{said}");
+    event(r#"{"TakeoverEnd":{"owner":"s1"}}"#);
+
+    let (code, said) = run_bin(
+        "spira-lc",
+        &[
+            "hold",
+            "sp-item1",
+            "manual",
+            "why",
+            "pat",
+            "--purpose",
+            "sequence",
+        ],
+    );
+    assert_eq!(code, Some(0), "{said}");
+    let (code, said) = rule();
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("carries a hold (manual)"), "{said}");
     assert_eq!(git(repo, &["branch", "--list", "spira/*"]), "");
 }

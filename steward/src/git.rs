@@ -50,17 +50,14 @@ impl GitRepo {
     }
 
     pub fn checked_out(&self, item: &str) -> Result<Option<String>, String> {
-        let want = format!("branch refs/heads/{BRANCH_PREFIX}{item}");
-        let list = self.git(&["worktree", "list", "--porcelain"], &[])?;
-        let mut tree = "";
-        for line in list.lines() {
-            if let Some(path) = line.strip_prefix("worktree ") {
-                tree = path;
-            } else if line == want && std::path::Path::new(tree).exists() {
-                return Ok(Some(tree.to_string()));
-            }
-        }
-        Ok(None)
+        let branch = format!("{BRANCH_PREFIX}{item}");
+        let trees = hel::git::Git(&self.dir)
+            .try_worktrees()
+            .ok_or("git worktree list failed")?;
+        Ok(trees
+            .into_iter()
+            .find(|(path, on)| on.as_ref() == Some(&branch) && path.exists())
+            .map(|(path, _)| path.display().to_string()))
     }
 
     fn beyond(&self, base: &str, tip: &str) -> Result<usize, String> {

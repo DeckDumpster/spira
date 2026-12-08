@@ -928,7 +928,7 @@ fn submit_kind(tip: &str) -> String {
 }
 
 /// Only `queue submit` (which gated the branch tip itself) may move a SUBMITTED row's tip or walk an
-/// unclaimed READY row; a keyed worker pass at another tip stays a refused stale verdict.
+/// unheld READY or REWORK row; a keyed worker pass at another tip stays a refused stale verdict.
 const BRANCH_TIP_DETAIL: &str = "queue-submit";
 
 fn claim_unheld(
