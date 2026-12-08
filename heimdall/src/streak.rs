@@ -198,14 +198,25 @@ pub fn hold_cold(raised: &[String], runs: &[(String, Vec<Value>)], firing: &mut 
         if firing.iter().any(|f| &f.key == key) || !run.iter().all(|r| is_cold(r)) {
             continue;
         }
+        let (title, seen) = if run.is_empty() {
+            (
+                format!("Gates in {repo} were last seen building cold: 0 gates in the window report a build directory"),
+                "No gate in the section's window reports a build directory.\n".to_string(),
+            )
+        } else {
+            (
+                format!(
+                    "Gates in {repo} are still building cold: {} build directories in the window, all cold",
+                    run.len()
+                ),
+                cold_evidence(&run),
+            )
+        };
         firing.push(Firing {
             key: key.clone(),
-            title: format!(
-                "Gates in {repo} are still building cold: none has built builder or warm"
-            ),
+            title,
             evidence: format!(
-                "{}\n{COLD_FIX}\nIt clears at {repo}'s next gate that builds builder or warm.",
-                cold_evidence(&run)
+                "{seen}\n{COLD_FIX}\nIt clears at {repo}'s next gate that builds builder or warm."
             ),
         });
     }
@@ -340,13 +351,26 @@ mod cold_hold_tests {
     #[test]
     fn a_raised_cold_streak_stands_while_no_builder_or_warm_gate_is_seen() {
         let cold = json!({ "bead": "sp-a", "build_dir": "cold", "cold_reason": "held/empty" });
-        for rows in [vec![], vec![cold.clone()]] {
+        for (rows, in_title, in_evidence) in [
+            (vec![], " 0 gates", "No gate in the section's window"),
+            (
+                vec![cold.clone()],
+                " 1 build directories",
+                "  1 x held/empty",
+            ),
+        ] {
             let f = held(rows.clone());
             assert_eq!(
                 f.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
                 [KEY],
                 "{rows:?}"
             );
+            assert!(
+                f[0].title.contains("spira") && f[0].title.contains(in_title),
+                "{}",
+                f[0].title
+            );
+            assert!(f[0].evidence.contains(in_evidence), "{}", f[0].evidence);
         }
         for built in ["builder", "warm from abc"] {
             let rows = vec![cold.clone(), json!({ "build_dir": built })];

@@ -942,7 +942,7 @@ mod tests {
                 r#"{{"db_reachable":true,"sentinel":{{"armed":true}},"alert_rows":["{KEY}"],"gate_runs":{gate_runs}}}"#
             )))
         };
-        let clears = |input: &Input<Snapshot>| {
+        let clears_with = |cfg: &Cfg, input: &Input<Snapshot>| {
             let mut carry = Carry {
                 keys: BTreeMap::from([(
                     KEY.to_string(),
@@ -958,17 +958,26 @@ mod tests {
             };
             let mut cleared = 0;
             for now_ms in [60_000, 120_000, 180_000] {
-                let (next, acts) = decide(&cfg(), &carry, input, now_ms).unwrap();
+                let (next, acts) = decide(cfg, &carry, input, now_ms).unwrap();
                 cleared += acts.iter().filter(|a| a.name == CLEAR).count();
                 carry = next;
             }
             cleared
         };
+        let clears = |input: &Input<Snapshot>| clears_with(&cfg(), input);
         assert_eq!(clears(&seen("[]")), 0);
         assert_eq!(
             clears(&seen(r#"[["spira",[{"build_dir":"warm from abc"}]]]"#)),
             1
         );
+        let rows_unread = r#"{"db_reachable":true,"sentinel":{"armed":true},"gate_runs_unread":true,"alert_rows":["gate-cold-streak/spira"]}"#;
+        assert_eq!(clears(&Input::Observed(snap(rows_unread))), 0);
+        let list_unread =
+            r#"{"db_reachable":true,"sentinel":{"armed":true},"conditions_unread":true}"#;
+        assert_eq!(clears(&Input::Observed(snap(list_unread))), 0);
+        let mut off = cfg();
+        off.insert("SPIRA_HEIMDALL_COLD_STREAK".into(), "0".into());
+        assert_eq!(clears_with(&off, &seen("[]")), 1);
     }
 
     #[test_id(ta48q80)]

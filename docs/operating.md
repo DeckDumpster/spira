@@ -352,6 +352,7 @@ What the common findings mean:
 | `sentinel-stale` | heimdall | The task that calls dwarves has not fired within its bound. | `world scheduler-status --json` |
 | `gate-red-streak/<repo>` | heimdall | Several different beads failed the gate at one line: the landing ref is probably red. | The gate output of any of them |
 | `gate-noverdict-streak/<repo>` | heimdall | Several beads ended with no verdict for one reason: the gate itself is broken. | The gate's log |
+| `gate-cold-streak/<repo>` | heimdall | The newest gates all compiled in a cold build directory: neither the builder's directory nor the warm pool is reaching them. | `build_dir` and `cold_reason` in `<run>/tsd/gate-run.jsonl`, then [gate](../gate/README.md) "Builds" |
 | `broker-down` | heimdall | The message broker refuses connections; nothing is delivered to sessions. | `systemctl --user status spira-broker-<instance>.service` |
 | `builder-still:<bead>` | heimdall | A live builder has written nothing for too long. | `<run>/<bead>.log` |
 | `incident:failed-unit-<unit>` | watchtower | A unit is in the failed state. | The unit's log under `<run>` |

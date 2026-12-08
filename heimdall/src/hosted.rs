@@ -265,7 +265,7 @@ mod tests {
             "held/discarded",
             "held/empty",
             "none/discarded",
-            "taken/discarded",
+            "none/empty",
         ]
         .iter()
         .enumerate()
@@ -319,17 +319,24 @@ mod tests {
             );
         }
         for (why, count) in [
-            ("taken/discarded", 2),
+            ("taken/discarded", 1),
             ("taken/empty", 1),
             ("unusable/discarded", 1),
             ("unusable/empty", 1),
             ("held/discarded", 1),
             ("held/empty", 1),
             ("none/discarded", 1),
+            ("none/empty", 1),
         ] {
             let want = format!("  {count} x {why}");
             assert!(lines.contains(&want.as_str()), "{want}: {}", f[0].evidence);
         }
+        let mut repeated = cold_episode();
+        repeated[7]["cold_reason"] = "taken/discarded".into();
+        assert!(cold_firings(repeated, 8)[0]
+            .evidence
+            .lines()
+            .any(|l| l == "  2 x taken/discarded"));
         for named in ["build-directory lease", "warm pool", "sp-id2lyk"] {
             assert!(f[0].evidence.contains(named), "{named}: {}", f[0].evidence);
         }
