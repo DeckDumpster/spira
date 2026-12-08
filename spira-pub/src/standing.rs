@@ -84,7 +84,7 @@ pub fn hold(to: &Reporter, run: &Path, id: &str) {
 
 /// `stop/incoming`: the incoming hold, which the lifecycle store keeps; `None` clears it.
 pub fn incoming(to: &Reporter, switch: Option<Value>) {
-    say(to, &topics::stop("incoming"), switch);
+    to.say(&topics::stop("incoming"), switch.as_ref());
 }
 
 /// `stop/<file name>`: the capacity pause kept in `file`, which names its rune and account.
