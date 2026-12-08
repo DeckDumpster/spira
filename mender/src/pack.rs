@@ -137,7 +137,22 @@ impl Pack<'_> {
             s.batch, s.pass, s.suite
         );
         if let Some(t) = &s.tree {
-            out.push_str(&format!("Pass tree (run the mend's checks here): {t}\n\n"));
+            out.push_str(&format!("Pass tree (the round's merged tree): {t}\n\n"));
+        }
+        out.push_str("## Check of a mend\n\n");
+        match &s.tree {
+            Some(t) => out.push_str(&format!(
+                "In your worktree, on the round's tree with the mend merged (name each member branch you mended):\n\n    git checkout -q --detach \"$(git -C {t} rev-parse HEAD)\" && git merge -q --no-edit spira/<bead>\n\n"
+            )),
+            None => out.push_str("In your worktree, with the mended tip checked out.\n\n"),
+        }
+        match crate::probe::check_command(&s.output) {
+            Some(c) => out.push_str(&format!(
+                "Then one run of the tests this red names:\n\n    {c}\n\n"
+            )),
+            None => out.push_str(
+                "The output does not name every failing test's target: run `work test -p <crate> --features integration` for each crate the red names and each the mend touched.\n\n",
+            ),
         }
         out.push_str(
             "Input, not a verdict: disagree with any of it.\n\n## Suite output (tail)\n\n```\n",
@@ -244,7 +259,11 @@ mod tests {
         }
         .render();
         assert!(
-            text.contains("Pass tree (run the mend's checks here): pass/tree"),
+            text.contains("Pass tree (the round's merged tree): pass/tree"),
+            "{text}"
+        );
+        assert!(
+            text.contains("git -C pass/tree rev-parse HEAD)\" && git merge"),
             "{text}"
         );
     }

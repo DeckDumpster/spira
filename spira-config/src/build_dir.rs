@@ -15,7 +15,8 @@
 //!   There is no cap on a live directory and no trimming while it builds.
 //! - **A lease is its repository's.** [`lease_for`] takes the repository's most recently used
 //!   free folder, else makes its next one. It never waits for, takes or wipes another
-//!   repository's folder. A repository already holding `ceiling` leased folders is refused. The
+//!   repository's folder. A repository already holding `ceiling` leased folders is refused (a
+//!   reactive persona's dwarf asks with no ceiling). The
 //!   scan and the take run under the repository's allocation lock (`<repo>/.alloc.lock`), held
 //!   only that long, so the ceiling and the numbering hold under concurrent leases.
 //! - **Warm start.** A folder whose record is missing, unreadable, of an unknown version or

@@ -876,6 +876,39 @@ mod tests {
             .collect()
     }
 
+    #[test_id(trpk6wz)]
+    #[test]
+    fn the_pack_composes_one_check_that_runs_the_test_targets_the_red_names() {
+        let red = "integration-tests failed: every_persona_prompt::tbvuewc\nFAIL rule::prompt_paths every_persona_prompt::tbvuewc\n        FAIL [   1.523s] ( 563/3662) rule::prompt_paths every_persona_prompt::tbvuewc\n";
+        let mut w = round(red);
+        for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
+            let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
+            w.lc_answers
+                .insert(format!("content show {id}"), (0, row));
+        }
+        let text = pack(&w, "spec").unwrap();
+        assert!(
+            text.contains("\n    work test -p rule --test prompt_paths -- every_persona_prompt::tbvuewc\n"),
+            "{text}"
+        );
+    }
+
+    #[test_id(tls7s14)]
+    #[test]
+    fn a_red_with_a_test_whose_package_is_unnamed_gets_no_partial_check() {
+        let mut w = round("FAIL rule::code c\nFAIL dir:spira-runtime d::e\n");
+        for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
+            let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
+            w.lc_answers
+                .insert(format!("content show {id}"), (0, row));
+        }
+        let text = pack(&w, "spec").unwrap();
+        assert!(
+            !text.contains("work test -p rule") && text.contains("--features integration"),
+            "{text}"
+        );
+    }
+
     #[test_id(tinhlon)]
     #[test]
     fn paths_marks_the_failing_tests_own_file_and_lists_a_member_with_no_match() {

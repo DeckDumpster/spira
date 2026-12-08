@@ -227,6 +227,14 @@ mod full_repositories {
             Fixture { dir, _env }
         }
 
+        fn make_reactive(&self) {
+            std::fs::write(
+                self.dir.path().join("runes/builder.rune"),
+                "RUNE_LABELS=plan\nRUNE_BUILDS=1\nRUNE_REACTIVE=1\n",
+            )
+            .unwrap();
+        }
+
         fn base(&self) -> std::path::PathBuf {
             self.dir.path().join("builds")
         }
@@ -430,6 +438,19 @@ mod full_repositories {
         let fx = Fixture::new();
         let err = fx.urgent("", &["builder"], Arc::new(Urgent)).unwrap_err();
         assert!(err.contains("build folders cannot be counted"), "{err}");
+    }
+
+    #[test_id(tttj1hp)]
+    #[test]
+    fn a_full_repository_withholds_nothing_from_a_reactive_building_rune() {
+        let fx = Fixture::new();
+        fx.make_reactive();
+        let base = fx.base().display().to_string();
+        let _held = fx.fill_spira();
+        assert_eq!(
+            fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(),
+            "sp-full\t0\t0\t0\n"
+        );
     }
 
     #[test_id(ttz1hl8)]

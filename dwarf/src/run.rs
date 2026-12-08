@@ -2558,8 +2558,12 @@ impl<'a> Run<'a> {
             if bases.is_empty() {
                 return Err(Abort::Harness(format!("{} is not set — a building dwarf has no build directory; set dwarf_build_base in the config document", bd::BASE_ENV)));
             }
-            let ceiling =
-                spira_config::process::cfg_parse(bd::CEILING_ENV).map_err(Abort::Harness)?;
+            // A reactive call is never held back by the party's limits, this one included.
+            let ceiling = if self.rune.reactive {
+                usize::MAX
+            } else {
+                spira_config::process::cfg_parse(bd::CEILING_ENV).map_err(Abort::Harness)?
+            };
             let mut lease = bd::lease_for(
                 &bases,
                 &self.s.bead,

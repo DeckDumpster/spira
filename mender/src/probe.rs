@@ -38,6 +38,55 @@ pub fn failing_tests(output: &str) -> Vec<String> {
     batcher::unitattr::failing_lines(output)
 }
 
+/// One `work test` run of the tests `output` lists as failing. `None` when it lists none, or one
+/// whose package or target cannot be named: the run is never narrower than the red, so a test
+/// name a filter cannot carry drops every filter.
+pub fn check_command(output: &str) -> Option<String> {
+    use batcher::unitattr::{failing_words, scope_token_ok};
+    let mut packages = BTreeSet::new();
+    let mut targets = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut every_name = true;
+    for line in failing_tests(output) {
+        let Some([_, binary, test]) = failing_words(&line) else {
+            continue;
+        };
+        let (package, target) = binary.split_once("::").unwrap_or((binary, ""));
+        let (flag, name) = match target.split_once('/') {
+            _ if target.is_empty() => ("--lib", ""),
+            Some((kind @ ("bin" | "example" | "bench"), name)) => (kind, name),
+            _ => ("--test", target),
+        };
+        if !scope_token_ok(package) || !(name.is_empty() || scope_token_ok(name)) {
+            return None;
+        }
+        packages.insert(format!("-p {package}"));
+        targets.insert(match (flag, name) {
+            ("--lib", _) => flag.to_string(),
+            ("--test", _) => format!("{flag} {name}"),
+            _ => format!("--{flag} {name}"),
+        });
+        if scope_token_ok(&format!("{package}={test}")) {
+            names.insert(test.to_string());
+        } else {
+            every_name = false;
+        }
+    }
+    if packages.is_empty() {
+        return None;
+    }
+    let mut words: Vec<String> = ["work test".to_string()]
+        .into_iter()
+        .chain(packages)
+        .chain(targets)
+        .collect();
+    if every_name {
+        words.push("--".into());
+        words.extend(names);
+    }
+    Some(words.join(" "))
+}
+
 /// How a matched path relates to the failure beyond being named by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
@@ -114,6 +163,30 @@ pub fn match_members(output: &str, members: &[Member]) -> Vec<(String, Matched)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t1y2103)]
+    #[test]
+    fn a_check_names_each_failing_binarys_target_and_only_the_failing_tests() {
+        let red = "FAIL spira-lc work::tests::b\nFAIL rule::bin/rule dir::a\nFAIL rule::code c\n";
+        assert_eq!(
+            check_command(red).as_deref(),
+            Some("work test -p rule -p spira-lc --bin rule --lib --test code -- c dir::a work::tests::b")
+        );
+    }
+
+    #[test_id(ttk8r5s)]
+    #[test]
+    fn a_name_no_filter_can_carry_runs_the_whole_targets_and_no_failing_test_composes_nothing() {
+        assert_eq!(
+            check_command("FAIL rule::code c\nFAIL rule::code odd$(x)\n").as_deref(),
+            Some("work test -p rule --test code")
+        );
+        assert_eq!(check_command("error[E0425]: cannot find value `x`\n"), None);
+        assert_eq!(
+            check_command("FAIL rule::code c\nFAIL dir:spira-runtime d::e\n"),
+            None
+        );
+    }
 
     #[test_id(tokpy12)]
     #[test]
