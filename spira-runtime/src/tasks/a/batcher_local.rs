@@ -84,7 +84,7 @@
 //! | `batcher.local.stage` / `.stage_test` | unit | wall secs | staged batch | hypervisor full (`io.rs:1881`, `:1906`) |
 //! | `batcher.local.eject` | store | 30 s | batch + bead | not in round (`io.rs:1600`, `:1628`) |
 //! | `batcher.local.eject_red` | store | 30 s | batch + members | not in round |
-//! | `batcher.local.withdraw` | store | 10 s | bead + version | state ≠ CERTIFIED (`io.rs:851-887`) |
+//! | `batcher.local.withdraw` | store | 30 s | bead + version | state ≠ CERTIFIED, or a tip other than the conflicting one |
 //! | `batcher.local.rebase_stale` | unit | 600 s (unverified) | bead + base sha | not due (`io.rs:178`) |
 //! | `batcher.local.image_build` | unit (class `image-build`) | `SPIRA_BATCHER_WALL_SECS` | `<repo>:image:<tag>` | a second build of the same tag |
 //! | `batcher.local.image_clean` | git | 60 s | `<repo>:image:<tag>:clean` | the tag's build is running (also asked by each tick's sweep of leftover checkouts) |
@@ -119,7 +119,7 @@
 //! Release rollback restores `spira-rounds-prod`. Per task, `Observe` mode (S4) journals every effect above as `effect.shadowed`. The repo-level stop (`world.sh unpause --repo <r> --lanes rounds`) keeps working in both.
 //!
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use batcher::core;
 use batcher_cut::attribute::Attribution;
@@ -210,7 +210,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (IMAGE_REWORK, 30_000),
     (EJECT, 30_000),
     (EJECT_GATE_RED, 30_000),
-    (WITHDRAW, 10_000),
+    (WITHDRAW, 30_000),
     (REBASE_STALE, UNIT_START_DEADLINE_MS),
     (CERTIFY, UNIT_START_DEADLINE_MS),
     (runtime::units::UNIT_STOP, UNIT_START_DEADLINE_MS),
@@ -1276,6 +1276,12 @@ pub struct Leg {
     /// The kept build log an image rework quotes, and removes.
     #[serde(default)]
     pub log: String,
+    /// The members of the open rounds a stacked assemble builds on.
+    #[serde(default)]
+    pub below: Vec<String>,
+    /// What a withdraw records on the member it returns.
+    #[serde(default)]
+    pub conflict: batcher_cut::io::MergeConflict,
 }
 
 /// Where the corpus leg `unit` of the round tree `wt` keeps its results.
@@ -1315,6 +1321,9 @@ pub struct Assembled {
     /// Members whose merge conflicted with the base itself: the rebase path's.
     #[serde(default)]
     pub base_conflicts: Vec<String>,
+    /// What git said of each member in `conflicts`, by id.
+    #[serde(default)]
+    pub details: BTreeMap<String, batcher_cut::io::MergeConflict>,
     /// What the assemble cleared from the round tree's path before building there.
     #[serde(default)]
     pub cleared: Option<String>,
@@ -2788,6 +2797,12 @@ impl Machine<'_> {
                     .flat_map(|r| r.members.iter().map(|(id, _)| id.as_str())),
             )
             .collect();
+        let below: Vec<String> = if onto.is_empty() {
+            Vec::new()
+        } else {
+            let ids: BTreeSet<&str> = held.iter().copied().collect();
+            ids.into_iter().map(str::to_string).collect()
+        };
         let (repo, refused, refused_out) = self.without_refused(repo);
         let repo = Repo {
             pool: repo
@@ -2859,6 +2874,7 @@ impl Machine<'_> {
                         round_key: key,
                         base: repo.base_sha.clone(),
                         onto,
+                        below,
                         ..Leg::on(self.repo)
                     }
                     .act(ASSEMBLE),
@@ -3976,6 +3992,7 @@ impl Machine<'_> {
                         head: tip.clone(),
                         key: format!("{id}:{version}"),
                         why: format!("conflicted with the round {streak} cuts running"),
+                        conflict: a.details.get(id).cloned().unwrap_or_default(),
                         versions: [(id.clone(), version)].into(),
                         ..Leg::on(self.repo)
                     }
@@ -5902,10 +5919,41 @@ pub mod edge {
             )
         };
         let cleared = io::worktree_reset(repo, &wt, &at)?;
-        let merges: BTreeMap<String, batcher::core::MergeResult> = sorted
-            .iter()
-            .map(|m| (m.id.clone(), io::merge_member(env, &wt, &m.id, &m.tip)))
-            .collect();
+        let named: Vec<&str> = sorted.iter().map(|m| m.id.as_str()).collect();
+        let round = format!("{} of {}", leg.key, named.join(" "));
+        let mut merges = BTreeMap::new();
+        let mut conflicts = Vec::new();
+        let mut base_conflicts = Vec::new();
+        let mut details = BTreeMap::new();
+        let mut ahead = leg.below.clone();
+        for m in &sorted {
+            let merged = io::merge_member(env, &wt, &m.id, &m.tip);
+            match merged {
+                batcher::core::MergeResult::Ok => ahead.push(m.id.clone()),
+                batcher::core::MergeResult::Conflict => {
+                    let with_base = io::base_conflict(repo, &base, &m.tip);
+                    if with_base.is_some() {
+                        base_conflicts.push(m.id.clone());
+                    }
+                    conflicts.push((m.id.clone(), m.tip.clone()));
+                    details.insert(
+                        m.id.clone(),
+                        io::MergeConflict {
+                            tip: m.tip.clone(),
+                            base: base.clone(),
+                            landing_ref: repo.base.clone(),
+                            round: round.clone(),
+                            base_files: with_base.unwrap_or_default(),
+                            round_files: io::conflict_files(&wt, "HEAD", &m.tip)
+                                .unwrap_or_default(),
+                            ahead: ahead.clone(),
+                        },
+                    );
+                }
+                _ => {}
+            }
+            merges.insert(m.id.clone(), merged);
+        }
         let combined = batcher::core::combine(&batcher::core::CombineInput {
             pool: &sorted,
             merges: &merges,
@@ -5913,16 +5961,6 @@ pub mod edge {
             sequenced: &sequenced,
             siblings: &BTreeMap::new(),
         });
-        let conflicts = sorted
-            .iter()
-            .filter(|m| merges.get(&m.id) == Some(&batcher::core::MergeResult::Conflict))
-            .map(|m| (m.id.clone(), m.tip.clone()))
-            .collect::<Vec<_>>();
-        let base_conflicts = conflicts
-            .iter()
-            .filter(|(_, tip)| io::base_conflict(repo, &base, tip).is_some())
-            .map(|(id, _)| id.clone())
-            .collect();
         Ok(Assembled {
             merged: combined
                 .merged
@@ -5934,6 +5972,7 @@ pub mod edge {
             base,
             conflicts,
             base_conflicts,
+            details,
             cleared,
         })
     }
@@ -6142,7 +6181,7 @@ pub mod edge {
 
     /// [`withdraw`] in a resolved environment.
     pub fn withdraw_on(env: &Env, leg: &Leg) {
-        io::lc_withdraw(env, &leg.bead);
+        io::lc_withdraw_conflict(env, &leg.bead, &leg.conflict, &leg.why);
     }
 
     /// `rebase-stale <bead> <repo>`, as a unit.

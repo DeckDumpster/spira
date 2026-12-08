@@ -24,6 +24,8 @@ pub enum ReturnedReason {
     BatchEjected,
     /// queue mode: as `BatchEjected`, and the member's own tip is what a round judged red.
     BatchEjectedRed,
+    /// queue mode: the member did not merge into the round being cut.
+    BatchConflict,
     /// queue mode: this member was not itself red, but was stacked (design stacked-
     /// dependents-2026-09-28 §1) on a prerequisite that was ejected from the same round —
     /// the cascade §3 describes: "the batch machine's SETTLED emits returned for the
@@ -41,6 +43,7 @@ impl ReturnedReason {
             ReturnedReason::PushRejected => "push-rejected",
             ReturnedReason::BatchEjected => "batch-ejected",
             ReturnedReason::BatchEjectedRed => "batch-ejected-red",
+            ReturnedReason::BatchConflict => "batch-conflict",
             ReturnedReason::BaseWithdrawn => "base-withdrawn",
         }
     }
@@ -53,6 +56,7 @@ impl ReturnedReason {
             "push-rejected" => ReturnedReason::PushRejected,
             "batch-ejected" => ReturnedReason::BatchEjected,
             "batch-ejected-red" => ReturnedReason::BatchEjectedRed,
+            "batch-conflict" => ReturnedReason::BatchConflict,
             "base-withdrawn" => ReturnedReason::BaseWithdrawn,
             _ => return None,
         })
@@ -212,12 +216,13 @@ impl HoldCause {
 mod tests {
     use super::*;
 
-    const ALL_RETURNED: [ReturnedReason; 6] = [
+    const ALL_RETURNED: [ReturnedReason; 7] = [
         ReturnedReason::PrClosedUnmerged,
         ReturnedReason::PrChangesRequested,
         ReturnedReason::PushRejected,
         ReturnedReason::BatchEjected,
         ReturnedReason::BatchEjectedRed,
+        ReturnedReason::BatchConflict,
         ReturnedReason::BaseWithdrawn,
     ];
     const ALL_GATE_RED: [GateRedReason; 6] = [
@@ -286,6 +291,20 @@ mod tests {
         for r in ALL_HOLD_CAUSE {
             assert_eq!(HoldCause::from_str(r.as_str()), Some(r));
         }
+    }
+
+    #[test_id(talojhm)]
+    #[test]
+    fn a_merge_conflict_return_is_named_and_serialises_by_that_name() {
+        assert_eq!(ReturnedReason::BatchConflict.as_str(), "batch-conflict");
+        assert_eq!(
+            ReturnedReason::from_str("batch-conflict"),
+            Some(ReturnedReason::BatchConflict)
+        );
+        assert_eq!(
+            serde_json::to_string(&ReturnedReason::BatchConflict).unwrap(),
+            "\"batch-conflict\""
+        );
     }
 
     #[test_id(tkqk32v)]

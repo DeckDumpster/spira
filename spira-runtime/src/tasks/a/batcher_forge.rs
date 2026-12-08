@@ -630,6 +630,7 @@ impl Machine<'_> {
                         bead: id.clone(),
                         key: format!("{id}:{version}"),
                         why: format!("conflicted with the round {n} cuts running"),
+                        conflict: a.details.get(id).cloned().unwrap_or_default(),
                         versions: [(id.clone(), version)].into(),
                         ..Leg::on(self.repo)
                     }

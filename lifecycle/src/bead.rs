@@ -5316,12 +5316,13 @@ mod tests {
         GateRedReason::PhantomBeadId,
         GateRedReason::ImageBuild,
     ];
-    const ALL_RETURNED_REASONS: [ReturnedReason; 6] = [
+    const ALL_RETURNED_REASONS: [ReturnedReason; 7] = [
         ReturnedReason::PrClosedUnmerged,
         ReturnedReason::PrChangesRequested,
         ReturnedReason::PushRejected,
         ReturnedReason::BatchEjected,
         ReturnedReason::BatchEjectedRed,
+        ReturnedReason::BatchConflict,
         ReturnedReason::BaseWithdrawn,
     ];
     #[test_id(t9zqbzq)]
