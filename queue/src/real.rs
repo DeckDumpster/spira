@@ -3078,6 +3078,19 @@ impl Lc for RealLc {
             Err((rc, out.trim().to_string()))
         }
     }
+    fn live_mends(&self, batch: &str) -> Result<Vec<(u32, String)>, String> {
+        let out = self.stdout(&["mending", "list", "--batch", batch, "--live"])?;
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&out).map_err(|e| format!("spira-lc mending list: {e}"))?;
+        rows.iter()
+            .map(|r| {
+                let pass = r["pass"].as_u64().and_then(|p| u32::try_from(p).ok());
+                pass.zip(r["suite"].as_str())
+                    .map(|(p, s)| (p, s.to_string()))
+                    .ok_or_else(|| format!("spira-lc mending list: no pass or suite in {r}"))
+            })
+            .collect()
+    }
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String> {
         let out = self.stdout(&[
             "mending",

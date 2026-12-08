@@ -66,7 +66,8 @@ the queued modes.
 6. **Judge.** If the pass is red, each red goes to its [`mender`](../../mender/README.md), which alone
    decides who caused it and asks for any rerun it needs. The batcher does what the mender answers: a
    returned member is ejected through `queue round eject` and goes back to its dwarf, and the survivors are
-   judged again on only the suites that were red. With no answer the round is held.
+   judged again on only the suites that were red. With no answer the round is held. While a red's mender
+   is still working, no further pass starts on the same member tips.
 
 7. **Land.** `queue round land` requires a certificate for exactly the head's tree, then fast-forwards the
    local landing ref. Only a certificate written by a green round, or a lint-only one, counts; a gate's

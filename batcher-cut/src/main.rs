@@ -829,6 +829,25 @@ impl drive::RoundOps for LiveOps<'_> {
         Ok(carried)
     }
 
+    fn live_mender_reds(&mut self) -> Result<Vec<String>, String> {
+        let Some(batch) = self.batch else {
+            return Ok(vec![]);
+        };
+        let env = self.env;
+        let mut lc = endpass::LcMenders {
+            env,
+            batch,
+            pass: 0,
+            serve: None,
+        };
+        endpass::retried(&mut lc, mend_deadline()?, |_| {
+            Ok(endpass::live_reds(
+                &endpass::all_rows(env, batch)?,
+                batch_pass(env, batch)?,
+            ))
+        })
+    }
+
     fn mender_returns(&self) -> Vec<batcher::mender::Failure> {
         let Some(batch) = self.batch else {
             return vec![];

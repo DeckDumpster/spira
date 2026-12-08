@@ -40,6 +40,7 @@
 //! | Assembling | `assemble` ok, merged empty / held key | Idle |
 //! | Assembling | `assemble` ok | Opened (`round_open`) |
 //! | Opened | `round_open` ok | Certifying (one pass; green is the certificate) |
+//! | Corpus, Certifying | the leg is unlisted for two observes with no `unit.ran`, and the queue recorded its pass red | Attributing from that pass's kept results; no pass is started |
 //! | Corpus, Attributing, Certifying | the leg's unit fails to start, or is unlisted for two observes with no `unit.ran` | the same state with the leg started once more; the second time Done (`abandon` naming the leg, pace Infra) |
 //! | Corpus | `unit.ran` red | Attributing (`eject` + re-run leg) |
 //! | Corpus | `unit.ran` green | Mending if menders open, else Certifying |
@@ -59,6 +60,7 @@
 //! | Certifying | `unit.ran` exit 75, the VM lost under the pass | Certifying (`certify` again: same head, a new VM), at most [`LOST_VM_RECERTIFIES`] times; then Done (pace Infra, the round left open, never abandoned) (sp-e30jhh) |
 //! | Certifying | `unit.ran` exit 77, the VM produced no output | Certifying (`certify` again, a fresh VM), at most [`NO_OUTPUT_RECERTIFIES`] times; then Done (pace Infra, the round parked open, never abandoned) |
 //! | Certifying | `unit.ran` exit 78, the host round slot stayed taken past the run's wall | Certifying (`certify` again: same head), at most [`HOST_SLOT_HELD_RECERTIFIES`] times; then Done (pace Infra, the round left open, one operator note naming the round, its head and the holder) |
+//! | Certifying | `unit.ran` exit 81, a mender of the last pass is still working on the same tips | Attributing, `after_certify` (the leg waits for the mender; no pass is run) |
 //! | Certifying | `unit.ran` exit 80, another certify of the round is running | Certifying (`certify` held until no pass of the round runs, then again; nothing judged, no pause) |
 //! | Landing | observe: no `land` in flight (a restart) | Landing (`lc_certify`, `land` again; each walks the store's own state) |
 //! | Landing | observe: batch settled LANDED in the lifecycle | forgotten, after `supersede_reds` with the round's members (ABANDONED: forgotten, nothing asked) |
@@ -2614,7 +2616,7 @@ impl Machine<'_> {
             return;
         }
         self.rc.leg_missing += 1;
-        if self.rc.leg_missing >= LEG_MISSING_OBSERVES {
+        if self.rc.leg_missing >= LEG_MISSING_OBSERVES && !self.lost_leg_ran_red(repo) {
             self.leg_unstarted(&format!("its unit {leg} is not running and sent no result"));
         }
     }
@@ -3576,6 +3578,9 @@ impl Machine<'_> {
             (State::Certifying, false) if exit == Exit::Code(queue::ops::round::HOST_SLOT_HELD) => {
                 self.host_slot_held(out)
             }
+            (State::Certifying, false) if exit == Exit::Code(queue::ops::round::MENDER_LIVE) => {
+                self.attribute_the_certify()
+            }
             (State::Certifying, false)
                 if self.rc.attributed
                     && certify_red_evidence(out) == (None, Vec::new())
@@ -3584,15 +3589,36 @@ impl Machine<'_> {
                 self.certify_faulted(exit, out)
             }
             (State::Certifying, false) => {
-                self.rc.attributed = true;
                 if self.rc.pass_red.is_empty() {
                     self.rc.pass_red = pass_red_of(out);
                 }
-                self.go(Trigger::CertifyRedFirst);
-                self.attribute_after_certify();
+                self.attribute_the_certify()
             }
             _ => {}
         }
+    }
+
+    fn attribute_the_certify(&mut self) {
+        self.rc.attributed = true;
+        self.go(Trigger::CertifyRedFirst);
+        self.attribute_after_certify();
+    }
+
+    /// A lost leg whose pass the queue recorded red did run: that red goes to its mender.
+    fn lost_leg_ran_red(&mut self, repo: &Repo) -> bool {
+        if self.rc.attributed || !matches!(self.rc.state, State::Corpus | State::Certifying) {
+            return false;
+        }
+        let Some(open) = self.rc.batch.as_deref().and_then(|b| {
+            repo.open_rounds()
+                .find(|r| r.id == b && r.red && !r.driven && r.head == self.rc.leg_head)
+        }) else {
+            return false;
+        };
+        self.rc.attributed = true;
+        self.rc.leg_missing = 0;
+        self.recorded_red(open);
+        true
     }
 
     /// `queue round certify` exited non-zero naming no verdict, no suite and no red output, after

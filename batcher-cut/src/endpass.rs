@@ -71,6 +71,14 @@ fn live(r: &Row) -> bool {
     matches!(r.state.as_str(), "WAITING" | "MENDING")
 }
 
+/// The suites of `pass` whose mender is still working; pass 0 holds merge rows, which are no red.
+pub fn live_reds(rows: &[Row], pass: u32) -> Vec<String> {
+    rows.iter()
+        .filter(|r| pass > 0 && r.pass == pass && live(r))
+        .map(|r| r.suite.clone())
+        .collect()
+}
+
 fn outcome(state: &str) -> Option<Outcome> {
     Some(match state {
         "MENDED" => Outcome::Mended,

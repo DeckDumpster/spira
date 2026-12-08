@@ -54,6 +54,13 @@ pub const HOST_SLOT_HELD: i32 = 78;
 /// the caller waits for that pass's verdict instead of judging anything.
 pub const CERTIFY_BUSY: i32 = 80;
 
+/// certify's exit when a mender of the last pass's red is still working on the same member tips:
+/// no pass was started, and the caller waits for that mender.
+pub const MENDER_LIVE: i32 = 81;
+
+/// The round record's `pass-members`: the members and tips the last pass started with.
+const PASS_MEMBERS: &str = "pass-members";
+
 /// eject's and rebuild's exit when a pass of the round is still running: nothing changed, and the
 /// caller issues the same verb again once no pass is running.
 pub const PASS_RUNNING: i32 = 79;
@@ -4054,6 +4061,39 @@ pub(super) fn certify(
     rc
 }
 
+/// A pass on the tips of the last one, while its red's mender works, would only repeat the red.
+fn held_by_mender(w: &World, label: &str, batch: &str, kv: &Kv) -> Option<i32> {
+    let moved = kv
+        .get(PASS_MEMBERS)
+        .is_some_and(|m| m != render_members(&kv.members()));
+    if moved {
+        return None;
+    }
+    let live = match w.lc.live_mends(batch) {
+        Ok(live) => live,
+        Err(e) => {
+            w.err(format!(
+                "queue {label}: cannot read the menders of {batch}: {e} — no pass was started"
+            ));
+            return Some(FAIL);
+        }
+    };
+    let (pass, _) = w.lc.batch_pass(batch)?;
+    let reds: Vec<&str> = live
+        .iter()
+        .filter(|(p, _)| pass > 0 && *p == pass)
+        .map(|(_, suite)| suite.as_str())
+        .collect();
+    if reds.is_empty() {
+        return None;
+    }
+    w.err(format!(
+        "queue {label}: the mender of {} is still working on pass {pass} of {batch} — no pass was started on the same tips",
+        reds.join(", ")
+    ));
+    Some(MENDER_LIVE)
+}
+
 /// Whether `head` is the recorded base with the recorded members merged in and nothing else:
 /// every member tip is under it, and each commit it adds over the base that is not a merge belongs
 /// to a member.
@@ -4237,6 +4277,13 @@ fn certify_pass(
                 pass_verdict_event(w, batch, &left, true),
             );
         }
+        if attest.is_none() {
+            if let Some(rc) = held_by_mender(w, label, batch, &kv) {
+                return rc;
+            }
+        }
+        let members = render_members(&kv.members());
+        set(&mut kv, PASS_MEMBERS, &members);
         let head_tree = w.git.rev_parse(&wt, "HEAD^{tree}");
         let rerun = (attest.is_none() && !gate::own::declares_own_testenv(&wt))
             .then(|| {
