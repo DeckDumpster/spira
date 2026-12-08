@@ -2061,7 +2061,8 @@ pub mod edge {
             requested_by: "",
         };
         let bd = mail::bead::BdCli { conn_retries: 1 };
-        mail::cmds::send(&bd, env, &args, format!("## {}\n{}\n", s.repo, s.body))
+        let body = format!("## Note\nRepository: {}\n{}\n", s.repo, s.body);
+        mail::cmds::send(&bd, env, &args, body)
             .map(|o| o.delivered_path.display().to_string())
     }
 
