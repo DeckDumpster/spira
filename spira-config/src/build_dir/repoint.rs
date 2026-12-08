@@ -527,4 +527,32 @@ mod tests {
             "a variable cargo compares is cargo's to judge"
         );
     }
+
+    #[test_id(tj6b08b)]
+    #[test]
+    fn a_crate_with_a_build_script_is_re_pointed_but_keeps_its_dep_infos_time() {
+        let built_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(7);
+        for (name, manifest, script, freshened) in [
+            ("default", "[package]\n", true, false),
+            ("named", "[package]\nbuild = \"gen.rs\"\n", false, false),
+            ("off", "[package]\nbuild = false\n", true, true),
+        ] {
+            let f = fixture(&format!("repoint-script-{name}"));
+            std::fs::write(f.root.join("a/Cargo.toml"), manifest).unwrap();
+            if script {
+                std::fs::write(f.root.join("a/build.rs"), "fn main() {}").unwrap();
+            }
+            let path = f.unit.join("dep-lib-a");
+            set_modified(&path, built_at).unwrap();
+            assert!(run(&f).crates.is_empty(), "{name}");
+            let now = parse(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(now.files[1].path, f.root.join(INCLUDE), "{name}");
+            let want = match freshened {
+                true => SystemTime::UNIX_EPOCH,
+                false => built_at,
+            };
+            let at = std::fs::metadata(&path).unwrap().modified().unwrap();
+            assert_eq!(at, want, "{name}");
+        }
+    }
 }

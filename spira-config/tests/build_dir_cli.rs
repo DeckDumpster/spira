@@ -1321,6 +1321,55 @@ fn a_tree_whose_workspace_manifest_alone_differs_does_not_run_the_other_trees_te
     );
 }
 
+/// A unit of `crate-a`, built before the stamp, whose dep-info names a file the record does not.
+fn unmatched_unit(dir: &Path) -> PathBuf {
+    let u = unit(
+        dir,
+        "crate-a-0123456789abcdef",
+        Some(std::time::SystemTime::now() - Duration::from_secs(3600)),
+    );
+    let read = b"src/gone.rs";
+    let mut dep_info = vec![1, 0, 0, 0, 0xff, 1, 1, 0, 0, 0, 0];
+    dep_info.extend((read.len() as u32).to_le_bytes());
+    dep_info.extend(read);
+    dep_info.extend([0, 0, 0, 0, 0]);
+    std::fs::write(u.join("dep-lib-crate_a"), dep_info).unwrap();
+    u
+}
+
+#[test_id(t20ac4u)]
+#[test]
+fn a_unit_the_lease_cannot_match_is_removed_and_reported() {
+    let b = setup("bdcli-unmatched");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let u = unmatched_unit(&d);
+    let said = clean_tree(&b, &d);
+    assert!(!u.exists(), "{said}");
+    let act = only_act(&d);
+    assert_eq!(kind(&act), ("unmatched-units", "not-shown-to-match"));
+    assert_eq!(act.crates, ["crate-a"]);
+}
+
+#[test_id(tkmj1ah)]
+#[test]
+fn a_unit_that_cannot_be_removed_fails_the_clean_and_leaves_no_record_to_trust_it_by() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = setup("bdcli-unremovable");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let u = unmatched_unit(&d);
+    let parent = u.parent().unwrap();
+    let mode = |m| std::fs::set_permissions(parent, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let failed = try_clean_as(&b, &d, false);
+    mode(0o755);
+    failed.expect_err("the unit stays, so the clean has failed");
+    assert_eq!(report(&d).failed.unwrap().step, "repoint");
+    assert!(!d.join(".unit-tests-built-manifest").exists());
+    assert_eq!(missing_record_inputs(&b, &d), ["repoint-unfinished"]);
+}
+
 /// `a` includes `shared/x.txt` from outside its package, in its library and in an integration
 /// test; `b` depends on `a`. Built and released in checkout `A`, then copied to `B`.
 struct TwoCheckouts {

@@ -2348,6 +2348,8 @@ pub fn clean_series(
 pub const BUILT_RECORD: &str = ".unit-tests-built-manifest";
 /// Written before a lease's clean hashes anything: its mtime is the time [`repoint`] gives.
 const CLEAN_BEGAN: &str = ".unit-tests-clean-began";
+/// Where [`BUILT_RECORD`] waits while [`repoint`] judges the units it describes.
+const BUILT_UNJUDGED: &str = ".unit-tests-built-unjudged";
 pub const BUILT_STAMP: &str = ".unit-tests-built-stamp";
 /// Why [`BUILT_RECORD`] is gone; [`CLEAN_SCRIPT`] reads it into a `missing-record` act's inputs.
 const BUILT_GONE: &str = ".unit-tests-built-gone";
@@ -2420,12 +2422,29 @@ fn repoint_after_clean(
         return Ok(());
     }
     let judged = (|| {
+        // Until every unit is judged no record vouches for them: an error or a death here leaves
+        // the next lease to clean the workspace.
+        let aside = match std::fs::rename(dir.join(BUILT_RECORD), dir.join(BUILT_UNJUDGED)) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(format!("cannot set the record aside: {e}")),
+        };
+        if aside {
+            std::fs::write(dir.join(BUILT_GONE), "repoint-unfinished\n")
+                .map_err(|e| format!("cannot say why the record is aside: {e}"))?;
+        }
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let dir = dir.canonicalize().map_err(|e| e.to_string())?;
         let began = began.ok_or("cannot tell when the clean began")?;
         let units = fingerprint_dirs(&dir);
         let record = repoint::read_record(&record);
-        repoint::repoint(&root, &dir, &units, &members, record, began)
+        let removed = repoint::repoint(&root, &dir, &units, &members, record, began)?;
+        if aside {
+            std::fs::rename(dir.join(BUILT_UNJUDGED), dir.join(BUILT_RECORD))
+                .and_then(|()| std::fs::remove_file(dir.join(BUILT_GONE)))
+                .map_err(|e| format!("cannot restore the record: {e}"))?;
+        }
+        Ok::<_, String>(removed)
     })();
     let result = match judged {
         Ok(removed) => {
