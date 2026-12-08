@@ -430,3 +430,63 @@ fn suspension_reminders_and_hold_sweep_wake_on_what_they_did_before_and_look_at_
         ["locks/lifecycle/", "history/", "deliveries/", "asks/"]
     );
 }
+
+#[test_id(tki6924)]
+#[test]
+fn the_live_reads_of_reconciler_are_all_declared() {
+    let (_dir, world, _) = world_told("{}");
+    let read = [(
+        "reconciler".to_string(),
+        [
+            "lifecycle/",
+            "readiness/",
+            "batches/",
+            "planning/",
+            "gates/",
+            "deliveries/",
+            "locks/lifecycle/",
+            "history/",
+            "facts/sp-qsgnea/",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+    )]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test_id(tgnj6n1)]
+#[test]
+fn the_live_reads_of_steward_change_are_all_declared() {
+    let (_dir, world, _) = world_told("{}");
+    let read = [(
+        "steward-change".to_string(),
+        [
+            "facts/sp-9pww3k/",
+            "lifecycle/",
+            "locks/lifecycle/",
+            "planning/",
+            "readiness/",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+    )]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
