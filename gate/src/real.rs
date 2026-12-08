@@ -2569,7 +2569,7 @@ mod tests {
             .find(|e| e.is_dir())
             .unwrap();
         let locked = entry.join("debug/deps/libx.rlib");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0)).unwrap();
         let next = gate_tree(&p, ".gate.r.next");
         assert_eq!(
             prepare(&p, &next, None),
