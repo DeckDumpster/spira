@@ -320,7 +320,6 @@ struct LiveOps<'a> {
     own_commits: vm::RoundCommits,
     tips: BTreeMap<String, String>,
     first_red: Option<u64>,
-    key: String,
     batch: Option<&'a str>,
     /// Members whose conflict a mender settles before the first pass; out of the tree until then.
     pending: std::collections::BTreeSet<String>,
@@ -1135,12 +1134,6 @@ fn stabilize_round(
             .map(|m| (m.id.clone(), m.tip.clone()))
             .collect(),
         first_red: None,
-        key: batcher::core::round_key(
-            &members
-                .iter()
-                .map(|m| (m.id.clone(), m.tip.clone()))
-                .collect::<Vec<_>>(),
-        ),
         batch,
         pending,
         mended: false,
@@ -2316,7 +2309,6 @@ impl<'a> judge::Edge for LiveEdge<'a> {
             own_commits,
             tips: self.given.iter().cloned().collect(),
             first_red: None,
-            key: batcher::core::round_key(&self.given),
             batch: o.batch.as_deref(),
             pending: Default::default(),
             mended: false,
