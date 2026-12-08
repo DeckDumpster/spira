@@ -1172,7 +1172,7 @@ fn certify_voids_a_stale_certification_first_and_leaves_a_current_one_alone() {
                 "sp-s",
                 "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
                 "pass",
-                "keyA"
+                "queue-submit"
             ]
         )
         .code,
@@ -1186,6 +1186,89 @@ fn certify_voids_a_stale_certification_first_and_leaves_a_current_one_alone() {
         )
     );
     assert_eq!(f.events[0].4, "lifecycle-cert", "default actor");
+}
+
+const REPLACED_TIP: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+const HELD_TIP: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+
+fn certified_at_the_held_tip() -> Fake {
+    let mut f = Fake::default();
+    let r = f.bead("sp-late", BeadState::Certified);
+    r.tip = Some(HELD_TIP.into());
+    r.gate_key = Some("keyB".into());
+    f
+}
+
+fn assert_late_gate_verdict_changes_nothing(outcome: &str, detail: &str) {
+    let mut f = certified_at_the_held_tip();
+    let a = go(
+        &mut f,
+        "certify",
+        &["sp-late", REPLACED_TIP, outcome, detail, "gate"],
+    );
+    assert!(f.events.is_empty(), "{outcome}: {:?}", f.events);
+    let row = &f.beads["sp-late"];
+    assert_eq!(
+        (row.state, row.tip.as_deref(), row.gate_key.as_deref()),
+        (BeadState::Certified, Some(HELD_TIP), Some("keyB")),
+        "{outcome}"
+    );
+    let (kind, said) = a.cert_log.unwrap();
+    assert_eq!((a.code, kind.as_str()), (REFUSED, "skip"), "{outcome}");
+    assert!(said.contains(HELD_TIP), "{said}");
+    assert!(
+        a.stderr.contains(&format!("tip mismatch: held {HELD_TIP}")),
+        "the gate logs a stale verdict by these words: {}",
+        a.stderr
+    );
+}
+
+#[test_id(tf4dm4v)]
+#[test]
+fn certify_refuses_a_late_gate_pass_for_a_tip_a_certified_row_replaced() {
+    assert_late_gate_verdict_changes_nothing("pass", "keyA");
+}
+
+#[test_id(t2c8aqm)]
+#[test]
+fn certify_refuses_a_late_gate_red_for_a_tip_a_certified_row_replaced() {
+    assert_late_gate_verdict_changes_nothing("red", "branch-red");
+}
+
+#[test_id(tpc2ui0)]
+#[test]
+fn certify_refuses_a_late_gate_non_verdict_for_a_tip_a_certified_row_replaced() {
+    assert_late_gate_verdict_changes_nothing("infra", "timeout");
+    assert_late_gate_verdict_changes_nothing("nothing", "certifies-nothing");
+}
+
+#[test_id(tjjesjz)]
+#[test]
+fn certify_moves_a_certified_row_to_the_branch_tip_queue_submit_or_the_landing_pass_gated() {
+    for (args, gate_key) in [
+        (&["pass", "queue-submit"][..], "queue-submit"),
+        (&["pass", "gate", "landing-pass"][..], "gate"),
+    ] {
+        let mut f = certified_at_the_held_tip();
+        let a = go(
+            &mut f,
+            "certify",
+            &[&["sp-late", REPLACED_TIP][..], args].concat(),
+        );
+        assert_eq!(a.code, APPLIED, "{args:?}: {a:?}");
+        assert_eq!(
+            (f.state("sp-late"), f.beads["sp-late"].tip.as_deref()),
+            ("CERTIFIED", Some(REPLACED_TIP))
+        );
+        let kinds: Vec<&str> = f.events.iter().map(|e| e.5.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                format!(r#"{{"Submit":{{"tip":"{REPLACED_TIP}"}}}}"#),
+                format!(r#"{{"GatePass":{{"tip":"{REPLACED_TIP}","gate_key":"{gate_key}"}}}}"#),
+            ]
+        );
+    }
 }
 
 #[test_id(tdben6i)]
