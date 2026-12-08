@@ -1779,6 +1779,8 @@ pub(crate) fn call_request(
         }
         None => within(wait, run),
     };
+    let in_time =
+        in_time.and_then(|ans| cut_if_given_up(ans, abandonable, received.elapsed() >= limit));
     let worked = (handed, Instant::now());
     let ans = in_time.unwrap_or_else(|lost| {
         cut_at = (lost == NoAnswer::Timeout).then_some(limit);
@@ -2430,6 +2432,16 @@ fn spend_watch_wait(argv: &mut Vec<String>, spent: Duration) {
     match at {
         Some(i) => argv[i + 1] = left,
         None => argv.extend(["--wait-ms".to_string(), left]),
+    }
+}
+
+/// A read that answered cannot-tell once its deadline had passed gave up at it, racing the cut:
+/// answered as the cut, so the client retries it as one.
+fn cut_if_given_up(ans: Answer, read: bool, deadline_passed: bool) -> Result<Answer, NoAnswer> {
+    if read && deadline_passed && ans.code == crate::CANNOT_TELL {
+        Err(NoAnswer::Timeout)
+    } else {
+        Ok(ans)
     }
 }
 

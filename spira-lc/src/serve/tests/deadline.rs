@@ -978,3 +978,32 @@ fn a_content_read_a_client_does_not_call_a_read_runs_each_time_it_is_sent_under_
         "a read is never answered from the ledger"
     );
 }
+
+#[test_id(t62tm13)]
+#[test]
+fn a_read_that_gives_up_at_its_deadline_before_the_cut_is_answered_as_the_cut() {
+    let _env = testkit::env_read();
+    let gave_up = || crate::callers::Answer {
+        code: crate::CANNOT_TELL,
+        stderr: "spira-lc content: cannot tell: CannotTell(\"deadline\")\n".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        super::cut_if_given_up(gave_up(), true, true).map(|a| a.code),
+        Err(super::NoAnswer::Timeout),
+        "a read's cannot-tell at its deadline is the cut"
+    );
+    assert!(
+        super::cut_if_given_up(gave_up(), true, false).is_ok(),
+        "before the deadline it is the store's answer"
+    );
+    assert!(
+        super::cut_if_given_up(gave_up(), false, true).is_ok(),
+        "a write's cannot-tell may have applied"
+    );
+    let answered = crate::callers::Answer::out(0, "row".to_string());
+    assert!(
+        super::cut_if_given_up(answered, true, true).is_ok(),
+        "an answer that arrived is taken"
+    );
+}
