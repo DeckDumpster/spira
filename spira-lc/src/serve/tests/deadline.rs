@@ -982,6 +982,7 @@ fn a_content_read_a_client_does_not_call_a_read_runs_each_time_it_is_sent_under_
 #[test_id(t62tm13)]
 #[test]
 fn a_read_that_gives_up_at_its_deadline_before_the_cut_is_answered_as_the_cut() {
+    let _env = testkit::env_read();
     let gave_up = || crate::callers::Answer {
         code: crate::CANNOT_TELL,
         stderr: "spira-lc content: cannot tell: CannotTell(\"deadline\")\n".to_string(),
