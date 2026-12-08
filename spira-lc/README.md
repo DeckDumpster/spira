@@ -94,6 +94,7 @@ refused for everyone.
 | Reads and the operator mailbox, any persona | `ask`, `read`, `list`, `search`, `open-items` |
 | Writes to other beads, named personas only | `note-on`, `label-add`, `label-remove`, `dep-add`, `relate`, `reopen`, `close-other`, `file` |
 | Brokered tools, named personas only | `groom`, `incident`, `sop`, `census`, `queue`, `landing-pass`, `strand`, `fence`, `hel`, `mender`, each with a fixed list of subcommands |
+| A persona's finished pass, `groomer`, `mimir` and `ops` | `pass-done`, retained on `persona/<rune>/pass` |
 
 ### Configuration
 

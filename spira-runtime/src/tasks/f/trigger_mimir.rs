@@ -10,8 +10,8 @@
 //! # Observe
 //!
 //! `trigger.mimir.observe` returns a [`Snapshot`]: `open_triggers` (`Real::open_trigger_count`
-//! as the `content` query plus the `LcClient` list), `lane_admitted`, `lastpass` and `watermark`
-//! (the persona's own files), `landings_since_watermark` (`engine::parse_landing_ids` over
+//! as the `content` query plus the `LcClient` list), `lane_admitted`, `lastpass` (when the pass
+//! last heard finished on `persona/mimir/pass` ended, carried), `watermark` (the persona's file), `landings_since_watermark` (`engine::parse_landing_ids` over
 //! `git log` on the home repo and every `SPIRA_REPO_MAP` repo) and `invalid_closed_raw`
 //! (`strand::detectors::detect_invalid_closed`, in-process).
 //!
@@ -57,10 +57,11 @@ use serde::{Deserialize, Serialize};
 
 use mimir_trigger::engine;
 use mimir_trigger::observe as obs;
+use spira_pub::persona;
 use spira_store::lc_call::LcClient;
 
 use super::trigger_groom::{
-    config_input, config_of, dedup_labels, file_effect, guard, halted, run_file_with, walk,
+    dedup_labels, file_effect, guard, halted, heard_pass, run_file_with, walk, Look,
 };
 use super::{Bead, Cycle, Decision, Transition};
 use crate::watchers::carried;
@@ -235,12 +236,9 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
     })
 }
 
-/// The files a pass is decided from: both epoch files and the repository map.
+/// The files a pass is decided from: the watermark and the repository map.
 pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![
-        s.world.run_dir.join("mimir.lastpass"),
-        s.world.run_dir.join("mimir.watermark"),
-    ];
+    let mut files = vec![s.world.run_dir.join("mimir.watermark")];
     files.extend(crate::tasks::repo_map_files(s));
     files
 }
@@ -278,6 +276,8 @@ pub fn due(
 #[serde(default)]
 pub struct Carry {
     pub filed_at: Option<u64>,
+    #[serde(default)]
+    pub lastpass: i64,
 }
 
 fn gap_ms(config: &BTreeMap<String, String>) -> Option<u64> {
@@ -298,7 +298,8 @@ pub fn recently_filed(filed_at: Option<u64>, now: u64, config: &BTreeMap<String,
 
 /// `trigger.mimir.observe`: the snapshot `decide` reads.
 pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    let config = config_of(s)?;
+    let Look { config, lastpass } =
+        serde_json::from_str(&s.input).map_err(|e| format!("observe input: {e}"))?;
     let lc = LcClient::socket(&e.world.lc_socket);
     let reg = obs::registry(&config)?;
     let labels = obs::lane_labels(&config)?;
@@ -311,7 +312,7 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
         open_triggers: obs::open_trigger_count_on(&lc, &dedup_labels(&config, "SPIRA_MIMIR_LABEL")),
         lane_admitted: obs::lane_admitted(&reg, &labels.mimir, &labels),
         now: spira_config::vtime::now_epoch() as i64,
-        lastpass: obs::read_epoch(&run.join("mimir.lastpass")),
+        lastpass,
         watermark,
         landings_since_watermark: obs::landings_everywhere(&reg, &map_text, watermark),
         invalid_closed_raw: obs::invalid_closed_raw()?,
@@ -347,7 +348,10 @@ impl TriggerMimir {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("filed_at")];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Field("filed_at"),
+    runtime::rows::Part::Field("lastpass"),
+];
 
 impl Handler for TriggerMimir {
     fn interests(&self) -> &[EventKindTag] {
@@ -359,10 +363,12 @@ impl Handler for TriggerMimir {
             && ev.kind.tag == EFFECT_SUCCEEDED
             && crate::watchers::answered_effect(view, ev).as_deref() == Some(FILE)
         {
+            let carry = carried::<Carry>(view, &ev.stream, STATE);
             let mut out = super::commands(
-                &carried::<Carry>(view, &ev.stream, STATE),
+                &carry,
                 &Carry {
                     filed_at: Some(ev.at),
+                    ..carry.clone()
                 },
                 STATE,
                 vec![],
@@ -370,12 +376,17 @@ impl Handler for TriggerMimir {
             out.extend(gap_ms(&self.config).map(|gap| Command::Due { at: ev.at + gap }));
             return out;
         }
-        let filed_at = carried::<Carry>(view, &ev.stream, STATE).filed_at;
-        CYCLE.handle_due(
+        let carry = carried::<Carry>(view, &ev.stream, STATE);
+        let filed_at = carry.filed_at;
+        let lastpass = heard_pass(carry.lastpass, persona::MIMIR_TOPIC, ctx.delivered());
+        let mut out = CYCLE.handle_due(
             self.interval_ms,
             view,
             ev,
-            || config_input(&self.config),
+            || {
+                let config = self.config.clone();
+                serde_json::to_string(&Look { config, lastpass }).unwrap_or_default()
+            },
             |body| {
                 let Ok(snap) = serde_json::from_str::<Snapshot>(body) else {
                     return vec![];
@@ -409,7 +420,15 @@ impl Handler for TriggerMimir {
                     .ok()
                     .and_then(|snap| due(&snap, &self.config, filed_at, ev.at))
             },
-        )
+        );
+        if ev.stream.0 == STREAM && ev.kind.tag == TICK {
+            let next = Carry {
+                lastpass,
+                ..carry.clone()
+            };
+            out.extend(super::commands(&carry, &next, STATE, vec![]));
+        }
+        out
     }
 }
 

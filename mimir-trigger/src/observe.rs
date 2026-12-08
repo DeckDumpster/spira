@@ -112,8 +112,7 @@ pub fn lane_admitted(reg: &Registry, lane: &str, labels: &LaneLabels) -> bool {
     )
 }
 
-/// An epoch-seconds file a persona writes (`mimir.lastpass`, `groom.lastpass`): 0 when missing
-/// or not all digits.
+/// An epoch-seconds file a persona writes (`mimir.watermark`): 0 when missing or not all digits.
 pub fn read_epoch(path: &Path) -> i64 {
     std::fs::read_to_string(path)
         .ok()

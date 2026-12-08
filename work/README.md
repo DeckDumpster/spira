@@ -44,7 +44,7 @@ Verbs bound to the session's own bead (refused without `SPIRA_WORK_BEAD_ID`):
 Lane verbs are forwarded unbound and are run by the broker only when the persona's allow row names them:
 `ask`, `read`, `list`, `search`, `open-items`, `note-on`, `label-add`, `label-remove`, `dep-add`, `relate`,
 `reopen`, `close-other`, `file`, `groom`, `incident`, `sop`, `census`, `queue`,
-`landing-pass`, `strand`, `fence`, `hel`, `mender`.
+`landing-pass`, `strand`, `fence`, `hel`, `mender`, `pass-done`.
 
 Exit codes: 0 answered; 2 "cannot tell" (nothing was sent or no answer came; a retry is safe); 3 refused;
 `review` uses 124 for a timeout and 3 when it cannot run. Any other code is the broker's own.

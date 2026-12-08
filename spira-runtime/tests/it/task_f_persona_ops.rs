@@ -57,7 +57,7 @@ fn snap(head: &str, live: u32, draining: bool, pause: Pause) -> Snapshot {
 }
 
 fn nominal() -> Snapshot {
-    snap(NOMINAL, 0, false, Pause::Open)
+    snap("", 0, false, Pause::Open)
 }
 
 fn in_state(state: State) -> Carry {

@@ -211,15 +211,13 @@ alongside the partition labels (`--for builder` gives it those). The `covers:` l
 a guideline. Silence is indistinguishable from a pass pointed at the wrong thing, and that
 shape is exactly what this rule exists to surface (`law-absence-needs-a-positive-control`).
 
-**Write the lastpass stamp on every completed pass** (success or failure). The time trigger
-in `mimir-trigger` reads `{{RUN}}/mimir.lastpass` to decide whether enough time
-has elapsed since a pass last ran. It must not read the watermark for this purpose: when the
-census substrate is unreadable every pass holds the watermark, the elapsed-since-watermark
-grows without bound, and the time trigger fires on every subsequent tick (db-l85n). Write
-the stamp atomically before the watermark advance so a crash does not leave both missing:
+**Say the pass is finished, on every completed pass** (success or failure). The time trigger
+decides from it whether enough time has elapsed since a pass last ran. It must not read the
+watermark for this purpose: when the census substrate is unreadable every pass holds the
+watermark, the elapsed-since-watermark grows without bound, and the time trigger fires on every
+subsequent tick. Say it before the watermark advance so a crash does not leave both missing:
 
-    printf '%d\n' "$(date +%s)" > "{{RUN}}/mimir.lastpass.new" \
-        && mv "{{RUN}}/mimir.lastpass.new" "{{RUN}}/mimir.lastpass"
+    work pass-done
 
 **Advance the watermark only when the census succeeded.** The trigger deliberately left the
 watermark at its pre-trigger value so census could see the events that caused the trigger

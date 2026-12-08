@@ -1,5 +1,5 @@
 //! `persona.ops`: the Ops persona's sweep. Replaces `spira-ops-prod.service`
-//! (`dwarf --home <prod> ops --sweep --prompt -`, stdin from `run/ops-sweep-prompt.txt`), timer
+//! (`dwarf --home <prod> ops --sweep --prompt -`), timer
 //! 5 min. Pattern P2: a multi-state machine whose long leg, the Ops claude session, is a transient
 //! unit started by `unit.start` and finished by the `unit.ran` the units source submits.
 //! Contract: `wiki/projects/spira/designs/tasks/persona-ops.md`. The sweep's steps are
@@ -14,14 +14,15 @@
 //!
 //! # Tick
 //!
-//! Runs on what [`files`] names, at a pause's end, when a session ends, and a cadence after a red
+//! Runs on `persona/ops/pass` and what [`files`] names, at a pause's end, when a session ends, and a cadence after a red
 //! start (`SPIRA_RUNTIME_PERSONA_OPS_SECS`). Single-flight: a tick in any state but
 //! [`State::Idle`] is refused naming the state. Incident claims come through `sentinel.call`.
 //!
 //! # Observe
 //!
 //! `persona.ops.observe` returns a [`Snapshot`]: `halted` (the world's halt), `rune_present`
-//! (`runes/ops.rune`), `prompt_head` and `prompt` (the file `watch.tower` writes), `live` and `max` (`live` from the scheduler's own unit table, S6
+//! (`runes/ops.rune`), `prompt_head` and `prompt` (the sweep `watch.tower` last said it wants on
+//! `persona/ops/pass`, carried; empty when it said nominal or nothing), `live` and `max` (`live` from the scheduler's own unit table, S6
 //! `unit.facts`; `RUNE_SINGLE_FLIGHT`), `draining` (`world.draining`) and `pause` (the capacity
 //! pause: open, paused, or unknown, which fails closed).
 //!
@@ -52,12 +53,16 @@
 //!
 //! # Topics
 //!
+//! `persona/ops/pass` is heard message by message, not as the tick's coalesced delivery: a
+//! session's `finished` must not replace a `wanted` that came just before it. The prompt the unit
+//! reads is the brief's task file, written from the carried payload.
+//!
 //! The harness-red line is a condition, retained on
 //! `watch/persona.ops/all` until a session starts or the failing line changes.
 //!
 //! # Silence
 //!
-//! The idle tick is Observing → Idle on `SWEEP:NOMINAL`, halted, rune absent, or a snapshot head
+//! The idle tick is Observing → Idle on no wanted sweep, halted, rune absent, or a snapshot head
 //! already swept (its session started): the probe only,
 //! no ledger line, no Emit. Today's nominal `ops.log` line is dropped.
 //!
@@ -82,7 +87,9 @@ use runtime::sources::UNITS_STREAM;
 use runtime::units::{
     Exit, UnitHandle, UnitRan, UnitSpec, UnitState, UNIT_RAN, UNIT_START, UNIT_STOP,
 };
+use runtime::{TopicChanged, TOPIC_CHANGED, TOPIC_STREAM};
 use serde::{Deserialize, Serialize};
+use spira_pub::persona::{self, Pass};
 
 use super::{commands, Transition};
 use crate::watch_topics::{self, Standing, Watched};
@@ -131,8 +138,6 @@ pub const KEYS: &[&str] = &[
     "SPIRA_RESULTS_PRUNE_MAX",
 ];
 
-/// The first line of a prompt that means there is nothing to sweep.
-pub const NOMINAL: &str = "SWEEP:NOMINAL";
 /// The persona's rune.
 pub const RUNE: &str = "ops";
 
@@ -198,6 +203,15 @@ pub struct Carry {
     pub swept_head: Option<String>,
     #[serde(default)]
     pub watch: Watched,
+    /// The prompt of the sweep last said wanted.
+    #[serde(default)]
+    pub wanted: Option<String>,
+    /// The prompt of the run in flight.
+    #[serde(default)]
+    pub sweeping: Option<String>,
+    /// Counts recorded changes: the carry is written on whichever stream the event came from, and the newest is the highest.
+    #[serde(default)]
+    pub rev: u64,
 }
 
 /// What the machine is handed: its tick, the observe answer, an effect's outcome by name, its
@@ -332,8 +346,7 @@ pub struct LedgerLine {
     pub error: Option<String>,
 }
 
-/// `persona.ops.brief`'s input: the run it is for, and the prompt when not the watch tower's
-/// (`run/ops-sweep-prompt.txt`, read by the runner when this is empty).
+/// `persona.ops.brief`'s input: the run it is for, and the prompt it sweeps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BriefAsk {
     #[serde(default)]
@@ -378,6 +391,8 @@ fn fresh(carry: &Carry, state: State) -> Carry {
         red_why: carry.red_why.clone(),
         red_since: carry.red_since,
         swept_head: carry.swept_head.clone(),
+        wanted: carry.wanted.clone(),
+        rev: carry.rev,
         ..Carry::default()
     }
 }
@@ -483,7 +498,7 @@ pub fn decide(carry: &Carry, input: &Input) -> Result<(Carry, Vec<EffectSpec>), 
         Input::Observed(snap) => {
             if snap.halted
                 || !snap.rune_present
-                || snap.prompt_head.trim() == NOMINAL
+                || snap.prompt_head.trim().is_empty()
                 || carry.swept_head.as_deref() == Some(snap.prompt_head.trim())
             {
                 (fresh(carry, go("skip")?), vec![])
@@ -502,6 +517,7 @@ pub fn decide(carry: &Carry, input: &Input) -> Result<(Carry, Vec<EffectSpec>), 
             } else {
                 let next = Carry {
                     head: Some(snap.prompt_head.trim().to_string()),
+                    sweeping: Some(snap.prompt.clone()),
                     ..with(carry, go("go")?)
                 };
                 (
@@ -526,7 +542,7 @@ pub fn decide(carry: &Carry, input: &Input) -> Result<(Carry, Vec<EffectSpec>), 
             if effect == INTAKE_INSTALL =>
         {
             let ask = BriefAsk {
-                prompt: String::new(),
+                prompt: carry.sweeping.clone().unwrap_or_default(),
                 run_id: carry.run_id.clone().unwrap_or_default(),
             };
             (
@@ -641,41 +657,48 @@ pub fn decide(carry: &Carry, input: &Input) -> Result<(Carry, Vec<EffectSpec>), 
     Ok(out)
 }
 
-/// The latest `persona.ops.state` on the task's own stream or on `units`, where the commands a
-/// `unit.ran` yields are journaled.
+/// The latest `persona.ops.state` on the task's own stream, on `units`, where the commands a
+/// `unit.ran` yields are journaled, or on the topic stream, where a heard sweep is recorded.
 pub fn carry_of(view: &Projection) -> Carry {
-    let latest = |stream: &str| {
-        view.events(&StreamKey(stream.into()))
-            .iter()
-            .rev()
-            .find(|e| e.kind.tag == STATE)
-            .map(|e| (e.at, e.kind.body.clone()))
-    };
-    let (own, units) = (latest(STREAM), latest(UNITS_STREAM));
-    let body = match (own, units) {
-        (Some(o), Some(u)) => {
-            if u.0 > o.0 {
-                Some(u.1)
-            } else {
-                Some(o.1)
-            }
-        }
-        (o, u) => o.or(u).map(|x| x.1),
-    };
-    body.and_then(|b| serde_json::from_str(&b).ok())
+    [STREAM, UNITS_STREAM, TOPIC_STREAM]
+        .iter()
+        .filter_map(|stream| {
+            let e = view
+                .events(&StreamKey((*stream).into()))
+                .iter()
+                .rev()
+                .find(|e| e.kind.tag == STATE)?;
+            let carry: Carry = serde_json::from_str(&e.kind.body).ok()?;
+            Some((carry.rev, e.at, carry))
+        })
+        .max_by_key(|(rev, at, _)| (*rev, *at))
+        .map(|(_, _, carry)| carry)
         .unwrap_or_default()
 }
 
-/// What a sweep reads off the disk and is woken by: the prompt `watch.tower` writes and the rune.
-pub fn files(s: &crate::Settings) -> Vec<PathBuf> {
-    let run = &s.world.run_dir;
-    let mut files = vec![run.join("ops-sweep-prompt.txt")];
-    files.extend(
-        spira_config::resolve::locate_home_for_process()
-            .ok()
-            .map(|home| home.join("runes").join(format!("{RUNE}.rune"))),
-    );
-    files
+/// What a message on `persona/ops/pass` leaves wanted; `None` for one that says nothing about it.
+fn heard_sweep(body: &str) -> Option<Option<String>> {
+    let change = TopicChanged::parse(body).filter(|c| c.topic == persona::OPS_TOPIC)?;
+    match persona::parse(&change.payload)? {
+        Pass::Wanted { prompt, .. } => Some(Some(prompt)),
+        Pass::Nominal { .. } => Some(None),
+        Pass::Finished { .. } => None,
+    }
+}
+
+/// `next` as it is recorded after `before`.
+fn recorded_after(before: &Carry, next: Carry) -> Carry {
+    let rev = before.rev + u64::from(next != *before);
+    Carry { rev, ..next }
+}
+
+/// What a sweep reads off the disk and is woken by: the rune.
+pub fn files(_: &crate::Settings) -> Vec<PathBuf> {
+    spira_config::resolve::locate_home_for_process()
+        .ok()
+        .map(|home| home.join("runes").join(format!("{RUNE}.rune")))
+        .into_iter()
+        .collect()
 }
 
 /// When the pass that just ended wants another: the pause's end after a refusal for it, a cadence
@@ -693,7 +716,7 @@ pub fn due(
                 && !snap.draining
                 && !snap.halted
                 && snap.rune_present
-                && snap.prompt_head.trim() != NOMINAL
+                && !snap.prompt_head.trim().is_empty()
                 && carry.swept_head.as_deref() != Some(snap.prompt_head.trim()) =>
         {
             match snap.pause {
@@ -730,7 +753,7 @@ impl PersonaOps {
 
     pub fn registration(self) -> Registration {
         Registration::new(NAME, self).with_rows(runtime::event::RowCodec {
-            also: &[UNITS_STREAM],
+            also: &[UNITS_STREAM, TOPIC_STREAM],
             ..runtime::row_codec!(STREAM, STATE, ROW_PARTS)
         })
     }
@@ -795,6 +818,9 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Field("head"),
     runtime::rows::Part::Field("swept_head"),
     runtime::rows::Part::Field("watch"),
+    runtime::rows::Part::Field("wanted"),
+    runtime::rows::Part::Field("sweeping"),
+    runtime::rows::Part::Field("rev"),
 ];
 
 impl Handler for PersonaOps {
@@ -806,6 +832,7 @@ impl Handler for PersonaOps {
             EFFECT_SUCCEEDED,
             EFFECT_FAILED,
             EFFECT_TIMED_OUT,
+            TOPIC_CHANGED,
         ]
     }
 
@@ -814,6 +841,22 @@ impl Handler for PersonaOps {
             if let Some(again) = watch_topics::again(view, ev, &carry_of(view).watch.published) {
                 return vec![Command::Effect(again)];
             }
+        }
+        if ev.kind.tag == TOPIC_CHANGED {
+            let Some(wanted) = heard_sweep(&ev.kind.body) else {
+                return vec![];
+            };
+            let persisted = carry_of(view);
+            let heard = Carry {
+                wanted,
+                ..persisted.clone()
+            };
+            return commands(
+                &persisted,
+                &recorded_after(&persisted, heard),
+                STATE,
+                vec![],
+            );
         }
         let Some(input) = Self::input(view, ev) else {
             return vec![];
@@ -856,6 +899,7 @@ impl Handler for PersonaOps {
                 } else {
                     next.clone()
                 };
+                let recorded = recorded_after(&persisted, recorded);
                 let mut out = commands(
                     &persisted,
                     &recorded,
@@ -863,7 +907,7 @@ impl Handler for PersonaOps {
                     writes.into_iter().map(|a| self.pinned(a)).collect(),
                 );
                 let asked = watch_topics::asked_with(
-                    serde_json::json!({ "cfg": self.config }),
+                    serde_json::json!({ "cfg": self.config, "sweep": recorded.wanted }),
                     NAME,
                     &recorded.watch.published,
                 );
@@ -977,21 +1021,20 @@ fn unit_glob() -> String {
     format!("{}*", one.trim_end_matches("k.service"))
 }
 
-/// `persona.ops.observe`: the halt, the rune, the watch tower's prompt, the live sessions
+/// `persona.ops.observe`: the halt, the rune, the wanted sweep it is handed, the live sessions
 /// (this task's own units), the drain and the account's pause.
 pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
     e.watch_track(&s.input);
-    #[derive(Deserialize)]
+    #[derive(Default, Deserialize)]
     struct In {
         cfg: BTreeMap<String, String>,
+        sweep: Option<String>,
     }
-    let cfg = serde_json::from_str::<In>(&s.input)
-        .map(|i| i.cfg)
-        .unwrap_or_default();
+    let In { cfg, sweep } = serde_json::from_str::<In>(&s.input).unwrap_or_default();
     let run = run_dir(e, &cfg);
     let home = spira_config::resolve::locate_home_for_process()?;
     let rune_file = home.join("runes").join(format!("{RUNE}.rune"));
-    let prompt = std::fs::read_to_string(run.join("ops-sweep-prompt.txt")).unwrap_or_default();
+    let prompt = sweep.unwrap_or_default();
     let max = u32::from(rune_file.is_file());
     let live = e
         .units
@@ -1094,11 +1137,6 @@ pub fn run_brief(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Stri
         lc.answer(&["content", "memories", "--json"])
             .map_err(String::from)
     };
-    let prompt = if p.act.prompt.is_empty() {
-        std::fs::read_to_string(run.join("ops-sweep-prompt.txt")).unwrap_or_default()
-    } else {
-        p.act.prompt.clone()
-    };
     let mut base: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     base.insert(
         "SPIRA_LC_SOCKET".to_string(),
@@ -1111,7 +1149,7 @@ pub fn run_brief(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Stri
         &home,
         &run,
         &rune,
-        prompt.trim_end_matches('\n'),
+        p.act.prompt.trim_end_matches('\n'),
         &p.act.run_id,
         &bc,
         now_secs(),

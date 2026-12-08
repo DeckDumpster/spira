@@ -3095,6 +3095,7 @@ pub const LANE_VERBS: &[&str] = &[
     "fence",
     "hel",
     "mender",
+    "pass-done",
 ];
 
 const BOUND_VERBS: &[&str] = &[
@@ -3423,6 +3424,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("sop applied", &["ops"]),
     ("sop write", &["ops"]),
     ("census", &["mimir"]),
+    ("pass-done", &["groomer", "mimir", "ops"]),
     ("queue stats", &["czar"]),
     ("queue step", &["czar"]),
     ("queue eject", &["czar"]),
@@ -3583,6 +3585,12 @@ pub enum Step {
     },
     CreateRow {
         repo: String,
+    },
+    /// `work pass-done`: the session's persona finished its pass, said retained on
+    /// `persona/<rune>/pass`.
+    PassDone {
+        rune: &'static str,
+        session: String,
     },
     /// `Hold { Ask, OperatorQuestion }` on `bead`: the bead waits on the question's answer
     /// (only a `Reply` or `AskWithdrawn` lifts it), and dwarf's teardown reads the hold to
@@ -3762,6 +3770,18 @@ pub fn plan(
                 json: f.iter().any(|(k, _)| k == "--json"),
                 full: f.iter().any(|(k, _)| k == "--full"),
                 limit,
+            }])
+        }
+        "pass-done" => {
+            let f = parse_flags(verb, a, 0, &["--session"], &[])?;
+            let session = get(&f, "--session")
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| usage(verb, "no session: SPIRA_DWARF names the one finishing"))?;
+            let rune = spira_pub::persona::rune_of(actor)
+                .ok_or_else(|| usage(verb, &format!("{actor} has no pass to finish")))?;
+            Ok(vec![Step::PassDone {
+                rune,
+                session: session.to_string(),
             }])
         }
         "search" => {
@@ -4701,6 +4721,23 @@ fn uncited_bead(args: &[String]) -> Option<(i32, String)> {
     }
 }
 
+fn say_pass(rune: &str, session: String) -> (i32, String) {
+    let pass = spira_pub::persona::Pass::Finished {
+        at: spira_config::vtime::now_epoch(),
+        session,
+    };
+    let said = spira_pub::Publisher::new("work-pass")
+        .and_then(|p| spira_pub::persona::say(&p, rune, &pass));
+    let topic = spira_pub::persona::topic(rune);
+    match said {
+        Ok(()) => (0, format!("pass finished: said on {topic}\n")),
+        Err(e) => (
+            CANNOT_TELL,
+            format!("cannot tell: {topic} was not said ({e}); run `work pass-done` again"),
+        ),
+    }
+}
+
 fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
     let call = split_reserved(rest);
     let prefix = match crate::cutover::row_prefix() {
@@ -4768,6 +4805,7 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
                     ),
                 }
             }
+            Step::PassDone { rune, session } => say_pass(rune, session),
             Step::CreateRow { repo } => {
                 let new_id = out.trim().to_string();
                 match crate::plane::call(&[s("create-bead"), new_id.clone(), s("--ready"), s("--repo"), repo]) {
