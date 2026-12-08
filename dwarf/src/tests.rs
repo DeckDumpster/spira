@@ -1257,6 +1257,82 @@ pub(crate) mod verdict_run {
         );
     }
 
+    struct Settle(std::sync::Mutex<Vec<Vec<String>>>, i32, &'static str);
+    impl Exec for Settle {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            if prog != "bead.sh" {
+                return Out::ok("");
+            }
+            self.0.lock().unwrap().push(args.to_vec());
+            Out {
+                code: self.1,
+                stdout: String::new(),
+                stderr: self.2.into(),
+            }
+        }
+    }
+
+    /// A teardown of sp-x whose `bead.sh` exits `code` saying `stderr`: its `bead.sh` calls,
+    /// what it logged, whether the pidfile is left, and the ledger it wrote.
+    fn teardown_settling(code: i32, stderr: &'static str) -> (Vec<Vec<String>>, String, bool, String) {
+        let dir = testkit::TempDir::new("dwarf-settle");
+        let pidfile = dir.path().join("sp-x.pid");
+        std::fs::write(&pidfile, "1").unwrap();
+        let ledger = dir.path().join("ledger");
+        let exec = Settle(Default::default(), code, stderr);
+        let sink = Mute::default();
+        with_run_sink(
+            crate::tests::complete_vars(),
+            &NoBd,
+            Dirty(vec![]),
+            &exec,
+            &|| 0,
+            &Seams(Default::default()),
+            &sink,
+            "",
+            |r| {
+                r.s.session_started = true;
+                r.s.pidfile = Some(pidfile.clone());
+                r.ledger = Ledger {
+                    path: ledger.clone(),
+                    dry: false,
+                };
+                r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r.teardown(0);
+            },
+        );
+        let calls = exec.0.lock().unwrap().clone();
+        let said = sink.0.lock().unwrap().join("\n");
+        let ledger = std::fs::read_to_string(&ledger).unwrap_or_default();
+        (calls, said, pidfile.exists(), ledger)
+    }
+
+    #[test_id(tz4im77)]
+    #[test]
+    fn the_teardown_settles_the_beads_amendments_with_the_argv_bead_sh_accepts() {
+        let (calls, said, ..) = teardown_settling(0, "");
+        assert_eq!(calls, [["amend", "--settle", "sp-x"]]);
+        assert!(!said.contains("not settled"), "{said}");
+    }
+
+    #[test_id(tm09s8j)]
+    #[test]
+    fn a_failed_settle_is_logged_with_its_exit_code_and_stderr_and_the_teardown_goes_on() {
+        let (_, said, pidfile_left, ledger) = teardown_settling(
+            1,
+            "bead: amend: could not merge am-1 into sp-x; left pending\nbead: the door refused\n",
+        );
+        let line = said
+            .lines()
+            .find(|l| l.contains("not settled"))
+            .unwrap_or_else(|| panic!("no line: {said}"));
+        for part in ["sp-x", "exit 1", "left pending", "the door refused"] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+        assert!(!pidfile_left, "identity kept");
+        assert!(ledger.contains(" done ") && ledger.contains("sp-x"), "{ledger}");
+    }
+
     #[test_id(ttzu41x)]
     #[test]
     fn the_end_of_a_session_removes_its_tmpdir_and_nothing_beside_it() {

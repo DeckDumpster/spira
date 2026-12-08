@@ -2227,7 +2227,7 @@ fn amend_ack(id: &str, aid: &str, answer: amendment::State) -> i32 {
 /// A released bead's unanswered amendments are merged into its body, so the next claim sees them.
 fn amend_settle(id: &str) -> i32 {
     let Some(mail) = amend_mail_cfg() else {
-        eprintln!("bead: amend: SPIRA_MAIL is not configured");
+        complain("bead: amend: SPIRA_MAIL is not configured");
         return 1;
     };
     let mut rc = 0;
@@ -3104,6 +3104,23 @@ mod tests {
                 Some(&testkit::manifest_dir().join("../spira").to_string_lossy()),
             ),
         ])
+    }
+
+    #[test_id(t2313ag)]
+    #[test]
+    fn settle_before_the_bead_id_reaches_settle() {
+        let dir = testkit::TempDir::new("bead-amend-settle");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_MAIL", "")]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_MAIL", None),
+        ]);
+        let rc = spira_config::process::with_fresh(|| {
+            cmd_amend(".", &argv(&["--settle", "sp-a"]))
+        })
+        .expect("the fixture resolves");
+        assert_eq!(rc, 1, "{}", said());
+        assert_eq!(said(), "bead: amend: SPIRA_MAIL is not configured");
     }
 
     #[test_id(t5abe2z)]
