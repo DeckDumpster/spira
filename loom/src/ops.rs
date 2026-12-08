@@ -1,14 +1,14 @@
-//! The /api/ops route — reads the collector's snapshot files and serves them as JSON.
+//! The /api/ops route — reads the collector's retained snapshot and serves it as JSON.
 //!
 //! NEVER CALLS bd, git OR A PROBE. That is health.sh's own rule and the reason the
 //! collector exists: those sources cost seconds a pass and a pane that shelled out would
-//! freeze on every repaint. This route reads one small file, checks its stamp, and calls
-//! systemctl once — all inside the 5-second cache.
+//! freeze on every repaint. This route reads the retained value this process holds, checks two
+//! stamps, and calls systemctl once — all inside the 5-second cache.
 //!
-//! PARSE cockpit.env; DO NOT SOURCE IT. The format is KEY='VALUE' with '\'' for an embedded
+//! PARSE the snapshot; DO NOT SOURCE IT. The format is KEY='VALUE' with '\'' for an embedded
 //! apostrophe. A line that does not match is skipped, never guessed at.
 //!
-//! A KEY ABSENT FROM THE FILE IS ABSENT FROM THE JSON. The renderer prints ? for an absent
+//! A KEY ABSENT FROM THE SNAPSHOT IS ABSENT FROM THE JSON. The renderer prints ? for an absent
 //! key rather than substituting 0 — a panel that reports a broken check as all-clear
 //! displaces the suspicion that would have prompted a look.
 
@@ -60,14 +60,16 @@ pub fn parse_shell_value(s: &str) -> Option<String> {
     Some(result)
 }
 
-/// Parse a KEY='VALUE' shell env file. Returns (data, error).
+/// Parse a snapshot of KEY='VALUE' lines, or carry why there is none. Returns (data, error).
 ///
 /// Only SP_* keys are captured. `cockpit-collect` (sp-kt4l3; formerly `spira/cockpit.sh`)
 /// uses this format.
-pub fn parse_env_file(path: &str) -> (HashMap<String, String>, Option<String>) {
-    let content = match std::fs::read_to_string(path) {
+pub fn parse_env(
+    snapshot: Result<String, String>,
+) -> (HashMap<String, String>, Option<String>) {
+    let content = match snapshot {
         Ok(s) => s,
-        Err(e) => return (HashMap::new(), Some(e.to_string())),
+        Err(e) => return (HashMap::new(), Some(e)),
     };
 
     let mut data = HashMap::new();
@@ -175,11 +177,13 @@ impl OpsSnapshot {
     /// loop times and says how long ago the cockpit's writer ran, which is the snapshot's age.
     pub async fn take(
         run: &str,
+        broker_socket: &str,
         instance: &str,
         units: Option<&dyn runtime::units::Units>,
         scheduler: Option<&str>,
     ) -> OpsSnapshot {
-        let (mut data, cockpit_error) = parse_env_file(&format!("{run}/cockpit.env"));
+        let (mut data, cockpit_error) =
+            parse_env(crate::cockpit_snapshot(broker_socket).await);
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
@@ -286,7 +290,7 @@ mod tests {
     #[test]
     fn parse_two_apostrophes_roundtrips() {
         // Python encode("''") = "''\\'''\\'''" (10 chars: ' ' \ ' ' ' \ ' ' ')
-        // This is the live SP_HEIMDALL_KEYS value from the cockpit.env on this box.
+        // This is the live SP_HEIMDALL_KEYS value from a snapshot on a running box.
         let encoded = "''\\'''\\'''";
         assert_eq!(
             parse_shell_value(encoded),
@@ -304,11 +308,7 @@ mod tests {
     #[test_id(t46464e)]
     #[test]
     fn non_sp_keys_are_skipped() {
-        let d = testkit::TempDir::new("loom-ops");
-        let tmp = d.join("ops.env");
-        std::fs::write(&tmp, "SP_OPEN='5'\nOTHER='x'\nSP_READY='3'\n").unwrap();
-        let (data, err) = parse_env_file(tmp.to_str().unwrap());
-        std::fs::remove_file(&tmp).ok();
+        let (data, err) = parse_env(Ok("SP_OPEN='5'\nOTHER='x'\nSP_READY='3'\n".into()));
         assert!(err.is_none());
         assert_eq!(data.get("SP_OPEN"), Some(&"5".to_string()));
         assert_eq!(data.get("SP_READY"), Some(&"3".to_string()));
@@ -322,13 +322,9 @@ mod tests {
     #[test_id(tifb2e5)]
     #[test]
     fn absent_key_not_in_map() {
-        // A key absent from the file must be absent from the map. The renderer prints ?
+        // A key absent from the snapshot must be absent from the map. The renderer prints ?
         // for a missing key — it must never receive a default 0.
-        let d = testkit::TempDir::new("loom-ops2");
-        let tmp = d.join("ops.env");
-        std::fs::write(&tmp, "SP_OPEN='5'\n").unwrap();
-        let (data, _) = parse_env_file(tmp.to_str().unwrap());
-        std::fs::remove_file(&tmp).ok();
+        let (data, _) = parse_env(Ok("SP_OPEN='5'\n".into()));
         // POSITIVE CONTROL: SP_OPEN is present, confirming the parser ran.
         assert!(data.contains_key("SP_OPEN"), "positive control: parser ran");
         assert!(
@@ -339,12 +335,9 @@ mod tests {
 
     #[test_id(tpw3w3h)]
     #[test]
-    fn unreadable_file_returns_error() {
-        let (_, err) = parse_env_file("nonexistent/path/cockpit.env");
-        assert!(
-            err.is_some(),
-            "unreadable file must produce an error string"
-        );
+    fn an_unreadable_snapshot_returns_its_error() {
+        let (_, err) = parse_env(Err("no snapshot is retained".into()));
+        assert_eq!(err.as_deref(), Some("no snapshot is retained"));
     }
 
     use cockpit_ops::lcview::{apply_claim_views, ClaimView, Meta, Row, Snapshot};
@@ -396,8 +389,9 @@ mod tests {
     async fn ops_answers_claimable_keys_from_the_claim_view_not_the_collectors_copy() {
         let d = testkit::TempDir::new("loom-ops-claim");
         let stale = "SP_NEXT_N='1'\nSP_READY='1'\nSP_SLOTS_READY='1'\nSP_NEXT0='P0 old sp-o x'\nSP_NEXT1='P0 old sp-p x'\nSP_NEXT2='P0 old sp-q x'\nSP_NEXT2_REPO='r'\nSP_OPEN='5'\n";
-        std::fs::write(d.join("cockpit.env"), stale).unwrap();
-        let snap = OpsSnapshot::take(d.path().to_str().unwrap(), "t", None, None).await;
+        let broker = crate::in_process_tests::retaining(stale);
+        let socket = broker.socket().display().to_string();
+        let snap = OpsSnapshot::take(d.path().to_str().unwrap(), &socket, "t", None, None).await;
 
         let four = json_of(&snap.body(Some(&claim_snapshot(&["sp-a", "sp-b", "sp-c", "sp-d"]))));
         assert_eq!(
@@ -440,11 +434,8 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        std::fs::write(
-            d.join("cockpit.env"),
-            format!("SP_DWARF0_MIN='{}'\n", now - 600),
-        )
-        .unwrap();
+        let broker = crate::in_process_tests::retaining(&format!("SP_DWARF0_MIN='{}'\n", now - 600));
+        let socket = broker.socket().display().to_string();
         let reply = format!(
             r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#,
             (now - 30) * 1000,
@@ -452,7 +443,7 @@ mod tests {
         );
         let run = d.path().to_str().unwrap();
         let live = json_of(
-            &OpsSnapshot::take(run, "t", None, Some(&reply))
+            &OpsSnapshot::take(run, &socket, "t", None, Some(&reply))
                 .await
                 .body(None),
         );
@@ -467,7 +458,11 @@ mod tests {
                 && near(&live["SP_SENTINEL_AGE"], 90),
             "{live:?}"
         );
-        let dark = json_of(&OpsSnapshot::take(run, "t", None, None).await.body(None));
+        let dark = json_of(
+            &OpsSnapshot::take(run, &socket, "t", None, None)
+                .await
+                .body(None),
+        );
         assert!(
             dark["cockpit_env_age_s"].is_null() && dark["SP_SENTINEL_AGE"] == "?",
             "{dark:?}"

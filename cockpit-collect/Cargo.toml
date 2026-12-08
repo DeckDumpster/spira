@@ -20,8 +20,13 @@ name = "pinned_config"
 path = "tests/pinned_config.rs"
 required-features = ["integration"]
 
+[[test]]
+name = "snapshot_topic"
+path = "tests/snapshot_topic.rs"
+required-features = ["integration"]
+
 [features]
-integration = ["ctx-meter/integration", "ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration"]
+integration = ["ctx-meter/integration", "ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration", "spira-pub/integration"]
 [dependencies]
 ctx-meter = { path = "../ctx-meter" }
 dwarf = { path = "../dwarf" }
@@ -33,6 +38,7 @@ spira-otel = { path = "../spira-otel" }
 strand = { path = "../strand" }
 store-view = { path = "../store-view" }
 runtime = { path = "../runtime" }
+spira-pub = { path = "../spira-pub" }
 tsd = { path = "../tsd" }
 libc = "0.2"
 system-paths = { path = "../system-paths" }

@@ -3,10 +3,10 @@
 `cockpit-collect` is the collector behind the operator's surfaces. It is a library of probes, each of which
 reads one aspect of the system (live dwarves, the work in flight, slots, rate limits, the landing funnel) and
 returns a list of `KEY=value` pairs, plus the tier machinery that runs groups of probes under timeouts and
-merges their answers into one snapshot file, `<run>/cockpit.env`. The scheduler (`spira-runtime`) links the
-library and calls it from three tier tasks; nothing else writes the snapshot. A small command-line program
+merges their answers into one snapshot, published retained on `cockpit/snapshot`. The scheduler (`spira-runtime`) links the
+library and calls it from three tier tasks; nothing else publishes the snapshot. A small command-line program
 over the same library runs a probe by hand. It reads through `spira-store`, `store-view`,
-`dwarf`, `tsd`, `strand` and `runtime`, and it updates the status-line files of `ctx-meter`.
+`dwarf`, `tsd`, `strand` and `runtime`, publishes through `spira-pub`, and it updates the status-line files of `ctx-meter`.
 
 ## Interface
 
@@ -15,13 +15,14 @@ Program `cockpit-collect`:
 | Verb | Effect |
 |---|---|
 | `probe <name>` | Run one probe and print its keys |
+| `snapshot` | Print the snapshot retained on `cockpit/snapshot`; exit 1, saying why, when there is none to read |
 | `check-config` | Verify that the configuration this program needs resolves |
 
 Probe names accepted by `probe` and by the tiers: `now`, `slots`, `inflight`, `core_detail`, `unsent`, `well`,
 `repo_labels`, `strands`, `ratelim`, `goodput`, `dup_refs`, `czar_triggers`, `hel`.
 
 A key is computed only when a reader uses it: the ops pane (`lc-view tui`), a Loom page, the watchtower
-sweep, the status line, or a program that parses `cockpit.env`. A probe or key none of them reads is removed
+sweep, the status line, or a program that parses the snapshot (`cockpit-collect snapshot` prints it). A probe or key none of them reads is removed
 with its tier row and its tests, not kept for a reader that may come.
 
 Library entry points:
@@ -29,7 +30,7 @@ Library entry points:
 | Function | Caller | Purpose |
 |---|---|---|
 | `tiers::observe(probes)` | The scheduler's tier tasks | Run the named probes concurrently, each within its own timeout; return one `Fragment` per probe |
-| `tiers::publish(run, status_root, tier, kv)` | The tier tasks' publish effect | Write the tier's keys and re-merge every tier into `cockpit.env` |
+| `tiers::publish(run, status_root, tier, kv, send)` | The tier tasks' publish effect | Write the tier's keys, re-merge every tier and send the snapshot |
 | `tiers::published`, `tiers::keep_status_alive`, `tiers::slots_sample` | The tier tasks | Presence check, status-line upkeep, and the `slots` time-series row |
 | `probes::run(name, cfg)`, `probes::render` | The tiers and the CLI | One probe, and `KEY=value` rendering |
 | `probes::Cfg::pinned()` | Long-lived callers | The probe configuration, loaded once per process |
@@ -57,7 +58,7 @@ test seam `SPIRA_BDJSON_FIXTURE` (read bead content from a simulation instead of
 | Path | Format |
 |---|---|
 | `<run>/cockpit.tiers/<tier>.env` | One tier's raw `KEY=value` lines, replaced only when changed |
-| `<run>/cockpit.env` | The merged snapshot: every tier's keys, single-quoted, plus `SP_WRITER` and `SP_COLLECTOR_REV` |
+| `cockpit/snapshot` (retained topic) | The merged snapshot as one JSON string: every tier's keys, single-quoted, plus `SP_WRITER` and `SP_COLLECTOR_REV` |
 | The `slots` time-series rows under `<run>` | `live`, `ceiling`, `ready`, `capacity_paused`, appended only when a field changed |
 
 The code that writes these lives here; the process that runs it is the scheduler.
@@ -85,14 +86,14 @@ probe is caught on its worker. The CPU time, read calls and program starts a pro
 the task that asked, including work a late probe finishes after the observe returned.
 
 `tiers::publish` writes the tier's file, then merges every `*.env` file in `cockpit.tiers` in name order,
-the first occurrence of a key winning, into `cockpit.env`. Each file is replaced only when its content
-differs. After writing, it sets the in-flight segment (`SP_INFLIGHT_SEG`) on every status-line file under the
+the first occurrence of a key winning, into the snapshot. The tier file is replaced, and the snapshot sent,
+only when its content differs; a process's first publish always sends. After sending, it sets the in-flight segment (`SP_INFLIGHT_SEG`) on every status-line file under the
 status root through `ctx_meter::status::set_inflight`; a file that already shows the segment is only
 touched, which is what tells the status line its writer is alive.
 
 A key that carries an age holds the epoch second the age counts from, and the reader turns it into an age
 at its own clock (`cockpit_ops::health::ages`). That is what lets an idle snapshot go unwritten, and it
-means the file's modification time and `SP_AT` say nothing about whether the collector is alive. A reader
+means the tier files' modification times and `SP_AT` say nothing about whether the collector is alive. A reader
 judges that from when the `cockpit-tier-5s` task last fired, as `scheduler status` reports it; `world
 cockpit-age` prints that figure, and no reply reads as stale. The header's loop-task ages (`SP_SENTINEL_AGE`,
 `SP_OPS_AGE`, `SP_HEIMDALL_AGE`) come from the same reply and are never stored.
@@ -108,7 +109,7 @@ environment at startup (`io::bootstrap_config`), never overwriting a variable al
 |---|---|---|
 | The run directory does not resolve | The configuration error, exit 1 | `SPIRA_RUN` resolving |
 | `probe`: the probe configuration does not load | `cockpit-collect: <configuration error>`, exit 1 | The named key resolving |
-| No verb, or an unknown one | For an unknown verb `cockpit-collect: unknown subcommand '<x>'`; then `usage: cockpit-collect <probe <name>\|check-config>`; exit 1 | A listed verb |
+| No verb, or an unknown one | For an unknown verb `cockpit-collect: unknown subcommand '<x>'`; then `usage: cockpit-collect <probe <name>\|snapshot\|check-config>`; exit 1 | A listed verb |
 | `probe` with no name | The same usage, exit 1 | A probe name |
 | `probe` with a name no probe answers to | `usage: cockpit-collect probe [now\|slots\|inflight\|core_detail\|unsent\|well\|repo_labels\|strands\|ratelim\|goodput\|dup_refs\|czar_triggers\|hel]`, exit 1 | A probe name |
 | In the scheduler: `Cfg::pinned` cannot load | The error is returned to the caller and nothing is pinned | The next call loads again; a loaded configuration is kept for the life of the process |

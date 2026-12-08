@@ -10,6 +10,7 @@
 extern crate spira_test_id;
 
 pub mod cli;
+pub mod cockpit;
 pub mod link;
 mod publisher;
 pub mod refs;

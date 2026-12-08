@@ -295,6 +295,7 @@ pub fn components() -> Vec<Component> {
             crate::tasks::f::intake_gh::declared(),
         ),
         component("watch topic publisher", crate::watch_topics::declared()),
+        component("cockpit snapshot publisher", crate::tasks::g::declared()),
         component(
             "heimdall alarm publisher",
             crate::tasks::b::reconcile_heimdall::declared(),

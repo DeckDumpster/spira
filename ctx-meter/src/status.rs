@@ -10,9 +10,6 @@ use serde::{Deserialize, Serialize};
 use crate::files::write_by_rename;
 use crate::{growth, transcript, Config};
 
-/// Seconds the cockpit writer's earliest owed wake may be overdue before its in-flight segment is unknown.
-pub const STALE_SECS: i64 = 60;
-
 static LOCK: Mutex<()> = Mutex::new(());
 
 /// Held by every writer of a status file, so two writers never interleave a read and a replace.
@@ -110,39 +107,6 @@ pub fn put_status(path: &Path, s: &Status) -> Wrote {
     put(path, &serde_json::to_string(s).unwrap_or_default())
 }
 
-/// The collector's in-flight segment while its writer is running, else empty (rendered
-/// `?inflight`). The snapshot is written only on a change, so its own age says nothing.
-pub fn inflight_now(cfg: &Config, now: i64) -> String {
-    let reply = (!cfg.scheduler_socket.as_os_str().is_empty())
-        .then(|| {
-            spira_config::scheduler_link::tasks(
-                &cfg.scheduler_socket,
-                &[spira_config::scheduler_link::COCKPIT_WRITER_TASK],
-            )
-            .ok()
-        })
-        .flatten();
-    if spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now)
-        .is_none_or(|a| a > STALE_SECS)
-    {
-        return String::new();
-    }
-    let Ok(bytes) = std::fs::read(cfg.run.join("cockpit.env")) else {
-        return String::new();
-    };
-    for line in String::from_utf8_lossy(&bytes).lines() {
-        if let Some(v) = line.strip_prefix("SP_INFLIGHT_SEG=") {
-            return if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
-                &v[1..v.len() - 1]
-            } else {
-                v
-            }
-            .to_string();
-        }
-    }
-    String::new()
-}
-
 /// What the status line says about the session `rec` names, measured from its transcript; `inflight` is carried in, not measured here.
 pub fn compute(cfg: &Config, rec: &Record, inflight: String) -> Status {
     let tp = transcript::resolve_line(&cfg.projects, &rec.session, &rec.transcript, &rec.cwd);
@@ -165,7 +129,7 @@ pub fn compute(cfg: &Config, rec: &Record, inflight: String) -> Status {
 
 /// Recomputes session `sid`'s status from its record and replaces the file only if it differs;
 /// `None` when it has no record. The caller holds [`lock`].
-pub fn refresh_session(cfg: &Config, now: i64, sid: &str) -> Option<Wrote> {
+pub fn refresh_session(cfg: &Config, sid: &str) -> Option<Wrote> {
     if !valid_session(sid) {
         return None;
     }
@@ -173,7 +137,7 @@ pub fn refresh_session(cfg: &Config, now: i64, sid: &str) -> Option<Wrote> {
     let path = status_dir(&cfg.status).join(format!("{sid}.json"));
     let inflight = read_status(&path)
         .map(|s| s.inflight)
-        .unwrap_or_else(|| inflight_now(cfg, now));
+        .unwrap_or_default();
     Some(put_status(&path, &compute(cfg, &rec, inflight)))
 }
 

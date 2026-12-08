@@ -48,7 +48,7 @@ pub fn start(cfg: &ctx_meter::Config, now: i64) -> Vec<(String, Wrote)> {
     let _guard = status::lock();
     let done = status::sessions(&cfg.status)
         .into_iter()
-        .filter_map(|sid| status::refresh_session(cfg, now, &sid).map(|w| (sid, w)))
+        .filter_map(|sid| status::refresh_session(cfg, &sid).map(|w| (sid, w)))
         .collect();
     status::prune(&cfg.status, now, cfg.idle);
     done
@@ -71,7 +71,7 @@ pub fn apply(cfg: &ctx_meter::Config, now: i64, changes: &Changes) -> Vec<(Strin
     let _guard = status::lock();
     let done = sids
         .into_iter()
-        .filter_map(|sid| status::refresh_session(cfg, now, &sid).map(|w| (sid, w)))
+        .filter_map(|sid| status::refresh_session(cfg, &sid).map(|w| (sid, w)))
         .collect();
     status::prune(&cfg.status, now, cfg.idle);
     done
@@ -171,7 +171,6 @@ mod tests {
                 projects: self.dir.path().join("projects"),
                 run: self.dir.path().join("run"),
                 status: self.dir.path().join("rt"),
-                scheduler_socket: Default::default(),
                 idle: 1800,
             }
         }

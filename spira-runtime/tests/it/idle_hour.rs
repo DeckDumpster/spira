@@ -252,17 +252,6 @@ struct Churn {
 }
 
 impl Churn {
-    fn cockpit_env() -> Churn {
-        Churn {
-            files: vec![(
-                fixture().world.run_dir.join(tasks::a::COCKPIT_ENV),
-                5_000,
-                0,
-            )],
-            writes: 0,
-        }
-    }
-
     fn new() -> Churn {
         let run = fixture().world.run_dir;
         let files = [(run.join(watchdog::RESTARTS_FILE), 150_000)];
@@ -1070,48 +1059,6 @@ fn an_idle_hour_of_watchdog_rewrites_and_a_write_of_a_stop_file_start_no_row_and
             "{row}: {causes:?}"
         );
     }
-}
-
-#[test_id(tjd6zf2)]
-#[test]
-fn an_idle_hour_of_cockpit_env_rewrites_starts_no_file_run_of_a_row_that_does_not_decide_from_it() {
-    let mut w = World::boot(&[]);
-    w.run_feeding_the_store(SETTLE_MS);
-    w.churn = Some(Churn::cockpit_env());
-    w.run_feeding_the_store(HOUR_MS);
-
-    let rows = [
-        "sentinel-pass",
-        "sentinel-call",
-        "batcher.local",
-        "queue.step",
-        "publish",
-        "cockpit-tier-5s",
-    ];
-    let file_runs = |task: &str| {
-        w.causes(HOUR_MS)
-            .get(&(task.to_string(), "file"))
-            .copied()
-            .unwrap_or(0)
-    };
-    let woken: Vec<String> = rows
-        .iter()
-        .filter(|t| file_runs(t) > 0)
-        .map(|t| format!("{t} file x{}", file_runs(t)))
-        .collect();
-    assert_eq!(
-        woken,
-        Vec::<String>::new(),
-        "a cockpit.env rewrite started a run"
-    );
-    assert!(
-        w.churn.as_ref().unwrap().writes >= 700,
-        "the hour is seen to rewrite the file"
-    );
-    assert!(
-        file_runs("watch.tower") > 0,
-        "positive control: the row that decides from cockpit.env still wakes on it"
-    );
 }
 
 /// 12-03's idle hour: 2.55 MB in 1800 s, and 241 process starts in 1800 s.

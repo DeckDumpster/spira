@@ -6,7 +6,7 @@
 //!
 //! ## Tick
 //!
-//! - No period; single-flight, at most one tick per 30 min. A change under `lifecycle/` or to a file the sweep reads wakes it, and so does each time in `next_armed`. The failed-unit list, the CPU throttle counters and disk free have no event: they are read on any woken pass, and a disk filling with nothing else moving is seen late.
+//! - No period; single-flight, at most one tick per 30 min. A change under `lifecycle/` or to a file the sweep reads, or a `cockpit/snapshot` publish, wakes it, and so does each time in `next_armed`. The failed-unit list, the CPU throttle counters and disk free have no event: they are read on any woken pass, and a disk filling with nothing else moving is seen late.
 //! - Today's `TimeoutStartSec` is 6 min (drop-in `50-timeout.conf`, an interim for load).
 //! - `persona.ops` reads what this writes; it does not wake on it today.
 //!
@@ -18,7 +18,7 @@
 //! |---|---|---|
 //! | halt / drain | `run/world.halted`, `run/world.draining` (`collect.rs:143-166,172-173`) | file read (host) |
 //! | failed units, CPU throttle | the units port: the failed-unit list; each unit's `control_group` + `cpu.stat` (`cpu_throttle.rs`) | `unit.facts` (S6) + cgroupfs |
-//! | pipeline counters `SP_*` | `run/cockpit/cockpit.env` (`collect.rs:192-217`) | the cockpit projection (S7b) |
+//! | pipeline counters `SP_*` | `cockpit/snapshot` (retained) | the cockpit projection (S7b) |
 //! | last landing, WORKING / SUBMITTED rows | `spira-lc list --state X` (`lc.rs:48-72`, `collect.rs:220,301`) | `LcClient` list (S7a) |
 //! | gate wait / slow / silence | `run/gate.log` (`collect.rs:228-232`) | file read |
 //! | yield | `strand::yield_report` over `run/gate-yield/*` and `run/gate.log` | file read |
