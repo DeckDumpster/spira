@@ -823,6 +823,32 @@ impl drive::RoundOps for LiveOps<'_> {
         Ok(tips)
     }
 
+    fn carry_expired_mend(
+        &mut self,
+        reds: &[&str],
+        members: &[Member],
+    ) -> Result<drive::Carried, String> {
+        let Some(batch) = self.batch else {
+            return Ok(Default::default());
+        };
+        let env = self.env;
+        let round = batcher_cut::expired::Round {
+            name: &self.repo.name,
+            repo: &self.repo.path,
+            base: &self.start_sha,
+            batch,
+            pass: self.mend_pass.get(),
+        };
+        let carried = batcher_cut::expired::carry(
+            &mut |args| io::lcq(env, args),
+            &round,
+            reds,
+            members,
+        )?;
+        self.mended |= !carried.tips.is_empty();
+        Ok(carried)
+    }
+
     fn mender_returns(&self) -> Vec<batcher::mender::Failure> {
         let Some(batch) = self.batch else {
             return vec![];

@@ -527,3 +527,111 @@ fn a_merge_hold_opens_a_waiting_pass_0_row_a_mender_can_take_and_a_repeat_change
     ]);
     assert_ne!(rc, 0, "{out}");
 }
+
+impl Rig {
+    fn carry(&self, suite: &str, members: &str) -> (i32, String) {
+        self.lc(&[
+            "mending",
+            "carry",
+            "b-1",
+            "--pass",
+            "1",
+            "--suite",
+            suite,
+            "--members",
+            members,
+            "--actor",
+            "batcher",
+        ])
+    }
+
+    /// `suite` picked up with no time left, then swept.
+    fn expired(&self, suite: &str) {
+        self.fail(suite);
+        self.pickup(suite, "0");
+        self.ok(&["mending", "sweep", "--actor", "batcher"]);
+    }
+
+    fn tip_of_sp_a(&self) -> String {
+        self.ok(&["mending", "tips", "--batch", "b-1", "--beads", "sp-a"])
+    }
+}
+
+#[test_id(tizzu74)]
+#[test]
+fn an_expired_rows_branch_move_is_the_rounds_tip_while_the_row_stays_returned() {
+    let r = Rig::new();
+    r.suites();
+    r.expired("test-a.sh");
+    let members = format!("sp-a:{T1}:{T2}");
+    assert_eq!(r.carry("test-a.sh", &members), (0, "CARRIED".into()));
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Returned);
+    assert_eq!(r.tip_of_sp_a(), format!(r#"{{"sp-a":"{T2}"}}"#));
+    assert_eq!(r.carry("test-a.sh", &members), (0, "UNCHANGED".into()));
+    let moves = r.s.mends_of("sp-a").unwrap();
+    assert_eq!(moves.len(), 1);
+    assert_eq!(
+        (moves[0].pass, moves[0].suite.as_str(), moves[0].tip.as_str()),
+        (1, "test-a.sh", T2)
+    );
+    let why = moves[0].diagnosis.as_deref().unwrap();
+    assert!(
+        why.contains("expired mend") && why.contains("b-1 pass 1 test-a.sh") && why.contains(T2),
+        "{why}"
+    );
+}
+
+#[test_id(tldan14)]
+#[test]
+fn only_a_row_that_expired_can_carry_a_branch_move() {
+    let r = Rig::new();
+    r.suites();
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "600");
+    let members = format!("sp-a:{T1}:{T2}");
+    let live = r.carry("test-a.sh", &members);
+    let e = r
+        .s
+        .contract()
+        .get(&state_store::events_key(r.s.contract().head().unwrap()))
+        .unwrap()
+        .expect("the refusal's txn");
+    let audited = e.value.data["evidence"].to_string();
+    assert!(
+        audited.contains("Carried") && !audited.contains("Mended"),
+        "{audited}"
+    );
+    r.ok(&[
+        "mending",
+        "event",
+        "b-1",
+        "--pass",
+        "1",
+        "--suite",
+        "test-a.sh",
+        "--kind",
+        r#"{"Return":{"at":0,"diagnosis":"no","members":[]}}"#,
+        "--actor",
+        "mender",
+    ]);
+    let returned = r.carry("test-a.sh", &members);
+    for (rc, out) in [live, returned] {
+        assert_eq!(rc, 3, "{out}");
+    }
+    assert_eq!(r.tip_of_sp_a(), r#"{"sp-a":null}"#);
+}
+
+#[test_id(tiksmse)]
+#[test]
+fn a_carry_is_held_to_the_mend_cap_and_to_the_tip_the_round_last_recorded() {
+    let r = Rig::new();
+    r.suites();
+    r.expired("test-a.sh");
+    let t3 = "3333333333333333333333333333333333333333";
+    assert_eq!(r.carry("test-a.sh", &format!("sp-a:{T1}:{T2}")).0, 0);
+    let (rc, out) = r.carry("test-a.sh", &format!("sp-a:{T1}:{t3}"));
+    assert!(rc == 3 && out.contains("StaleTip"), "{rc} {out}");
+    assert_eq!(r.carry("test-a.sh", &format!("sp-a:{T2}:{t3}")).0, 0);
+    let (rc, out) = r.carry("test-a.sh", &format!("sp-a:{t3}:{T1}"));
+    assert!(rc == 3 && out.contains("MendCap"), "{rc} {out}");
+}

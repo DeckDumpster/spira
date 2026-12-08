@@ -1,4 +1,4 @@
-//! `mending pickup|event|mend|tips|sweep|close-ended|list` on the control store, answering as
+//! `mending pickup|event|mend|carry|tips|sweep|close-ended|list` on the control store, answering as
 //! the dolt path does. Every timestamp is the call's clock, never the caller's, so a mender
 //! cannot move its own deadline; `sweep` is how the machine applies `Expire` to an overdue row.
 
@@ -19,7 +19,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | sweep --actor A [--deadline-secs D] | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | sweep --actor A [--deadline-secs D] | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -35,6 +35,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("list") => m.list(rest),
         Some("close-ended") => m.close_ended(rest),
         Some("mend") => m.mend(rest),
+        Some("carry") => m.carry(rest),
         Some("tips") => m.tips(rest),
         Some("resolved") => m.resolved(rest),
         Some("hold") => m.hold(rest),
@@ -327,9 +328,19 @@ impl<B: Backend> Mender<'_, B> {
     }
 
     fn refuse_logged(&self, row: &MendingRow, refusal: Refusal, actor: &str) -> (i32, String) {
-        let refused = self
-            .store
-            .refuse_mend(row, refusal.clone(), actor, self.now, &self.req);
+        self.refuse_as("Mended", row, refusal, actor)
+    }
+
+    fn refuse_as(
+        &self,
+        event: &str,
+        row: &MendingRow,
+        refusal: Refusal,
+        actor: &str,
+    ) -> (i32, String) {
+        let refused =
+            self.store
+                .refuse_mend(row, event, refusal.clone(), actor, self.now, &self.req);
         match refused {
             Ok(()) => (REFUSED, format!("refused: {refusal:?}")),
             Err(e) => cannot(e),
@@ -461,6 +472,60 @@ impl<B: Backend> Mender<'_, B> {
             .map_err(cannot)?;
         match stepped {
             Stepped::Applied(s) => Ok(s.as_str().to_string()),
+            Stepped::Refused(r) => Err((REFUSED, format!("refused: {r:?}"))),
+            Stepped::LostRace | Stepped::NoRow => {
+                Err((REFUSED, "refused: lost the race to another writer".into()))
+            }
+        }
+    }
+
+    /// Records the branch moves an expired row's mender left, so the round's next pass is built
+    /// on them. The row stays as it expired: this is no verdict on the failure.
+    fn carry(&self, args: &[String]) -> Reply {
+        let row = self.target(args)?;
+        let actor = actor(args, "mending carry")?;
+        let members = flag(args, "--members").and_then(|m| moves(&m)).ok_or((
+            CANNOT_TELL,
+            "mending carry: --members bead:from:to,... is required".to_string(),
+        ))?;
+        if !(row.state == MendingState::Returned && row.expired) {
+            let illegal = Refusal::IllegalTransition {
+                state: row.state.as_str().into(),
+                event: "Carried".into(),
+            };
+            return Err(self.refuse_as("Carried", &row, illegal, &actor));
+        }
+        let mut new = Vec::new();
+        for (bead, from, to) in members {
+            let all = self.store.mends_of(&bead).map_err(cannot)?;
+            let current = all.iter().rfind(|m| m.batch_id == row.batch_id);
+            if current.is_some_and(|m| m.tip == to) {
+                continue;
+            }
+            if let Some(current) = current.filter(|m| m.tip != from) {
+                let stale = Refusal::StaleTip {
+                    bead,
+                    current: current.tip.clone(),
+                    given: from,
+                };
+                return Err(self.refuse_as("Carried", &row, stale, &actor));
+            }
+            let mends = all.iter().filter(|m| m.pass > 0).count();
+            if mends >= MEND_CAP_PER_BEAD {
+                let cap = Refusal::MendCap { bead, mends };
+                return Err(self.refuse_as("Carried", &row, cap, &actor));
+            }
+            new.push((bead, from, to));
+        }
+        if new.is_empty() {
+            return Ok("UNCHANGED".into());
+        }
+        let stepped = self
+            .store
+            .record_carry(&row, &new, &actor, self.now, &self.req)
+            .map_err(cannot)?;
+        match stepped {
+            Stepped::Applied(_) => Ok("CARRIED".into()),
             Stepped::Refused(r) => Err((REFUSED, format!("refused: {r:?}"))),
             Stepped::LostRace | Stepped::NoRow => {
                 Err((REFUSED, "refused: lost the race to another writer".into()))
