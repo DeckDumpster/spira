@@ -895,9 +895,7 @@ mod incremental {
     const DAY: u64 = 86_400;
 
     fn age(path: &Path, secs: u64) {
-        std::fs::File::options()
-            .write(true)
-            .open(path)
+        std::fs::File::open(path)
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(secs))
             .unwrap();
@@ -1083,13 +1081,26 @@ mod incremental {
         for n in [10, 1000] {
             let (w, stopped) = World::archived(n);
             drop(stopped);
-            append(&w.source(&rel(0)), "{\"type\":\"assistant\"}\n");
-            let (stored, ops) = w.counted(&mut Sweeper::default());
-            assert_eq!(stored, [rel(0)]);
-            assert_eq!(w.archived_bytes(&rel(0)), w.len(&rel(0)));
-            counts.push(ops.len());
+            let project = w.source("-d-e");
+            // A start lists a project directory only if it changed since the last pass, and saves its state only if an mtime's second moved: set both, or the clock decides them.
+            let cases = [(10 * DAY, false, 60), (0, true, 0)];
+            let asked = cases.map(|(dir_age, changed, transcript_age)| {
+                age(&project, dir_age);
+                append(&w.source(&rel(0)), "{\"type\":\"assistant\"}\n");
+                age(&w.source(&rel(0)), transcript_age);
+                let (stored, ops) = w.counted(&mut Sweeper::default());
+                assert_eq!(stored, [rel(0)]);
+                assert_eq!(w.archived_bytes(&rel(0)), w.len(&rel(0)));
+                let listed = ops.contains(&(archive::Op::List, project.clone()));
+                assert_eq!(listed, changed, "{ops:?}");
+                ops.len()
+            });
+            counts.push(asked);
         }
-        assert_eq!(counts[0], counts[1], "10 and 1000 transcripts");
+        assert_eq!(
+            counts[0], counts[1],
+            "10 and 1000 transcripts, the directory unchanged and changed"
+        );
     }
 
     #[test_id(ttimd0u)]
