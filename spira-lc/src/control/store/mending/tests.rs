@@ -42,7 +42,10 @@ impl Inputs for Mailed {
         let home = spira_config::resolve::locate_home_for_process()?;
         Ok(mail::env::Env {
             mail_root: root.join("mail"),
-            kinds_dir: home.join("mail/kinds"),
+            kinds_dir: match root.join("no-kinds").exists() {
+                true => root.join("no-kinds"),
+                false => home.join("mail/kinds"),
+            },
             index_file: root.join("index"),
             mute: false,
             loom_budget_ms: 1000,
@@ -411,6 +414,28 @@ fn a_mend_that_must_be_reported_is_recorded_without_an_ask_and_told_to_the_conci
     let (rc, out) = mend();
     assert_eq!(rc, 3, "{out}");
     assert_eq!(r.mail.sent("concierge").len(), 1, "told once");
+}
+
+#[test_id(tzofz6i)]
+#[test]
+fn a_note_that_cannot_be_delivered_leaves_the_mend_taken_and_the_message_on_the_alarm_record() {
+    let r = Rig::new();
+    r.suites();
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "600");
+    std::fs::write(r.mail.0.path().join("no-kinds"), "").unwrap();
+    let facts = r#"{"changes":[{"path":"gate/src/lib.rs","added":1,"deleted":0}],"member_files":["gate/src/lib.rs"],"required_checks":[],"checked":[],"ask":null}"#;
+    let (rc, out) = r.mend_fenced("mender", facts, "test-a.sh", &format!("sp-a:{T1}:{T2}"));
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("the Concierge was not told"), "{out}");
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Mended);
+    let attempts = tsd::alarm::read(&r.mail.0.path().join("run"));
+    let kept = attempts[0].message.as_ref().expect("the unsent message");
+    assert_eq!(
+        (kept.mailbox.as_str(), kept.kind.as_str()),
+        ("concierge", "note")
+    );
+    assert!(kept.body.contains("gate/src/lib.rs"), "{}", kept.body);
 }
 
 #[test_id(ty3ae5s)]

@@ -188,7 +188,7 @@ The smoke installs a release on a clean machine and drives one bead through the 
 | `watchers` | `name|kind|target[|health]` rows naming the logs `watchd` follows. | `watchd`, `install` |
 | `statute-guards` | `slug | refuse|show|plan | regex` rows matched against a decision's text. | `statute-check`, `mail`, `work` |
 | `statute-vocab` | Synonym sets, one per line. | `statute-check` |
-| `mend-fences` | Paths a mend may touch only with an ask attached. | `mender`, `queue`, `batcher-cut` |
+| `mend-fences` | Paths whose mend is recorded and reported to the Concierge. | `mender`, `queue`, `batcher-cut` |
 | `perf-probes` | `name<TAB>command` rows: read paths timed end to end. | `perf-watch`, the `watch.perf` runtime task |
 | `inventory-deny` | Extra regular expressions the inventory lint refuses; ships empty. | `spira-lint`, `release-notes.sh` |
 | `payload-argv-lint-allow` | Exceptions to the payload-on-argv lint. | `spira-lint` |

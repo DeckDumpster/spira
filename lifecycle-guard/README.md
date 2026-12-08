@@ -31,7 +31,7 @@ Any other argument starting with `-` is refused.
 
 Callers: `gate.steps` runs `lifecycle-guard --gate .` as a gate step, and `reconciler` runs it with
 `--gate <tree>` as its fence named `lifecycle-guard`. `spira/mend-fences` lists the crate's directory as fence
-code, so a mender may not edit it without an ask.
+code, so a mend of it is recorded and reported to the Concierge.
 
 The program reads `SPIRA_METRICS_ENDPOINT` and, when it is set, pushes one operation record (component
 `spira-lifecycle-guard`, operation `gate` or `scan`). It reads no other configuration.

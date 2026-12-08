@@ -157,7 +157,7 @@ row's are refused as `LateBoundary`.
 | Mending | `WAITING` | A settling event | The settled state | `queue`, verbs `mending event` and `mending mend`. Machine-checked: actors `concierge` and `operator` only. |
 | Mending | `MENDING` | `TriageEnded`, `Diagnosis`, `Await`, `Resume` | `MENDING` | `mender`, verb `mending event`; `spira-lc` sends `Resume` itself when the awaited ask closes |
 | Mending | `MENDING` | `Environment`, `Flaky`, `Unsure`, `Return` | The state of the same name (`RETURNED` for `Return`) | `mender`, verb `mending event`; refused after the deadline unless it awaits an ask |
-| Mending | `MENDING` | `Mended` | `MENDED` | `mender` and `queue`, verb `mending mend`, which runs `assess` first |
+| Mending | `MENDING` | `Mended` | `MENDED` | `mender` and `queue`, verb `mending mend`, which runs `assess` first. A mend of a fence, a test expectation or code outside every member's diff is kept as the row's `report`, and `spira-lc` sends the Concierge one note of it |
 | Mending | `MENDING` | `Expire` | `RETURNED` | The sweep thread in `spira-lc serve`; `queue`, verb `mending close-ended` |
 
 ## Contracts with other groups
