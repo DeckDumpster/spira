@@ -10740,6 +10740,31 @@ fn a_long_compile_inside_a_fence_step_is_explained_under_the_steps_name() {
     );
 }
 
+#[test_id(t1s8ehn)]
+#[test]
+fn a_red_warm_builds_output_keeps_the_compilers_error_and_loses_the_verbose_lines() {
+    for f in [
+        unit_fake(&["spira-config/src/lib.rs"]),
+        tree_tools_unit_fake(),
+    ] {
+        warm(&f);
+        f.unit_runs.borrow_mut().insert(
+            (MERGE_SHA.into(), "build"),
+            (
+                101,
+                format!("{DIRTY_BUILD}\nerror: could not compile `queue`"),
+            ),
+        );
+        assert_eq!(f.run(), FAIL, "{}", f.stderr());
+        let said = f.stderr();
+        assert!(said.contains("error: could not compile `queue`"), "{said}");
+        assert!(
+            !said.contains("Dirty ") && !said.contains("Running `"),
+            "{said}"
+        );
+    }
+}
+
 #[test_id(tr22nrr)]
 #[test]
 fn a_cold_unit_and_a_warm_one_within_the_threshold_write_no_explanation() {

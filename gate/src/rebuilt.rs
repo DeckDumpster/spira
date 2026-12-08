@@ -76,19 +76,24 @@ impl Rebuilt {
     }
 }
 
-/// `Dirty <name> v<version> (<path>): <reason>` as (name, reason).
+/// `Dirty <name> v<version>[ (<source>)]: <reason>` as (name, reason).
 fn dirty(line: &str) -> Option<(&str, String)> {
     let rest = line.trim_start().strip_prefix("Dirty ")?;
-    let name = rest.split_whitespace().next()?;
-    let (_, reason) = match rest.contains(" (") {
-        true => rest.split_once("): ")?,
-        false => rest.split_once(": ")?,
+    let (name, rest) = rest.split_once(' ')?;
+    let (version, rest) = rest.split_once(' ')?;
+    // A registry package has no source, and its reason may hold parentheses of its own.
+    let reason = match version.ends_with(':') {
+        true => rest,
+        false => rest.split_once("): ")?.1,
     };
-    // Cargo's timestamps differ per file, which would keep one reason from grouping.
-    let reason = match reason.split_once(" has changed (") {
-        Some((file, _)) => format!("{file} has changed"),
-        None => reason.to_string(),
-    };
+    // Cargo's timestamps differ per unit, which would keep one reason from grouping.
+    let reason = [" has changed", " was rebuilt"]
+        .iter()
+        .find_map(|said| {
+            let (what, _) = reason.split_once(&format!("{said} ("))?;
+            Some(format!("{what}{said}"))
+        })
+        .unwrap_or_else(|| reason.to_string());
     let token = reason
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -157,6 +162,7 @@ mod tests {
        Dirty b v0.1.0 (/t/b): the dependency `a` was rebuilt
     Checking b v0.1.0 (/t/b)
        Dirty libc v0.2.0: the environment variable CC changed
+       Dirty serde v1.0.0: the dependency `a` was rebuilt (1796.4s, 1s after last build at 1795.0s)
    Compiling c v0.1.0 (/t/c)
    Compiling d v0.1.0 (/t/d)
     Finished `dev` profile in 70s
@@ -167,7 +173,7 @@ mod tests {
     fn packages_are_grouped_under_cargos_own_reason_for_each() {
         assert_eq!(
             groups(VERBOSE_RUN),
-            "cargo_named_no_reason=c,d;the_dependency_`a`_was_rebuilt=b;\
+            "cargo_named_no_reason=c,d;the_dependency_`a`_was_rebuilt=b,serde;\
              the_environment_variable_CC_changed=libc;the_file_`a/src/lib.rs`_has_changed=a"
         );
         assert_eq!(groups("    Finished\n"), "cargo_named_no_unit");
