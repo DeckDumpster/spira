@@ -79,7 +79,7 @@ fn a_tip_that_touches_nothing_listed_or_has_no_brief_is_cut_as_before() {
 #[test]
 fn a_brief_git_cannot_read_admits_nothing() {
     let t = round_world();
-    t.git.cannot_say.borrow_mut().insert("read_at".into());
+    t.git.cannot_say.borrow_mut().insert("read_at");
     assert_ne!(cut(&t), 0);
     assert!(!t.lc.has("cut "));
 }

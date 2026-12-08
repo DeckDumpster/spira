@@ -1412,7 +1412,7 @@ impl World {
         self.steward_change(|at| {
             crate::watchers::steward_change::act(&action, at, &|product, captures| {
                 let captures = if captures { "yes" } else { "no" };
-                let _ = sink.push(
+                sink.push(
                     &[Point::Count {
                         name: "spira_steward_landed",
                         value: 1,
