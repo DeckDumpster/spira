@@ -22,6 +22,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 use spira_pub::link::poll_readable;
+use state_store::phases::{self, Phase};
 
 use crate::callers::Answer;
 
@@ -266,19 +267,21 @@ struct Settle {
 
 impl Settle {
     fn record(&mut self, ans: &Answer) {
-        match (&self.ledger.0.kept, ans.rejudge) {
-            (Some(kept), false) => kept.write(&self.id, ans, self.ledger.0.ttl),
-            (Some(kept), true) => {
-                let _ = std::fs::remove_file(kept.begun(&self.id));
-            }
-            (None, _) => {}
+        if let Some(kept) = &self.ledger.0.kept {
+            phases::time(Phase::LedgerIo, || {
+                if ans.rejudge {
+                    let _ = std::fs::remove_file(kept.begun(&self.id));
+                } else {
+                    kept.write(&self.id, ans, self.ledger.0.ttl);
+                }
+            });
         }
-        let mut slots = self
-            .ledger
-            .0
-            .slots
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        self.done(ans);
+    }
+
+    /// Records `ans` in memory and wakes the sends waiting on this id.
+    fn done(&mut self, ans: &Answer) {
+        let mut slots = phases::time(Phase::LedgerLockWait, || self.ledger.slots());
         slots.insert(self.id.clone(), Entry::Done(ans.clone(), Instant::now()));
         self.recorded = true;
         self.ledger.0.changed.notify_all();
@@ -288,12 +291,7 @@ impl Settle {
 impl Drop for Settle {
     fn drop(&mut self) {
         if !self.recorded {
-            self.ledger
-                .0
-                .slots
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&self.id);
+            self.ledger.slots().remove(&self.id);
             self.ledger.0.changed.notify_all();
         }
     }
@@ -354,18 +352,15 @@ impl Ledger {
         true
     }
 
-    /// The answer to the request `id`: the recorded one, the in-flight one's once it ends, or
-    /// `work`'s own, run at most once however many sends arrive. No answer within `wait` is an
-    /// `Err` (the caller makes the deadline answer), and a worker still running keeps its slot until it has a real one.
-    fn answer_in_time(
-        &self,
-        id: &str,
-        wait: Duration,
-        handed_out: &mut bool,
-        work: impl FnOnce() -> Answer + Send + 'static,
-    ) -> Result<Answer, NoAnswer> {
-        let end = Instant::now() + wait;
-        let mut slots = self.0.slots.lock().unwrap_or_else(|e| e.into_inner());
+    fn slots(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Entry>> {
+        self.0.slots.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Marks `id` in flight for this send (`None`), or gives the answer an earlier send of it
+    /// left, waiting until `end` for one still in flight.
+    fn claim(&self, id: &str, end: Instant) -> Result<Option<Answer>, NoAnswer> {
+        let _waiting = phases::begin(Phase::LedgerLockWait);
+        let mut slots = self.slots();
         loop {
             let ttl = self.0.ttl;
             slots.retain(|_, s| !matches!(s, Entry::Done(_, at) if at.elapsed() >= ttl));
@@ -379,7 +374,7 @@ impl Ledger {
                     if ans.rejudge {
                         slots.remove(id);
                     }
-                    return Ok(ans);
+                    return Ok(Some(ans));
                 }
                 Some(Entry::InFlight) => {
                     let left = end.saturating_duration_since(Instant::now());
@@ -393,35 +388,59 @@ impl Ledger {
                         .unwrap_or_else(|e| e.into_inner())
                         .0;
                 }
-                None => break,
+                None => {
+                    slots.insert(id.to_string(), Entry::InFlight);
+                    return Ok(None);
+                }
             }
         }
-        if let Some(kept) = &self.0.kept {
-            let earlier = kept.read(id, self.0.ttl).or_else(|| {
-                kept.began_unanswered(id, self.0.ttl)
-                    .then(|| unknown_landing(id))
-            });
-            if let Some(ans) = earlier {
-                slots.insert(id.to_string(), Entry::Done(ans.clone(), Instant::now()));
-                return Ok(ans);
-            }
-            kept.begin(id);
+    }
+
+    /// The answer to the request `id`: the recorded one, the in-flight one's once it ends, or
+    /// `work`'s own, run at most once however many sends arrive. No answer within `wait` is an
+    /// `Err` (the caller makes the deadline answer), and a worker still running keeps its slot until it has a real one.
+    fn answer_in_time(
+        &self,
+        id: &str,
+        wait: Duration,
+        handed_out: &mut bool,
+        work: impl FnOnce() -> Answer + Send + 'static,
+    ) -> Result<Answer, NoAnswer> {
+        if let Some(ans) = self.claim(id, Instant::now() + wait)? {
+            return Ok(ans);
         }
-        slots.insert(id.to_string(), Entry::InFlight);
-        drop(slots);
         let mut settle = Settle {
             ledger: self.clone(),
             id: id.to_string(),
             recorded: false,
         };
+        // The slot is claimed, so the disk is touched without the mutex every other id needs.
+        if let Some(kept) = &self.0.kept {
+            let earlier = phases::time(Phase::LedgerIo, || {
+                let earlier = kept.read(id, self.0.ttl).or_else(|| {
+                    kept.began_unanswered(id, self.0.ttl)
+                        .then(|| unknown_landing(id))
+                });
+                if earlier.is_none() {
+                    kept.begin(id);
+                }
+                earlier
+            });
+            if let Some(ans) = earlier {
+                settle.done(&ans);
+                return Ok(ans);
+            }
+        }
         *handed_out = true;
+        let recorder = phases::current();
         let answer = within(wait, move || {
             let ans = work();
+            let _tracking = recorder.map(phases::track_scoped);
             settle.record(&ans);
             ans
         });
         if answer.as_ref().is_ok_and(|a| a.rejudge) {
-            let mut slots = self.0.slots.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slots = self.slots();
             if matches!(slots.get(id), Some(Entry::Done(a, _)) if a.rejudge) {
                 slots.remove(id);
             }
@@ -1720,6 +1739,7 @@ pub(crate) fn call_request(
     let mut resent = false;
     let in_time = match ledgered {
         Some(id) => {
+            let _tracking = state_store::phases::track_scoped(Arc::clone(&recorder));
             let mut handed_out = false;
             let answer = door.ledger.answer_in_time(&id, wait, &mut handed_out, run);
             resent = !handed_out;

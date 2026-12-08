@@ -9,6 +9,7 @@ mod filing;
 mod gc;
 mod holds;
 mod late;
+mod ledger_io;
 mod lifecycle_rows;
 mod request_id;
 mod restart;

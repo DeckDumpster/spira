@@ -41,9 +41,13 @@ pub enum Phase {
     LifecycleCall,
     ContentMutate,
     ContentAfter,
+    /// A write's wait for the request-id ledger: its mutex, or an earlier send of the same id.
+    LedgerLockWait,
+    /// The ledger's own filesystem calls.
+    LedgerIo,
 }
 
-const PHASES: usize = 29;
+const PHASES: usize = 31;
 
 impl Phase {
     pub fn name(self) -> &'static str {
@@ -77,6 +81,8 @@ impl Phase {
             Phase::LifecycleCall => "lifecycle_call",
             Phase::ContentMutate => "content_mutate",
             Phase::ContentAfter => "content_after",
+            Phase::LedgerLockWait => "ledger_lock_wait",
+            Phase::LedgerIo => "ledger_io",
         }
     }
 
@@ -110,6 +116,8 @@ impl Phase {
         Phase::LifecycleCall,
         Phase::ContentMutate,
         Phase::ContentAfter,
+        Phase::LedgerLockWait,
+        Phase::LedgerIo,
     ];
 }
 
@@ -312,7 +320,8 @@ pub fn holder() -> (String, String) {
         .unwrap_or_else(|| ("unlabelled".into(), String::new()))
 }
 
-fn current() -> Option<Arc<Recorder>> {
+/// The recorder tracked on this thread, to hand to another one.
+pub fn current() -> Option<Arc<Recorder>> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
