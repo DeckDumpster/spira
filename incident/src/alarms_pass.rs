@@ -415,7 +415,7 @@ pub fn floor_ask(seen: &[Seen]) -> Option<(String, Message)> {
     let evidence = format!("goodput rate (24 h, unhalted): {rate}, floor {floor}\n");
     let default = "The world runs below the floor while the binding constraint is structural, and law-throughput-floor is amended to say so.";
     let body = format!(
-        "## Question\nThe 24 h goodput rate is below the floor (law-throughput-floor). Does the world run below the floor while its binding constraint is structural?\n\n## Default\n{default}\n\n## Evidence\n{evidence}\n## Class basis\nWhether the world runs below a statute's floor is policy (law-throughput-floor).\n\nMOOT-WHEN: {FLOOR_MOOT}\n"
+        "## Question\nThe 24 h goodput rate is below the floor (law-throughput-floor). Does the world run below the floor while its binding constraint is structural?\n\n## Default\n{default}\n\n## Evidence\n{evidence}\n## What was read\nlaw-a-landing-stall-starts-a-repair, which replaced law-throughput-floor: it says what a stall starts and that a low daily rate halts nothing, not whether a rate below this floor is accepted while its cause is structural.\n\n## Class basis\nWhether the world runs below a statute's floor is policy (law-throughput-floor).\n\nMOOT-WHEN: {FLOOR_MOOT}\n"
     );
     let m = Message {
         mailbox: "operator".into(),

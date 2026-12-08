@@ -3145,7 +3145,7 @@ impl Machine<'_> {
             .unwrap_or_default();
         let page = format!("PAUSE UNATTENDED {}: {reason}, held {held}s, {} certified waiting{evidence} — attribute and eject, then batcher pause-lift --repo {} --by concierge --reason \"<why>\"", self.repo, repo.pool.len(), self.repo);
         let key = format!("{}:pause:{since}", self.repo);
-        let body = format!("## Question\n{page}\n\n## Default\nLift the pause once the red is attributed and its members ejected.\n\n## Class basis\nWhether a red pause stays held is policy (law-a-pause-releases-itself).\n\nMOOT-WHEN: batcher pause-show --repo {} --held-since {since}\n", self.repo);
+        let body = format!("## Question\n{page}\n\n## Default\nLift the pause once the red is attributed and its members ejected.\n\n## What was read\nlaw-a-pause-releases-itself: the pause lifts on its release condition or an explicit act, and at its cap it pages. It does not say to lift this one before the red is attributed.\n\n## Class basis\nWhether a red pause stays held is policy (law-a-pause-releases-itself).\n\nMOOT-WHEN: batcher pause-show --repo {} --held-since {since}\n", self.repo);
         let message = tsd::alarm::Message {
             mailbox: "operator".into(),
             subject: format!(
@@ -3684,8 +3684,10 @@ impl Machine<'_> {
         let passes = self.rc.host_slot_held + 1;
         let head = self.rc.head.clone();
         let key = format!("{}:slot-held:{batch}:{head}", self.repo);
-        let body = format!("Round {batch} of {} ended {passes} certify passes running on {head} without the host round slot, which {holder} held past the run's wall. No member is implicated and nobody was ejected; the round is left open and unjudged. Free the slot or stop {holder}, then certify the round again (`queue round certify {batch}`).\n", self.repo);
-        let message = tsd::alarm::Message { mailbox: "operator".into(), subject: format!("Round {batch} of {} left unjudged on {head}: the host round slot is held by {holder}", self.repo), kind: "question".into(), class: Some("policy".into()), default: format!("Certify round {batch} again once {holder} releases the host round slot."), body };
+        let default =
+            format!("Certify round {batch} again once {holder} releases the host round slot.");
+        let body = format!("## Question\nRound {batch} of {} is unjudged because {holder} holds the host round slot: free the slot, or stop {holder}?\n\n## Default\n{default}\n\n## What was read\nlaw-a-retry-must-change-an-input: certifying again while the slot is held changes nothing. It does not say whether {holder} may be stopped.\n\n## Class basis\nWhether a running holder of the host round slot is stopped is policy.\n\nRound {batch} of {} ended {passes} certify passes running on {head} without the host round slot, which {holder} held past the run's wall. No member is implicated and nobody was ejected; the round is left open and unjudged. Free the slot or stop {holder}, then certify the round again (`queue round certify {batch}`).\n", self.repo, self.repo);
+        let message = tsd::alarm::Message { mailbox: "operator".into(), subject: format!("Round {batch} of {} left unjudged on {head}: the host round slot is held by {holder}", self.repo), kind: "question".into(), class: Some("policy".into()), default, body };
         let send = crate::tasks::b::incident_alarms::Send {
             reference: key.clone(),
             kind: "slot-held".into(),

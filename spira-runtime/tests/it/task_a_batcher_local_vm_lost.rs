@@ -174,7 +174,15 @@ fn a_round_that_never_got_the_host_slot_is_certified_again_then_one_note_names_t
         "no further certify, no charge, no pause: {acts:?}"
     );
     let note = &acts.iter().find(|a| a.effect == PAUSE_ASK).unwrap().input;
-    for want in ["r9", "h9", "pid 2470170"] {
+    for want in [
+        "r9",
+        "h9",
+        "pid 2470170",
+        "## Question",
+        "## Default",
+        "## Class basis",
+        "## What was read",
+    ] {
         assert!(note.contains(want), "{want}: {note}");
     }
     let rc = spent.repos.get("spira").cloned().unwrap_or_default();

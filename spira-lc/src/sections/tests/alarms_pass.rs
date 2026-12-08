@@ -224,6 +224,7 @@ fn below_the_floor_is_one_standing_ask_until_the_floor_is_cleared() {
     for want in [
         "MOOT-WHEN: incident floor-cleared",
         "## Class basis",
+        "## What was read",
         "floor 150",
     ] {
         assert!(ask.body.contains(want), "{want} missing: {}", ask.body);

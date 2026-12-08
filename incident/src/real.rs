@@ -528,7 +528,8 @@ pub fn question<'a>(
         requested_by: "",
     };
     let basis = "Whether a recurring alert keeps paging is a choice about which alarms exist, so it is policy.";
-    (args, format!("## Question\n{subject}\n\n## Default\n{default}\n\n## Class basis\n{basis}\n\n{body}\n"))
+    let read = "law-escalate-decisions-not-problems makes which alarms exist the operator's; no statute or approved design says whether this one keeps paging, so its recurrence does not decide that.";
+    (args, format!("## Question\n{subject}\n\n## Default\n{default}\n\n## What was read\n{read}\n\n## Class basis\n{basis}\n\n{body}\n"))
 }
 
 impl Mailer for RealMailer {
@@ -681,9 +682,10 @@ mod tests {
         assert_eq!(a.class, "policy");
         assert_eq!(mail::cmds::class_refusal(a.class, a.default, &body), None);
         assert!(
-            body.starts_with("## Question\ndisk full\n\n## Default\nprune\n\n## Class basis\n"),
+            body.starts_with("## Question\ndisk full\n\n## Default\nprune\n\n## What was read\n"),
             "{body}"
         );
+        assert!(body.contains("\n\n## Class basis\n"), "{body}");
         assert!(body.ends_with("detail\n"), "{body}");
     }
 

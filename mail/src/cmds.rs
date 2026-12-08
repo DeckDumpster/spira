@@ -2043,7 +2043,8 @@ mod probe_tests {
         }
     }
 
-    const ASK_BODY: &str = "## Question\nq\n\n## Class basis\nneeds a credential\n## What was read\nthe statutes\n";
+    const ASK_BODY: &str =
+        "## Question\nq\n\n## Class basis\nneeds a credential\n## What was read\nthe statutes\n";
 
     fn closed(bd: &FakeBd) -> bool {
         bd.calls()
@@ -2073,7 +2074,10 @@ mod probe_tests {
         let unread = "## Question\nq\n\n## Default\nd\n\n## Class basis\nit is policy\n";
         let read = "law-example covers rounds, not this case";
         for kind in ["question", "decision"] {
-            for body in [unread.to_string(), format!("{unread}\n## What was read\n\n")] {
+            for body in [
+                unread.to_string(),
+                format!("{unread}\n## What was read\n\n"),
+            ] {
                 let t = testkit::TempDir::new("mail-unread");
                 let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok("sp-new1\n")]);
                 let ask = SendArgs {
@@ -2145,7 +2149,8 @@ mod probe_tests {
     #[test]
     fn a_question_to_the_concierge_opens_no_ask_row_and_the_same_one_to_the_operator_opens_one() {
         let unclassed = "## Question\nDispatch the run?\n\n## Default\nwait\n";
-        let classed = format!("{unclassed}\n## Class basis\nit is policy\n## What was read\nthe statutes\n");
+        let classed =
+            format!("{unclassed}\n## Class basis\nit is policy\n## What was read\nthe statutes\n");
         for (mailbox, class, body, rows) in [
             ("concierge", "", unclassed, 0),
             ("operator", "policy", classed.as_str(), 1),
@@ -2373,7 +2378,8 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &e,
             &args("Which?", true),
-            "pick x from a configured range\n## Class basis\np\n## What was read\nthe statutes\n".into(),
+            "pick x from a configured range\n## Class basis\np\n## What was read\nthe statutes\n"
+                .into(),
         )
         .unwrap_err();
         assert!(err.contains("law-alloc"), "a dry run refuses too: {err}");

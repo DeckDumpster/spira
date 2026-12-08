@@ -1635,6 +1635,7 @@ fn sp_plukb4_a_pause_held_past_its_bound_with_its_lift_spent_asks_once_per_pause
         "1 certified waiting",
         "the_failing_test",
         "panicked at",
+        "## What was read",
     ] {
         assert!(acts[0].input.contains(want), "{want}: {}", acts[0].input);
     }
