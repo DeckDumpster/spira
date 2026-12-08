@@ -151,6 +151,17 @@ pub fn failing_words(line: &str) -> Option<[&str; 3]> {
     ok.then_some([s, b, t])
 }
 
+/// Whether a failing-test binary is a `tests/` target, which only the integration phase runs:
+/// nextest's `package::target` (a bin is `package::bin/name`), or the `dir:`/`test:` word a plain
+/// `cargo test` log gives one.
+pub fn is_integration_binary(binary: &str) -> bool {
+    binary.starts_with("dir:")
+        || binary.starts_with("test:")
+        || binary
+            .split_once("::")
+            .is_some_and(|(_, target)| !target.contains('/'))
+}
+
 fn debug_string(s: &str) -> String {
     let s = s.trim();
     let Some(inner) = s.strip_prefix('"').and_then(|r| r.strip_suffix('"')) else {
