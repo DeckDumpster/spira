@@ -22,7 +22,7 @@ const T2: &str = "2222222222222222222222222222222222222222";
 const FACTS: &str = r#"{"changes":[],"member_files":[],"required_checks":[],"checked":[]}"#;
 
 /// The unit-test inputs, with a mail root of the rig's own: a note is delivered in process.
-struct Mailed(testkit::TempDir);
+struct Mailed(testkit::TempDir, std::cell::RefCell<Vec<u32>>);
 
 impl Mailed {
     fn sent(&self, mailbox: &str) -> Vec<String> {
@@ -36,6 +36,9 @@ impl Mailed {
 }
 
 impl Inputs for Mailed {
+    fn running_start(&self, pid: u32) -> Option<u64> {
+        (!self.1.borrow().contains(&pid)).then_some(7)
+    }
     fn mail_env(&self) -> Result<mail::env::Env, String> {
         let root = self.0.path();
         let home = spira_config::resolve::locate_home_for_process()?;
@@ -117,11 +120,15 @@ impl<B: Backend> Rig<B> {
         Rig {
             s: Store::new(c, 1_000),
             n: Cell::new(0),
-            mail: Mailed(testkit::TempDir::new("mending-mail")),
+            mail: Mailed(testkit::TempDir::new("mending-mail"), Default::default()),
         }
     }
 
     fn lc(&self, argv: &[&str]) -> (i32, String) {
+        self.lc_at(AT, argv)
+    }
+
+    fn lc_at(&self, now: i64, argv: &[&str]) -> (i32, String) {
         self.n.set(self.n.get() + 1);
         let req = Request::new(&format!("r{}", self.n.get()), "test", "t");
         let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
@@ -129,7 +136,7 @@ impl<B: Backend> Rig<B> {
             &self.s,
             &args,
             &Call {
-                now: AT,
+                now,
                 request: &req.id,
                 inputs: &self.mail,
             },
@@ -803,4 +810,87 @@ fn a_carry_is_held_to_the_mend_cap_and_to_the_tip_the_round_last_recorded() {
     assert_eq!(r.carry("test-a.sh", &format!("sp-a:{T2}:{t3}")).0, 0);
     let (rc, out) = r.carry("test-a.sh", &format!("sp-a:{t3}:{T1}"));
     assert!(rc == 3 && out.contains("MendCap"), "{rc} {out}");
+}
+
+const CALLS: &str = "Mend a red suite.\nBatch: b-1\nPass: 1\nSuite: test-a.sh\n";
+
+/// What `work test` sends from a mender's session, run as the service runs it.
+fn reported(r: &Rig, now: i64, edge: &str, pid: &str) {
+    let sent = [edge, "--pid", pid, "--start", "7", "--actor", "mender"].map(String::from);
+    let argv = crate::work::compile_argv(CALLS, &sent).unwrap();
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let (rc, out) = r.lc_at(now, &argv);
+    assert_eq!(rc, 0, "{argv:?}: {out}");
+}
+
+fn picked_300() -> Rig {
+    let r = Rig::new();
+    r.suites();
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "300");
+    r
+}
+
+fn listed_deadline(r: &Rig, now: i64) -> i64 {
+    let (rc, out) = r.lc_at(now, &["mending", "list", "--batch", "b-1"]);
+    assert_eq!(rc, 0, "{out}");
+    let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
+    rows[0]["deadline"].as_i64().unwrap()
+}
+
+fn swept(r: &Rig, now: i64) -> String {
+    let (rc, out) = r.lc_at(now, &["mending", "sweep", "--actor", "sweeper"]);
+    assert_eq!(rc, 0, "{out}");
+    out
+}
+
+#[test_id(tvzdult)]
+#[test]
+fn a_compile_work_test_reports_moves_the_deadline_the_sweep_and_the_list_read() {
+    let r = picked_300();
+    reported(&r, AT + 60, "begin", "41");
+    assert_eq!(swept(&r, AT + 400), "0", "still compiling");
+    assert_eq!(listed_deadline(&r, AT + 400), AT + 640);
+    reported(&r, AT + 300, "end", "41");
+    assert_eq!(swept(&r, AT + 500), "0");
+    assert_eq!(listed_deadline(&r, AT + 500), AT + 540);
+    assert_eq!(swept(&r, AT + 540), "1");
+}
+
+#[test_id(tyqgtkr)]
+#[test]
+fn a_compile_whose_reporter_ended_without_a_word_stops_moving_the_deadline() {
+    let r = picked_300();
+    reported(&r, AT + 10, "begin", "41");
+    r.mail.1.borrow_mut().push(41);
+    assert!(
+        r.s.mending_overdue(AT + 100).unwrap(),
+        "the service's own sweep looks at a running compile before any deadline comes"
+    );
+    assert_eq!(swept(&r, AT + 100), "0");
+    assert_eq!(listed_deadline(&r, AT + 100), AT + 390);
+    assert_eq!(listed_deadline(&r, AT + 380), AT + 390);
+    assert_eq!(swept(&r, AT + 390), "1");
+}
+
+#[test_id(t9sugg2)]
+#[test]
+fn only_work_test_reports_a_compile() {
+    let r = picked_300();
+    let (rc, out) = r.lc(&[
+        "mending",
+        "event",
+        "b-1",
+        "--pass",
+        "1",
+        "--suite",
+        "test-a.sh",
+        "--kind",
+        r#"{"CompileStarted":{"at":0,"by":{"pid":1,"start":1}}}"#,
+        "--actor",
+        "mender",
+    ]);
+    assert_eq!(rc, crate::REFUSED, "{out}");
+    let sent = ["begin", "--pid", "1", "--start", "1", "--actor", "builder"].map(String::from);
+    assert!(crate::work::compile_argv(CALLS, &sent).is_err());
 }

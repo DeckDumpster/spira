@@ -77,7 +77,7 @@ impl<B: Backend> Store<B> {
         items.iter().map(|i| decode(&i.key, &i.value)).collect()
     }
 
-    /// Whether a sweep at `now` has a row to expire. Until the rows could differ or the earliest
+    /// Whether a sweep at `now` has a row to expire or a compile to look at. Until the rows could differ or the earliest
     /// deadline among them comes, this asks the store nothing.
     pub fn mending_overdue(&self, now: i64) -> Result<bool> {
         let head = self.contract().head()?;
@@ -85,9 +85,12 @@ impl<B: Backend> Store<B> {
             return Ok(false);
         }
         let rows = self.live_mendings()?;
-        let next = rows.iter().filter_map(|m| m.row.live_deadline()).min();
-        let overdue = rows.iter().any(|m| m.row.overdue(now));
-        // An overdue row is not remembered: an expiry that fails is tried again next turn.
+        let next = rows.iter().filter_map(|m| m.row.live_deadline(now)).min();
+        let overdue = rows
+            .iter()
+            .any(|m| m.row.overdue(now) || m.row.compile.is_some());
+        // Not remembered: a failed expiry is tried again next turn, and a compile's reporter can
+        // die with no write.
         if !overdue {
             self.idle.mending_read(head, next);
         }

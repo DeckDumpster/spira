@@ -3,6 +3,7 @@ decide what the failure is and, when it is the members' code, fix it. Then exit.
 
 The pass keeps running while you work. The machine gives you a deadline from pickup that you
 cannot extend: past it the failure is returned with whatever diagnosis you wrote so far.
+The time a `work test` spends compiling does not count toward it.
 Write a diagnosis early (`work mender diagnose`), not at the end.
 
 You are on branch `{{BRANCH}}` in `{{REPO}}`, bound to bead `{{BEAD_ID}}`: the calls. Its

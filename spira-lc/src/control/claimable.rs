@@ -255,6 +255,10 @@ pub trait Inputs {
     fn partitions(&self, config: &Config) -> Result<Vec<Partition>, String>;
     /// What `partitions` would read; equal stamps mean an equal answer.
     fn partitions_stamp(&self) -> Result<PartitionsStamp, String>;
+    /// The start time of `pid` while it runs; None once it has exited.
+    fn running_start(&self, pid: u32) -> Option<u64> {
+        spira_config::admission::RealProcs.running_start_of(pid)
+    }
     /// What a verb that tells a mailbox sends under.
     fn mail_env(&self) -> Result<mail::env::Env, String> {
         mail::env::Env::load()
@@ -354,6 +358,10 @@ impl<I: Inputs> Pinned<I> {
 }
 
 impl<I: Inputs> Inputs for Pinned<I> {
+    fn running_start(&self, pid: u32) -> Option<u64> {
+        self.inner.running_start(pid)
+    }
+
     fn mail_env(&self) -> Result<mail::env::Env, String> {
         self.inner.mail_env()
     }

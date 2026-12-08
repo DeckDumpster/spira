@@ -677,8 +677,72 @@ fn cargo_metadata() -> Option<String> {
 /// `timeout`'s code for a deadline.
 const COMPILE_CUT: i32 = 124;
 
+/// Held while a compile step runs, so no clock that leaves compiles out counts it.
+struct Marks {
+    _session: Option<spira_config::compile_clock::Compiling>,
+    _row: Option<RowCompile>,
+}
+
+fn mark_compile() -> Marks {
+    Marks {
+        _session: mark_session(),
+        _row: RowCompile::begin(),
+    }
+}
+
+/// A mender's compile, left out of the deadline of the failure it mends. The service stamps both
+/// ends, and ends it itself if this process goes without saying.
+struct RowCompile {
+    bound: String,
+    start: u64,
+}
+
+impl RowCompile {
+    fn begin() -> Option<RowCompile> {
+        use spira_config::admission::{Procs, RealProcs};
+        let persona = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR"));
+        if persona.ok()? != "mender" {
+            return None;
+        }
+        let held = RowCompile {
+            bound: std::env::var("SPIRA_WORK_BEAD_ID").ok()?,
+            start: RealProcs.start_of(std::process::id())?,
+        };
+        held.say("begin").then_some(held)
+    }
+
+    fn say(&self, edge: &str) -> bool {
+        let req = [
+            "work",
+            &self.bound,
+            "compile",
+            edge,
+            "--pid",
+            &std::process::id().to_string(),
+            "--start",
+            &self.start.to_string(),
+            "--actor",
+            "mender",
+        ]
+        .map(String::from);
+        let why = match send(&req, REPLY_WAIT) {
+            Ok((0, _)) => return true,
+            Ok((_, out)) => out,
+            Err(e) => e.to_string(),
+        };
+        eprintln!("work test: the mending deadline was not told this compile's {edge}: {why}");
+        false
+    }
+}
+
+impl Drop for RowCompile {
+    fn drop(&mut self) {
+        self.say("end");
+    }
+}
+
 /// Tells the session this runs in, if it has a cap, that a compile is running.
-fn mark_compile() -> Option<spira_config::compile_clock::Compiling> {
+fn mark_session() -> Option<spira_config::compile_clock::Compiling> {
     let marks = std::env::var_os(spira_config::compile_clock::DIR_ENV)?;
     spira_config::compile_clock::begin(std::path::Path::new(&marks))
         .inspect_err(|e| eprintln!("work test: this compile counts against the session's cap: {e}"))
@@ -777,7 +841,7 @@ fn test(args: &[String]) -> i32 {
         }
         let mut log = String::new();
         let mut compiling = true;
-        let mut mark = mark_compile();
+        let mut mark = Some(mark_compile());
         loop {
             let line = if compiling {
                 // Read the clock first: a compile that never stops printing is still cut.

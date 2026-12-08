@@ -1,7 +1,9 @@
 #[macro_use]
 extern crate spira_test_id;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use testkit::gone;
 
 const SLEEP_SECS: u64 = 600;
@@ -13,10 +15,12 @@ fn workspace() -> PathBuf {
 }
 
 struct Fixture {
+    persona: Option<&'static str>,
     dir: testkit::TempDir,
 }
 
 struct Ran {
+    pid: u32,
     code: i32,
     out: String,
 }
@@ -62,7 +66,7 @@ impl Fixture {
         git(&["init", "-q", "-b", "main"]);
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "base"]);
-        Fixture { dir }
+        Fixture { dir, persona: None }
     }
 
     fn marks_dir(&self) -> PathBuf {
@@ -109,17 +113,25 @@ impl Fixture {
     fn work_test_guarded(&self, hang: u64, keys: (u64, u64, u64, u64), args: &[&str]) -> Ran {
         let hang = hang.to_string();
         let secs = [keys.0, keys.1, keys.2, keys.3].map(|n| n.to_string());
-        let toml = spira_config::process::fixture_toml(
-            self.dir.path(),
-            &[
-                ("SPIRA_TESTENV_BUILD_HANG_SECS", &hang),
-                ("SPIRA_UNIT_TEST_DEADLINE_SECS", &secs[0]),
-                ("SPIRA_UNIT_TEST_DEADLINE_PERIODS", &secs[1]),
-                ("SPIRA_INTEGRATION_TEST_DEADLINE_SECS", &secs[2]),
-                ("SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS", &secs[3]),
-            ],
-        );
-        let o = Command::new(testkit::bin_exe("work"))
+        let mut keys = vec![
+            ("SPIRA_TESTENV_BUILD_HANG_SECS", hang.as_str()),
+            ("SPIRA_UNIT_TEST_DEADLINE_SECS", &secs[0]),
+            ("SPIRA_UNIT_TEST_DEADLINE_PERIODS", &secs[1]),
+            ("SPIRA_INTEGRATION_TEST_DEADLINE_SECS", &secs[2]),
+            ("SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS", &secs[3]),
+        ];
+        let socket = self.dir.path().join("lc.sock");
+        keys.push(("SPIRA_LC_SOCKET", socket.to_str().unwrap()));
+        let toml = spira_config::process::fixture_toml(self.dir.path(), &keys);
+        let mut c = Command::new(testkit::bin_exe("work"));
+        for ambient in ["SPIRA_RUNE", "SPIRA_WORK_ACTOR", "SPIRA_WORK_BEAD_ID"] {
+            c.env_remove(ambient);
+        }
+        if let Some(persona) = self.persona {
+            c.env("SPIRA_RUNE", persona)
+                .env("SPIRA_WORK_BEAD_ID", "sp-calls");
+        }
+        let child = c
             .args(["test", "-p", "fx"])
             .args(args)
             .current_dir(self.dir.path())
@@ -127,9 +139,14 @@ impl Fixture {
             .env("SPIRA_HOME", spira_config::process::fixture_home())
             .env("CARGO_TARGET_DIR", self.dir.path().join("target"))
             .env(spira_config::compile_clock::DIR_ENV, self.marks_dir())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        let pid = child.id();
+        let o = child.wait_with_output().unwrap();
         Ran {
+            pid,
             code: o.status.code().unwrap_or(-1),
             out: format!(
                 "{}{}",
@@ -302,4 +319,54 @@ fn a_compile_is_marked_for_the_session_clock_while_it_runs_and_not_while_tests_d
     assert_eq!(seen("during_compile"), "1", "{}", r.out);
     assert_eq!(seen("during_test"), "0", "{}", r.out);
     assert_eq!(f.compile_marks(), 0);
+}
+
+/// Answers every request with "ok" and keeps its argv; a connection that sends nothing ends it.
+fn store_at(sock: &std::path::Path) -> std::thread::JoinHandle<Vec<Vec<String>>> {
+    let listener = UnixListener::bind(sock).unwrap();
+    std::thread::spawn(move || {
+        let mut sent = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let head: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let argv = if head.is_array() {
+                head.clone()
+            } else {
+                head["argv"].clone()
+            };
+            sent.push(serde_json::from_value(argv).unwrap());
+            stream
+                .write_all(b"{\"exit_code\":0,\"len\":2}\nok")
+                .unwrap();
+        }
+        sent
+    })
+}
+
+#[test_id(tspxmc3)]
+#[test]
+fn a_menders_compile_is_reported_when_it_starts_and_when_it_ends() {
+    let mut f = Fixture::new();
+    f.persona = Some("mender");
+    let sock = f.dir.path().join("lc.sock");
+    let store = store_at(&sock);
+    let r = f.work_test((30, 1, 30, 1), &["--lib", "--", "unit_quick"]);
+    assert_eq!(r.code, 0, "{}", r.out);
+    drop(UnixStream::connect(&sock).unwrap());
+    let sent = store.join().unwrap();
+    assert_eq!(sent.len(), 2, "{sent:?} {}", r.out);
+    let pid = r.pid.to_string();
+    for (call, edge) in sent.iter().zip(["begin", "end"]) {
+        assert_eq!(
+            call[..6],
+            ["work", "sp-calls", "compile", edge, "--pid", &pid],
+            "{sent:?}"
+        );
+        assert_eq!(call[6], "--start", "{sent:?}");
+        assert_eq!(call[8..], ["--actor", "mender"], "{sent:?}");
+    }
 }

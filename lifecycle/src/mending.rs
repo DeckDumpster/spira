@@ -1,7 +1,7 @@
 //! The MENDING machine: one row per (batch, pass, suite) failure, from the moment a mender is
 //! picked for it to its outcome. The deadline is fixed at pickup from evidence the caller
-//! supplies and no event moves it; past it the only transition is `Expire`, which the machine
-//! applies as a return carrying whatever diagnosis exists.
+//! supplies, and only the time a compile runs moves it; past it the only transition is `Expire`,
+//! which the machine applies as a return carrying whatever diagnosis exists.
 
 use crate::{Outcome, Refusal, Version};
 
@@ -71,7 +71,24 @@ pub struct MendingRow {
     pub expired: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<MendReport>,
+    /// The compile running now, which the deadline does not count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compile: Option<Compile>,
     pub version: Version,
+}
+
+/// The process running a mender's `work test`: a pid and its start time, since a pid is reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Reporter {
+    pub pid: u32,
+    pub start: u64,
+}
+
+/// Overlapping compiles are one stretch of time: it runs from `since` until no reporter is left.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Compile {
+    pub since: i64,
+    pub reporters: Vec<Reporter>,
 }
 
 /// What is kept and told of a mend that changed a gate, a fence, a test's expectation or code
@@ -227,6 +244,7 @@ impl MendingRow {
             probes: Vec::new(),
             expired: false,
             report: None,
+            compile: None,
             version: 0,
         }
     }
@@ -235,14 +253,23 @@ impl MendingRow {
         key(&self.batch_id, self.pass, &self.suite)
     }
 
+    /// The deadline as it stands at `now`: a running compile has moved it by its time so far.
+    pub fn deadline_at(&self, now: i64) -> Option<i64> {
+        let running = self
+            .compile
+            .as_ref()
+            .map_or(0, |c| now.saturating_sub(c.since).max(0));
+        self.deadline.map(|d| d.saturating_add(running))
+    }
+
     /// The deadline running on this row. Only a MENDING row has one.
-    pub fn live_deadline(&self) -> Option<i64> {
-        self.deadline
+    pub fn live_deadline(&self, now: i64) -> Option<i64> {
+        self.deadline_at(now)
             .filter(|_| self.state == MendingState::Mending)
     }
 
     pub fn overdue(&self, now: i64) -> bool {
-        self.live_deadline().is_some_and(|d| now >= d)
+        self.live_deadline(now).is_some_and(|d| now >= d)
     }
 }
 
@@ -296,6 +323,17 @@ pub enum MendingEventKind {
     Resume {
         at: i64,
         deadline_s: u64,
+    },
+    /// While MENDING: `by` began compiling. Refused at or past the deadline.
+    CompileStarted {
+        at: i64,
+        by: Reporter,
+    },
+    /// While MENDING: these reporters' compiles are over, by their own word or because the
+    /// process is gone.
+    CompileEnded {
+        at: i64,
+        by: Vec<Reporter>,
     },
     /// MENDING -> RETURNED once `at` has reached the deadline, with the diagnosis so far.
     Expire {
@@ -356,11 +394,13 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
     let kind = &ev.kind;
     let mut new = row.clone();
     new.version += 1;
-    let past_deadline = |at: i64| row.deadline.filter(|&d| at >= d);
+    let past_deadline = |at: i64| row.deadline_at(at).filter(|&d| at >= d);
     let settle = |mut new: MendingRow, state: MendingState, at: i64| match past_deadline(at) {
         Some(deadline) => Outcome::refuse(row.clone(), Refusal::DeadlinePassed { deadline, at }),
         None => {
             new.state = state;
+            new.deadline = row.deadline_at(at);
+            new.compile = None;
             Outcome::applied(new)
         }
     };
@@ -423,6 +463,40 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.probes.push(record.clone());
             Outcome::applied(new)
         }
+        (MendingState::Mending, MendingEventKind::CompileStarted { at, by })
+            if !row.compile.iter().any(|c| c.reporters.contains(by)) =>
+        {
+            match past_deadline(*at) {
+                Some(deadline) => {
+                    Outcome::refuse(row.clone(), Refusal::DeadlinePassed { deadline, at: *at })
+                }
+                None => {
+                    new.compile
+                        .get_or_insert_with(|| Compile {
+                            since: *at,
+                            reporters: Vec::new(),
+                        })
+                        .reporters
+                        .push(*by);
+                    Outcome::applied(new)
+                }
+            }
+        }
+        (MendingState::Mending, MendingEventKind::CompileEnded { at, by })
+            if row
+                .compile
+                .iter()
+                .any(|c| c.reporters.iter().any(|r| by.contains(r))) =>
+        {
+            if let Some(c) = &mut new.compile {
+                c.reporters.retain(|r| !by.contains(r));
+                if c.reporters.is_empty() {
+                    new.deadline = row.deadline_at(*at);
+                    new.compile = None;
+                }
+            }
+            Outcome::applied(new)
+        }
         (MendingState::Mending, MendingEventKind::Diagnosis { text }) => {
             new.diagnosis = Some(text.clone());
             Outcome::applied(new)
@@ -454,6 +528,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         (MendingState::Mending, MendingEventKind::Expire { at }) if row.overdue(*at) => {
             new.state = MendingState::Returned;
             new.expired = true;
+            new.compile = None;
             Outcome::applied(new)
         }
         _ => illegal(row, kind),
@@ -492,6 +567,8 @@ fn kind_name(kind: &MendingEventKind) -> &'static str {
         MendingEventKind::Await { .. } => "Await",
         MendingEventKind::Probe { .. } => "Probe",
         MendingEventKind::Resume { .. } => "Resume",
+        MendingEventKind::CompileStarted { .. } => "CompileStarted",
+        MendingEventKind::CompileEnded { .. } => "CompileEnded",
         MendingEventKind::Expire { .. } => "Expire",
     }
 }
@@ -533,6 +610,14 @@ fn event_probes() -> Vec<MendingEventKind> {
         MendingEventKind::Resume {
             at: 50,
             deadline_s: PROBE_DEADLINE as u64,
+        },
+        MendingEventKind::CompileStarted {
+            at: 50,
+            by: Reporter { pid: 1, start: 1 },
+        },
+        MendingEventKind::CompileEnded {
+            at: 50,
+            by: vec![Reporter { pid: 1, start: 1 }],
         },
         MendingEventKind::Expire {
             at: PROBE_DEADLINE * 2,
@@ -1119,6 +1204,77 @@ mod tests {
                 }
             );
         }
+    }
+
+    const BUILD: Reporter = Reporter { pid: 41, start: 7 };
+    const OTHER: Reporter = Reporter { pid: 42, start: 9 };
+
+    fn started(at: i64, by: Reporter) -> MendingEventKind {
+        MendingEventKind::CompileStarted { at, by }
+    }
+
+    fn ended(at: i64, by: Reporter) -> MendingEventKind {
+        MendingEventKind::CompileEnded { at, by: vec![by] }
+    }
+
+    #[test_id(t5ne0yh)]
+    #[test]
+    fn the_time_a_compile_takes_is_not_counted_toward_the_deadline() {
+        let r = step(&picked(1000), started(1060, BUILD));
+        let r = step(&r, ended(1300, BUILD));
+        assert_eq!(
+            step(&r, MendingEventKind::Mended { at: 1500 }).state,
+            MendingState::Mended
+        );
+        assert!(matches!(
+            refusal(&r, MendingEventKind::Expire { at: 1500 }),
+            Refusal::IllegalTransition { .. }
+        ));
+        assert_eq!(
+            refusal(&r, MendingEventKind::Mended { at: 1541 }),
+            Refusal::DeadlinePassed {
+                deadline: 1540,
+                at: 1541
+            }
+        );
+        assert!(step(&r, MendingEventKind::Expire { at: 1541 }).expired);
+    }
+
+    #[test_id(t9xolzz)]
+    #[test]
+    fn a_running_compile_holds_the_deadline_off_and_overlapping_ones_count_once() {
+        let r = step(&picked(1000), started(1290, BUILD));
+        assert!(!r.overdue(9000));
+        assert_eq!(r.deadline_at(1500), Some(1510));
+        let r = step(&r, started(1400, OTHER));
+        let r = step(&r, ended(1500, BUILD));
+        assert_eq!(r.deadline_at(1600), Some(1610), "one is still compiling");
+        let r = step(&r, ended(1700, OTHER));
+        assert_eq!((r.deadline, r.compile.clone()), (Some(1710), None));
+        assert!(matches!(
+            refusal(&r, ended(1701, OTHER)),
+            Refusal::IllegalTransition { .. }
+        ));
+    }
+
+    #[test_id(tkkw2o8)]
+    #[test]
+    fn a_compile_begun_at_or_past_the_deadline_revives_nothing() {
+        assert_eq!(
+            refusal(&picked(1000), started(1300, BUILD)),
+            Refusal::DeadlinePassed {
+                deadline: 1300,
+                at: 1300
+            }
+        );
+    }
+
+    #[test_id(t142x45)]
+    #[test]
+    fn an_outcome_given_while_compiling_keeps_the_deadline_it_was_judged_by() {
+        let r = step(&picked(1000), started(1100, BUILD));
+        let r = step(&r, MendingEventKind::Mended { at: 1400 });
+        assert_eq!((r.deadline, r.compile), (Some(1600), None));
     }
 
     #[test_id(tvv4m41)]
