@@ -80,6 +80,8 @@ fn tally(f: &Fixture) -> (i32, String, Vec<String>) {
     let d = f.dir.path();
     let log = d.join("cargo.out");
     let _ = std::fs::remove_file(&log);
+    // The ledger `work checks` opens for the row.
+    write(d, "target/spira-row-units", "");
     let toolchain = Path::new(env!("CARGO")).parent().unwrap();
     let path = format!(
         "{}:{}:{}",
@@ -129,6 +131,11 @@ fn a_second_tally_of_an_unchanged_closure_checks_nothing_and_passes_again() {
     let (first, said, compiled) = tally(&f);
     assert_eq!(first, 0, "{said}");
     assert!(compiled.contains(&"linked".to_string()), "{compiled:?}");
+    let ledger = std::fs::read_to_string(f.dir.join("target/spira-row-units")).unwrap();
+    assert!(
+        gate::units::units(&ledger).compiled.contains("linked"),
+        "{ledger}"
+    );
     let (second, again, compiled) = tally(&f);
 
     assert_eq!(second, 0, "{again}");

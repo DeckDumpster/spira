@@ -3,9 +3,9 @@
 //! clippy's machine-applicable suggestions itself.
 
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::process::Output;
 
 const FIX_FLAGS: [&str; 3] = ["--fix", "--allow-dirty", "--allow-staged"];
@@ -69,21 +69,39 @@ fn messages(stdout: &str) -> impl Iterator<Item = Value> + '_ {
         .filter(|m| m["reason"] == "compiler-message")
 }
 
-fn failed_to_compile(stdout: &str) -> bool {
-    messages(stdout).any(|m| {
-        m["message"]["level"]
-            .as_str()
-            .is_some_and(|l| l.starts_with("error"))
-    })
+fn package(m: &Value) -> &str {
+    gate::units::package_name(m["package_id"].as_str().unwrap_or_default())
+}
+
+/// Whether every unit of `name` that cargo reported compiled: it built one and failed none.
+fn compiles(stdout: &str, name: &str) -> bool {
+    let built = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .any(|m| m["reason"] == "compiler-artifact" && package(&m) == name);
+    let failed = messages(stdout).any(|m| {
+        package(&m) == name
+            && m["message"]["level"]
+                .as_str()
+                .is_some_and(|l| l.starts_with("error"))
+    });
+    built && !failed
+}
+
+/// What is suggested for one file, and the package that said it.
+#[derive(Debug, Default)]
+pub struct Suggested {
+    package: String,
+    edits: Vec<Edit>,
 }
 
 /// The machine-applicable edits cargo's messages suggest to files of the `selected` packages, by
 /// file. One diagnostic's suggestion is taken whole or not at all, and never over another's.
-pub fn suggestions(stdout: &str, selected: &[String]) -> BTreeMap<String, Vec<Edit>> {
-    let mut out: BTreeMap<String, Vec<Edit>> = BTreeMap::new();
+pub fn suggestions(stdout: &str, selected: &[String]) -> BTreeMap<String, Suggested> {
+    let mut out: BTreeMap<String, Suggested> = BTreeMap::new();
     for m in messages(stdout) {
-        let package = gate::units::package_name(m["package_id"].as_str().unwrap_or_default());
-        if !selected.iter().any(|s| s == package) {
+        let name = package(&m);
+        if !selected.iter().any(|s| s == name) {
             continue;
         }
         let message = &m["message"];
@@ -108,15 +126,16 @@ pub fn suggestions(stdout: &str, selected: &[String]) -> BTreeMap<String, Vec<Ed
                 .collect();
             let clashes = solution.iter().any(|(file, e)| {
                 out.get(file)
-                    .is_some_and(|had| had.iter().any(|h| h != e && h.overlaps(e)))
+                    .is_some_and(|had| had.edits.iter().any(|h| h != e && h.overlaps(e)))
             });
             if clashes {
                 continue;
             }
             for (file, edit) in solution {
                 let had = out.entry(file).or_default();
-                if !had.contains(&edit) {
-                    had.push(edit);
+                had.package = name.to_string();
+                if !had.edits.contains(&edit) {
+                    had.edits.push(edit);
                 }
             }
         }
@@ -149,54 +168,74 @@ fn suggesting(judged: &[String]) -> Vec<String> {
 }
 
 /// Judges the row and applies what is suggested until nothing is, answering the last judgement.
-/// `cargo` runs one argv of the row. A pass that leaves a compiling tree not compiling is undone.
+/// `cargo` runs one argv of the row. As under `cargo clippy --fix`, a package keeps its fixes only
+/// if it compiles with them.
 pub fn repeat(
     root: &Path,
     argv: &[String],
     selected: &[String],
     mut cargo: impl FnMut(&[String]) -> io::Result<Output>,
 ) -> io::Result<Output> {
-    let argv = judging(argv);
-    let ask = suggesting(&argv);
-    let mut judged = cargo(&argv)?;
-    let mut fixed = Vec::new();
-    let mut said = String::new();
-    for pass in 0..=PASSES {
+    let judge = judging(argv);
+    let ask = suggesting(&judge);
+    // The verdict and the suggestions of the tree as it stands, or the run that was cut.
+    let mut look = || -> io::Result<Result<(Output, String), Output>> {
+        let judged = cargo(&judge)?;
         if crate::cut_at_budget(judged.status.code()) {
-            break;
+            return Ok(Err(judged));
         }
         let asked = cargo(&ask)?;
         if crate::cut_at_budget(asked.status.code()) {
-            return Ok(asked);
+            return Ok(Err(asked));
         }
         let stdout = String::from_utf8_lossy(&asked.stdout).into_owned();
-        let found = suggestions(&stdout, selected);
-        if found.is_empty() || pass == PASSES {
+        Ok(Ok((judged, stdout)))
+    };
+    let (mut judged, mut stdout) = match look()? {
+        Ok(seen) => seen,
+        Err(cut) => return Ok(cut),
+    };
+    let mut open: Vec<String> = selected.to_vec();
+    let mut fixed = BTreeSet::new();
+    let mut said = String::new();
+    for _ in 0..PASSES {
+        let found = suggestions(&stdout, &open);
+        if found.is_empty() {
             break;
         }
-        let mut before: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-        for (file, edits) in &found {
-            let at = root.join(file);
+        // The files this pass edited, with their package and what they held.
+        let mut edits: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
+        for (file, suggested) in found {
+            let at = root.join(&file);
             let text = std::fs::read(&at)?;
-            std::fs::write(&at, edited(&text, edits))?;
-            before.push((at, text));
+            std::fs::write(&at, edited(&text, &suggested.edits))?;
+            edits.insert(file, (suggested.package, text));
         }
-        let next = cargo(&argv)?;
-        if !failed_to_compile(&stdout) && !next.status.success() {
-            let after = cargo(&ask)?;
-            if failed_to_compile(&String::from_utf8_lossy(&after.stdout)) {
-                for (at, text) in before {
-                    std::fs::write(at, text)?;
-                }
-                said = format!(
-                    "work checks: the suggested fixes to {} did not compile and were undone\n",
-                    found.keys().cloned().collect::<Vec<_>>().join(", ")
-                );
+        loop {
+            (judged, stdout) = match look()? {
+                Ok(seen) => seen,
+                Err(cut) => return Ok(cut),
+            };
+            let broken: BTreeSet<String> = edits
+                .values()
+                .map(|(package, _)| package.clone())
+                .filter(|package| !compiles(&stdout, package))
+                .collect();
+            if broken.is_empty() {
                 break;
             }
+            for (file, (package, text)) in &edits {
+                if broken.contains(package) {
+                    std::fs::write(root.join(file), text)?;
+                    said.push_str(&format!(
+                        "work checks: the suggested fixes to {file} were undone: {package} does not compile with them\n"
+                    ));
+                }
+            }
+            edits.retain(|_, (package, _)| !broken.contains(package));
+            open.retain(|package| !broken.contains(package));
         }
-        fixed.extend(found.into_keys());
-        judged = next;
+        fixed.extend(edits.into_keys());
     }
     said.extend(fixed.iter().map(|f| format!("       Fixed {f}\n")));
     judged.stderr.extend_from_slice(said.as_bytes());
@@ -248,37 +287,55 @@ mod tests {
         .join("\n");
         let got = suggestions(&stream, &["a".to_string()]);
         assert_eq!(got.keys().collect::<Vec<_>>(), ["a/x.rs"]);
-        assert_eq!(edited(b"abcd", &got["a/x.rs"]), b"zcd");
+        assert_eq!(edited(b"abcd", &got["a/x.rs"].edits), b"zcd");
     }
 
-    #[test_id(tcxdfqq)]
+    fn built(package: &str) -> String {
+        serde_json::json!({"reason": "compiler-artifact", "package_id": format!("path+file:///w/{package}#0.1.0")})
+            .to_string()
+    }
+
+    #[test_id(tmj267h)]
     #[test]
-    fn a_fix_that_stops_the_tree_compiling_is_undone_and_the_finding_stands() {
+    fn a_package_keeps_its_fixes_only_if_it_compiles_with_them() {
         let t = testkit::TempDir::new("reuse-undo");
-        std::fs::write(t.path().join("x.rs"), "abcd").unwrap();
-        let mut runs = 0;
+        for file in ["good.rs", "bad.rs"] {
+            std::fs::write(t.path().join(file), "abcd").unwrap();
+        }
+        // `stuck` does not compile whatever is done; `bad` stops compiling when edited.
         let got = repeat(
             t.path(),
             &words("cargo clippy --fix"),
-            &["a".to_string()],
-            |argv| {
-                runs += 1;
-                // Judge, ask, then judge and ask again over the edited file.
-                assert_eq!(argv.contains(&SUGGESTED.to_string()), runs % 2 == 0);
-                let level = if runs <= 2 { "warning" } else { "error" };
+            &words("good bad stuck"),
+            |_| {
+                let edited = |f: &str| std::fs::read_to_string(t.path().join(f)).unwrap() != "abcd";
+                let mut said = vec![message("stuck", "error", vec![])];
+                for (package, file) in [("good", "good.rs"), ("bad", "bad.rs")] {
+                    if !edited(file) {
+                        said.push(message(package, "warning", vec![span(file, 0, 2, "z")]));
+                    }
+                    said.push(match package == "bad" && edited(file) {
+                        true => message(package, "error", vec![]),
+                        false => built(package),
+                    });
+                }
                 Ok(Output {
                     status: std::process::ExitStatus::from_raw(101 << 8),
-                    stdout: message("a", level, vec![span("x.rs", 0, 2, "z")]).into_bytes(),
+                    stdout: said.join("\n").into_bytes(),
                     stderr: Vec::new(),
                 })
             },
         )
         .unwrap();
+        let read = |f: &str| std::fs::read_to_string(t.path().join(f)).unwrap();
         assert_eq!(
-            std::fs::read_to_string(t.path().join("x.rs")).unwrap(),
-            "abcd"
+            (read("good.rs"), read("bad.rs")),
+            ("zcd".into(), "abcd".into())
         );
-        assert!(String::from_utf8_lossy(&got.stderr).contains("undone"));
-        assert_eq!(runs, 4);
+        let said = String::from_utf8_lossy(&got.stderr);
+        assert!(
+            said.contains("bad.rs were undone") && said.contains("Fixed good.rs"),
+            "{said}"
+        );
     }
 }

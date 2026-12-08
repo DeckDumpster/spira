@@ -187,9 +187,10 @@ fn a_warning_in_a_crate_the_repeat_run_does_not_touch_still_fails_the_row() {
     let (first, said, _) = f.checks();
     assert_ne!(first, 0, "{said}");
     f.change("leaf/src/added.rs", CHANGED);
-    let (second, said, _) = f.checks();
+    let (second, said, units) = f.checks();
 
     assert_ne!(second, 0, "{said}");
+    assert_eq!(units, "compiled=leaf,mid,top fresh=aside", "{said}");
     assert!(said.contains("-- clippy: FAIL"), "{said}");
     assert!(
         said.contains("too_many_arguments") && said.contains("aside/src/added.rs"),
@@ -247,6 +248,34 @@ fn a_repeat_plain_build_row_compiles_only_what_changed_and_says_so() {
 
     assert_eq!(second, 0, "{said}");
     assert_eq!(units, "compiled=leaf,mid,top fresh=aside", "{said}");
+}
+
+#[test_id(tsv1ms9)]
+#[test]
+fn a_row_that_builds_its_program_from_the_tree_says_what_it_compiled() {
+    let f = Fixture::new("checks-reuse-program", &[], &ALL);
+    write(&f.repo, "aside/src/main.rs", "fn main() {}\n");
+    write(
+        &f.repo,
+        ".spira/checks.toml",
+        "[[check]]\nname = \"clippy\"\nrun = \"aside\"\nbuild = \"aside\"\n",
+    );
+    testkit::git(&f.repo, &["add", "-A"]);
+    f.commit("zz-b1: a row built from the tree");
+
+    let (first, said, units) = f.checks();
+    assert_eq!(
+        (first, units.as_str()),
+        (0, "compiled=aside fresh=none"),
+        "{said}"
+    );
+    let (second, said, units) = f.checks();
+
+    assert_eq!(
+        (second, units.as_str()),
+        (0, "compiled=none fresh=aside"),
+        "{said}"
+    );
 }
 
 #[test_id(t5d4m56)]
