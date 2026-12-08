@@ -2,8 +2,8 @@
 //! drafts, and `work verdict`. The steward files nothing: a pass and a returned draft's redraft
 //! are filed here.
 
-use ::bead::steward::{self, Pass, Said, Sources, Target, Verdict};
-use ::bead::{draft_dispositions, draft_key, Disposition, DraftMark};
+use ::bead::steward::{self, Called, Pass, Said, Sources, Target, Verdict};
+use ::bead::{draft_key, DraftMark};
 
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -59,9 +59,9 @@ fn refused(why: impl std::fmt::Display) -> (i32, String) {
 }
 
 fn unfiled(row: &Row) -> Vec<String> {
-    draft_dispositions(&row.notes, &row.metadata)
+    ::bead::draft_dispositions(&row.notes, &row.metadata)
         .into_iter()
-        .filter(|(_, d)| *d == Disposition::Unfiled)
+        .filter(|(_, d)| *d == ::bead::Disposition::Unfiled)
         .map(|(t, _)| t)
         .collect()
 }
@@ -76,8 +76,12 @@ pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, 
     let Some(repo) = row.repo().map(str::to_string) else {
         return Ok(None);
     };
-    if row.metadata.contains_key(steward::PASS_KEY)
-        || unfiled(&row).is_empty()
+    let waiting = steward::unjudged(&row.notes, &row.metadata);
+    if waiting.is_empty() {
+        return Ok(None);
+    }
+    let drafts = Called::drafts_of(&row.notes, &waiting);
+    if Called::recorded(&row.metadata).is_some_and(|c| c.drafts == drafts)
         || !world.has_brief(&repo).map_err(left)?
     {
         return Ok(None);
@@ -97,7 +101,16 @@ pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, 
         )
         .map_err(left)?;
     world
-        .set_metadata(request, steward::PASS_KEY, &format!("{id}@{ready}"))
+        .set_metadata(
+            request,
+            steward::PASS_KEY,
+            &Called {
+                pass: id.clone(),
+                ready,
+                drafts,
+            }
+            .encode(),
+        )
         .map_err(left)?;
     Ok(Some(id))
 }
@@ -118,13 +131,7 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
         Ok::<_, (i32, String)>(match &pass.target {
             Target::Request(id) => {
                 let row = cannot(&format!("reading {id}"), world.row(id))?;
-                unfiled(&row)
-                    .into_iter()
-                    .filter(|t| {
-                        judged_digest(&row, t)
-                            != ::bead::draft_body(&row.notes, t).map(|d| steward::digest(&d.body))
-                    })
-                    .collect::<Vec<_>>()
+                steward::unjudged(&row.notes, &row.metadata)
             }
             Target::Item(id) => {
                 let row = cannot(&format!("reading {id}"), world.row(id))?;
@@ -148,10 +155,6 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
         )),
         Err(refusal) => Some(refusal),
     }
-}
-
-fn judged_digest(row: &Row, title: &str) -> Option<String> {
-    steward::recorded(&row.metadata, title).map(|v| v.draft)
 }
 
 /// `work verdict show`: the request as filed, its drafts and the brief, and nothing else the
@@ -640,16 +643,19 @@ mod tests {
             body.starts_with("Request: sp-req\nRepo: deck\nReady: 160\n"),
             "{body}"
         );
-        assert_eq!(
-            w.rows["sp-req"].metadata[steward::PASS_KEY],
-            format!("{id}@160")
-        );
+        let called = Called::recorded(&w.rows["sp-req"].metadata).expect("the mark");
+        assert_eq!((called.pass, called.ready), (id, 160));
         assert_eq!(
             dispatch("sp-req", &mut w),
             Ok(None),
             "a repeat of work done files no second pass"
         );
         assert_eq!(w.filed.len(), 1);
+        w.rows.get_mut("sp-req").unwrap().notes = NOTES.replace("the A thing", "another A thing");
+        assert!(
+            dispatch("sp-req", &mut w).unwrap().is_some(),
+            "a redraft on the same request is read again"
+        );
     }
 
     #[test_id(t50yqsr)]
@@ -748,9 +754,9 @@ mod tests {
                 && body.contains("> the A thing"),
             "{body}"
         );
-        let drafts = draft_dispositions(NOTES, &w.rows["sp-req"].metadata);
+        let drafts = ::bead::draft_dispositions(NOTES, &w.rows["sp-req"].metadata);
         assert!(
-            matches!(&drafts[0].1, Disposition::Declined(why) if why.contains("sp-new1")),
+            matches!(&drafts[0].1, ::bead::Disposition::Declined(why) if why.contains("sp-new1")),
             "{drafts:?}"
         );
         assert!(::bead::steward::admit(

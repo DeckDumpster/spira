@@ -1509,6 +1509,25 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(None) => {}
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     }
+    // A steward dispatch reads git and files through bead.sh, which lc-serve cannot start.
+    if actor != "groomer" && crate::plan::serving() {
+        match owes_a_steward_dispatch(bead_id) {
+            Ok(false) => {}
+            Ok(true) => {
+                let call = split_reserved(args);
+                let mut argv = vec!["work".to_string(), bead_id.to_string(), "done".to_string()];
+                argv.extend(call.args);
+                return record_argv(
+                    bead_id,
+                    &actor,
+                    &argv,
+                    call.stdin.as_deref(),
+                    exec_bound_ms("done"),
+                );
+            }
+            Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
+        }
+    }
     if actor != "groomer" {
         if let Err(refusal) = record_target_verdict(bead_id, "done", args) {
             return refusal;
@@ -1531,8 +1550,6 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
                 ),
             );
         }
-    }
-    if actor != "groomer" {
         if let Some(refusal) = steward_done_refusal(bead_id) {
             return refusal;
         }
@@ -1555,6 +1572,26 @@ fn cmd_verdict(bead_id: &str, rest: &[String]) -> (i32, String) {
         Ok(text) => (0, text),
         Err(refusal) => refusal,
     }
+}
+
+/// Whether this Done will file a steward pass: a Skuld request for a repository, holding a draft
+/// the steward has not judged and no follow-up takes as its body.
+fn owes_a_steward_dispatch(bead_id: &str) -> Result<bool, String> {
+    let labels = crate::bd::labels(bead_id)?;
+    if !labels.contains(&spira_config::process::cfg("SPIRA_SKULD_LABEL")?)
+        || !labels.iter().any(|l| l.starts_with("repo:"))
+    {
+        return Ok(false);
+    }
+    let reviewed: Vec<String> = crate::bd::blocked_dependents(bead_id)?
+        .into_iter()
+        .map(|d| d.title.trim().to_string())
+        .collect();
+    Ok(
+        ::bead::steward::unjudged(&crate::bd::notes(bead_id)?, &crate::bd::metadata(bead_id)?)
+            .iter()
+            .any(|title| !reviewed.contains(title)),
+    )
 }
 
 /// What a Done owes the steward: a Skuld request with a brief dispatches its pass first, and a

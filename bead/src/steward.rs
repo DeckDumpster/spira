@@ -10,7 +10,7 @@ use crate::{draft_key, DraftMark};
 
 pub const RUNE: &str = "steward";
 const FITS_HEADING: &str = "## Fits with";
-/// The request-metadata key naming the pass dispatched for it: `<pass-id>@<ready epoch>`.
+/// The request-metadata key naming the pass dispatched for it ([`Called`]).
 pub const PASS_KEY: &str = "steward_pass";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +70,58 @@ pub fn recorded(
         .get(&draft_key(DraftMark::Verdict, title))
         .and_then(|v| v.as_str())
         .and_then(Verdict::decode)
+}
+
+/// The drafts of a request neither filed nor declined whose current text has no verdict.
+pub fn unjudged(notes: &str, metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    crate::draft_dispositions(notes, metadata)
+        .into_iter()
+        .filter(|(title, d)| {
+            *d == crate::Disposition::Unfiled
+                && recorded(metadata, title).map(|v| v.draft)
+                    != crate::draft_body(notes, title).map(|d| digest(&d.body))
+        })
+        .map(|(title, _)| title)
+        .collect()
+}
+
+/// What [`PASS_KEY`] records: the pass, when its drafts were ready, and which drafts it was
+/// called for, so a redraft calls a new one and a repeated `work done` does not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Called {
+    pub pass: String,
+    pub ready: i64,
+    pub drafts: String,
+}
+
+impl Called {
+    pub fn encode(&self) -> String {
+        format!("{}@{}@{}", self.pass, self.ready, self.drafts)
+    }
+
+    pub fn recorded(metadata: &serde_json::Map<String, serde_json::Value>) -> Option<Called> {
+        let mut parts = metadata.get(PASS_KEY)?.as_str()?.splitn(3, '@');
+        Some(Called {
+            pass: parts.next()?.to_string(),
+            ready: parts.next()?.parse().ok()?,
+            drafts: parts.next()?.to_string(),
+        })
+    }
+
+    /// The identity of the drafts a pass is called for.
+    pub fn drafts_of(notes: &str, titles: &[String]) -> String {
+        let mut each: Vec<String> = titles
+            .iter()
+            .map(|t| {
+                let text = crate::draft_body(notes, t)
+                    .map(|d| d.body)
+                    .unwrap_or_default();
+                format!("{t}\n{}", digest(&text))
+            })
+            .collect();
+        each.sort();
+        digest(&each.join("\n"))
+    }
 }
 
 /// A draft's own text: what comes before its `Open:` line.
