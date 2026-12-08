@@ -78,7 +78,7 @@ pub enum Outcome {
     Quiet,
     Red,
     Infra,
-    /// The round's attribution reruns faulted: the round stays open and a person is told.
+    /// The round's red was not judged: it is abandoned uncharged and the pace is unchanged.
     AttributionFaulted,
     /// A green round's landing was refused: the round stays open and a person is told.
     LandRefused,

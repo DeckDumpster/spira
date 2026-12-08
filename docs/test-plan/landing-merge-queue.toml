@@ -349,7 +349,7 @@ bead = "sp-94lbj.2"
 [[use_case]]
 id = "UC-landing-merge-queue-48"
 tier = "T2"
-statement = "Who caused a red in a round is its mender's to say: a flaky answer ejects nobody, a returned answer ejects the members it names, and with no answer the round is held."
+statement = "Who caused a red in a round is its mender's to say: a flaky answer ejects nobody, a returned answer ejects the members it names, and with no answer the round is abandoned, charging nobody."
 
 [[use_case]]
 id = "UC-landing-merge-queue-49"

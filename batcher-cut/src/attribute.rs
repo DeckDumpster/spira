@@ -25,7 +25,7 @@ pub enum Attribution {
     Emptied(String),
     /// The harness failed (no VM, a dead container): the round was not judged, red or green.
     Fault(String),
-    /// The attribution's own reruns faulted: the round is not judged and is left open.
+    /// The red was not judged: the round is abandoned and no member is charged.
     Faulted(String),
     /// A third pass of the round was red on tests that would again go to the flip judgement: the
     /// registry ids the round flipped. No member is charged or suspected.

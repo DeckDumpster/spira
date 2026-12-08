@@ -703,27 +703,23 @@ impl drive::RoundOps for LiveOps<'_> {
             &self.evidence,
             kind,
         ) {
-            Ok(id) => {
-                println!(
-                    "batcher {}: {what} ({}) — filed {id} for Ops",
-                    self.repo.name,
-                    suites.join(",")
-                );
-                if kind == "unattributed" {
-                    if let Err(e) = io::write_hold(self.env, &self.repo.name, &self.key, &id) {
-                        println!(
-                            "batcher {}: could not record the hold on {id}: {e}",
-                            self.repo.name
-                        );
-                    }
-                }
-            }
+            Ok(id) => println!(
+                "batcher {}: {what} ({}) — filed {id} for Ops",
+                self.repo.name,
+                suites.join(",")
+            ),
             Err(e) => println!(
                 "batcher {}: {what} ({}) — could not file for Ops: {e}",
                 self.repo.name,
                 suites.join(",")
             ),
         }
+    }
+
+    fn branch_heads(&self, members: &[Member]) -> BTreeMap<String, String> {
+        let mut heads = io::repo_branch_tips(self.repo).unwrap_or_default();
+        heads.retain(|id, _| members.iter().any(|m| &m.id == id));
+        heads
     }
 
     fn adding(&self, suite: &str, members: &[batcher::core::Id]) -> Vec<batcher::core::Id> {
@@ -839,12 +835,8 @@ impl drive::RoundOps for LiveOps<'_> {
             batch,
             pass: self.mend_pass.get(),
         };
-        let carried = batcher_cut::expired::carry(
-            &mut |args| io::lcq(env, args),
-            &round,
-            reds,
-            members,
-        )?;
+        let carried =
+            batcher_cut::expired::carry(&mut |args| io::lcq(env, args), &round, reds, members)?;
         self.mended |= !carried.tips.is_empty();
         Ok(carried)
     }
@@ -940,7 +932,7 @@ fn staged_worktree(env_: &Env, repo: &Repo) -> PathBuf {
 enum Stabilized {
     Stable(StableRound),
     Blocked,
-    /// Nothing was judged: the round stays open and no member is charged.
+    /// Nothing was judged: the round is abandoned and no member is charged.
     Held(String),
     Emptied,
     Abandoned,
@@ -1227,6 +1219,12 @@ fn stabilize_round(
             Ok(Stabilized::Abandoned)
         }
     }
+}
+
+/// A re-cut is owed, not a pause: the same members go again and their red to a mender again.
+fn end_unjudged(env_: &Env, repo: &Repo, batch: &str, why: &str) {
+    io::round_release_unjudged(env_, repo, batch, why);
+    io::write_local_verdict(env_, &repo.name, io::RECUT_VERDICT, why);
 }
 
 /// queue.local's terminal step: `terminal_ready` gates the round on the every-member-named,
@@ -1604,7 +1602,19 @@ fn cut_new_round_inner(
             return Ok(());
         }
         Ok(Stabilized::Held(why)) => {
-            io::write_local_verdict(env_, &repo.name, "red", &why);
+            if let Some(b) = batch.as_deref() {
+                end_unjudged(env_, repo, b, &why);
+            }
+            append_round(
+                env_,
+                Some(&deny),
+                &[
+                    ("repo", repo.name.clone()),
+                    ("verdict", "unjudged".to_string()),
+                    ("duration_ms", ((now() - round_start) * 1000).to_string()),
+                    ("base", base_sha),
+                ],
+            );
             return Ok(());
         }
         Ok(Stabilized::Blocked) => {
@@ -1741,7 +1751,7 @@ fn follow_promoted(
                 return Ok(None);
             }
             Ok(Stabilized::Held(why)) => {
-                io::write_local_verdict(env_, &repo.name, "red", &why);
+                end_unjudged(env_, repo, &p.batch, &why);
                 return Ok(None);
             }
             Ok(Stabilized::Blocked) => {
@@ -3112,6 +3122,58 @@ mod tests {
         );
     }
 
+    // covers: UC-landing-merge-queue-48
+    #[test_id(tz1wkzf)]
+    #[test]
+    fn an_unattributed_red_files_its_incident_and_holds_no_later_cut() {
+        let conf_dir = testkit::TempDir::new("batcher-cut-unheld-conf");
+        let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
+        let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
+        let d = testkit::TempDir::new("batcher-cut-unheld");
+        let port = Fake::install(|c| {
+            Some(Ok(if c.program == "incident.sh" {
+                "{\"id\":\"sp-inc\"}\n".into()
+            } else {
+                String::new()
+            }))
+        });
+        let env = io::lifecycle_tests_env(d.path());
+        let repo = Repo {
+            name: "fx".into(),
+            path: d.join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
+        let o = parse(&["batcher", "attribute", "fx"].map(String::from)).unwrap();
+        let mut edge = LiveEdge {
+            o: &o,
+            env_: &env,
+            repo: &repo,
+            wt: d.path(),
+            start_sha: "base".into(),
+            round_branch: "b".into(),
+            round: "1".into(),
+            given: vec![("sp-a".into(), "t".into())],
+        };
+        let deny = vm::DenySnapshot {
+            text: String::new(),
+            at: 0,
+            lifted: vec![],
+            claimed: vec![],
+        };
+        let (_, mut ops) =
+            judge::Edge::open(&mut edge, &[], BTreeMap::new(), &deny, Default::default()).unwrap();
+        drive::RoundOps::incident(&mut ops, "unattributed", &["nobody judged it".to_string()]);
+        assert_eq!(
+            port.calls_to("incident.sh").len(),
+            1,
+            "the incident is filed"
+        );
+        let key = batcher::core::round_key(&edge.given);
+        assert_eq!(io::hold_blocking(&env, "fx", &key), None);
+    }
+
     #[test_id(tso04v3)]
     #[test]
     fn a_member_that_does_not_merge_is_dropped_from_the_tree_unless_a_mender_holds_its_conflict() {
@@ -4128,6 +4190,7 @@ mod cut_tests {
                     | ["merge", "--no-edit", "--no-ff", "-m", _, _] => Ok(String::new()),
                     ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
                     ["branch", "-f", _, "round-head"] => Ok(String::new()),
+                    ["for-each-ref", _, "refs/heads/spira/*"] => Ok(String::new()),
                     ["ls-tree", "-r", "--name-only", _, "--", "spira/"] => {
                         Ok("spira/test-a.sh\n".into())
                     }

@@ -194,6 +194,10 @@ pub trait RoundOps {
     }
     /// `kind`: `unattributed` or `attribution-stalled`.
     fn incident(&mut self, kind: &str, suites: &[String]);
+    /// The commit each member's branch stands at now; one that cannot be read is left out.
+    fn branch_heads(&self, _members: &[Member]) -> BTreeMap<Id, String> {
+        BTreeMap::new()
+    }
     /// The members whose diff adds the file `suite`, which the base lacks.
     fn adding(&self, _suite: &str, _members: &[Id]) -> Vec<Id> {
         vec![]
@@ -442,9 +446,9 @@ pub enum RoundEnd {
     },
     /// Nothing lands; the reason was already reported.
     Blocked(String),
-    /// The red was not judged: no member is charged and the round stays open.
+    /// The red was not judged: the round is abandoned, no member is charged.
     Faulted(String),
-    /// The pass made no progress for the stall bound: stopped, the round stays open.
+    /// The pass made no progress for the stall bound: stopped, and ended as [`Self::Faulted`] is.
     Stalled(String),
     /// Nothing lands, but every culprit was ejected: the pool holds only survivors to cut again.
     Emptied(String),
@@ -635,12 +639,24 @@ struct Judged {
     secs: u64,
 }
 
+/// What a round nobody judged comes to, as its incident, log line and record say it.
+pub const UNJUDGED_END: &str = "the round is abandoned (ABANDONED, round-unjudged): nobody is charged and its members go back to the queue at their branch heads";
+
 fn held<O: RoundOps>(ops: &mut O, members: &[Member], why: &str) -> RoundEnd {
     let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
-    let why = format!(
-        "{why}; the round is held and nobody is charged; members: {}",
-        ids.join(",")
-    );
+    let heads = ops.branch_heads(members);
+    let moved: String = members
+        .iter()
+        .filter_map(|m| {
+            let head = heads.get(&m.id).filter(|h| **h != m.tip)?;
+            Some(format!(
+                "; {} is at {head} (the round held {})",
+                m.id, m.tip
+            ))
+        })
+        .collect();
+    // The red leads: the incident's dedup ref is cut from the front of this text.
+    let why = format!("{why}; {UNJUDGED_END}; members: {}{moved}", ids.join(","));
     ops.incident("unattributed", std::slice::from_ref(&why));
     RoundEnd::Faulted(why)
 }
@@ -659,7 +675,7 @@ fn take_tips(members: &mut [Member], tips: &BTreeMap<Id, String>) -> bool {
 
 /// Every red of a round comes through here: its mender is asked, and what it answers is done.
 /// `Err` is how the round ends. Returns leave first; any red with no answer to execute then
-/// holds the round.
+/// ends the round unjudged.
 fn judge_reds<R: RoundRunner, O: RoundOps>(
     runner: &mut R,
     ops: &mut O,
@@ -818,7 +834,6 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
         let tips = ops.mended_tips(&rest)?;
         moved |= take_tips(&mut rest, &tips);
     }
-    // A held tree carries what was executed; one nothing moved keeps its head, and so stays held.
     if moved || (mended && unjudged.is_empty()) {
         rest = ops.rebuild(&rest)?;
         if rest.is_empty() {
@@ -1066,7 +1081,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         if let MainEnd::Stalled { waiting, idle_secs } = &s.end {
             ops.incident(ATTRIBUTION_STALLED, waiting);
             return Ok(RoundEnd::Stalled(format!(
-                "attribution stalled: no progress for {idle_secs}s, waiting on {}",
+                "attribution stalled: no progress for {idle_secs}s, waiting on {}; {UNJUDGED_END}",
                 waiting.join(", ")
             )));
         }
@@ -1346,6 +1361,8 @@ mod tests {
         expired: Vec<&'static str>,
         moved_branches: BTreeMap<Id, String>,
         refuse_carry: Option<String>,
+        /// Where each member's branch stands now.
+        heads: BTreeMap<Id, String>,
     }
 
     impl Ops {
@@ -1407,6 +1424,9 @@ mod tests {
         fn incident(&mut self, kind: &str, suites: &[String]) {
             self.incidents.push((kind.into(), suites.to_vec()));
         }
+        fn branch_heads(&self, _: &[Member]) -> BTreeMap<Id, String> {
+            self.heads.clone()
+        }
         fn adding(&self, suite: &str, members: &[Id]) -> Vec<Id> {
             self.adds
                 .iter()
@@ -1458,11 +1478,7 @@ mod tests {
         fn mended_tips(&mut self, _: &[Member]) -> Result<BTreeMap<Id, String>, String> {
             Ok(self.tips.clone())
         }
-        fn carry_expired_mend(
-            &mut self,
-            reds: &[&str],
-            _: &[Member],
-        ) -> Result<Carried, String> {
+        fn carry_expired_mend(&mut self, reds: &[&str], _: &[Member]) -> Result<Carried, String> {
             if let Some(why) = &self.refuse_carry {
                 return Err(why.clone());
             }
@@ -1743,8 +1759,43 @@ mod tests {
             let end = run(&mut f, &mut ops, vec![member("m1")]);
             assert_eq!(ops.asked, [row]);
             assert!(matches!(end, RoundEnd::Faulted(_)), "{row}: {end:?}");
+            assert!(
+                ops.incidents[0].1[0].contains(UNJUDGED_END),
+                "{row}: {:?}",
+                ops.incidents
+            );
             nobody_leaves(&ops);
             assert_eq!(f.reran, 0, "{row}");
+        }
+    }
+
+    #[test_id(tnnkunq)]
+    #[test]
+    fn an_unjudged_red_ends_the_round_and_the_incident_names_the_state_and_each_moved_head() {
+        let answers = [
+            said(Outcome::Returned, &[], "early diagnosis"),
+            said(Outcome::Unsure, &[], "early diagnosis"),
+            said(Outcome::Environment, &[], "early diagnosis"),
+        ];
+        for answer in answers {
+            let mut f = Fake::of(vec![red(&["test-a.sh"])]);
+            let mut ops = Ops {
+                heads: [("m1", "m1-tip"), ("m2", "m2-late-mend")]
+                    .map(|(m, t)| (m.to_string(), t.to_string()))
+                    .into(),
+                ..Ops::saying("test-a.sh", answer)
+            };
+            let why = held_why(run(&mut f, &mut ops, three()));
+            assert_eq!(ops.incidents[0], ("unattributed".into(), vec![why.clone()]));
+            assert!(why.contains(UNJUDGED_END), "{why}");
+            assert!(why.contains("members: m1,m2,m3"), "{why}");
+            assert!(
+                why.contains("m2 is at m2-late-mend (the round held m2-tip)"),
+                "{why}"
+            );
+            assert!(!why.contains("m1 is at"), "{why}");
+            assert!(why.contains("early diagnosis"), "{why}");
+            nobody_leaves(&ops);
         }
     }
 

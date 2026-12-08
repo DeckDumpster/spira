@@ -43,6 +43,7 @@
 //! | Corpus, Attributing, Certifying | the leg's unit fails to start, or is unlisted for two observes with no `unit.ran` | the same state with the leg started once more; the second time Done (`abandon` naming the leg, pace Infra) |
 //! | Corpus | `unit.ran` red | Attributing (`eject` + re-run leg) |
 //! | Corpus | `unit.ran` green | Mending if menders open, else Certifying |
+//! | Attributing | the attribution line says faulted (a red nobody judged, or a stall) | Done (`abandon` as `round-unjudged`: no member charged, each back at its branch head, no pause) |
 //! | Corpus, Attributing, Certifying | `unit.ran` exit SIGTERM, or the attribution line says abandoned | Done (not judged: no attribution, no abandon, pace Quiet, no pause) |
 //! | Attributing | `unit.ran` (re-run) | Corpus-judged: Mending / Certifying / Done(blocked) |
 //! | Corpus, Attributing, Certifying | observe: no leg carries the round, its record names red suites (`red=`), first time on this head | Attributing (the pass's kept results are attributed; pace untouched) |
@@ -942,10 +943,6 @@ pub struct RepoCarry {
     /// The open rounds of other actors this task has adopted: each is adopted once while it stays open.
     #[serde(default)]
     pub adopted: Vec<String>,
-    /// The open rounds left held, each with the head and members first seen held: nothing drives or
-    /// abandons one until they change.
-    #[serde(default)]
-    pub held_rounds: BTreeMap<String, Option<String>>,
     /// The rounds stacked above this one, oldest first: each carries only its own round's fields,
     /// the rest of the repo's carry being this one's.
     #[serde(default)]
@@ -1453,6 +1450,7 @@ pub const LEG_MISSING_OBSERVES: u32 = 2;
 /// Cause word on the `.result` line of a round abandoned for want of a driver.
 pub const NO_DRIVER: &str = "no-driver";
 pub const ROUND_FLIP_LIMIT: &str = queue::ops::round::ROUND_FLIP_LIMIT;
+pub const ROUND_UNJUDGED: &str = queue::ops::round::ROUND_UNJUDGED;
 /// How many times a round whose VM was lost under its certify is certified again before the
 /// loss is the host's to look at (pace Infra): a lost VM says nothing about the members.
 pub const LOST_VM_RECERTIFIES: u32 = 2;
@@ -2043,6 +2041,19 @@ impl Machine<'_> {
         }
     }
 
+    /// The abandon under a cause the queue charges no member for.
+    fn abandon_uncharged(&mut self, cause: &str, why: &str) {
+        if let Some(batch) = self.rc.batch.clone() {
+            let leg = Leg {
+                why: why.to_string(),
+                bead: cause.into(),
+                key: format!("{}:{batch}", self.repo),
+                ..self.leg()
+            };
+            self.acts.push(leg.act(ABANDON));
+        }
+    }
+
     /// `pace::advance`, except that a batch which already advanced `infra` does not advance it again.
     fn advance_once(
         &self,
@@ -2146,7 +2157,6 @@ impl Machine<'_> {
             refused: rc.refused,
             images: rc.images,
             adopted: rc.adopted,
-            held_rounds: rc.held_rounds,
             ..RepoCarry::default()
         };
     }
@@ -2864,9 +2874,6 @@ impl Machine<'_> {
         self.rc
             .adopted
             .retain(|id| repo.open_rounds().any(|r| &r.id == id));
-        self.rc
-            .held_rounds
-            .retain(|id, _| repo.open_rounds().any(|r| &r.id == id));
         // An unnamed or just-promoted open round may be this task's own, and one being abandoned is over.
         let unsettled = live.iter().any(|r| {
             matches!(
@@ -2893,7 +2900,7 @@ impl Machine<'_> {
             && unfit_of(open, repo).is_none()
             && tips_known(open)
             && !open.base.is_empty();
-        if !ready || self.rc.adopted.contains(&open.id) || self.still_held(open) {
+        if !ready || self.rc.adopted.contains(&open.id) {
             return false;
         }
         eprintln!(
@@ -2935,11 +2942,12 @@ impl Machine<'_> {
             }
             return;
         }
-        if self.still_held(open) {
-            self.rc.skip_why = Some(format!(
-                "round {} is held with no judge's answer to execute",
-                open.id
-            ));
+        // The record stands until its abandon lands; a refused one is attributed and sent again.
+        if repo
+            .in_flight
+            .as_ref()
+            .is_some_and(|f| f.iter().any(|e| e == ABANDON))
+        {
             return;
         }
         if open.red && open.phase == "attributing" && self.adoptable(open, repo) {
@@ -3014,18 +3022,6 @@ impl Machine<'_> {
             && !open.base.is_empty()
             && !repo.base_sha.is_empty()
             && is_first(open, repo)
-    }
-
-    fn still_held(&mut self, open: &Round) -> bool {
-        let Some(seen) = self.rc.held_rounds.get_mut(&open.id) else {
-            return false;
-        };
-        let now = format!("{}:{}", open.head, open.members.join(","));
-        if *seen.get_or_insert_with(|| now.clone()) == now {
-            return true;
-        }
-        self.rc.held_rounds.remove(&open.id);
-        false
     }
 
     /// A round no pass drives whose last pass ended red is attributed from that pass's kept results.
@@ -3524,27 +3520,13 @@ impl Machine<'_> {
                 }
                 Some(Attribution::FlipLimit(tests)) => {
                     self.go(Trigger::RerunFlipLimit);
-                    if self.rc.batch.is_some() {
-                        let why = format!("the round flipped {} tests in successive passes and a third pass was red again: {}; no member is charged", tests.len(), tests.join(","));
-                        let leg = Leg {
-                            why,
-                            bead: ROUND_FLIP_LIMIT.into(),
-                            key: format!(
-                                "{}:{}",
-                                self.repo,
-                                self.rc.batch.clone().unwrap_or_default()
-                            ),
-                            ..self.leg()
-                        };
-                        self.acts.push(leg.act(ABANDON));
-                    }
+                    let why = format!("the round flipped {} tests in successive passes and a third pass was red again: {}; no member is charged", tests.len(), tests.join(","));
+                    self.abandon_uncharged(ROUND_FLIP_LIMIT, &why);
                     self.finish(pace::Outcome::Quiet, "");
                 }
                 Some(Attribution::Faulted(why)) => {
                     self.go(Trigger::RerunBlocked);
-                    if let Some(batch) = self.rc.batch.clone() {
-                        self.rc.held_rounds.insert(batch, None);
-                    }
+                    self.abandon_uncharged(ROUND_UNJUDGED, &why);
                     self.finish(pace::Outcome::AttributionFaulted, &why);
                 }
                 Some(Attribution::Blocked(why))
@@ -6272,6 +6254,14 @@ pub mod edge {
                 &leg.why,
                 super::NO_DRIVER,
             );
+            return Ok("{}".into());
+        }
+        if leg.bead == super::ROUND_UNJUDGED {
+            eprintln!(
+                "batcher.local {}: abandoning round {}: {}",
+                leg.repo, leg.batch, leg.why
+            );
+            io::round_release_unjudged(&env, &repo_of(&env, &leg)?, &leg.batch, &leg.why);
             return Ok("{}".into());
         }
         if leg.bead == super::ROUND_FLIP_LIMIT {
