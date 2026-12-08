@@ -60,6 +60,7 @@ impl Budgets {
 }
 
 type Counts = (usize, usize, Vec<String>);
+type Said = Box<dyn Fn(&Value) + Send>;
 
 /// A progress file's line, `k M [red names...]`. The VM rewrites it in place, so a read that
 /// is empty or lacks its newline is torn and is not a reading; a count past its total is clamped.
@@ -157,7 +158,7 @@ pub struct Progress {
     phases: Vec<(String, u64)>,
     on_red: Option<Vec<String>>,
     notified: HashSet<String>,
-    said: Option<Box<dyn Fn(&Value) + Send>>,
+    said: Option<Said>,
 }
 
 fn result_names(dir: &Path) -> Vec<(String, String)> {
