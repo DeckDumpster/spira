@@ -1200,10 +1200,10 @@ mod retire_tests {
             "spira.archivist_fail_retries",
             "spira.archivist_fail_backoff",
             "spira.runtime_persona_archivist_secs",
+            "spira.ctx_idle",
         ] {
             assert!(get(after, gone).is_none(), "{gone} survives activation");
         }
-        assert_eq!(get(after, "spira.ctx_idle"), Some(&Value::Integer(1800)));
         let names = |v: &str| {
             v.split_whitespace()
                 .map(|e| entry_name(e).to_string())

@@ -144,7 +144,7 @@ fn a_hello_that_fails_says_why_on_one_line_and_the_session_still_starts() {
 }
 
 /// What the Concierge must hold on its stream.
-const STANDING: [&str; 8] = [
+const STANDING: [&str; 9] = [
     "watch/#",
     "ask/#",
     "mail/concierge/#",
@@ -153,6 +153,7 @@ const STANDING: [&str; 8] = [
     "session/+/age/#",
     "test/+/red",
     "duty/concierge/#",
+    "review/#",
 ];
 
 /// What it must also hold, batched, listed after `STANDING`.
@@ -333,14 +334,6 @@ fn the_concierge_session_enables_the_channel_plugin_and_nothing_else() {
         session_settings()["enabledPlugins"],
         serde_json::json!({"spira-sub@spira": true})
     );
-}
-
-// covers: UC-operator-channel-50
-#[test_id(tdlvppc)]
-#[test]
-fn the_concierge_session_has_its_status_line_off() {
-    let off = serde_json::json!({"type": "command", "command": "", "refreshInterval": 86400});
-    assert_eq!(session_settings()["statusLine"], off);
 }
 
 fn shipped_json(path: &str) -> serde_json::Value {

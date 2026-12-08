@@ -12,7 +12,10 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "testenv/integration", "spira-test-id/integration"]
+integration = ["hel/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "testenv/integration", "spira-test-id/integration"]
+
+[package.metadata.spira]
+test-bins = ["spira-config", "spira-lc"]
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -23,6 +26,7 @@ spira-pub = { path = "../spira-pub" }
 runtime = { path = "../runtime" }
 regex = "1"
 testenv = { path = "../testenv" }
+hel = { path = "../hel" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

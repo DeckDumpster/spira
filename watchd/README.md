@@ -55,8 +55,7 @@ its own rows. Any other path is read as configured.
 | `extern` | An existing unit named by `target` is monitored; its events are read from `<run>/watchd/<name>.log`. |
 
 `target` and `health` may contain `@KEY@` placeholders from a fixed list: `SPIRA_HOME`, `SPIRA_REPO`,
-`SPIRA_RUN`, `SPIRA_COCKPIT`, `SPIRA_DB`, `SPIRA_WORKSPACES`, `SPIRA_TOWN`, `SPIRA_WIKI`, `SPIRA_VIEW`,
-`SPIRA_VIEW_SESSION`. The shipped manifest, `spira/watchers`, has only `log` rows.
+`SPIRA_RUN`, `SPIRA_COCKPIT`, `SPIRA_DB`, `SPIRA_WORKSPACES`, `SPIRA_TOWN`, `SPIRA_WIKI`. The shipped manifest, `spira/watchers`, has only `log` rows.
 
 Other config keys: `SPIRA_ACTIONABLE`, `SPIRA_NOTIFY_AGE`, `SPIRA_HEALTH_TIMEOUT`, `SPIRA_INSTANCE`,
 `SPIRA_ID_PREFIX`, `SPIRA_RELEASE`, `SPIRA_RELEASES`, `SPIRA_TOML`, `SPIRA_SYSTEMCTL`, `SPIRA_NOW`.

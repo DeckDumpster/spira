@@ -20,6 +20,9 @@ pub struct Row {
     pub returned: Vec<String>,
     /// The mend waits on an open ask; no deadline binds the wait while this holds.
     pub ask_open: bool,
+    pub picked_at: Option<i64>,
+    /// RETURNED by the deadline, not by anyone's verdict.
+    pub expired: bool,
 }
 
 pub trait Menders {
@@ -57,6 +60,8 @@ pub fn parse_rows(json: &str) -> Result<Vec<Row>, String> {
                     })
                     .unwrap_or_default(),
                 ask_open: r.get("ask_open").and_then(Value::as_bool).unwrap_or(false),
+                picked_at: r.get("picked_at").and_then(Value::as_i64),
+                expired: r.get("expired").and_then(Value::as_bool).unwrap_or(false),
             })
         })
         .collect())
@@ -339,8 +344,23 @@ mod tests {
             diagnosis: "d".into(),
             returned: vec![],
             ask_open: false,
+            picked_at: None,
+            expired: false,
         }
     }
+
+    #[test_id(t32y495)]
+    #[test]
+    fn an_expired_row_reads_back_with_its_pickup_from_the_machines_own_json() {
+        let mut row = lifecycle::mending::MendingRow::failed("b-1", 2, "unit-tests");
+        row.picked_at = Some(1000);
+        row.expired = true;
+        let mut listed = serde_json::to_value(&row).unwrap();
+        listed["state"] = "RETURNED".into();
+        let read = parse_rows(&Value::Array(vec![listed]).to_string()).unwrap();
+        assert_eq!((read[0].picked_at, read[0].expired), (Some(1000), true));
+    }
+
     #[test_id(t5ykr5v)]
     #[test]
     fn waiting_on_one_suite_ignores_a_live_row_of_another() {
@@ -692,7 +712,9 @@ mod tests {
                 deadline: Some(9),
                 diagnosis: "x".into(),
                 returned: vec![],
-                ask_open: false
+                ask_open: false,
+                picked_at: None,
+                expired: false,
             }
         );
         assert!(parse_rows("nope").is_err());

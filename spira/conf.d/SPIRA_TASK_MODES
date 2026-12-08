@@ -71,7 +71,6 @@ sweep.tsd=act
 trigger.groom=act
 trigger.mimir=act
 trigger.warden=act
-view=act
 wake-audit=act
 watch.backup_age=act
 watch.ci_spill=act

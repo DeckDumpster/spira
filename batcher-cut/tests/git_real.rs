@@ -906,3 +906,182 @@ fn two_waiting_branches_that_append_to_one_list_are_cut_together_or_neither_and_
         "{text}"
     );
 }
+
+mod expired_mend {
+    use super::*;
+    use batcher_cut::endpass::Row;
+    use batcher_cut::expired::{carry, moved_branches, Found, Move, Round};
+
+    /// A base with the fence list, and member `sp-a` whose branch changed `a.rs`.
+    fn round(d: &Path) -> (String, Member) {
+        init(d);
+        fs::create_dir_all(d.join("spira")).unwrap();
+        fs::write(d.join("spira/mend-fences"), "# fences\ngate/\n").unwrap();
+        let base = commit(d, "base");
+        let tip = branch(d, "spira/sp-a", &[("a.rs", "one\n")]);
+        (base, member("sp-a", &tip))
+    }
+
+    fn mend(d: &Path, path: &str) -> String {
+        testkit::git(d, &["checkout", "-q", "spira/sp-a"]);
+        fs::write(d.join(path), "two\n").unwrap();
+        let tip = commit(d, "mend");
+        testkit::git(d, &["checkout", "-q", "main"]);
+        tip
+    }
+
+    fn made(d: &Path, rev: &str) -> i64 {
+        testkit::git(d, &["log", "-1", "--format=%ct", rev])
+            .parse()
+            .unwrap()
+    }
+
+    fn picked(at: i64) -> Row {
+        Row {
+            pass: 1,
+            suite: "unit-tests".into(),
+            state: "RETURNED".into(),
+            deadline: Some(at + 300),
+            diagnosis: String::new(),
+            returned: vec![],
+            ask_open: false,
+            picked_at: Some(at),
+            expired: true,
+        }
+    }
+
+    fn look(d: &Path, base: &str, m: &Member, at: i64) -> Found {
+        moved_branches(d, base, &[picked(at)], std::slice::from_ref(m), &BTreeMap::new()).unwrap()
+    }
+
+    #[test_id(t34aca5)]
+    #[test]
+    fn a_commit_made_after_the_pickup_is_taken_and_an_earlier_or_absent_one_is_not() {
+        let _env = testkit::env_read();
+        let dir = testkit::TempDir::new("expired-mend");
+        let d = dir.path();
+        let (base, m) = round(d);
+        assert_eq!(look(d, &base, &m, 0), Found::default(), "unmoved");
+        let to = mend(d, "a.rs");
+        let at = made(d, &to);
+        assert_eq!(
+            look(d, &base, &m, at).moves,
+            [Move {
+                bead: "sp-a".into(),
+                from: m.tip.clone(),
+                to,
+                suite: "unit-tests".into(),
+            }]
+        );
+        let earlier = look(d, &base, &m, at + 1);
+        assert!(earlier.moves.is_empty(), "{earlier:?}");
+        assert!(earlier.left[0].contains("before"), "{earlier:?}");
+    }
+
+    #[test_id(tuye1fk)]
+    #[test]
+    fn a_late_commit_that_needs_an_ask_or_leaves_the_round_tip_behind_is_not_taken() {
+        let _env = testkit::env_read();
+        let dir = testkit::TempDir::new("expired-mend-ask");
+        let d = dir.path();
+        let (base, m) = round(d);
+        mend(d, "elsewhere.rs");
+        let found = look(d, &base, &m, 0);
+        assert!(found.moves.is_empty(), "{found:?}");
+        assert!(found.left[0].contains("outside every member"), "{found:?}");
+        testkit::git(d, &["branch", "-f", "spira/sp-a", &base]);
+        let found = look(d, &base, &m, 0);
+        assert!(found.moves.is_empty(), "{found:?}");
+        assert!(found.left[0].contains("not built on"), "{found:?}");
+    }
+
+    #[test_id(tc7pyt3)]
+    #[test]
+    fn an_unmoved_branch_reads_no_fence_list_and_a_recorded_move_is_taken_as_it_stands() {
+        let _env = testkit::env_read();
+        let dir = testkit::TempDir::new("expired-mend-recorded");
+        let d = dir.path();
+        let (_, m) = round(d);
+        assert_eq!(look(d, "no-such-base", &m, 0), Found::default());
+        let to = mend(d, "elsewhere.rs");
+        let recorded = BTreeMap::from([("sp-a".to_string(), to.clone())]);
+        let found = moved_branches(
+            d,
+            "no-such-base",
+            &[picked(0)],
+            std::slice::from_ref(&m),
+            &recorded,
+        )
+        .unwrap();
+        assert_eq!((found.moves[0].to.as_str(), found.moves.len()), (&*to, 1));
+    }
+
+    /// `carry` of sp-a's pass-1 unit-tests red against a store holding `rows`; returns what it
+    /// took and every argv it sent.
+    fn carried(rows: &str, refuse: bool) -> (Vec<String>, BTreeMap<String, String>, Vec<String>) {
+        let dir = testkit::TempDir::new("expired-mend-carry");
+        let d = dir.path();
+        let (base, m) = round(d);
+        let to = mend(d, "a.rs");
+        let mut sent = vec![];
+        let mut lc = |args: &[&str]| {
+            sent.push(args.join(" "));
+            match args[1] {
+                "list" => Ok(rows.to_string()),
+                "tips" => Ok(r#"{"sp-a":null}"#.to_string()),
+                _ if refuse => Err("refused: MendCap".to_string()),
+                _ => Ok("CARRIED".to_string()),
+            }
+        };
+        let at = Round {
+            name: "fx",
+            repo: d,
+            base: &base,
+            batch: "b-1",
+            pass: 1,
+        };
+        let got = carry(&mut lc, &at, &["unit-tests"], std::slice::from_ref(&m)).unwrap();
+        let sent = sent
+            .iter()
+            .map(|l| l.replace(&to, "NEW").replace(&m.tip, "OLD"))
+            .collect();
+        let tips = got
+            .tips
+            .into_iter()
+            .map(|(b, t)| (b, t.replace(&to, "NEW")))
+            .collect();
+        (got.reds, tips, sent)
+    }
+
+    const EXPIRED: &str = r#"[{"pass":1,"suite":"unit-tests","state":"RETURNED","picked_at":0,"expired":true}]"#;
+
+    #[test_id(twd70b7)]
+    #[test]
+    fn a_move_is_recorded_against_its_expired_row_and_a_refused_one_is_not_taken() {
+        let _env = testkit::env_read();
+        let (reds, tips, sent) = carried(EXPIRED, false);
+        assert_eq!(reds, ["unit-tests"]);
+        assert_eq!(tips, BTreeMap::from([("sp-a".into(), "NEW".into())]));
+        assert_eq!(
+            sent[2],
+            "mending carry b-1 --pass 1 --suite unit-tests --members sp-a:OLD:NEW --actor batcher"
+        );
+        let (_, tips, _) = carried(EXPIRED, true);
+        assert!(tips.is_empty(), "{tips:?}");
+    }
+
+    #[test_id(t04y1tu)]
+    #[test]
+    fn a_row_of_another_pass_or_red_or_one_that_did_not_expire_carries_nothing() {
+        let _env = testkit::env_read();
+        for (was, now) in [
+            ("\"pass\":1", "\"pass\":2"),
+            ("unit-tests", "spira-lint"),
+            ("\"expired\":true", "\"expired\":false"),
+        ] {
+            let (reds, tips, sent) = carried(&EXPIRED.replace(was, now), false);
+            assert!(reds.is_empty() && tips.is_empty(), "{now}: {reds:?}");
+            assert_eq!(sent.len(), 1, "{now}: {sent:?}");
+        }
+    }
+}

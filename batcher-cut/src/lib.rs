@@ -11,6 +11,7 @@ pub mod attribute;
 pub mod claim;
 #[allow(dead_code)]
 pub mod endpass;
+pub mod expired;
 pub mod gitport;
 pub mod io;
 pub mod judge;

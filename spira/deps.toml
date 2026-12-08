@@ -295,14 +295,6 @@ version_probe = "inotifywait --version"
 absent = "no mail is delivered to registered readers mid-session — escalations and verdict replies wait for the next session start."
 
 [[dep]]
-name = "hunk"
-tier = "operator"
-provider = "spira-env"
-purpose = "the review pane: designs and diffs are read and commented on in hunk (npm hunkdiff, needs node)"
-version_min = ""
-version_probe = "hunk --version"
-
-[[dep]]
 name = "terraform"
 tier = "dev"
 provider = "spira-env"
@@ -349,13 +341,6 @@ tier = "release"
 purpose = "Spira's bd-meter binary, from the release's bin/"
 version_min = ""
 version_probe = "readlink -f \"$(command -v bd-meter)\""
-
-[[dep]]
-name = "ctx-meter"
-tier = "release"
-purpose = "Spira's ctx-meter binary, from the release's bin/ — the status line and the cockpit's context meter (replaces spira/ctx-meter.sh)"
-version_min = ""
-version_probe = "readlink -f \"$(command -v ctx-meter)\""
 
 [[dep]]
 name = "bead"

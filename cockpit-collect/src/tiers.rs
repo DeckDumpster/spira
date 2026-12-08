@@ -10,7 +10,6 @@
 //! stacked: it answers as a fault, exactly as a killed probe did.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -405,21 +404,14 @@ fn sent() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, String>> {
 
 /// Writes tier `tier`'s merged `Kv` (raw `KEY=value` lines), merges every tier's into the
 /// snapshot, quoted, plus `SP_WRITER` and `SP_COLLECTOR_REV`, and sends it on
-/// `cockpit/snapshot` when it differs from the last one sent; then [`apply_inflight`].
-pub fn publish(
-    run_dir: &Path,
-    status_root: &Path,
-    tier: &str,
-    kv_text: &str,
-    send: &Outlet,
-) -> Result<String, String> {
+/// `cockpit/snapshot` when it differs from the last one sent.
+pub fn publish(run_dir: &Path, tier: &str, kv_text: &str, send: &Outlet) -> Result<String, String> {
     if tier.is_empty() || tier.contains('/') {
         return Err(format!("not a tier name: {tier:?}"));
     }
     let dir = run_dir.join(TIER_DIR);
     write_atomic(&dir.join(format!("{tier}.env")), kv_text)?;
     let merged = merged_tiers(&dir);
-    segments().insert(run_dir.to_path_buf(), inflight_segment(&merged));
     let mut out = String::new();
     for (k, v) in merged {
         out.push_str(&format!("{k}={}\n", quoting::self_quote(&v)));
@@ -438,81 +430,12 @@ pub fn publish(
         send(COCKPIT_SNAPSHOT, &spira_pub::cockpit::payload(&out))?;
         sent().insert(run_dir.to_path_buf(), out);
     }
-    apply_inflight(run_dir, status_root);
     Ok(COCKPIT_SNAPSHOT.to_string())
 }
 
 /// Whether tier `tier`'s file is there to be read and this process has sent a snapshot.
 pub fn published(run_dir: &Path, tier: &str) -> bool {
     run_dir.join(TIER_DIR).join(format!("{tier}.env")).is_file() && sent().contains_key(run_dir)
-}
-
-/// The in-flight segment of the last publish under each run dir.
-fn segments() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, String>> {
-    static SEGMENTS: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
-    SEGMENTS.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-fn inflight_segment(merged: &[(String, String)]) -> String {
-    merged
-        .iter()
-        .find(|(k, _)| k == "SP_INFLIGHT_SEG")
-        .map(|(_, v)| v.clone())
-        .unwrap_or_default()
-}
-
-/// Each status file's name, inode, length and mtime.
-type StatusFiles = Vec<(PathBuf, u64, u64, std::time::SystemTime)>;
-
-fn status_files(status_root: &Path) -> StatusFiles {
-    let entries = std::fs::read_dir(ctx_meter::status::status_dir(status_root))
-        .into_iter()
-        .flatten()
-        .flatten();
-    let mut files: StatusFiles = entries
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| {
-            e.metadata()
-                .ok()
-                .and_then(|m| Some((e.path(), m.ino(), m.len(), m.modified().ok()?)))
-        })
-        .collect();
-    files.sort();
-    files
-}
-
-/// Sets the published in-flight segment on every status line file under `status_root` (none
-/// when empty), when the segment or a status file moved since it last did. The segment is the
-/// last publish's, held in memory; the tier files are read only before this process's first one.
-pub fn apply_inflight(run_dir: &Path, status_root: &Path) {
-    static APPLIED: Mutex<BTreeMap<PathBuf, (String, StatusFiles)>> = Mutex::new(BTreeMap::new());
-    if status_root.as_os_str().is_empty() {
-        return;
-    }
-    let held = segments().get(run_dir).cloned();
-    let seg = match held {
-        Some(seg) => seg,
-        None => {
-            let merged = merged_tiers(&run_dir.join(TIER_DIR));
-            if merged.is_empty() {
-                return;
-            }
-            segments()
-                .entry(run_dir.to_path_buf())
-                .or_insert(inflight_segment(&merged))
-                .clone()
-        }
-    };
-    let mut applied = APPLIED.lock().unwrap_or_else(|p| p.into_inner());
-    let files = status_files(status_root);
-    if applied
-        .get(status_root)
-        .is_some_and(|(was, then)| *was == seg && *then == files)
-    {
-        return;
-    }
-    ctx_meter::status::set_inflight(status_root, &seg);
-    applied.insert(status_root.to_path_buf(), (seg, status_files(status_root)));
 }
 
 /// The `slots` tsd row, from `field=value` lines (`live`, `ceiling`, `ready`,
@@ -541,7 +464,6 @@ pub fn slots_sample(run_dir: &Path, fields_text: &str) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctx_meter::status::{put_status, read_status, status_dir, Status};
 
     /// Holds the `slow` probe until the test opens it, so an overrun is a fact of the test and
     /// not of the box's load.
@@ -882,11 +804,11 @@ mod tests {
             sends.set(sends.get() + 1);
             Ok(())
         };
-        publish(run.path(), Path::new(""), "5s", "SP_A=1\n", &send).unwrap();
+        publish(run.path(), "5s", "SP_A=1\n", &send).unwrap();
         let before = ports::state::data_writes();
-        publish(run.path(), Path::new(""), "5s", "SP_A=1\n", &send).unwrap();
+        publish(run.path(), "5s", "SP_A=1\n", &send).unwrap();
         assert_eq!((ports::state::data_writes(), sends.get()), (before, 1));
-        publish(run.path(), Path::new(""), "5s", "SP_A=2\n", &send).unwrap();
+        publish(run.path(), "5s", "SP_A=2\n", &send).unwrap();
         assert_eq!(
             (ports::state::data_writes(), sends.get()),
             (before + 1, 2),
@@ -900,9 +822,9 @@ mod tests {
         let _env = testkit::env_read();
         let run = testkit::TempDir::new("tier-unsent");
         let down = |_: &str, _: &Value| Err("no broker".to_string());
-        publish(run.path(), Path::new(""), "5s", "SP_A=1\n", &down).unwrap_err();
+        publish(run.path(), "5s", "SP_A=1\n", &down).unwrap_err();
         assert!(!published(run.path(), "5s"));
-        publish(run.path(), Path::new(""), "5s", "SP_A=1\n", &|_, _| Ok(())).unwrap();
+        publish(run.path(), "5s", "SP_A=1\n", &|_, _| Ok(())).unwrap();
         assert!(published(run.path(), "5s"));
     }
 
@@ -1064,7 +986,6 @@ mod tests {
         };
         publish(
             dir.path(),
-            Path::new(""),
             "cockpit-tier-60s",
             "SP_SLOTS_LIVE=2\nSP_AT=9\n",
             &send,
@@ -1072,7 +993,6 @@ mod tests {
         .unwrap();
         publish(
             dir.path(),
-            Path::new(""),
             "cockpit-tier-5s",
             "SP_AT=100\nSP_POISON=it's\nSP_STRAND_GHOST=7\n",
             &send,
@@ -1097,7 +1017,7 @@ mod tests {
             !dir.path().join("cockpit-history.csv").exists(),
             "no history is kept"
         );
-        assert!(publish(dir.path(), Path::new(""), "../x", "", &send).is_err());
+        assert!(publish(dir.path(), "../x", "", &send).is_err());
     }
 
     #[test_id(tnok430)]
@@ -1128,55 +1048,5 @@ mod tests {
         }
         slots_sample(run.path(), fields).unwrap();
         assert_eq!(rows(), 6, "only the last row is remembered");
-    }
-
-    fn ino(p: &Path) -> u64 {
-        std::fs::metadata(p).unwrap().ino()
-    }
-
-    #[test_id(tbrg734)]
-    #[test]
-    fn a_changed_inflight_segment_rewrites_each_status_once_and_an_unchanged_one_leaves_the_file_alone(
-    ) {
-        let dir = testkit::TempDir::new("tiers-status");
-        let status = dir.path().join("rt");
-        std::fs::create_dir_all(status_dir(&status)).unwrap();
-        let file = status_dir(&status).join("s1.json");
-        put_status(
-            &file,
-            &Status {
-                inflight: "idle".into(),
-                ..Default::default()
-            },
-        );
-        let first = ino(&file);
-
-        publish(
-            dir.path(),
-            &status,
-            "cockpit-tier-5s",
-            "SP_INFLIGHT_SEG=2 in flight\n",
-            &|_, _| Ok(()),
-        )
-        .unwrap();
-        let second = ino(&file);
-        assert_ne!(second, first, "a new segment replaces the file");
-        assert_eq!(read_status(&file).unwrap().inflight, "2 in flight");
-
-        let applied = std::fs::metadata(&file).unwrap().modified().unwrap();
-        publish(
-            dir.path(),
-            &status,
-            "cockpit-tier-5s",
-            "SP_INFLIGHT_SEG=2 in flight\nSP_AT=9\n",
-            &|_, _| Ok(()),
-        )
-        .unwrap();
-        assert_eq!(ino(&file), second, "the same segment keeps the file");
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().modified().unwrap(),
-            applied,
-            "and no age is kept up for the status line to read"
-        );
     }
 }

@@ -1,9 +1,0 @@
-TYPE=string
-GROUP=ctx
-DOC=HOW RECENTLY A TRANSCRIPT MUST HAVE BEEN WRITTEN TO COUNT AS LIVE. A session record older
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # HOW RECENTLY A TRANSCRIPT MUST HAVE BEEN WRITTEN TO COUNT AS LIVE. A session record older
-    # than this is gone. Far too short and a session that pauses to read is declared over; far
-    # too long and every transcript on the disk is read on every pass.
-    : "${SPIRA_CTX_IDLE:=1800}"
-SPIRA_CONF_DEFAULT_EOF

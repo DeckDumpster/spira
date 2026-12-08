@@ -239,10 +239,11 @@ impl<B: Backend> Store<B> {
         }
     }
 
-    /// A mend refused before its machine saw it, audited on the row's log; the row stays.
+    /// A mend or carry refused before its machine saw it, audited on the row's log; the row stays.
     pub fn refuse_mend(
         &self,
         row: &MendingRow,
+        event: &str,
         refusal: Refusal,
         actor: &str,
         at: i64,
@@ -250,7 +251,7 @@ impl<B: Backend> Store<B> {
     ) -> Result<()> {
         let from = row.state.as_str();
         let audit = Audit {
-            event: "Mended".into(),
+            event: event.into(),
             ..machine_audit(
                 "mending",
                 &row.key(),
@@ -317,6 +318,66 @@ impl<B: Backend> Store<B> {
         c.put(self, &keys::mend(bead, planned_at, 0), &m, &[])?;
         self.commit(c, req, &format!("mending/{batch}/resolved/{bead}"))?;
         Ok(true)
+    }
+
+    /// Each member's move recorded against the expired `row`, whose own record does not change.
+    pub fn record_carry(
+        &self,
+        row: &MendingRow,
+        moves: &[Move],
+        actor: &str,
+        at: i64,
+        req: &Request,
+    ) -> Result<Stepped> {
+        let mut c = Cascade::new();
+        let Some(cur) = c.get::<B, MendingRecord>(self, &keys::mending(&row.key()))? else {
+            return Ok(Stepped::NoRow);
+        };
+        let state = cur.row.state;
+        let members: Vec<String> = moves
+            .iter()
+            .map(|(b, f, t)| format!("{b}:{f}:{t}"))
+            .collect();
+        c.step(Audit {
+            event: "Carried".into(),
+            ..machine_audit(
+                "mending",
+                &row.key(),
+                state.as_str(),
+                state.as_str(),
+                state.as_str(),
+                None,
+                serde_json::json!({ "Carried": { "at": at, "members": members } }),
+                actor,
+                at,
+            )
+        });
+        let planned_at = self.contract().head()?;
+        for (n, (bead, from, to)) in moves.iter().enumerate() {
+            let why = format!(
+                "expired mend: {to} taken from {bead}'s branch for {} pass {} {}",
+                cur.row.batch_id, cur.row.pass, cur.row.suite
+            );
+            let m = MendRecord {
+                batch_id: cur.row.batch_id.clone(),
+                pass: cur.row.pass,
+                suite: cur.row.suite.clone(),
+                bead_id: bead.clone(),
+                from_tip: from.clone(),
+                tip: to.clone(),
+                ask_id: None,
+                checked: vec![],
+                diagnosis: Some(match &cur.row.diagnosis {
+                    Some(d) => format!("{why}\n{d}"),
+                    None => why,
+                }),
+                at,
+                opened_at: at,
+            };
+            c.put(self, &keys::mend(bead, planned_at, n), &m, &[])?;
+        }
+        let event = format!("Carried/{}", members.join(","));
+        self.commit_step(c, state, &row.key(), &event, req)
     }
 
     /// `Mended` on the row, and each member's move recorded on its branch, in one txn.

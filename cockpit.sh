@@ -119,7 +119,7 @@ fi
 # the same key. The FIRST of them is the one holding the dashboards, and `cockpit` is the
 # session that links them.
 { set +u; . "$HERE/spira/conf.sh" 2>/dev/null; set -u; } || true
-SESSIONS="${COCKPIT_SESSIONS:-brain hunk chat}"
+SESSIONS="${COCKPIT_SESSIONS:-brain chat}"
 DASH_SESSION="${SESSIONS%% *}"
 
 cockpit_intact() {

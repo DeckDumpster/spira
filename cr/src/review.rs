@@ -89,6 +89,17 @@ fn refuse(code: i32, msg: &str) -> Outcome {
     }
 }
 
+/// Says an event of review `number` on `review/<number>`. The act it reports stands when the
+/// broker does not take it: the answer is then the warning to print, else nothing.
+fn say(number: u32, value: serde_json::Value, ports: &Ports) -> String {
+    let topic = spira_pub::review::topic(&format!("{number:03}"));
+    (ports.say)(&topic, &value)
+        .err()
+        .map_or_else(String::new, |e| {
+            format!("cr: {topic} was not published: {e}\n")
+        })
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -705,10 +716,17 @@ pub fn seal(number: u32, ports: &Ports) -> Outcome {
     }) {
         return refuse(1, &e);
     }
-    let stderr = p.staged_files.map_or_else(String::new, |staged| {
+    let ask = format!("Review {number:03}: {}. {}", r.unit.title, cover.look_first);
+    let unsaid = say(
+        number,
+        spira_pub::review::opened(spira_pub::review::MARGIN, &url, &ask),
+        ports,
+    );
+    let mut stderr = p.staged_files.map_or_else(String::new, |staged| {
         let now = r.unit.files.len();
         format!("cr: review {number:03} was staged with {staged} files; cr draws {now} for {} at {sha7}; posting {now}\n", r.unit.id)
     });
+    stderr.push_str(&unsaid);
     Outcome {
         code: 0,
         stdout: format!("{url}\n"),
@@ -777,6 +795,15 @@ fn post_review(
     Ok(p.url.clone().unwrap_or_default())
 }
 
+fn say_ended(r: &Review, kind: &str, ports: &Ports) -> String {
+    let link = r.url.as_deref().unwrap_or_default();
+    say(
+        r.number,
+        spira_pub::review::verdict(kind, spira_pub::review::MARGIN, link, &[]),
+        ports,
+    )
+}
+
 // ───────────────────────────── unseal ─────────────────────────────
 
 pub fn unseal(number: u32, ports: &Ports) -> Outcome {
@@ -821,7 +848,10 @@ pub fn unseal(number: u32, ports: &Ports) -> Outcome {
         State::Published,
         info.published_at_ms.unwrap_or_else(|| ports.clock.now_ms()),
     ) {
-        Ok(_) => published,
+        Ok(r) => Outcome {
+            stderr: say_ended(&r, spira_pub::review::PUBLISHED, ports),
+            ..published
+        },
         Err(e) => refuse(1, &e),
     }
 }
@@ -878,7 +908,15 @@ pub fn close(number: u32, ports: &Ports) -> Outcome {
         record::set_state(run, number, State::Closed, now).map(|_| ())
     })();
     match result {
-        Ok(()) => done(format!("review {id} closed\n")),
+        Ok(()) => Outcome {
+            // A review never sealed was never put in front of him.
+            stderr: if r.collection.is_some() {
+                say_ended(&r, spira_pub::review::CLOSED, ports)
+            } else {
+                String::new()
+            },
+            ..done(format!("review {id} closed\n"))
+        },
         Err(e) => refuse(1, &e),
     }
 }

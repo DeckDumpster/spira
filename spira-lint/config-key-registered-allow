@@ -214,7 +214,6 @@ SPIRA_HOME groomer/src/main.rs
 SPIRA_HOME hel/src/main.rs
 SPIRA_HOME hel/src/verbs.rs
 SPIRA_HOME install/src/bin/install.rs
-SPIRA_HOME install/src/bin/units_install.rs
 SPIRA_HOME install/src/bootstrap.rs
 SPIRA_HOME install/src/install_units.rs
 SPIRA_HOME install/src/values.rs

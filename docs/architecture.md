@@ -239,8 +239,8 @@ Read more: [messaging and law](components/messaging-and-law.md), [foundations](c
 
 The control store's file is at the path named by `SPIRA_LC_STORE_PATH`, the planning store's data
 directory at the one named by `SPIRA_DOLT_DATA`, and the round machine pool's state under
-`SPIRA_ROUND_VM_STATE_DIR`. Sockets, the ops document `snapshot.json` and per-session status files live in
-the user's runtime directory, which is memory-backed. In each repository, a bead's branch is `spira/<bead>`
+`SPIRA_ROUND_VM_STATE_DIR`. Sockets and the ops document `snapshot.json` live in the user's runtime
+directory, which is memory-backed. In each repository, a bead's branch is `spira/<bead>`
 and finished branches are archived under `refs/archive/`.
 
 Only `hel` may delete a worktree or a bead branch. Its single path refuses while anyone holds the worktree
@@ -304,7 +304,7 @@ its group document.
 | [Rounds and landing](components/rounds-and-landing.md) | The merge queue, round membership and attribution, the landing pass, the screen, round machines, cleanup and the forge seam. |
 | [Detection and repair](components/detection-and-repair.md) | The reconcilers, liveness and stall detectors, incidents and alarms, and disk reclaim. |
 | [Messaging and law](components/messaging-and-law.md) | Publishing and subscribing to topics, mail and asks, statutes and runbooks. |
-| [Cockpit](components/cockpit.md) | The terminal layout, the collector and ops pane, the status line, ask tools and the review flows. |
+| [Cockpit](components/cockpit.md) | The terminal layout, the collector and ops pane, ask tools and the review flows. |
 | [Intake](components/intake.md) | Work entering from forge issues, shared-crate releases, product hosts and runtimes leaving support. |
 | [Simulator](components/simulator.md) | The seeded virtual-time loop, effect doubles and scenarios. |
 | [Scripts, units and workflows](components/scripts-units-and-workflows.md) | The shell layer, the unit templates, the CI workflows and the top-level files. |

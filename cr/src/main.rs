@@ -79,6 +79,7 @@ fn build_ports() -> Result<Ports, String> {
         String::new()
     };
     Ok(Ports {
+        say: spira_pub::review::say_on(spira_pub::report::Bus::Configured, "cr"),
         run_dir,
         margin: match margin_client::HttpMargin::configured(spira_config::process::cfg) {
             Ok(m) => Box::new(m),

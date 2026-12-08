@@ -14,6 +14,7 @@ use runtime::event::{EventKind, Registration};
 use runtime::heartbeat::{self, Heartbeat};
 use runtime::units;
 
+use crate::review_topics;
 use crate::watchers::*;
 use crate::{Runner, Settings};
 
@@ -469,20 +470,6 @@ fn overrides_files(s: &Settings) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// The hunk daemon's descriptors and the caller record, and the cockpit's dismissal files.
-fn view_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    let hunk = &s.world.hunk_dir;
-    let hunk_dirs = [hunk.clone(), hunk.join("security-v1")];
-    std::iter::once(s.world.cockpit_state.clone())
-        .chain(
-            hunk_dirs
-                .into_iter()
-                .filter(|_| !hunk.as_os_str().is_empty()),
-        )
-        .filter(|p| !p.as_os_str().is_empty())
-        .collect()
-}
-
 /// The service's own tasks: the heartbeat and the watchers under `watchers/`.
 pub static CORE: &[Task] = &[
     // Period: an off-box liveness ping, which only the clock can say is due.
@@ -492,7 +479,7 @@ pub static CORE: &[Task] = &[
         e.watch_track(&s.input);
         e.world.cr_cadence_snapshot(&s.input)
     }), (cr_cadence::OPEN, |e, _, _| e.world.cr_open())], keys: &[&["SPIRA_RUNTIME_CR_CADENCE_SECS", "SPIRA_CR_TZ", "SPIRA_CR_OPEN_HOUR", "SPIRA_CR_STALE_DAYS"]], build: |s| s.cr_cadence.clone().registration() },
-    Task { name: margin_comments::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: margin_comments::MarginComments::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[margin_comments::DELIVER, margin_comments::PUBLISH, WATCH_PUBLISH], runners: &[(margin_comments::DELIVER, |e, _, s| e.world.margin_deliver(e.base_mail.as_deref(), &s.input)), (margin_comments::PUBLISH, |e, _, s| e.world.margin_publish(e.base_mail.as_deref(), &s.input))], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| margin_comments::MarginComments { sweep_ms: s.sweep_secs * 1000 }.registration() },
+    Task { name: margin_comments::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: margin_comments::MarginComments::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[margin_comments::DELIVER, margin_comments::PUBLISH, WATCH_PUBLISH], runners: &[(margin_comments::DELIVER, |e, _, s| e.world.margin_deliver(&|t, v| review_topics::say(&e.dial, t, v), &s.input)), (margin_comments::PUBLISH, |e, _, s| e.world.margin_publish(&|t, v| review_topics::say(&e.dial, t, v), &s.input))], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| margin_comments::MarginComments { sweep_ms: s.sweep_secs * 1000 }.registration() },
     Task { name: forge_hook::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: forge_hook::ForgeHook::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[forge_hook::FUNNEL_RETURNED, WATCH_PUBLISH], runners: &[(forge_hook::FUNNEL_RETURNED, |e, _, _| e.funnel_returned())], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |_| forge_hook::ForgeHook.registration() },
     Task { name: asks::NAME, reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: asks::Asks::boot, cadence_ms: |s| s.sweep_secs * 1000, files: design_dirs, units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[asks::OBSERVE, WATCH_PUBLISH], runners: &[(asks::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
@@ -538,8 +525,6 @@ pub static CORE: &[Task] = &[
     })], keys: &[&["SPIRA_RUNTIME_PUBLISH_BACKLOG_SECS", "SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS", "SPIRA_LOCAL_BACKLOG_COUNT", "SPIRA_LOCAL_BACKLOG_AGE"]], build: |s| s.publish_backlog.clone().registration() },
     Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, files: overrides_files, units: |_| vec![a::sentinel_pass::LANDING_RUN_UNIT.to_string()], forge: &[], topics: &[], period: None, effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
     Task { name: readiness_dependents::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["planning/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
-    // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
-    Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
     Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |_| 0, files: |s| reconciler_files(s).into_iter().chain(crate::row_host::files(s)).collect(), units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], topics: &[LAND_REF_TOPICS, SPIRA_BRANCH_TOPICS], period: Some(Period::new(Duty::Backstop, "finds what a lost or unpublished event hid, including free disk and untagged images, which no event reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_rows::PASS], runners: &[(reconciler_rows::PASS, |e, _, s| e.reconciler_rows_pass(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS, ::reconciler_engine::table::EngineConfig::KEYS], build: |s| reconciler_rows::hosting(s) },
     Task { name: standing::hold_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/", "history/", "deliveries/", "asks/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::hold_sweep::HoldSweep::boot, cadence_ms: |_| 0, files: |s| vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)], units: |_| vec![], forge: &[], topics: &[SPIRA_BRANCH_TOPICS], period: None, effects: &[standing::hold_sweep::OBSERVE, standing::hold_sweep::RECORD], runners: &[(standing::hold_sweep::OBSERVE, |e, _, s| e.hold_sweep_observe(&s.input)), (standing::hold_sweep::RECORD, |e, _, s| e.hold_sweep_record(&s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::hold_sweep::HoldSweep { values: s.reconciler.values.clone() }.registration() },
     Task { name: standing::suspension_reminders::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["deliveries/", "readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::suspension_reminders::SuspensionReminders::boot, cadence_ms: |_| 0, files: |s| s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from).into_iter().collect(), units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[standing::suspension_reminders::OBSERVE, standing::suspension_reminders::MAIL], runners: &[(standing::suspension_reminders::OBSERVE, |e, _, s| e.suspension_reminders_observe(&s.input)), (standing::suspension_reminders::MAIL, |e, k, s| e.suspension_reminder_mail(k, &s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::suspension_reminders::SuspensionReminders { values: s.reconciler.values.clone() }.registration() },
@@ -2701,10 +2686,6 @@ mod tests {
             None
         );
         assert_eq!(
-            wake(view::NAME).expect("every row has a wake").period_ms,
-            None
-        );
-        assert_eq!(
             wake(heartbeat::NAME)
                 .expect("every row has a wake")
                 .period_ms,
@@ -2933,7 +2914,6 @@ mod tests {
             e if e == deploy_verdict::OBSERVE => r#"{"repos":[]}"#.into(),
             e if e == overrides::APPLY => String::new(),
             e if e == readiness_dependents::LOOK => r#"{"through":1,"keys":[]}"#.into(),
-            e if e == view::OBSERVE => r#"{"seed":false,"live":[],"error":null,"dismissed":{"ids":[],"absent":{}}}"#.into(),
             e if e == heartbeat::PING => String::new(),
             e if e == e::watch_off_box::OBSERVE => serde_json::to_string(&e::watch_off_box::Snapshot::NoDestination).unwrap(),
             _ => return runtime::Outcome::Failed("scripted".into()),
@@ -3083,7 +3063,7 @@ mod tests {
         (declared, problems)
     }
 
-    /// Settings whose wiki, mail, queue and hunk directories exist, so the declarations that walk or list them have something to find.
+    /// Settings whose wiki, mail and queue directories exist, so the declarations that walk or list them have something to find.
     fn settings_over_a_tree() -> (Settings, testkit::TempDir) {
         let tree = testkit::TempDir::new("core-causes");
         for dir in [
@@ -3094,8 +3074,6 @@ mod tests {
             "mail/box/cur",
             "queue/repo",
             "run",
-            "hunk/security-v1",
-            "cockpit",
             "overrides",
         ] {
             std::fs::create_dir_all(tree.path().join(dir)).unwrap();
@@ -3108,12 +3086,7 @@ mod tests {
             s.world.run_dir,
             s.world.queue_dir,
         ) = (at("wiki"), at("mail"), at("run"), at("queue"));
-        (
-            s.world.hunk_dir,
-            s.world.cockpit_state,
-            s.world.overrides_dir,
-            s.lc_socket,
-        ) = (at("hunk"), at("cockpit"), at("overrides"), at("lc.sock"));
+        (s.world.overrides_dir, s.lc_socket) = (at("overrides"), at("lc.sock"));
         (s, tree)
     }
 
@@ -3142,7 +3115,7 @@ mod tests {
     #[test_id(t6ofsj8)]
     #[test]
     fn every_declared_cause_of_a_core_row_wakes_it_once() {
-        let (mut s, _tree) = settings_over_a_tree();
+        let (s, _tree) = settings_over_a_tree();
         let files: Vec<std::path::PathBuf> = all().flat_map(|t| (t.files)(&s)).collect();
         for (what, want) in [
             ("the brain's subdirectory", "wiki/sub/deep"),
@@ -3150,14 +3123,12 @@ mod tests {
             ("a mailbox's new", "mail/box/new"),
             ("a mailbox's cur", "mail/box/cur"),
             ("a repo's integrations", "queue/repo/integrations"),
-            ("the hunk caller record", "hunk/security-v1"),
         ] {
             assert!(
                 files.iter().any(|f| f.ends_with(want)),
                 "no row declares {what}"
             );
         }
-        s.view.enabled = true;
         let mut causes = 0;
         for t in CORE.iter().filter(|t| t.name != reconciler::NAME) {
             let (declared, problems) = run_row_once_per_cause(t, &s);

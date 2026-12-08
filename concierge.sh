@@ -333,10 +333,7 @@ import json, sys
 h = lambda p, t: [{"hooks": [{"type": "command", "command": p, "timeout": t}]}]
 print(json.dumps({"hooks": {
     "PreToolUse": [{"matcher": "Bash", "hooks": h(sys.argv[1] + "/concierge-raw-pr-fence.sh", 30)[0]["hooks"] + h(sys.argv[1] + "/statute-check-hook.sh", 30)[0]["hooks"]}]},
-    "enabledPlugins": {"spira-sub@spira": True},
-    # Measured on Claude Code 2.1.332: an empty command starts no process, and the object
-    # merges key by key, so the interval must override the lower files. null is refused.
-    "statusLine": {"type": "command", "command": "", "refreshInterval": 86400}}))' \
+    "enabledPlugins": {"spira-sub@spira": True}}))' \
         "$SPIRA_RELEASE/spira/hooks"
 }
 

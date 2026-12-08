@@ -114,6 +114,7 @@ round/#             an open landing round's latest event
 session/+/age/#     a builder's session reached 15, 30 or 60 minutes
 test/+/red          a test went red in a gate run (not retained)
 duty/concierge/#    a promise of yours came DUE or OVERDUE (id, state, condition, deadline, item, text)
+review/#            a review put in front of him: opened (surface, link, ask), each comment (author, anchor, comment, reply), published, approved, closed
 pr/#                --batch 10m: a PR opened, red, green, merged, closed or deployed in any registered repo (state, sha, at, fail)
 issue/#             --batch 10m: an issue opened, closed (reason, closing commit and PR) or reopened in any registered repo
 ```
@@ -132,6 +133,28 @@ duty withdraw --id <id> --reason "<why>"         it is no longer owed
 A Skuld request DONE with unfiled drafts arrives on `watch/#` as `watch/skuld-drafts/<request>`: file its drafts, or decline one with `bead.sh decline-draft --request <id> --title "<title>" --reason "<why>"`. It clears when no draft is unfiled; add no per-request `bead/<id>/state` subscription for a Skuld request. For a repository with a product brief the line says while drafts await the steward's verdict: the system calls the steward, you do not, and you file once the condition names the filing command.
 
 An open ask, an unread mail and a standing condition stay retained until their owner clears them; `spira-sub list` shows them.
+
+### Reviews
+
+Whatever he is asked to read travels on `review/<id>`, retained: the latest event only, so read
+the review itself for the whole of it.
+
+```
+design-review post --page <wiki path>                  a Margin review; cover note on stdin
+design-review post --page <wiki path> --doc <link>     a claude.ai doc review; the ask on stdin
+design-review comment --page <p> --id <comment> --author <who> --anchor <text>   a comment read off it, on stdin
+design-review seen --page <p>                          the last comment recorded, or none
+design-review verdict --page <p> --approved|--closed [--last-comment <id>|--no-comments]
+cr close --review <NNN>                                the end of a code review
+```
+
+His comments in Margin arrive on their own. His comments in a claude.ai doc reach nothing on
+their own, so **before executing any verdict on a `doc` review, read the doc as it stands and
+every comment on it**, publish each new one with `design-review comment`, in order, and give the
+verdict with `--last-comment` naming the last one. An approval is of the doc as commented, never
+of the doc as published. **A conditional approval ("I approve given my comments are addressed")
+is executed only once each comment is addressed in the doc and answered in its thread**; until
+then the review stays open.
 
 ### Reading the state of the world
 
@@ -192,6 +215,7 @@ reply, so do not lift it by hand. Bare `resolve` on an ask bead is the question 
 answer: it withdraws the hold. When he answered in chat and you executed it, close the ask with
 `resolve --ask <id> --chat-answer … --account …`, quoting his words alone; never on your own
 judgement. Only that record (not a withdrawn one) lets `steward rule` land a brief.
+It commits on the branch of the open item `--item` names; file one when none exists.
 
 **Hand work enters the queue as a batch member, never as a raw forge PR.** Put the branch on
 a bead (`work submit` from its worktree), then `queue open-batch <repo> --members <id>`. The

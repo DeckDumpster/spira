@@ -1,5 +1,5 @@
 //! The processes the runtime launches, each under a deadline: git on the wiki checkout (not store
-//! state, so spira-lc has no verb over it), tmux on a view flip, `overrides.sh apply` on the
+//! state, so spira-lc has no verb over it), `overrides.sh apply` on the
 //! overrides tick, and the bead-stage exporter on a reconciler-flow pass. Effects run on the offload
 //! pool, never on the event loop.
 
@@ -51,20 +51,6 @@ fn ok_or_cause(cmd: Command, deadline: Duration) -> Result<Vec<u8>, String> {
         (None, _, err) => Err(format!(
             "killed by signal: {}",
             String::from_utf8_lossy(&err).trim()
-        )),
-    }
-}
-
-/// Runs tmux under `deadline` and returns its stdout. `TMUX` is cleared: it names whatever server
-/// the service was started from, not the cockpit's own.
-pub fn tmux(program: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args).env_remove("TMUX");
-    match bounded(cmd, deadline)? {
-        (Some(0), out, _) => Ok(String::from_utf8_lossy(&out).into_owned()),
-        (code, _, _) => Err(format!(
-            "tmux {} exited {code:?}",
-            args.first().unwrap_or(&"")
         )),
     }
 }

@@ -1,5 +1,5 @@
 //! `inflight_keys` — every running unit of work in one place, for the pane's WORK IN FLIGHT
-//! section and the status line's segment. Each kind is read from the component that owns it;
+//! section and its headline segment. Each kind is read from the component that owns it;
 //! a kind that cannot be read is `?`, never zero, and the segment says so (`?rounds`).
 
 use super::{push, Cfg, Kv, Leases};
@@ -146,8 +146,8 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The compact status-line text. Same facts as the keys, composed once so the pane and the
-/// status line cannot disagree about what is running.
+/// The compact headline text. Same facts as the keys, composed once so the pane and Loom
+/// cannot disagree about what is running.
 pub fn segment(sources: &[Option<Vec<Row>>], world: Option<World>) -> String {
     let mut parts = Vec::new();
     for (i, (one, many)) in KINDS.iter().enumerate() {

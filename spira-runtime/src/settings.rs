@@ -18,7 +18,6 @@ use crate::watchers::readiness_dependents::ReadinessDependents;
 use crate::watchers::reconciler::Reconciler;
 use crate::watchers::reconciler_flow::ReconcilerFlow;
 use crate::watchers::supersede_duty::SupersedeDuty;
-use crate::watchers::view::View;
 use crate::watchers::writer_grants::WriterGrants;
 use crate::world::World;
 
@@ -56,7 +55,6 @@ pub struct Settings {
     pub overrides: Overrides,
     pub readiness_dependents: ReadinessDependents,
     pub reconciler_flow: ReconcilerFlow,
-    pub view: View,
     pub reconciler: Reconciler,
     pub world: World,
     pub task_modes: std::collections::BTreeMap<String, runtime::Mode>,
@@ -93,8 +91,6 @@ fn pool_caps(
     Ok(caps)
 }
 
-const DEFAULT_FORGET_SECS: u64 = 86_400;
-
 fn num<T: std::str::FromStr + PartialOrd + Default>(key: &str, raw: &str) -> Result<T, String> {
     raw.trim()
         .parse::<T>()
@@ -124,7 +120,6 @@ impl Settings {
         "SPIRA_FLOW_VELOCITY_FLOOR",
         "SPIRA_FLOW_DWELL_LIMIT_SECS",
         "SPIRA_ROUND_VM_STATE_DIR",
-        "SPIRA_VIEW_SESSION",
         "SPIRA_GH_API",
         "SPIRA_BROKER_GH_TOKEN",
         "SPIRA_BROKER_GH_CONFIG_DIR",
@@ -167,29 +162,16 @@ impl Settings {
         Ok(settings)
     }
 
-    /// The cockpit's own state and hunk's runtime directory are where those programs put them,
-    /// which only the service's environment says.
+    /// The directories only the service's environment names.
     pub fn with_environment(
         mut self,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Settings, String> {
         let path = |k: &str| env(k).map(PathBuf::from);
         self.runtime_dir = path("XDG_RUNTIME_DIR").unwrap_or_default();
-        self.world.hunk_dir = path("XDG_RUNTIME_DIR")
-            .map(|d| d.join("hunk-mcp"))
-            .unwrap_or_default();
-        self.world.ctx_status_dir = path("XDG_RUNTIME_DIR")
-            .map(|d| spira_config::ctx_meter_dir(&d))
-            .unwrap_or_default();
         self.world.cockpit_view_dir = path("XDG_RUNTIME_DIR")
             .map(|d| spira_config::cockpit_view_dir(&d))
             .unwrap_or_default();
-        self.world.cockpit_state = path("COCKPIT_STATE")
-            .or_else(|| path("HOME").map(|h| h.join(".local/state/cockpit")))
-            .unwrap_or_default();
-        if let Some(secs) = env("COCKPIT_FORGET_SECS") {
-            self.view.forget_secs = num("COCKPIT_FORGET_SECS", &secs)?;
-        }
         Ok(self)
     }
 
@@ -332,18 +314,6 @@ impl Settings {
                 .map(String::from)
                 .collect(),
         };
-        let view_program = get("SPIRA_VIEW")?;
-        let view_session = get("SPIRA_VIEW_SESSION")?;
-        if !view_program.trim().is_empty() && view_session.trim().is_empty() {
-            return Err(
-                "SPIRA_VIEW_SESSION is empty — the view follower has no session to steer".into(),
-            );
-        }
-        let view = View {
-            interval_ms: secs("SPIRA_RUNTIME_VIEW_SECS")? * 1000,
-            forget_secs: DEFAULT_FORGET_SECS,
-            enabled: !view_program.trim().is_empty(),
-        };
         let values: std::collections::BTreeMap<String, String> = reconciler::Config::KEYS
             .iter()
             .chain(&[
@@ -380,8 +350,6 @@ impl Settings {
         }
         let world = World {
             control_socket: PathBuf::from(&control_socket),
-            cockpit_session: view_session,
-            tmux: PathBuf::from("tmux"),
             proc_dir: PathBuf::from(system_paths::PROC),
             queue_dir: PathBuf::from(get("SPIRA_QUEUE_DIR")?),
             repo_map: PathBuf::from(get("SPIRA_REPO_MAP")?),
@@ -438,7 +406,6 @@ impl Settings {
             overrides,
             readiness_dependents,
             reconciler_flow,
-            view,
             reconciler,
             world,
             heartbeat_url: get("SPIRA_RUNTIME_HEARTBEAT_URL")?,
@@ -490,7 +457,7 @@ impl Settings {
 
     /// FNV-1a over the pinned values, so two records with one hash ran on one configuration.
     pub fn hash(&self) -> String {
-        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}\n{}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.deploy_verdict, self.forge, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.view, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs, self.units, self.reconciler_backstop_secs);
+        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}\n{}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.deploy_verdict, self.forge, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs, self.units, self.reconciler_backstop_secs);
         let h = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
             (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
         });
@@ -695,18 +662,10 @@ mod tests {
 
     #[test_id(tkkvwdi)]
     #[test]
-    fn the_status_line_records_live_in_the_directory_the_inflight_marker_does() {
+    fn the_cockpit_view_lives_in_the_directory_the_inflight_marker_does() {
         let s = Settings::from_lookup(&lookup("7")).unwrap();
         let env = |k: &str| (k == "XDG_RUNTIME_DIR").then(|| "run/u9".to_string());
         let s = s.with_environment(&env).unwrap();
-        assert_eq!(
-            s.world.ctx_status_dir,
-            spira_config::ctx_meter_dir(std::path::Path::new("run/u9"))
-        );
-        assert_eq!(
-            s.world.ctx_status_dir.parent(),
-            s.marker_path().unwrap().parent()
-        );
         assert_eq!(
             s.world.cockpit_view_dir,
             spira_config::cockpit_view_dir(std::path::Path::new("run/u9"))
@@ -717,69 +676,26 @@ mod tests {
         );
     }
 
-    #[test_id(tfwb7jc)]
+    #[test_id(t6m0v8k)]
     #[test]
-    fn the_view_follower_finds_hunk_and_the_cockpit_state_where_the_environment_puts_them() {
+    fn the_inflight_marker_needs_the_runtime_directory_the_environment_names() {
         let s = Settings::from_lookup(&lookup("7")).unwrap();
-        assert_eq!(
-            (
-                s.view.enabled,
-                s.view.interval_ms,
-                s.view.forget_secs,
-                s.world.cockpit_session.as_str()
-            ),
-            (true, 5000, 86_400, "pit")
-        );
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            }
+        let at = |dir: Option<&'static str>| {
+            s.clone()
+                .with_environment(&move |k| {
+                    dir.filter(|_| k == "XDG_RUNTIME_DIR").map(String::from)
+                })
+                .unwrap()
+                .marker_path()
         };
-        let full = s
-            .clone()
-            .with_environment(&env(&[
-                ("XDG_RUNTIME_DIR", "run/u1"),
-                ("COCKPIT_STATE", "st"),
-                ("HOME", "h"),
-                ("COCKPIT_FORGET_SECS", "77"),
-            ]))
-            .unwrap();
         assert_eq!(
-            (
-                full.world.hunk_dir.as_path(),
-                full.world.cockpit_state.as_path(),
-                full.view.forget_secs
-            ),
-            (
-                std::path::Path::new("run/u1/hunk-mcp"),
-                std::path::Path::new("st"),
-                77
-            )
-        );
-        let home = s.clone().with_environment(&env(&[("HOME", "h")])).unwrap();
-        assert_eq!(
-            home.world.cockpit_state,
-            PathBuf::from("h/.local/state/cockpit")
-        );
-        assert!(
-            home.world.hunk_dir.as_os_str().is_empty(),
-            "no runtime dir is no daemon, not a guessed one"
-        );
-        assert_eq!(
-            full.marker_path().unwrap(),
+            at(Some("run/u1")).unwrap(),
             PathBuf::from("run/u1/spira-runtime-inflight.json")
         );
         assert!(
-            home.marker_path().unwrap_err().contains("XDG_RUNTIME_DIR"),
+            at(None).unwrap_err().contains("XDG_RUNTIME_DIR"),
             "no runtime dir refuses; the run disk is not a fallback"
         );
-        assert!(s
-            .with_environment(&env(&[("COCKPIT_FORGET_SECS", "0")]))
-            .unwrap_err()
-            .contains("positive"));
     }
 
     #[test_id(tk2il2i)]
@@ -799,30 +715,6 @@ mod tests {
             .unwrap()
             .marker;
         assert_eq!(s.marker_path().unwrap(), watched);
-    }
-
-    #[test_id(thnyk79)]
-    #[test]
-    fn a_view_follower_that_is_on_needs_a_session_and_an_empty_program_turns_it_off() {
-        let with = |key: &'static str, val: &'static str| {
-            let base = lookup("7");
-            move |k: &str| {
-                if k == key {
-                    Ok(val.to_string())
-                } else {
-                    base(k)
-                }
-            }
-        };
-        assert!(Settings::from_lookup(&with("SPIRA_VIEW_SESSION", " "))
-            .unwrap_err()
-            .contains("SPIRA_VIEW_SESSION"));
-        assert!(
-            !Settings::from_lookup(&with("SPIRA_VIEW", ""))
-                .unwrap()
-                .view
-                .enabled
-        );
     }
 
     #[test_id(tok4d9p)]
@@ -958,13 +850,7 @@ mod tests {
             .map(|r| (r.name, r.mode))
             .filter(|(_, m)| *m == runtime::Mode::Observe)
             .collect();
-        assert_eq!(
-            modes,
-            [
-                ("design-asks".to_string(), runtime::Mode::Observe),
-                ("view".to_string(), runtime::Mode::Observe)
-            ]
-        );
+        assert_eq!(modes, [("design-asks".to_string(), runtime::Mode::Observe)]);
         assert_eq!(s.control_socket, PathBuf::from("d/control.sock"));
         assert_eq!(s.world.control_socket, s.control_socket);
         let base = lookup("7");

@@ -120,7 +120,6 @@ rumqttc = { version = "0.25.1", default-features = false }
 # The Concierge session record, which concierge.ensure observes.
 spira-sub = { path = "../spira-sub" }
 duty = { path = "../duty" }
-base64 = "0.22"
 sha2 = { version = "0.10", features = ["compress"] }
 install = { path = "../install" }
 libc = "0.2"
@@ -217,6 +216,11 @@ spira-lc = { path = "../spira-lc" }
 [[test]]
 name = "batcher_image_build"
 path = "tests/batcher_image_build.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "margin_review_topic"
+path = "tests/margin_review_topic.rs"
 required-features = ["integration"]
 
 [[test]]

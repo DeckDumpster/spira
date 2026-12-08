@@ -19,4 +19,5 @@ mod tests;
 pub use answer::{machinery, Answer, Entry, Kind, Running, KINDS};
 
 pub use spira_config::BRIEF_PATH;
-pub const BRANCH_PREFIX: &str = "spira/steward-";
+/// An item's branch is this and its id.
+pub const BRANCH_PREFIX: &str = "spira/";

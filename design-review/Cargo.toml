@@ -16,7 +16,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["spira-config/integration", "runtime/integration", "spira-otel/integration", "margin-client/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["spira-config/integration", "runtime/integration", "spira-otel/integration", "margin-client/integration", "spira-pub/integration", "spira-store/integration", "spira-lc/integration", "state-store-sqlite/integration", "testkit/integration", "spira-test-id/integration"]
 
 [dependencies]
 margin-client = { path = "../margin-client" }
@@ -25,8 +25,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = { version = "0.10", features = ["compress"] }
 spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
 
 [dev-dependencies]
+spira-lc = { path = "../spira-lc" }
 spira-test-id = { path = "../spira-test-id" }
+state-store-sqlite = { path = "../state-store-sqlite" }
 testkit = { path = "../testkit" }
+
+[[test]]
+name = "review_topics"
+path = "tests/review_topics.rs"
+required-features = ["integration"]

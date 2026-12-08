@@ -16,7 +16,6 @@ use crate::cli::Text;
 use crate::model::Member;
 
 /// Repo-relative list of gate and fence paths a mend may touch only with an ask attached.
-const FENCE_LIST: &str = "spira/mend-fences";
 const SUITE_GLOB: &str = "**/test-*.sh";
 
 /// `--by`, `--evidence` and `--evidence-tip` of `round mended`: the person who put the tip on the
@@ -370,16 +369,11 @@ fn mended(
             }
         }
     }
-    let Some(fences) = w.git.file_at(path, &base, FENCE_LIST) else {
-        w.err(format!("queue {label}: {FENCE_LIST} is not at the round's base — a mend cannot be assessed without the fence list, refused"));
+    let Some(fences) = w.git.file_at(path, &base, mending::FENCE_LIST) else {
+        w.err(format!("queue {label}: {} is not at the round's base — a mend cannot be assessed without the fence list, refused", mending::FENCE_LIST));
         return FAIL;
     };
-    let fences: Vec<String> = fences
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(String::from)
-        .collect();
+    let fences = mending::fence_list(&fences);
     let facts = MendFacts {
         changes: changes
             .into_iter()

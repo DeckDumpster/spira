@@ -6,7 +6,7 @@ returns a list of `KEY=value` pairs, plus the tier machinery that runs groups of
 merges their answers into one snapshot, published retained on `cockpit/snapshot`. The scheduler (`spira-runtime`) links the
 library and calls it from three tier tasks; nothing else publishes the snapshot. A small command-line program
 over the same library runs a probe by hand. It reads through `spira-store`, `store-view`,
-`dwarf`, `tsd`, `strand` and `runtime`, publishes through `spira-pub`, and it updates the status-line files of `ctx-meter`.
+`dwarf`, `tsd`, `strand` and `runtime`, and publishes through `spira-pub`.
 
 ## Interface
 
@@ -22,7 +22,7 @@ Probe names accepted by `probe` and by the tiers: `now`, `slots`, `inflight`, `c
 `repo_labels`, `strands`, `ratelim`, `goodput`, `dup_refs`, `czar_triggers`, `hel`.
 
 A key is computed only when a reader uses it: the ops pane (`lc-view tui`), a Loom page, the watchtower
-sweep, the status line, or a program that parses the snapshot (`cockpit-collect snapshot` prints it). A probe or key none of them reads is removed
+sweep, or a program that parses the snapshot (`cockpit-collect snapshot` prints it). A probe or key none of them reads is removed
 with its tier row and its tests, not kept for a reader that may come.
 
 Library entry points:
@@ -30,8 +30,8 @@ Library entry points:
 | Function | Caller | Purpose |
 |---|---|---|
 | `tiers::observe(probes)` | The scheduler's tier tasks | Run the named probes concurrently, each within its own timeout; return one `Fragment` per probe |
-| `tiers::publish(run, status_root, tier, kv, send)` | The tier tasks' publish effect | Write the tier's keys, re-merge every tier and send the snapshot |
-| `tiers::published`, `tiers::keep_status_alive`, `tiers::slots_sample` | The tier tasks | Presence check, status-line upkeep, and the `slots` time-series row |
+| `tiers::publish(run, tier, kv, send)` | The tier tasks' publish effect | Write the tier's keys, re-merge every tier and send the snapshot |
+| `tiers::published`, `tiers::slots_sample` | The tier tasks | Presence check and the `slots` time-series row |
 | `probes::run(name, cfg)`, `probes::render` | The tiers and the CLI | One probe, and `KEY=value` rendering |
 | `probes::Cfg::pinned()` | Long-lived callers | The probe configuration, loaded once per process |
 | `probes::set_units` | The scheduler | Hand the probes a unit manager so they ask it instead of starting a program |
@@ -87,9 +87,7 @@ the task that asked, including work a late probe finishes after the observe retu
 
 `tiers::publish` writes the tier's file, then merges every `*.env` file in `cockpit.tiers` in name order,
 the first occurrence of a key winning, into the snapshot. The tier file is replaced, and the snapshot sent,
-only when its content differs; a process's first publish always sends. After sending, it sets the in-flight segment (`SP_INFLIGHT_SEG`) on every status-line file under the
-status root through `ctx_meter::status::set_inflight`; a file that already shows the segment is only
-touched, which is what tells the status line its writer is alive.
+only when its content differs; a process's first publish always sends.
 
 A key that carries an age holds the epoch second the age counts from, and the reader turns it into an age
 at its own clock (`cockpit_ops::health::ages`). That is what lets an idle snapshot go unwritten, and it

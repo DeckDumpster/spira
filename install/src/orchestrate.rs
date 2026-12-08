@@ -29,7 +29,6 @@ pub struct Opts {
     pub instance: Option<String>,
     pub dry_run: bool,
     pub ephemeral: bool,
-    pub laptop: bool,
     pub skip_build: bool,
     pub no_session_hook: bool,
     pub system_user: bool,

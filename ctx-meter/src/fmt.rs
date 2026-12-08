@@ -1,36 +1,4 @@
-//! Number and duration formats the line and `env` print.
-
-/// C's `%g`: six significant digits, trailing zeros dropped, exponent form outside 1e-4..1e6.
-pub fn g(x: f64) -> String {
-    if x == 0.0 {
-        return "0".into();
-    }
-    if !x.is_finite() {
-        return if x.is_nan() {
-            "nan".into()
-        } else if x > 0.0 {
-            "inf".into()
-        } else {
-            "-inf".into()
-        };
-    }
-    let sci = format!("{:.5e}", x);
-    let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let exp: i32 = exp.parse().unwrap_or(0);
-    if !(-4..6).contains(&exp) {
-        let mant = trim_zeros(mant);
-        return format!("{mant}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs());
-    }
-    trim_zeros(&format!("{:.*}", (5 - exp).max(0) as usize, x))
-}
-
-fn trim_zeros(s: &str) -> String {
-    if s.contains('.') {
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    } else {
-        s.to_string()
-    }
-}
+//! Duration and clock-time formats.
 
 /// Minutes as the coarsest unit that still says something: `48m`, `1h20m`, `3d`.
 pub fn dur(minutes: f64) -> String {
@@ -64,4 +32,26 @@ pub fn local_hhmm(epoch: i64) -> String {
         tm
     };
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(t6hzk5u)]
+    #[test]
+    fn durations_use_the_coarsest_unit_that_still_says_something() {
+        for (m, want) in [
+            (-5.0, "0m"),
+            (47.6, "48m"),
+            (0.5, "0m"),
+            (1.5, "2m"),
+            (60.0, "1h"),
+            (80.0, "1h20m"),
+            (1440.0, "1d"),
+            (1500.0, "1d1h"),
+        ] {
+            assert_eq!(dur(m), want, "{m}");
+        }
+    }
 }

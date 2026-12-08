@@ -14,7 +14,7 @@ use crate::forge::{self, slug, Forge};
 use crate::forge::{
     acceptance_failure_lines_from, acceptance_run_from, deploy_run_from, failure_lines_from, Get,
 };
-use crate::hunk;
+use crate::review_topics::{self, SayReview};
 use crate::watchers::asks;
 use crate::watchers::bead_sweep::{self, Bead, Repair, Repaired, Reservation, Row, Stop};
 use crate::watchers::brain_dirty;
@@ -27,9 +27,8 @@ use crate::watchers::reconciler_flow::{
     FlowSnapshot, Params, RepoVelocity, Slots, Stage, Statuses,
 };
 use crate::watchers::supersede_duty::{self, Act, Held, Reading, Verb};
-use crate::watchers::view;
 use crate::watchers::{claim_count, wake_audit};
-use crate::wiki_git::{exporter_run, git, git_ok_with, overrides_apply, tmux};
+use crate::wiki_git::{exporter_run, git, git_ok_with, overrides_apply};
 use cockpit_ops::resolve::work_beads;
 
 /// The revisions one `event-seq --since` reads, here and in the readiness look.
@@ -38,7 +37,6 @@ pub const EVENT_SEQ_SPAN: u64 = 10_000;
 const FLOW_CONTENT_CHUNK: usize = 200;
 const REFRESH_FETCH: std::time::Duration =
     std::time::Duration::from_secs(spira_config::repo_admin::FORGE_FETCH_SECS);
-const TMUX_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
@@ -56,16 +54,10 @@ pub struct World {
     pub mail: PathBuf,
     pub ask_label: String,
     pub wiki: PathBuf,
-    pub hunk_dir: PathBuf,
     /// `SPIRA_OVERRIDES`: where operator override specs are declared.
     pub overrides_dir: PathBuf,
-    /// The status line's records in the user runtime directory; empty without one.
-    pub ctx_status_dir: PathBuf,
     /// Where the cockpit ops document is kept (`spira_config::cockpit_view_dir`); empty without a runtime directory.
     pub cockpit_view_dir: PathBuf,
-    pub cockpit_state: PathBuf,
-    pub cockpit_session: String,
-    pub tmux: PathBuf,
     pub metrics_endpoint: Option<String>,
     pub scope_label: String,
     /// Events per hour the queue stage must keep up; `None` when the operator declares none.
@@ -804,82 +796,48 @@ impl World {
         Err(format!("cr exited {}: {}", out.status, err.trim()))
     }
 
-    /// Mails one comment of the operator's in the reader to the Concierge, read through the configured reader.
-    pub fn margin_deliver(
-        &self,
-        mail: Option<&mail::env::Env>,
-        input: &str,
-    ) -> Result<String, String> {
-        let cfg = &|k: &str| spira_config::process::cfg(k);
-        let margin = margin_client::HttpMargin::configured(cfg)?;
-        let delivery =
-            crate::sources::smtp::Delivery::of(mail.ok_or("no mail environment configured")?);
-        self.margin_deliver_with(&margin, &margin.base, &delivery, input)
+    /// Publishes one comment of the operator's in the reader on its review's topic, read through the configured reader.
+    pub fn margin_deliver(&self, say: SayReview, input: &str) -> Result<String, String> {
+        let margin =
+            margin_client::HttpMargin::configured(|k: &str| spira_config::process::cfg(k))?;
+        self.margin_deliver_with(&margin, &margin.base, say, input)
     }
 
-    /// [`Self::margin_deliver`] over `margin`, whose address `base` names in an answer that has no `cr` review to go to.
+    /// [`Self::margin_deliver`] over `margin`, whose address `base` links a collection neither `cr` nor `design-review` posted.
     pub fn margin_deliver_with(
         &self,
         margin: &dyn margin_client::Margin,
         base: &str,
-        delivery: &crate::sources::smtp::Delivery,
+        say: SayReview,
         input: &str,
     ) -> Result<String, String> {
         use crate::watchers::margin_comments::Deliver;
         let d: Deliver =
             serde_json::from_str(input).map_err(|e| format!("margin.deliver: bad input: {e}"))?;
-        let raw = crate::margin_mail::build(
-            margin,
-            base,
-            &self.run_dir,
-            &d.collection,
-            &d.thread,
-            &d.comment,
-        )?;
-        let delivered = crate::margin_mail::deliver_once(delivery, &raw)?;
+        let (topic, value) = review_topics::comment(margin, base, &self.run_dir, &d)?;
+        say(&topic, &value)?;
         crate::sources::margin_changed::record_done(&self.run_dir, d.seq, &d.batch, d.through)?;
-        Ok(format!(
-            "comment {} {}",
-            d.comment,
-            if delivered {
-                "delivered"
-            } else {
-                "already delivered"
-            }
-        ))
+        Ok(format!("comment {} published on {topic}", d.comment))
     }
 
     /// Runs `cr unseal` for the open review holding the published collection; `cr` refuses any other state, so a replay skips it.
-    pub fn margin_publish(
-        &self,
-        mail: Option<&mail::env::Env>,
-        input: &str,
-    ) -> Result<String, String> {
+    pub fn margin_publish(&self, say: SayReview, input: &str) -> Result<String, String> {
         self.margin_publish_with(
             &|| {
                 let margin =
                     margin_client::HttpMargin::configured(|k: &str| spira_config::process::cfg(k))?;
-                Ok((
-                    Box::new(margin),
-                    crate::sources::smtp::Delivery::of(
-                        mail.ok_or("no mail environment configured")?,
-                    ),
-                ))
+                Ok(Box::new(margin))
             },
+            say,
             input,
         )
     }
 
-    /// [`Self::margin_publish`] with the reader and delivery a design collection needs, built only when one is.
+    /// [`Self::margin_publish`] with the reader a design collection needs, built only when one is.
     pub fn margin_publish_with(
         &self,
-        design_ports: &dyn Fn() -> Result<
-            (
-                Box<dyn margin_client::Margin>,
-                crate::sources::smtp::Delivery,
-            ),
-            String,
-        >,
+        reader: &dyn Fn() -> Result<Box<dyn margin_client::Margin>, String>,
+        say: SayReview,
         input: &str,
     ) -> Result<String, String> {
         use crate::watchers::margin_comments::{Publish, PUBLISH_CALL_SECS};
@@ -894,15 +852,13 @@ impl World {
             None
         };
         let note = match review {
-            None if design.is_some() => {
-                let (margin, delivery) = design_ports()?;
-                self.design_published(
-                    margin.as_ref(),
-                    &delivery,
-                    design.as_ref().expect("checked"),
-                )?
-            }
-            None => "not a code review".to_string(),
+            None => match design {
+                Some(d) if d.state != "open" => {
+                    format!("design {} is {}; nothing to publish", d.page, d.state)
+                }
+                Some(d) => review_topics::design_published(reader()?.as_ref(), say, &d)?,
+                None => "not a code review".to_string(),
+            },
             Some(r) if r.state != cr::record::State::Open => format!(
                 "review {:03} is {}; nothing to unseal",
                 r.number,
@@ -926,25 +882,6 @@ impl World {
         };
         crate::sources::margin_changed::record_done(&self.run_dir, p.seq, &p.batch, p.through)?;
         Ok(note)
-    }
-
-    /// Mails the Concierge that his pass on a design page is done, once.
-    pub fn design_published(
-        &self,
-        margin: &dyn margin_client::Margin,
-        delivery: &crate::sources::smtp::Delivery,
-        d: &design_review::Record,
-    ) -> Result<String, String> {
-        let sent = crate::margin_mail::publish_design(margin, d, delivery)?;
-        Ok(format!(
-            "design {} {}",
-            d.page,
-            if sent {
-                "publish mailed"
-            } else {
-                "publish already mailed"
-            }
-        ))
     }
 
     /// The forge tips and deploy runs of the mapped repositories, for the carry in `input`.
@@ -2390,101 +2327,6 @@ impl World {
                 })
             }
         })
-    }
-
-    pub fn view_snapshot(&self, input: &str) -> Result<String, String> {
-        let (live, error) = match hunk::live_ids(&self.hunk_dir) {
-            Ok(live) => (Some(live), None),
-            Err(e) => (None, Some(e)),
-        };
-        let lines =
-            |name: &str| fs::read_to_string(self.cockpit_state.join(name)).unwrap_or_default();
-        let ids = lines("dismissed")
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect();
-        let absent = lines("dismissed.absent")
-            .lines()
-            .filter_map(|l| l.split_once(' '))
-            .filter_map(|(id, since)| Some((id.to_string(), since.parse().ok()?)))
-            .fold(BTreeMap::new(), |mut m, (id, since)| {
-                m.entry(id).or_insert(since);
-                m
-            });
-        serde_json::to_string(&view::Snapshot {
-            seed: input == view::SEED,
-            live,
-            error,
-            dismissed: view::Dismissed { ids, absent },
-        })
-        .map_err(|e| e.to_string())
-    }
-
-    fn tmux(&self, args: &[&str]) -> Result<String, String> {
-        tmux(&self.tmux, args, TMUX_DEADLINE)
-    }
-
-    /// Shows the cockpit window linked to `<to>:0`: the cockpit-local index whose window id is that window's.
-    pub fn view_flip(&self, to: &str) -> Result<String, String> {
-        if !matches!(to, view::HUNK | view::BRAIN) {
-            return Err(format!("no such view {to:?}"));
-        }
-        let cockpit = format!("={}", self.cockpit_session);
-        let id = self
-            .tmux(&[
-                "display-message",
-                "-p",
-                "-t",
-                &format!("={to}:0"),
-                "#{window_id}",
-            ])?
-            .trim()
-            .to_string();
-        let windows = self.tmux(&[
-            "list-windows",
-            "-t",
-            &cockpit,
-            "-F",
-            "#{window_index} #{window_id}",
-        ])?;
-        let idx = windows
-            .lines()
-            .filter_map(|l| l.split_once(' '))
-            .find(|(_, w)| !id.is_empty() && *w == id)
-            .map(|(i, _)| i.to_string())
-            .ok_or_else(|| format!("no cockpit window shows {to}"))?;
-        self.tmux(&["select-window", "-t", &format!("{cockpit}:{idx}")])?;
-        Ok(format!("showing {to}"))
-    }
-
-    pub fn view_forget(&self, input: &str) -> Result<String, String> {
-        let forget: view::Forget = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        fs::create_dir_all(&self.cockpit_state).map_err(|e| e.to_string())?;
-        let path = |name: &str| self.cockpit_state.join(name);
-        let marks: String = forget
-            .dismissed
-            .absent
-            .iter()
-            .map(|(id, since)| format!("{id} {since}\n"))
-            .collect();
-        if marks.is_empty() {
-            let _ = fs::remove_file(path("dismissed.absent"));
-        } else {
-            fs::write(path("dismissed.absent"), marks).map_err(|e| e.to_string())?;
-        }
-        if forget.rewrite {
-            let ids: String = forget
-                .dismissed
-                .ids
-                .iter()
-                .map(|id| format!("{id}\n"))
-                .collect();
-            fs::write(path("dismissed.tmp"), ids)
-                .and_then(|()| fs::rename(path("dismissed.tmp"), path("dismissed")))
-                .map_err(|e| e.to_string())?;
-        }
-        Ok("forgot".into())
     }
 
     /// The rows waiting to land: SUBMITTED, CERTIFIED and IN_DELIVERY.
@@ -6004,7 +5846,6 @@ mod ask_mail_tests {
 #[cfg(test)]
 mod margin_deliver_tests {
     use super::*;
-    use crate::sources::smtp::Delivery;
     use crate::watchers::margin_comments::Deliver;
     use cr::record::{self, Kind, Review, State};
     use margin_client::{Anchor, Doc, FakeMargin, Margin};
@@ -6081,114 +5922,90 @@ mod margin_deliver_tests {
         Fixture { dir, fake, input }
     }
 
-    fn deliver(f: &Fixture) -> Result<String, String> {
-        let mail_root = f.dir.path().join("mail");
-        let delivery = Delivery {
-            run_dir: f.dir.path().into(),
-            home: f.dir.path().into(),
-            mail_root,
-            mute: false,
-        };
+    type Said = std::cell::RefCell<Vec<(String, serde_json::Value)>>;
+
+    fn hear(said: &Said) -> impl Fn(&str, &serde_json::Value) -> Result<(), String> + '_ {
+        |topic, value| {
+            said.borrow_mut().push((topic.into(), value.clone()));
+            Ok(())
+        }
+    }
+
+    fn world(f: &Fixture) -> World {
         World {
             run_dir: f.dir.path().into(),
             ..World::default()
         }
-        .margin_deliver_with(&f.fake, BASE, &delivery, &f.input)
     }
 
-    fn mailbox(f: &Fixture) -> Vec<String> {
-        let new = f.dir.path().join("mail/concierge/new");
-        let mut files: Vec<_> = fs::read_dir(new)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| fs::read_to_string(e.path()).unwrap())
-            .collect();
-        files.sort();
-        files
+    fn deliver(f: &Fixture) -> (String, serde_json::Value) {
+        let said = Said::default();
+        world(f)
+            .margin_deliver_with(&f.fake, BASE, &hear(&said), &f.input)
+            .unwrap();
+        let mut said = said.into_inner();
+        assert_eq!(said.len(), 1, "{said:?}");
+        said.remove(0)
     }
 
-    #[test_id(t5j29kn)]
+    fn publish_input(collection: &str, seq: u64) -> String {
+        serde_json::to_string(&crate::watchers::margin_comments::Publish {
+            collection: collection.into(),
+            seq,
+            batch: vec![seq],
+            through: seq,
+        })
+        .unwrap()
+    }
+
+    #[test_id(t5nuunq)]
     #[test]
-    fn a_comment_on_a_review_lands_once_in_the_concierge_mailbox_with_its_source_and_the_cr_reply_command(
-    ) {
+    fn a_comment_on_a_code_review_is_published_on_its_number_with_the_lines_it_anchors_to() {
         let f = fixture(true);
+        let (topic, v) = deliver(&f);
+        assert_eq!(topic, "review/001");
         assert_eq!(
-            deliver(&f).unwrap(),
-            format!("comment {}-0 delivered", "col1-his0")
+            (&v["kind"], &v["surface"], &v["author"]),
+            (&"comment".into(), &"margin".into(), &"reader".into())
         );
-        let mail = mailbox(&f);
-        assert_eq!(mail.len(), 1);
-        let m = &mail[0];
-        assert!(
-            m.contains("Subject: margin: Review of a — src/a.rs:6-7\n"),
-            "{m}"
-        );
-        assert!(
-            m.contains("Message-ID: <margin-comment-col1-his0-0@spira>\n")
-                && m.contains("From: Operator <operator@spira>\n"),
-            "{m}"
-        );
-        assert!(m.contains("why is this pair swapped?"), "{m}");
-        assert!(
-            m.contains("     1  line 1\n")
-                && m.contains(">    6  line 6\n")
-                && m.contains(">    7  line 7\n")
-                && m.contains("    12  line 12\n"),
-            "{m}"
-        );
-        assert!(!m.contains(">    8  line 8"), "{m}");
-        assert!(
-            m.contains("cr reply --review 001 --thread col1-his0 < reply.txt"),
-            "{m}"
-        );
+        assert_eq!(v["comment"], "why is this pair swapped?");
+        assert_eq!(v["anchor"], "line 6\nline 7");
+        assert_eq!(v["path"], "src/a.rs:6-7");
         assert_eq!(
-            deliver(&f).unwrap(),
-            "comment col1-his0-0 already delivered"
+            v["reply"],
+            "cr reply --review 001 --thread col1-his0 < reply.txt"
         );
-        assert_eq!(mailbox(&f).len(), 1, "a second run delivers nothing new");
+        assert_eq!(v["link"], format!("{BASE}/c/col1"));
         assert_eq!(
             crate::sources::margin_changed::resume_point(f.dir.path()),
             4
         );
     }
 
-    #[test_id(t2j5z84)]
+    #[test_id(t59tru6)]
     #[test]
-    fn the_thread_so_far_and_the_reader_url_stand_in_when_no_review_holds_the_collection() {
+    fn a_comment_the_broker_does_not_take_is_not_marked_done() {
+        let f = fixture(true);
+        let refused = world(&f).margin_deliver_with(
+            &f.fake,
+            BASE,
+            &|_, _| Err("broker down".into()),
+            &f.input,
+        );
+        assert_eq!(refused, Err("broker down".into()));
+        assert_eq!(
+            crate::sources::margin_changed::resume_point(f.dir.path()),
+            0
+        );
+    }
+
+    #[test_id(tp2v6sv)]
+    #[test]
+    fn a_comment_on_a_collection_no_review_holds_is_published_under_the_collection() {
         let f = fixture(false);
-        f.fake.reply_as(
-            "col1-his0",
-            &FakeMargin::agent_author(),
-            "it is deliberate",
-            1_795_000_100_000,
-        );
-        f.fake.reply_as(
-            "col1-his0",
-            "ryan",
-            "then say so in a comment",
-            1_795_000_200_000,
-        );
-        let d: Deliver = serde_json::from_str(&f.input).unwrap();
-        let input = serde_json::to_string(&Deliver {
-            comment: "col1-his0-r2".into(),
-            ..d
-        })
-        .unwrap();
-        let f = Fixture { input, ..f };
-        deliver(&f).unwrap();
-        let m = &mailbox(&f)[0];
-        assert!(m.contains("then say so in a comment"), "{m}");
-        assert!(
-            m.contains("Thread so far:")
-                && m.contains("concierge at 2026-")
-                && m.contains("it is deliberate"),
-            "{m}"
-        );
-        assert!(
-            m.contains(&format!("{BASE}/c/col1#col1-his0-r2")) && !m.contains("cr reply"),
-            "{m}"
-        );
+        let (topic, v) = deliver(&f);
+        assert_eq!(topic, "review/margin-col1");
+        assert!(v.get("reply").is_none(), "{v}");
     }
 
     #[test_id(tkozu7k)]
@@ -6208,7 +6025,7 @@ mod margin_deliver_tests {
             ..World::default()
         };
         assert_eq!(
-            w.margin_publish(None, &input).unwrap(),
+            w.margin_publish(&hear(&Said::default()), &input).unwrap(),
             "review 001 is closed; nothing to unseal"
         );
     }
@@ -6228,7 +6045,10 @@ mod margin_deliver_tests {
             run_dir: t.path().into(),
             ..World::default()
         };
-        assert_eq!(w.margin_publish(None, &input).unwrap(), "not a code review");
+        assert_eq!(
+            w.margin_publish(&hear(&Said::default()), &input).unwrap(),
+            "not a code review"
+        );
         assert_eq!(crate::sources::margin_changed::resume_point(t.path()), 2);
     }
 
@@ -6236,6 +6056,8 @@ mod margin_deliver_tests {
         let f = fixture(false);
         let rec = design_review::Record {
             page: "wiki/projects/p/designs/d.md".into(),
+            surface: "margin".into(),
+            ask: String::new(),
             collection: "col1".into(),
             document: "col1-d1".into(),
             version: 1,
@@ -6250,27 +6072,22 @@ mod margin_deliver_tests {
         f
     }
 
-    #[test_id(tdm0001)]
+    #[test_id(t4b5zt6)]
     #[test]
-    fn a_comment_on_a_design_page_names_the_design_review_reply_line_and_the_design_subject() {
+    fn a_comment_on_a_design_page_is_published_on_its_page_key_with_the_design_reply_line() {
         let f = design_fixture();
-        deliver(&f).unwrap();
-        let m = &mailbox(&f)[0];
-        assert!(
-            m.contains("Subject: margin: design wiki/projects/p/designs/d.md — src/a.rs:6-7\n"),
-            "{m}"
+        let (topic, v) = deliver(&f);
+        assert_eq!(topic, "review/wiki__projects__p__designs__d.md");
+        assert_eq!(
+            v["reply"],
+            "design-review reply --page wiki/projects/p/designs/d.md --thread col1-his0 < reply.txt"
         );
-        assert!(m.contains("design-review reply --page wiki/projects/p/designs/d.md --thread col1-his0 < reply.txt"), "{m}");
     }
 
-    #[test_id(tdm0002)]
+    #[test_id(tiktrdq)]
     #[test]
-    fn a_design_publish_mails_the_concierge_once_with_the_count_of_his_threads() {
+    fn a_design_publish_is_said_on_the_review_with_the_count_of_his_threads() {
         let f = design_fixture();
-        let w = World {
-            run_dir: f.dir.path().into(),
-            ..World::default()
-        };
         let anchor = margin_client::Anchor {
             path: "src/a.rs".into(),
             first: 1,
@@ -6278,44 +6095,38 @@ mod margin_deliver_tests {
         };
         f.fake
             .thread_by("col1", anchor, &FakeMargin::agent_author(), "mine", 2);
-        let ports = || {
-            Ok((
-                Box::new(f.fake.clone()) as Box<dyn Margin>,
-                Delivery {
-                    run_dir: f.dir.path().into(),
-                    home: f.dir.path().into(),
-                    mail_root: f.dir.path().join("mail"),
-                    mute: false,
-                },
-            ))
-        };
-        let input = serde_json::to_string(&crate::watchers::margin_comments::Publish {
-            collection: "col1".into(),
-            seq: 9,
-            batch: vec![9],
-            through: 9,
-        })
-        .unwrap();
-        assert_eq!(
-            w.margin_publish_with(&ports, &input).unwrap(),
-            "design wiki/projects/p/designs/d.md publish mailed"
-        );
-        assert_eq!(
-            w.margin_publish_with(&ports, &input).unwrap(),
-            "design wiki/projects/p/designs/d.md publish already mailed"
-        );
+        let said = Said::default();
+        let reader = || Ok(Box::new(f.fake.clone()) as Box<dyn Margin>);
+        world(&f)
+            .margin_publish_with(&reader, &hear(&said), &publish_input("col1", 9))
+            .unwrap();
         assert_eq!(
             crate::sources::margin_changed::resume_point(f.dir.path()),
             9
         );
-        let mail = mailbox(&f);
-        assert_eq!(mail.len(), 1);
-        let m = &mail[0];
-        assert!(m.contains("Message-ID: <margin-publish-col1-1@spira>\n") && m.contains("Subject: margin: design wiki/projects/p/designs/d.md — his pass is published\n"), "{m}");
-        assert!(
-            m.contains("His threads on version 1: 1\n") && m.contains("http://reader.test/c/col1"),
-            "{m}"
+        let (topic, v) = said.into_inner().remove(0);
+        assert_eq!(topic, "review/wiki__projects__p__designs__d.md");
+        assert_eq!(
+            (&v["kind"], &v["threads"]),
+            (&"published".into(), &"1".into())
         );
+    }
+
+    #[test_id(t83ac9d)]
+    #[test]
+    fn a_publish_replayed_after_the_verdict_leaves_the_verdict_on_the_topic() {
+        let f = design_fixture();
+        let record = f.dir.path().join("design-review/p.json");
+        let approved = fs::read_to_string(&record)
+            .unwrap()
+            .replace(r#""state":"open""#, r#""state":"approved""#);
+        fs::write(&record, approved).unwrap();
+        let said = Said::default();
+        let reader = || Ok(Box::new(f.fake.clone()) as Box<dyn Margin>);
+        world(&f)
+            .margin_publish_with(&reader, &hear(&said), &publish_input("col1", 9))
+            .unwrap();
+        assert_eq!(said.into_inner(), Vec::new());
     }
 }
 

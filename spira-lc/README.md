@@ -68,7 +68,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Asks | `create-ask`, `show-ask`, `list-asks`, `close-ask --exit answered\|default\|withdrawn --quote Q --actor A [--channel C] [--account T]` | The ask records |
 | Duties | `create-duty --owner O --deadline EPOCH --text T [--item I] [--when C]`, `show-duty ID`, `list-duties [--owner O] [--item I] [--state S] [--overdue] [--limit N] [--after ID]`, `change-duty ID [--deadline EPOCH] [--when C] [--text T]`, `close-duty ID --exit done|withdrawn --text T`, `mark-duty ID --as due|overdue`, `duty-deadlines [--through EPOCH] [--limit N]` | What an agent owes; the `duty` tool is their client, and the scheduler's `duties` row sets the two marks |
 | Rounds | `cut`, `stage`, `promote`, `land`, `abandon-batch`, `eject-member`, `show-batch`, `batches-of`, `batch-progress`, `rc get\|list\|txn\|lock\|renew\|release` | The batch and delivery rows of a round, and the round driver's own records |
-| Mending | `mending pickup\|event\|mend\|tips\|sweep\|close-ended\|list`, `mend-watch` | The mending rows |
+| Mending | `mending pickup\|event\|mend\|carry\|tips\|sweep\|close-ended\|list`, `mend-watch` | The mending rows |
 | Readiness and claims | `claimable`, `publish-readiness`, `mark-rejudge` | What may be claimed now |
 | Conditions and incidents | `condition set\|clear\|ack\|silence\|list`, `incidents raise\|claim\|record\|retry\|list`, `gh-closeout pending\|show\|done\|asked\|failed`, `reconciler-row list\|put\|delete` | Standing conditions each watcher keeps, incidents awaiting filing, the closing of external issues, and the row engine's record of each gap it stepped |
 | Desired state | `section get\|list\|snapshot\|apply-spec\|publish-status`, `lock show\|acquire\|renew\|release`, `publish-section lifecycle` | Spec and status sections and locks; JSON answers |
@@ -232,7 +232,8 @@ A verdict is recorded only on a row that is `SUBMITTED` at the judged tip, so `c
 towards that where an event can. A `CERTIFIED` row at another tip is sent `Submit` for the judged tip, which
 voids the old certification. A `WORKING` or `REWORK` row is left alone and the verdict is skipped (exit 3): the
 bead has moved on from the tip that was judged. The one exception is a `pass` whose detail is `queue-submit`,
-which may also claim an unheld `READY` row, submit a `WORKING` row and move a `SUBMITTED` row to the judged tip.
+which may also claim an unheld `READY` or `REWORK` row (never back to a `REWORK` row's ejected red tip), submit a
+`WORKING` row and move a `SUBMITTED` row to the judged tip.
 A `red` on an `IN_DELIVERY` row is applied and marks the member for ejection. `infra` and `nothing` for a tip
 the row does not hold are skipped as stale.
 

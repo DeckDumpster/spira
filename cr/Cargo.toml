@@ -16,7 +16,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["gh-intake/integration", "margin-client/integration", "spira-store/integration", "test-registry/integration", "spira-config/integration", "runtime/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["gh-intake/integration", "margin-client/integration", "spira-store/integration", "spira-pub/integration", "test-registry/integration", "spira-config/integration", "runtime/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 
 [dependencies]
 regex = "1"
@@ -27,6 +27,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = { version = "0.10", features = ["compress"] }
 spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
 spira-otel = { path = "../spira-otel" }
 spira-store = { path = "../spira-store" }
 test-registry = { path = "../test-registry" }

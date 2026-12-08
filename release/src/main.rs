@@ -229,7 +229,7 @@ fn resolve_config(
     cfg
 }
 
-/// The release root `install`/`status` address the hook/meter through, and its PATH tail.
+/// The release root `install`/`status` address the hook through, and its PATH tail.
 ///
 /// PREFERS `<releases>/current` when [`Config`] resolves and that path actually exists — the
 /// production shape this bead's whole fix is about (DESIGN.md "session-hook"): a release
@@ -338,14 +338,7 @@ fn session_hook_cmd(env: &config::Env, a: &Args, rest: &[String]) -> Result<(), 
 
     let (current, tail) = release_root_for_session_hook(&a.flags, env)?;
     let toml = spira_config::process::spec().map_err(fail_err)?;
-    let runtime_dir = PathBuf::from(
-        env.get("XDG_RUNTIME_DIR")
-            .map(String::as_str)
-            .unwrap_or_default(),
-    );
-    let metrics = spira_config::process::metrics_endpoint().unwrap_or_default();
-    let paths = session_hook::resolve(&current, &tail, &toml, settings, &runtime_dir, &metrics)
-        .map_err(fail_err)?;
+    let paths = session_hook::resolve(&current, &tail, &toml, settings).map_err(fail_err)?;
     match sub.as_str() {
         "install" => {
             if !srest.is_empty() {
@@ -361,7 +354,6 @@ fn session_hook_cmd(env: &config::Env, a: &Args, rest: &[String]) -> Result<(), 
                 return Err(usage_err("session-hook status takes no arguments".into()));
             }
             println!("session hook: {}", paths.hook.display());
-            println!("meter:        {}", paths.meter.display());
             println!("settings:     {}", paths.settings.display());
             let (lines, ok) = session_hook::status(&doc, &paths);
             for l in &lines {

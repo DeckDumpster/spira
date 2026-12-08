@@ -26,9 +26,8 @@ path = "tests/snapshot_topic.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ctx-meter/integration", "ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration", "spira-pub/integration"]
+integration = ["ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration", "spira-pub/integration"]
 [dependencies]
-ctx-meter = { path = "../ctx-meter" }
 dwarf = { path = "../dwarf" }
 bead = { path = "../bead" }
 serde_json = { version = "1", features = ["preserve_order"] }

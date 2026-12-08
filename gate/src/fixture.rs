@@ -323,13 +323,13 @@ mod tests {
         let text = std::fs::read_to_string(&f).unwrap();
         let kept: String = text
             .lines()
-            .filter(|l| !l.starts_with("ctx_warn "))
+            .filter(|l| !l.starts_with("ask_label "))
             .map(|l| format!("{l}\n"))
             .collect();
         assert_ne!(text.len(), kept.len(), "the planted offender must exist");
         std::fs::write(&f, kept).unwrap();
         let e = check(t.path(), None).unwrap_err();
-        assert!(e.contains("SPIRA_CTX_WARN"), "{e}");
+        assert!(e.contains("SPIRA_ASK_LABEL"), "{e}");
     }
 
     #[test_id(tyh3k3v)]
@@ -350,12 +350,12 @@ mod tests {
                 "landing ref",
             ],
         );
-        let key = t.path().join("spira/conf.d/SPIRA_CTX_WARN");
+        let key = t.path().join("spira/conf.d/SPIRA_ASK_LABEL");
         let f = t.path().join(FIXTURE);
         let text = std::fs::read_to_string(&f).unwrap();
         let kept: String = text
             .lines()
-            .filter(|l| !l.starts_with("ctx_warn "))
+            .filter(|l| !l.starts_with("ask_label "))
             .map(|l| format!("{l}\n"))
             .collect();
         assert_ne!(text.len(), kept.len(), "the planted offender must exist");
@@ -364,7 +364,7 @@ mod tests {
         check(t.path(), None).expect("the tip alone is consistent: it retired the key from both");
         let e = check(t.path(), Some("main")).unwrap_err();
         assert!(
-            e.contains("SPIRA_CTX_WARN") && e.contains("landing ref"),
+            e.contains("SPIRA_ASK_LABEL") && e.contains("landing ref"),
             "{e}"
         );
     }
@@ -528,7 +528,7 @@ mod tests {
         std::fs::write(&planted, "TYPE=string\nGROUP=ctx\nDOC=planted\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_PLANTED_ONLY_HERE:=x}\"\nSPIRA_CONF_DEFAULT_EOF\n").unwrap();
         let f = t.path().join(FIXTURE);
         let text = std::fs::read_to_string(&f).unwrap();
-        let with_key = text.replacen("ctx_warn = ", "planted_only_here = \"x\"\nctx_warn = ", 1);
+        let with_key = text.replacen("ask_label = ", "planted_only_here = \"x\"\nask_label = ", 1);
         std::fs::write(&f, &with_key).unwrap();
         testkit::git(t.path(), &["init", "-q", "-b", "main"]);
         testkit::git(t.path(), &["add", "-A"]);
@@ -580,10 +580,10 @@ mod tests {
                 "landing ref",
             ],
         );
-        spira_config::retire::retire_key(t.path(), "spira.ctx_warn", "sp-x", &|_| Ok(false))
+        spira_config::retire::retire_key(t.path(), "spira.ask_label", "sp-x", &|_| Ok(false))
             .unwrap();
         assert!(
-            !t.path().join("spira/conf.d/SPIRA_CTX_WARN").exists(),
+            !t.path().join("spira/conf.d/SPIRA_ASK_LABEL").exists(),
             "the key is retired at the tip"
         );
         check(t.path(), Some("main"))
@@ -613,7 +613,7 @@ mod tests {
         let text = std::fs::read_to_string(&f).unwrap();
         std::fs::write(
             &f,
-            text.replacen("ctx_warn = ", "key_only_in_delta = \"3\"\nctx_warn = ", 1),
+            text.replacen("ask_label = ", "key_only_in_delta = \"3\"\nask_label = ", 1),
         )
         .unwrap();
         std::fs::write(t.path().join(DELTA), "[spira]\nkey_only_in_delta = \"3\"\n").unwrap();

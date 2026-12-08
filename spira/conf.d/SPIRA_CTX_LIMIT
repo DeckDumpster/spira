@@ -1,6 +1,0 @@
-TYPE=string
-GROUP=ctx
-DOC=SPIRA_CTX_LIMIT (see spira/conf.sh history for rationale)
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_CTX_LIMIT:=1000000}"
-SPIRA_CONF_DEFAULT_EOF

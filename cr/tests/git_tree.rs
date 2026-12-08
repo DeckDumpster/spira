@@ -104,6 +104,7 @@ fn cr_pick_runs_over_a_real_git_tree() {
         registry: Box::new(cr::ports::FixtureRegistry::default()),
         config,
         env_seed: None,
+        say: Box::new(|_, _| Ok(())),
     };
     let o = run(
         &["pick".into(), "--seed".into(), "1".into(), "--json".into()],
