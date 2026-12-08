@@ -235,11 +235,13 @@ impl KeptAnswers {
     }
 
     fn sweep(&self, ttl: Duration) {
-        let mut at = self.swept.lock().unwrap_or_else(|e| e.into_inner());
-        if at.elapsed() < ttl {
-            return;
+        {
+            let mut at = self.swept.lock().unwrap_or_else(|e| e.into_inner());
+            if at.elapsed() < ttl {
+                return;
+            }
+            *at = Instant::now();
         }
-        *at = Instant::now();
         for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             if entry
                 .metadata()
