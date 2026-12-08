@@ -853,6 +853,9 @@ impl World {
         };
         let note = match review {
             None => match design {
+                Some(d) if d.state != "open" => {
+                    format!("design {} is {}; nothing to publish", d.page, d.state)
+                }
                 Some(d) => review_topics::design_published(reader()?.as_ref(), say, &d)?,
                 None => "not a code review".to_string(),
             },
@@ -6107,6 +6110,23 @@ mod margin_deliver_tests {
             (&v["kind"], &v["threads"]),
             (&"published".into(), &"1".into())
         );
+    }
+
+    #[test_id(t83ac9d)]
+    #[test]
+    fn a_publish_replayed_after_the_verdict_leaves_the_verdict_on_the_topic() {
+        let f = design_fixture();
+        let record = f.dir.path().join("design-review/p.json");
+        let approved = fs::read_to_string(&record)
+            .unwrap()
+            .replace(r#""state":"open""#, r#""state":"approved""#);
+        fs::write(&record, approved).unwrap();
+        let said = Said::default();
+        let reader = || Ok(Box::new(f.fake.clone()) as Box<dyn Margin>);
+        world(&f)
+            .margin_publish_with(&reader, &hear(&said), &publish_input("col1", 9))
+            .unwrap();
+        assert_eq!(said.into_inner(), Vec::new());
     }
 }
 

@@ -483,6 +483,29 @@ pub fn window_size_writes(rows: &[PaneRow], windows: &[String]) -> Vec<Vec<Strin
     out
 }
 
+/// The windows the `cockpit` session links from some session other than `brain`. One it alone
+/// holds is not listed, and with no `brain` window in view nothing is.
+fn borrowed_by_cockpit(rows: &[PaneRow]) -> std::collections::BTreeSet<&str> {
+    let in_session = |session: &str| -> std::collections::BTreeSet<&str> {
+        rows.iter()
+            .filter(|r| session_of(&r.target) == session)
+            .map(|r| r.window_id.as_str())
+            .collect()
+    };
+    let brain = in_session("brain");
+    if brain.is_empty() {
+        return Default::default();
+    }
+    in_session("cockpit")
+        .into_iter()
+        .filter(|w| !brain.contains(w))
+        .filter(|w| {
+            rows.iter()
+                .any(|r| r.window_id == *w && session_of(&r.target) != "cockpit")
+        })
+        .collect()
+}
+
 fn without_quotes(s: &str) -> String {
     s.chars().filter(|c| *c != '"').collect()
 }
@@ -1054,6 +1077,10 @@ impl Layout {
             self.install_change_hooks(hooks);
         }
         self.detach_idle_clients(&read.clients);
+        for window in borrowed_by_cockpit(&rows) {
+            let target = format!("=cockpit:{window}");
+            self.tmux.run_ok(&["unlink-window", "-t", &target]);
+        }
         let windows = snapshot_window_targets(&rows);
         let writes = option_writes(&rows, self.conf.mouse_on, self.conf.clipboard_on)
             .into_iter()
@@ -1632,6 +1659,33 @@ mod tests {
                 "{name}: the repair path reads tmux again: {calls:?}"
             );
         }
+    }
+
+    #[test_id(t1m9kmg)]
+    #[test]
+    fn ensure_unlinks_the_window_the_cockpit_borrows_from_a_session_other_than_brain() {
+        let rows = |sess: u32, health: u32| {
+            let mut rows = healthy_fixture(sess, health);
+            for (window, target, pane) in [
+                ("@1", "brain:0", "%1"),
+                ("@2", "chat:0", "%3"),
+                ("@2", "cockpit:1", "%3"),
+                ("@3", "cockpit:2", "%4"),
+            ] {
+                rows.push(snapshot_row(window, target, "", pane, sess, "0", 24));
+            }
+            rows
+        };
+        let calls = ensure_calls("layout-ensure-old-link", rows, 0);
+        let unlinks: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.starts_with("unlink-window"))
+            .collect();
+        assert_eq!(
+            unlinks,
+            ["unlink-window -t =cockpit:@2"],
+            "brain's window stays, and so does one the cockpit alone holds: {calls:?}"
+        );
     }
 
     #[test_id(tpt7ba1)]

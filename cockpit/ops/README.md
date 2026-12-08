@@ -175,9 +175,10 @@ per cooldown. `ensure` prints nothing when nothing was wrong and always exits 0.
 4. Session pane. If the untagged pane is neither running a client with an appended system prompt nor
    attached to the concierge socket, it is respawned with `concierge.sh here`.
 5. Linking. The `cockpit` session is created holding a linked window of `brain:0`; one that already holds
-   it is left alone, so attached clients stay.
+   it is left alone, so attached clients stay. `layout ensure` unlinks from `cockpit` any window it borrows
+   from a session other than `brain`.
 6. Verify. Each property is checked and printed as `ok` or `FAIL`: the server answers, every session
-   exists, the session and ops panes exist, `cockpit` links both windows, the ops pane
+   exists, the session and ops panes exist, `cockpit` links `brain:0`, the ops pane
    has rendered at least one non-blank line (polled up to 60 seconds), and the session pane is composed.
 7. Watchers. `watchd status` is printed.
 

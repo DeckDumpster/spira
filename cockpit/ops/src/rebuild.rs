@@ -437,10 +437,6 @@ impl Rebuild {
     }
 }
 
-/// One positive-control assertion (law-absence-needs-a-positive-control): record `ok`/`FAIL`
-/// and bump the count on failure. A free function rather than a closure so it can be called
-/// with fresh `&mut` borrows at each call site instead of holding `fail`/`out` captured for
-/// its whole lifetime.
 /// Links `brain:0` into the `cockpit` session. A session that already holds the link is left
 /// alone: rebuilding it would drop every client attached to it.
 fn link_brain(tmux: &Tmux, cwd: &str) -> &'static str {
@@ -477,6 +473,10 @@ fn link_brain(tmux: &Tmux, cwd: &str) -> &'static str {
     "linked brain:0"
 }
 
+/// One positive-control assertion (law-absence-needs-a-positive-control): record `ok`/`FAIL`
+/// and bump the count on failure. A free function rather than a closure so it can be called
+/// with fresh `&mut` borrows at each call site instead of holding `fail`/`out` captured for
+/// its whole lifetime.
 fn chk(fail: &mut u32, out: &mut Vec<String>, label: &str, ok: bool) {
     if ok {
         out.push(format!("  ok    {label}"));
