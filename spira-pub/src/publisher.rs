@@ -67,6 +67,7 @@ struct Message {
     topic: String,
     class: Class,
     payload: Vec<u8>,
+    expires_s: Option<u32>,
 }
 
 /// Whether `topic` names one topic a broker will take: a filter, or nothing at all, does not.
@@ -98,6 +99,7 @@ fn built(topic: &str, class: Class, payload: Vec<u8>) -> Result<Message, PubErro
         topic: topic.to_string(),
         class,
         payload,
+        expires_s: None,
     })
 }
 
@@ -320,6 +322,21 @@ impl Publisher {
         self.send(topic, message(topic, class, payload))
     }
 
+    /// [`publish`](Publisher::publish) of a value the broker drops `secs` from now.
+    pub fn publish_expiring(
+        &self,
+        class: Class,
+        topic: &str,
+        payload: &Value,
+        secs: u32,
+    ) -> Result<(), PubError> {
+        let built = message(topic, class, payload).map(|m| Message {
+            expires_s: Some(secs),
+            ..m
+        });
+        self.send(topic, built)
+    }
+
     /// Queues the removal of `topic`'s retained value: a later subscriber is handed nothing
     /// for it. Fails and is logged as [`publish`](Publisher::publish) does.
     pub fn clear(&self, topic: &str) -> Result<(), PubError> {
@@ -484,6 +501,7 @@ impl Inner {
         let topic = m.topic.clone();
         let properties = PublishProperties {
             user_properties: stamp(&self.name, shared.resident),
+            message_expiry_interval: m.expires_s,
             ..PublishProperties::default()
         };
         client

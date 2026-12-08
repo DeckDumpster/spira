@@ -3179,10 +3179,12 @@ dependencies = [
 name = "unit-run"
 version = "1.0.0"
 dependencies = [
+ "ports",
  "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-test-id",
  "system-paths",
  "testkit",

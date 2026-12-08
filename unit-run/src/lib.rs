@@ -1,5 +1,5 @@
 //! unit-run — one record per systemd user-unit execution, learned from the user manager's D-Bus
-//! signals. Nothing here reads the journal. `systemctl` arrives as the trait below so a test
+//! signals, and its end published retained on `unit/<name>/ran`. Nothing here reads the journal. `systemctl` arrives as the trait below so a test
 //! drives it.
 
 #[cfg(test)]

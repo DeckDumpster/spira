@@ -30,10 +30,10 @@ struct Wire {
 
 /// The test's end of the scripted broker.
 #[derive(Clone, Default)]
-struct Scripted(Arc<Mutex<Wire>>, Arc<Notify>);
+pub(crate) struct Scripted(Arc<Mutex<Wire>>, Arc<Notify>);
 
 impl Scripted {
-    fn publish(&self, topic: &str, payload: &str, retain: bool) {
+    pub(crate) fn publish(&self, topic: &str, payload: &str, retain: bool) {
         let mut wire = self.0.lock().unwrap();
         if retain {
             wire.retained.insert(topic.into(), payload.into());
@@ -48,18 +48,21 @@ impl Scripted {
         }
     }
 
-    fn drop_broker(&self) {
+    pub(crate) fn drop_broker(&self) {
         let mut wire = self.0.lock().unwrap();
         (wire.down, wire.session) = (true, None);
     }
 
-    fn restore(&self) {
+    pub(crate) fn restore(&self) {
         self.0.lock().unwrap().down = false;
         self.1.notify_one();
     }
 }
 
-struct Link(Scripted, Option<mpsc::UnboundedReceiver<Message>>);
+pub(crate) struct Link(
+    pub(crate) Scripted,
+    pub(crate) Option<mpsc::UnboundedReceiver<Message>>,
+);
 
 impl Broker for Link {
     fn connect<'a>(&'a mut self, filters: &'a [String]) -> Pending<'a, Result<(), String>> {
@@ -141,7 +144,7 @@ fn row(name: &'static str, topics: &'static [&'static str]) -> Task {
     }
 }
 
-async fn next(rx: &mut mpsc::Receiver<Submit>) -> Submit {
+pub(crate) async fn next(rx: &mut mpsc::Receiver<Submit>) -> Submit {
     tokio::time::timeout(FAILSAFE, rx.recv())
         .await
         .expect("the source says it in time")

@@ -102,6 +102,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `session/<bead>/age/<15m\|30m\|60m>` | `dwarf` | yes, cleared at end | `at`, `sessions` |
 | `round/<repo>/<batch>` | `queue` (the round's event), `round-vm` (the pass's progress) | yes, cleared when the round ends | `kind`, `by`, `at`, `fields`, and `progress` while a pass has said one; the stall watchdog, `loom`, the publish hold and `watch.transitions` read `progress` |
 | `ref/<repo>/<full refname>` | whoever moved the ref: `queue`, the runtime's `queue.step` and `publish`, `landing-pass` | yes | `repo`, `ref`, `old` (null for a new ref), `new`; also said by each of their fetches, pushes and rebases that moves one. A deleted ref keeps its last value: subscribers take the message as a wake and read the ref itself |
+| `unit/<name>/ran` | `unit-run` | yes, expiring after seven days: a one-off unit's name is never said again | `unit`, `result`, `exit_code`, `exit_status`, `ended_at`, `invocation_id` |
 | `gate/<repo>/<bead>` | `gate` (a trial's result), `landing-pass` and `gate.worker` (the job's moves) | yes | a move: `phase` (`queued`, `claimed`, `verdict`, `dropped`), `branch`, `tip`; a result, on its own or in a `verdict`: `status`, `rc`, `reason`, `over_cap`, `killed_by` |
 | `test/<id>/red` | `gate` | no | `tree`, `touches_crate`, `at` |
 | `pr/<repo>/<n>` | runtime task that read the pull request: `queue.step` for `spira/queue/` batch pull requests, `publish` for `spira/publish/` ones | yes | `state`, `sha`, `at`, `fail` |

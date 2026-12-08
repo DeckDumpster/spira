@@ -443,13 +443,11 @@ mod tests {
     }
 
     fn the_unit_ran(rig: &mut runtime::taskrig::TaskRig, name: &str) {
-        let ran = runtime::units::UnitRan {
-            handle: UnitHandle::named(name),
-            exit: runtime::units::Exit::Code(0),
-            duration_ms: 1,
-        };
-        rig.deliver(runtime::sources::UNITS_STREAM, ran.event_kind())
-            .unwrap();
+        rig.deliver(
+            runtime::TOPIC_STREAM,
+            runtime::units::scripted_end(name, "success"),
+        )
+        .unwrap();
         rig.advance(60_000).unwrap();
     }
 

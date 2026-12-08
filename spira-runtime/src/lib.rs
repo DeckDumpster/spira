@@ -94,8 +94,10 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
         arrivals,
         ignored,
         units: (t.units)(s),
+        // The landing leg's end retires the overrides it landed; the row's gap paces its files.
+        units_past_gap: t.name == watchers::overrides::NAME,
         forge: t.forge.to_vec(),
-        topics: tasks::topic_filters(t),
+        topics: tasks::topics_for(t, s),
         min_gap_ms: (t.cadence_ms)(s),
         period_ms: t
             .period

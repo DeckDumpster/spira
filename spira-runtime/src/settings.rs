@@ -419,7 +419,7 @@ impl Settings {
             .flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter()))
             .map(|k| Ok((k.to_string(), get(k)?)))
             .collect::<Result<_, String>>()?;
-        let settings = Settings {
+        let mut settings = Settings {
             task_config,
             pool_caps: pool_caps(&get)?,
             task_modes: crate::modes::parse(&get(crate::modes::KEY)?)?,
@@ -454,13 +454,14 @@ impl Settings {
             reconciler_backstop_secs: secs("SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS")?,
             reconciler_table: reconciler_engine::table::EngineConfig::from_lookup(&get)?,
             reconciler_rows: crate::row_host::RowSource::default(),
-            topics: crate::tasks::declared_topics(),
+            topics: Vec::new(),
             metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()),
             run_dir,
             runtime_dir: PathBuf::new(),
             lc_socket: PathBuf::from(socket),
             victorialogs_url,
         };
+        settings.topics = crate::tasks::declared_topics(&settings);
         crate::modes::apply(
             crate::tasks::all().map(|t| (t.build)(&settings)).collect(),
             &settings.task_modes,
