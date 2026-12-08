@@ -44,12 +44,18 @@ struct Store {
     renewed: Condvar,
     /// What `spira-lc renew` exits with.
     renew_rc: AtomicI32,
+    /// Holds the run inside `phase building` until the heartbeat has renewed.
+    hold_building: bool,
 }
 
 impl Store {
     /// Waits for `n` renewals after this call. A beat reads the clock before it renews, so
     /// after two a whole beat has run on what the test last set.
     fn await_renewals(&self, n: usize) {
+        assert!(self.renewed_within(n), "the heartbeat stopped renewing");
+    }
+
+    fn renewed_within(&self, n: usize) -> bool {
         let count = |c: &[String]| c.iter().filter(|v| *v == "renew").count();
         let calls = self.calls.lock().unwrap();
         let want = count(&calls) + n;
@@ -57,14 +63,7 @@ impl Store {
             .renewed
             .wait_timeout_while(calls, FAILSAFE, |c| count(c) < want)
             .unwrap();
-        assert!(!waited.timed_out(), "the heartbeat stopped renewing");
-    }
-
-    /// Each lifecycle call's verb, a run of the same verb counted once.
-    fn verbs(&self) -> Vec<String> {
-        let mut v = self.calls.lock().unwrap().clone();
-        v.dedup();
-        v
+        !waited.timed_out()
     }
 }
 
@@ -74,6 +73,10 @@ impl Exec for Store {
         if prog == "spira-lc" && verb != "show" {
             self.calls.lock().unwrap().push(verb.to_string());
             self.renewed.notify_all();
+        }
+        // No panic here: unwinding out of `Run::main` would wait forever on the heartbeat.
+        if self.hold_building && verb == "phase" && args.last().is_some_and(|p| p == "building") {
+            self.renewed_within(1);
         }
         match (prog, verb) {
             ("spira-claim", "stack") => Out::ok(r#"{"claimable":true,"stack":{},"stack_depth":0,"stack_max_depth":4}"#),
@@ -134,7 +137,8 @@ impl Launcher for Session<'_> {
 struct Outcome {
     exit: i32,
     session_rc: i32,
-    verbs: Vec<String>,
+    /// Each lifecycle call's verb, in order.
+    calls: Vec<String>,
     lease_written: bool,
     log: String,
 }
@@ -275,10 +279,21 @@ fn run(
     Outcome {
         exit,
         session_rc,
-        verbs: store.verbs(),
+        calls: store.calls.lock().unwrap().clone(),
         lease_written: lease_written.load(Ordering::SeqCst),
         log,
     }
+}
+
+/// What two runs of the same work must agree on. Beats are timed by the wall clock, so
+/// renewals are left out here and each run is separately required to have made one.
+fn compared(o: &Outcome) -> (i32, i32, Vec<String>) {
+    let calls = o.calls.iter().filter(|v| *v != "renew").cloned().collect();
+    (o.exit, o.session_rc, calls)
+}
+
+fn renewed(o: &Outcome) -> bool {
+    o.calls.iter().any(|v| v == "renew")
 }
 
 /// A run moves this process into its worktree, so one at a time.
@@ -327,13 +342,63 @@ fn a_run_publishes_its_session_started_then_ended_and_runs_the_same_with_the_bro
     broker.stop();
     let down = run(broker.socket(), &Store::default(), &clock, || {});
     assert!(down.lease_written && up.lease_written, "{}", down.log);
-    assert_eq!(
-        (down.exit, down.session_rc, &down.verbs),
-        (up.exit, up.session_rc, &up.verbs),
-        "{}",
-        down.log
+    assert_eq!(compared(&down), compared(&up), "{}", down.log);
+    assert!(renewed(&down) && renewed(&up), "{:?}", down.calls);
+}
+
+#[test_id(twa3euy)]
+#[test]
+fn a_run_held_past_a_heartbeat_before_its_session_compares_equal_to_one_not_held() {
+    let _one = ONE_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut broker = Broker::up();
+    let clock = AtomicI64::new(NOW);
+    let slow = Store {
+        hold_building: true,
+        ..Default::default()
+    };
+    let held = run(broker.socket(), &slow, &clock, || {});
+    broker.stop();
+    let free = run(broker.socket(), &Store::default(), &clock, || {});
+    let at = |verb: &str| held.calls.iter().position(|v| v == verb).unwrap();
+    assert!(
+        held.calls[at("phase")..at("fact")].contains(&"renew".to_string()),
+        "positive control: a beat fell in the hold: {:?}",
+        held.calls
     );
-    assert!(down.verbs.iter().any(|v| v == "renew"), "{:?}", down.verbs);
+    assert!(renewed(&held) && renewed(&free), "{:?}", free.calls);
+    assert_eq!(compared(&free), compared(&held), "{}", free.log);
+}
+
+#[test_id(txcx5qi)]
+#[test]
+fn the_run_comparison_ignores_when_renewals_fell_and_catches_any_other_difference() {
+    let of = |exit, session_rc, calls: &[&str]| Outcome {
+        exit,
+        session_rc,
+        calls: calls.iter().map(|v| v.to_string()).collect(),
+        lease_written: true,
+        log: String::new(),
+    };
+    let base = compared(&of(0, 7, &["phase", "renew", "phase", "fact"]));
+    assert_eq!(
+        compared(&of(
+            0,
+            7,
+            &["renew", "phase", "phase", "renew", "fact", "renew"]
+        )),
+        base
+    );
+    for other in [
+        of(0, 7, &["phase", "renew", "phase", "fact", "unclaim"]),
+        of(0, 7, &["phase", "renew", "phase"]),
+        of(0, 7, &["phase", "renew", "fact"]),
+        of(0, 7, &["phase", "renew", "phase", "phase", "fact"]),
+        of(0, 7, &["fact", "renew", "phase", "phase"]),
+        of(1, 7, &["phase", "renew", "phase", "fact"]),
+        of(0, 0, &["phase", "renew", "phase", "fact"]),
+    ] {
+        assert_ne!(compared(&other), base, "{:?}", other.calls);
+    }
 }
 
 #[test_id(tk4kxi3)]
