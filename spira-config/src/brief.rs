@@ -141,6 +141,48 @@ pub fn screens(text: &str) -> Vec<Screen> {
         .collect()
 }
 
+/// One Surfaces entry: what serves it (the paths before its `siblings:`), the page it is seen
+/// at, and the text naming its siblings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Surface {
+    pub name: String,
+    pub paths: Vec<String>,
+    pub page: Option<String>,
+    pub siblings: String,
+}
+
+pub fn surfaces(text: &str) -> Vec<Surface> {
+    parse(text)
+        .iter()
+        .filter(|s| s.title == "Surfaces")
+        .flat_map(|s| &s.entries)
+        .map(|e| {
+            let at = e.text.to_ascii_lowercase().find("siblings:");
+            let (own, siblings) = e.text.split_at(at.unwrap_or(e.text.len()));
+            Surface {
+                name: e.text.split(':').next().unwrap_or("").trim().to_string(),
+                paths: paths(own).into_iter().map(str::to_string).collect(),
+                page: pages(&e.text).first().map(|p| p.to_string()),
+                siblings: siblings.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// Every file path the Surfaces and Conventions entries name.
+pub fn listed(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = parse(text)
+        .iter()
+        .filter(|s| s.title == "Surfaces" || s.title == "Conventions")
+        .flat_map(|s| &s.entries)
+        .flat_map(|e| paths(&e.text))
+        .map(|p| p.strip_prefix("./").unwrap_or(p).to_string())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn is_item_id(token: &str) -> bool {
     let Some((prefix, rest)) = token.split_once('-') else {
         return false;
