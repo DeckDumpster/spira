@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use crate::git::Git;
+use crate::git::{fresh_scratch, Git};
 use crate::holder::{classify_with, Holder};
 use crate::resolve::{resolve_stop, ConflictFile, Rules};
 use crate::seam::BeadStatus;
@@ -55,36 +55,6 @@ fn unresolved(path: &str, reason: impl Into<String>) -> Outcome {
         reason: reason.into(),
         quoted: String::new(),
     }])
-}
-
-fn scratch_at(repo: &Git, scratch: &Path, at: &str) -> Result<Git, String> {
-    let _ = repo.run(["worktree", "prune"]);
-    let _ = repo.run([
-        "worktree".as_ref(),
-        "remove".as_ref(),
-        "--force".as_ref(),
-        scratch.as_os_str(),
-    ]);
-    let _ = std::fs::remove_dir_all(scratch);
-    if let Some(d) = scratch.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let added = repo.run([
-        "worktree".as_ref(),
-        "add".as_ref(),
-        "-q".as_ref(),
-        "-f".as_ref(),
-        "--detach".as_ref(),
-        scratch.as_os_str(),
-        at.as_ref(),
-    ]);
-    if !added.ok {
-        return Err(format!(
-            "cannot create the scratch worktree: {}",
-            added.stderr.trim()
-        ));
-    }
-    Ok(Git::new(scratch, &repo.name, &repo.email))
 }
 
 fn clip(text: String) -> String {
@@ -149,7 +119,7 @@ pub fn resolution_notes(
 /// Merges `job.onto` into `job.certified_tip` in a scratch worktree. On Resolved the merge
 /// commit exists and no branch has moved.
 pub fn resolve_into(repo: &Git, job: &Job, rules: &Rules) -> Outcome {
-    let sg = match scratch_at(repo, job.scratch, job.certified_tip) {
+    let sg = match fresh_scratch(repo, job.scratch, job.certified_tip) {
         Ok(g) => g,
         Err(e) => return unresolved("", e),
     };

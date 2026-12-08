@@ -1974,7 +1974,7 @@ rebase_branch() {
 # the branch ref is left unchanged — moving it to the new base would strip all work and
 # leave a trivially-clean branch that the next pass certifies without any content.
 # $RECUT_CONFLICTS is a real conflict's path list, a git error line, or one of the sentinel
-# words no-base | no-branch | no-worktree | no-merge-base | no-checkout on an early refusal.
+# words no-base | no-branch | no-worktree | no-merge-base on an early refusal.
 # Returns 0 if all commits applied cleanly, 1 if any conflict remains.
 #
 # Ported to Rust (wave 4.21, sp-07jcz): see `rebase-stale/src/branch.rs`.

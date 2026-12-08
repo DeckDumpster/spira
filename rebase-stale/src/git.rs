@@ -235,6 +235,52 @@ pub fn worktree_of(repo: &Git, branch: &str) -> Option<PathBuf> {
         .map(|e| e.path)
 }
 
+/// A detached worktree of `repo` at `at`, rebuilt from nothing, so no lock, half-finished rebase
+/// or broken link a killed git left in it survives. The caller must own `scratch` exclusively:
+/// a lock found there is destroyed without asking whose it is.
+pub fn fresh_scratch(repo: &Git, scratch: &Path, at: &str) -> Result<Git, String> {
+    let mut said = Vec::new();
+    if scratch.exists() {
+        let removed = repo.run([
+            "worktree".as_ref(),
+            "remove".as_ref(),
+            "-f".as_ref(),
+            "-f".as_ref(),
+            scratch.as_os_str(),
+        ]);
+        if !removed.ok {
+            said.push(removed.stderr.trim().to_string());
+        }
+        if let Err(e) = std::fs::remove_dir_all(scratch) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                said.push(format!("cannot remove {}: {e}", scratch.display()));
+            }
+        }
+    }
+    if let Some(d) = scratch.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    // `-f -f`: a registration can be both locked and without its directory.
+    let added = repo.run([
+        "worktree".as_ref(),
+        "add".as_ref(),
+        "-q".as_ref(),
+        "-f".as_ref(),
+        "-f".as_ref(),
+        "--detach".as_ref(),
+        scratch.as_os_str(),
+        at.as_ref(),
+    ]);
+    if !added.ok {
+        said.insert(0, added.stderr.trim().to_string());
+        return Err(format!(
+            "cannot reset the scratch worktree: {}",
+            said.join("\n")
+        ));
+    }
+    Ok(Git::new(scratch, &repo.name, &repo.email))
+}
+
 pub fn path_is_under(p: &Path, root: &Path) -> bool {
     p.starts_with(root) && p != root
 }

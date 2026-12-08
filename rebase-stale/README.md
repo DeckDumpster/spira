@@ -26,9 +26,10 @@ The program is `rebase-stale`.
 | 2 | the gate is red at the new tip; the branch is restored and the bead reopened with the gate's output |
 | 3 | not attempted: busy, held by someone, or the gate gave no verdict |
 
-`rebase-branch` exits 0, 1 or 2 and on failure prints three lines: the failure, the conflicting files and
+`rebase-branch` exits 0, 1, 2 (usage) or 3 (no scratch worktree could be taken, so the branch was not judged)
+and on failure prints three lines: the failure, the conflicting files and
 the reason for a refusal. `recut-onto` prints the count of commits applied and the conflicts, or one of the
-words `no-base`, `no-branch`, `no-worktree`, `no-merge-base`, `no-checkout`.
+words `no-base`, `no-branch`, `no-worktree`, `no-merge-base`.
 
 Config keys: `SPIRA_RUN`, `SPIRA_REBASE_STALE_LOG`, `SPIRA_REAPLOG`, `SPIRA_GIT_NAME`, `SPIRA_GIT_EMAIL`.
 From the environment: `SPIRA_HOME` and `SPIRA_FORMAT_TIMEOUT` (300 seconds by default).
@@ -37,8 +38,9 @@ From the environment: `SPIRA_HOME` and `SPIRA_FORMAT_TIMEOUT` (300 seconds by de
 
 | Path | What it is |
 |---|---|
-| `<run>/rebase-stale.<tag>.lock` | one rebase per branch at a time |
+| `<run>/rebase-stale.<tag>.lock` | one run of the main form per repository at a time |
 | `<run>/worktree/.rebase-stale.<tag>` | the scratch worktree for the main form |
+| `<run>/rebase.<repo>.lock` | one `rebase-branch` or `recut-onto` per repository at a time |
 | `<run>/worktree/.rebase.<repo>` | the scratch worktree for `rebase-branch` and `recut-onto` |
 | `<run>/rebase-stale.target` | the build target for files that are regenerated |
 | the log named by `SPIRA_REBASE_STALE_LOG` | one line per run with its outcome |
@@ -82,11 +84,15 @@ The witnesses are also asked about the worktree directory's own name when it dif
 because a child bead's directory can hold its parent's branch. A registration that points at a directory
 that no longer exists counts as no holder.
 
-The main form never creates a worktree named after a bead, never removes a worktree and never checks out
+The main form never creates a worktree named after a bead, never removes any worktree but its own scratch and never checks out
 `spira/<id>`. All of its work happens on a detached head in the scratch worktree, and the branch then moves
 by a compare-and-swap `git update-ref` from the old tip to the new one. So no second worktree ever holds a
 bead's branch, and a branch that moved during the rebase is left alone. The holder is classified a second
-time immediately before the ref moves. `rebase-branch` and `recut-onto` are different: a leftover worktree
+time immediately before the ref moves.
+
+Each scratch worktree is rebuilt from nothing by the run that holds its lock, so a git lock file or a
+half-finished rebase left by a run that died does not outlive it. When the rebuild itself fails, git's own
+message is in the log line's `reason=` and on stderr. `rebase-branch` and `recut-onto` are different: a leftover worktree
 on the branch is salvaged through `hel` and then hard-reset.
 
 The rebase runs in the scratch worktree with `merge.conflictStyle=merge`. At each stop every unmerged path
@@ -142,6 +148,7 @@ On exit 0 stdout carries one line, either `... already contains <landing ref> â€
 
 A caller reads exit 3, and any exit outside 0 to 3, as "not attempted" and applies its own fallback.
 | 1 from `rebase-branch` | three lines naming the failure, the files and the refusal | the caller decides |
+| 3 from `rebase-branch` | `no-worktree`; stderr says why | a later call retries |
 
 A regenerated file that fails to generate, or a `conf.sh` that fails `bash -n`, falls back to a real
 conflict rather than a guess.

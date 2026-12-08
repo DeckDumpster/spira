@@ -23,6 +23,8 @@ use rebase_stale::said::said;
 use rebase_stale::seam::{LibSeam, Seam};
 use spira_config::process::cfg;
 
+const LOCK_WAIT: Duration = Duration::from_secs(60);
+
 fn die2(msg: &str) -> ExitCode {
     eprintln!("rebase-stale: {msg}");
     ExitCode::from(2)
@@ -52,13 +54,15 @@ fn branch_config() -> Result<BranchConfig, String> {
         git_name: cfg("SPIRA_GIT_NAME")?,
         git_email: cfg("SPIRA_GIT_EMAIL")?,
         format_timeout: Duration::from_secs(format_timeout),
+        lock_wait: LOCK_WAIT,
     })
 }
 
 /// `rebase-branch <branch> <onto> <repo> <name> [<format-cmd>]` — lib.sh `rebase_branch`'s
 /// shim target. On failure prints exactly 3 lines (failure, conflicts, refused_reason — any
 /// may be empty) for the shim to fold back into `$REBASE_FAILURE`/`$REBASE_CONFLICTS`/
-/// `$REBASE_REFUSED_REASON`; on success prints nothing. Exit 0 ok, 1 failure (named), 2 usage.
+/// `$REBASE_REFUSED_REASON`; on success prints nothing. Exit 0 ok, 1 failure (named), 2 usage,
+/// 3 no scratch tree (no verdict on the branch).
 fn cmd_rebase_branch(args: Vec<String>) -> ExitCode {
     if args.len() != 4 && args.len() != 5 {
         return die2("rebase-branch <branch> <onto> <repo> <name> [<format-cmd>]");
@@ -73,10 +77,11 @@ fn cmd_rebase_branch(args: Vec<String>) -> ExitCode {
     if r.ok {
         return ExitCode::from(0);
     }
+    let code = r.exit_code();
     println!("{}", r.failure.map(|f| f.as_str()).unwrap_or(""));
     println!("{}", r.conflicts);
     println!("{}", r.refused_reason);
-    ExitCode::from(1)
+    ExitCode::from(code)
 }
 
 /// The repository a detached run's bead is in, by name and checkout.
@@ -91,7 +96,7 @@ fn bead_repo(repo_arg: Option<&str>, seam: &LibSeam) -> Option<(String, PathBuf)
 
 /// `recut-onto <branch> <onto> <repo> <name>` — lib.sh `recut_onto`'s shim target. Always
 /// prints exactly 2 lines (applied count, conflicts — the latter is one of lib.sh's own
-/// sentinel words, `no-base`/`no-branch`/`no-worktree`/`no-merge-base`/`no-checkout`, on an
+/// sentinel words, `no-base`/`no-branch`/`no-worktree`/`no-merge-base`, on an
 /// early refusal). Exit 0 ok, 1 refused/conflict (still may have applied some commits), 2 usage.
 fn cmd_recut_onto(args: Vec<String>) -> ExitCode {
     if args.len() != 4 {
@@ -159,7 +164,7 @@ fn dispatch() -> ExitCode {
         log,
         git_name,
         git_email,
-        lock_wait: Duration::from_secs(60),
+        lock_wait: LOCK_WAIT,
         run: run.clone(),
     };
     let (lc, queue) = match spira_store::lifecycle_row::lc_bin()
