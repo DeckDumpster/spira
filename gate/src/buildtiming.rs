@@ -16,8 +16,8 @@ pub struct Unit {
     pub start: f64,
 }
 
-/// What names a compiled unit in both reports of a phase: package, target and mode.
-pub type Key = (String, String, String);
+/// What names a compiled unit in both reports of a phase: package, version, target and mode.
+pub type Key = (String, String, String, String);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Build {
@@ -100,7 +100,11 @@ pub fn parse(html: &str) -> Option<Build> {
     let text = |u: &Value, field: &str| u[field].as_str().unwrap_or("").to_string();
     let keys = units
         .iter()
-        .map(|u| (text(u, "name"), text(u, "target"), text(u, "mode")))
+        .map(|u| {
+            let [name, version, target, mode] =
+                ["name", "version", "target", "mode"].map(|f| text(u, f));
+            (name, version, target, mode)
+        })
         .collect();
     let mut all: Vec<Unit> = units
         .iter()
@@ -194,5 +198,18 @@ const x = 1;
         assert!(bins.suffix().ends_with(" twice=0"), "{}", bins.suffix());
         let both = bins.plus(tests).suffix();
         assert!(both.ends_with(" twice=1"), "{both}");
+    }
+
+    #[test_id(tubv02k)]
+    #[test]
+    fn two_versions_of_a_package_are_two_units() {
+        let unit = |v: &str| {
+            report(&format!(
+                r#"{{"name":"rand","version":"{v}","mode":"todo","target":"","start":0.0,"duration":2.0}}"#
+            ))
+        };
+        let both = unit("0.8.5").plus(unit("0.9.0"));
+        assert_eq!(both.twice, 0, "{both:?}");
+        assert_eq!(unit("0.9.0").plus(unit("0.9.0")).twice, 1);
     }
 }

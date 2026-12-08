@@ -88,3 +88,8 @@ required-features = ["integration"]
 name = "warm_gates"
 path = "tests/warm_gates.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "compile_once"
+path = "tests/compile_once.rs"
+required-features = ["integration"]

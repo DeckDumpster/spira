@@ -523,6 +523,10 @@ pub const COMPILE_HANG_KEY: &str = "SPIRA_TESTENV_BUILD_HANG_SECS";
 /// The workspace package whose binary nextest runs around every test.
 pub const WRAPPER_PACKAGE: &str = "spira-config";
 
+/// The member that declares the dependency features any selection can resolve (`unify/README.md`):
+/// a unit cargo call that selects it resolves the same features whatever else it selects.
+pub const UNIFIER_PACKAGE: &str = "spira-unify";
+
 /// The wrapper's binary within [`WRAPPER_PACKAGE`].
 pub const WRAPPER_BIN: &str = "stall-capture";
 

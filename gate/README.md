@@ -245,7 +245,9 @@ says which, as `tools=release` or `tools=tree:<secs>`.
 
 In a unit trial the tools phase runs the build phase's `--bins` command, with the `bin` packages added to its
 selection, so that command is fresh when the build phase repeats it and no unit is compiled once for the tools
-and again for the tests. The compile is therefore timed in the tools phase: its `--timings` report counts in
+and again for the tests. What makes that true of the test build, which selects fewer packages and the
+dev-dependencies too, is the workspace's [`spira-unify`](../unify/README.md): the unit selection includes it,
+so every command of the trial, a rerun of a red test among them, resolves the same features. The compile is therefore timed in the tools phase: its `--timings` report counts in
 `compiled=`, `slowest=` and `twice=`, and its seconds in the build folder's first build. A compile error in
 any selected package therefore ends the trial at `tools`, before any fence has reported. Every other trial
 builds only the `bin` packages.

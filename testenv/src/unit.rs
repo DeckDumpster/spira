@@ -595,7 +595,8 @@ pub fn write_holding(tree: &Path, tests: &[String]) -> Result<Picked, String> {
     )
 }
 
-fn write_picked(tree: &Path, meta: &str, picked: Picked) -> Result<Picked, String> {
+fn write_picked(tree: &Path, meta: &str, mut picked: Picked) -> Result<Picked, String> {
+    gate::compose::with_unifier(&mut picked.crates, &gate::compose::parse_metadata(meta)?);
     let crates = &picked.crates;
     for stale in [RUN_REL, WRAPPER_REL] {
         write_names(&tree.join(stale), tree, &[])?;

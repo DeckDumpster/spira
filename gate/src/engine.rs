@@ -277,7 +277,7 @@ fn rerunnable(test: &str) -> bool {
 /// What a judge's rerun of `tests` runs: only the binaries `out` shows them red in; `whole`, the
 /// gate's own rerun, when nextest named none for one of them (a libtest red) or there is no rerun
 /// to narrow.
-fn narrowed_rerun(out: &str, tests: &[String], whole: &str) -> String {
+fn narrowed_rerun(out: &str, tests: &[String], whole: &str, comp: &Composition) -> String {
     let reds: Vec<(&str, &str)> = out
         .lines()
         .filter_map(spira_config::unit_tier::nextest_red_in)
@@ -299,7 +299,11 @@ fn narrowed_rerun(out: &str, tests: &[String], whole: &str) -> String {
     if binaries.is_empty() {
         return whole.to_string();
     }
-    compose::judge_rerun_command(&binaries)
+    let crates = match comp {
+        Composition::Unit { crates, .. } => &crates[..],
+        _ => &[],
+    };
+    compose::judge_rerun_command(&binaries, crates)
 }
 
 /// The one discriminating rerun of a red unit test phase (DESIGN.md "The rerun of a red test"):
@@ -414,7 +418,7 @@ fn rerun_red_tests<W: World>(
         } else {
             "red, then green"
         };
-        let judge_cmd = narrowed_rerun(at.out, std::slice::from_ref(&t), &rerun_cmd);
+        let judge_cmd = narrowed_rerun(at.out, std::slice::from_ref(&t), &rerun_cmd, at.comp);
         let ruled = judge_cleared(w, &mut at, &t, &again, &judge_cmd);
         let relabel = |reruns: &mut Vec<String>, to: &str| {
             let green = format!("{t}:{first}/green");
@@ -2237,6 +2241,7 @@ impl<'w, W: World> Trial<'w, W> {
                 &out,
                 &parse::failed_tests(&out),
                 &red_rerun_command(&comp, &out),
+                &comp,
             );
             let rerun_timeout = eff(self.s.test_secs);
             let base_result = if base_out.trim().is_empty() {

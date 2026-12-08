@@ -2643,6 +2643,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "spira-unify"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "bytes",
+ "digest",
+ "futures-util",
+ "getrandom 0.2.17",
+ "hashbrown",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "memchr",
+ "mio",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_core",
+ "smallvec",
+ "syn 3.0.6",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "toml_edit",
+]
+
+[[package]]
 name = "spira-world"
 version = "1.0.0"
 dependencies = [
