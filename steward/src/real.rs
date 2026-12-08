@@ -1,9 +1,9 @@
 //! The ports against the real store, repository registry and queue.
 
 use crate::git::GitRepo;
-use crate::rule::{self, AskRecord, Ports, Prepared};
+use crate::rule::{self, AskRecord, ItemRecord, Ports, Prepared};
 use spira_config::repos::{self, Registry};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct Real {
     pub repo: String,
@@ -33,7 +33,7 @@ impl Ports for Real {
             .call(&["show-ask", id])
             .map_err(|e| format!("show-ask {id}: {e:?}"))?;
         match reply.code {
-            0 => rule::parse_ask(&reply.text()).map(Some),
+            0 => rule::parse_ask(&reply.out).map(Some),
             1 => Ok(None),
             code => Err(format!("show-ask {id} exited {code}: {}", reply.text())),
         }
@@ -47,12 +47,44 @@ impl Ports for Real {
         self.git.exists_at_land_ref(path)
     }
 
-    fn prepare(&self, ask: &str, brief: &str, message: &str) -> Result<Prepared, String> {
-        self.git.prepare(ask, brief, message)
+    fn item(&self, id: &str) -> Result<Option<ItemRecord>, String> {
+        let reply = spira_store::lc_call::LcClient::configured()?
+            .call(&["list", "--ids", id])
+            .map_err(|e| format!("list --ids {id}: {e:?}"))?;
+        if reply.code != 0 {
+            return Err(format!(
+                "list --ids {id} exited {}: {}",
+                reply.code,
+                reply.text()
+            ));
+        }
+        let Some(mut item) = rule::parse_item(&reply.out, id, testenv::batch::now_epoch() as i64)?
+        else {
+            return Ok(None);
+        };
+        if item.held_by.is_none() {
+            let run = spira_config::process::cfg("SPIRA_RUN")?;
+            if hel::reap::holder_alive(Path::new(&run), id) {
+                item.held_by = Some(format!("a process recorded under {run}"));
+            }
+        }
+        Ok(Some(item))
     }
 
-    fn discard(&self, branch: &str) {
-        self.git.discard(branch)
+    fn foreign_commits(&self, item: &str) -> Result<usize, String> {
+        self.git.foreign_commits(item)
+    }
+
+    fn checked_out(&self, item: &str) -> Result<Option<String>, String> {
+        self.git.checked_out(item)
+    }
+
+    fn prepare(&self, item: &str, brief: &str, message: &str) -> Result<Prepared, String> {
+        self.git.prepare(item, brief, message)
+    }
+
+    fn discard(&self, prepared: &Prepared) {
+        self.git.discard(prepared)
     }
 
     fn land(&self, branch: &str) -> Result<(), String> {

@@ -65,7 +65,7 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | From | Event | To | Who sends it |
 |---|---|---|---|
 | `OPEN` | `Promote` | `READY` | `bead` and `spira-runtime`, verb `promote-filed`. |
-| `READY`, `REWORK` | `Claim` | `WORKING` | `dwarf`, raw, through the shell function `lc_claim_bead` in `spira/lib.sh`; `queue`, raw, when it moves a tip on a `REWORK` row; `spira-lc certify ... queue-submit`, which claims an unheld `READY` row to walk it to the tip. Refused for a stack that is too deep, a reserved bead, or (from `REWORK`) the same stack that just failed. |
+| `READY`, `REWORK` | `Claim` | `WORKING` | `dwarf`, raw, through the shell function `lc_claim_bead` in `spira/lib.sh`; `queue`, raw, when it moves a tip on a `REWORK` row; `spira-lc certify ... queue-submit`, which claims an unheld `READY` or `REWORK` row to walk it to the tip (never back to the ejected red tip). Refused for a stack that is too deep, a reserved bead, or (from `REWORK`) the same stack that just failed. |
 | `READY`, `WORKING` | `Done` | `DONE` | `work done` by the holder; `spira-lc close`. Refused while an ask hold stands. |
 | `READY`, `REWORK` | `Resubmit` | `SUBMITTED` | `queue`, verb `retip`, with break-glass; from `REWORK` a manual hold is required |
 | `WORKING` | `Submit` | `SUBMITTED` | `work submit` by the holder; `queue`, raw, when it moves a tip. Refused for an ejected red tip. |

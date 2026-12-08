@@ -1,8 +1,8 @@
-//! `steward brief-check <checkout>` | `steward look <repo> <branch> <screen>...` | `steward rule <repo> --ask <ask-id> --brief-file <path>`.
+//! `steward brief-check <checkout>` | `steward look <repo> <branch> <screen>...` | `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>`.
 
 use steward::{brief, cli, rule};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <branch> <screen>... | steward rule <repo> --ask <ask-id> --brief-file <path> | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <branch> <screen>... | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -24,9 +24,10 @@ fn brief_check(args: &[String]) -> i32 {
 }
 
 fn rule_verb(args: &[String]) -> i32 {
-    let (Some(repo), Some(ask), Some(file)) = (
+    let (Some(repo), Some(ask), Some(item), Some(file)) = (
         args.first().filter(|a| !a.starts_with("--")),
         flag(args, "--ask"),
+        flag(args, "--item"),
         flag(args, "--brief-file"),
     ) else {
         eprintln!("{USAGE}");
@@ -46,9 +47,9 @@ fn rule_verb(args: &[String]) -> i32 {
             return rule::CANNOT_TELL;
         }
     };
-    match rule::run(&real, ask, &text) {
+    match rule::run(&real, repo, ask, item, &text) {
         Ok(branch) => {
-            println!("ruled: {branch} submitted to the queue of {repo}");
+            println!("ruled: {item} submitted on {branch} to the queue of {repo}");
             0
         }
         Err(f) => {
