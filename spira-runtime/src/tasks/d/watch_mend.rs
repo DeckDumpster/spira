@@ -13,7 +13,7 @@
 //!
 //! `watch.mend.observe` returns a `Snapshot { now, overdue: [(batch, pass, suite, deadline)], mends: [(bead, n)], stops: [(repo, bead, state, since, reached: Ok(bool)|Err(why))] }`. It is built from these sources:
 //!
-//! - **Overdue mends.** The store's `mending` rows that are `MENDING`, have `awaiting_ask IS NULL` and have `deadline <= now`. Today this is SQL over the store connection (`spira-lc/src/mend_watch.rs:65`). The target is the store's `mending list` verb (it is in the usage at `spira-lc/src/main.rs:438`) through `LcClient` (S7a).
+//! - **Overdue mends.** The store's `mending` rows that are `MENDING` and have `deadline <= now`. Today this is SQL over the store connection (`spira-lc/src/mend_watch.rs:65`). The target is the store's `mending list` verb (it is in the usage at `spira-lc/src/main.rs:438`) through `LcClient` (S7a).
 //! - **Mends in the last 24 h, per bead.** `mend` rows with `at >= now-86400`, grouped by `bead_id` (`mend_watch.rs:66`). No store verb returns this count yet, so S7a has to add one read method (unverified whether `mending list` can carry it).
 //! - **Read retries.** The store verb reads once and answers "cannot tell" at once. The retry is the next tick.
 //! - **Scoped stops.** The `repo-*.json` records under `<SPIRA_RUN>/scoped-stops/` (`spira-config/src/scoped_stop.rs:32`, `:58-69`). For each stop whose condition is `bead:ID=STATE`, the observe checks whether the bead's applied lifecycle events show it entering STATE since the stop was set. Today that is the `event` table. The target is the store's `history <key> --machine bead` verb.
@@ -126,7 +126,7 @@ pub struct Stop {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub now: u64,
-    /// The earliest future deadline of a MENDING row no ask holds, epoch seconds.
+    /// The earliest future deadline of a MENDING row, epoch seconds.
     #[serde(default)]
     pub next_deadline: Option<u64>,
     /// When a bead over the daily cap sheds its oldest counted mend, epoch seconds.

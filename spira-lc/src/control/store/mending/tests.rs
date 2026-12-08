@@ -19,8 +19,7 @@ use crate::control::store::{MendRecord, MendingRecord};
 const AT: i64 = 1_767_225_600;
 const T1: &str = "1111111111111111111111111111111111111111";
 const T2: &str = "2222222222222222222222222222222222222222";
-const FACTS: &str =
-    r#"{"changes":[],"member_files":[],"required_checks":[],"checked":[],"ask":null}"#;
+const FACTS: &str = r#"{"changes":[],"member_files":[],"required_checks":[],"checked":[]}"#;
 
 /// The unit-test inputs, with a mail root of the rig's own: a note is delivered in process.
 struct Mailed(testkit::TempDir);
@@ -229,7 +228,6 @@ impl<B: Backend> Rig<B> {
             bead_id: bead.into(),
             from_tip: from.into(),
             tip: tip.into(),
-            ask_id: None,
             checked: vec![],
             diagnosis: None,
             at: AT - 10,
@@ -361,7 +359,7 @@ fn a_mend_that_must_be_reported_is_recorded_without_an_ask_and_told_to_the_conci
     r.suites();
     r.fail("test-a.sh");
     r.pickup("test-a.sh", "600");
-    let facts = r#"{"changes":[{"path":"gate/src/lib.rs","added":3,"deleted":1},{"path":"queue/tests/it.rs","added":1,"deleted":2}],"member_files":["queue/tests/it.rs"],"required_checks":["crate:gate"],"checked":["crate:gate"],"ask":null}"#;
+    let facts = r#"{"changes":[{"path":"gate/src/lib.rs","added":3,"deleted":1},{"path":"queue/tests/it.rs","added":1,"deleted":2}],"member_files":["queue/tests/it.rs"],"required_checks":["crate:gate"],"checked":["crate:gate"]}"#;
     let members = format!("sp-a:{T1}:{T2},sp-abcde1:{T2}:{T1}");
     let mend = || r.mend_fenced("mender", facts, "test-a.sh", &members);
     assert_eq!(mend(), (0, "MENDED".into()));
@@ -424,7 +422,7 @@ fn a_note_that_cannot_be_delivered_leaves_the_mend_taken_and_the_message_on_the_
     r.fail("test-a.sh");
     r.pickup("test-a.sh", "600");
     std::fs::write(r.mail.0.path().join("no-kinds"), "").unwrap();
-    let facts = r#"{"changes":[{"path":"gate/src/lib.rs","added":1,"deleted":0}],"member_files":["gate/src/lib.rs"],"required_checks":[],"checked":[],"ask":null}"#;
+    let facts = r#"{"changes":[{"path":"gate/src/lib.rs","added":1,"deleted":0}],"member_files":["gate/src/lib.rs"],"required_checks":[],"checked":[]}"#;
     let (rc, out) = r.mend_fenced("mender", facts, "test-a.sh", &format!("sp-a:{T1}:{T2}"));
     assert_eq!(rc, 0, "{out}");
     assert!(out.contains("the Concierge was not told"), "{out}");
@@ -518,11 +516,10 @@ fn an_overdue_mend_expires_on_sweep_and_a_waiting_failure_of_an_ended_round_is_r
 fn a_sweep_reads_the_live_rows_through_the_state_index_not_every_row_ever() {
     use MendingState::{Mending, Returned, Waiting};
     let r = Rig::on(Counting::default());
-    let put = |suite: &str, state: MendingState, deadline: i64, ask: Option<&str>| {
+    let put = |suite: &str, state: MendingState, deadline: i64| {
         let mut m = MendingRecord::failed("b-1", 1, suite, 10);
         m.row.state = state;
         m.row.deadline = Some(deadline);
-        m.row.awaiting_ask = ask.map(String::from);
         let key = keys::mending(&m.row.key());
         let req = Request::new(&format!("put-{suite}"), "t", "t");
         r.s.contract()
@@ -541,12 +538,11 @@ fn a_sweep_reads_the_live_rows_through_the_state_index_not_every_row_ever() {
                 MendingState::Mended
             },
             5,
-            None,
         );
     }
-    put("late.sh", Mending, AT - 10, None);
-    put("asked.sh", Mending, AT - 10, Some("ask-1"));
-    put("waiting.sh", Waiting, AT - 10, None);
+    put("late.sh", Mending, AT - 10);
+    put("early.sh", Mending, AT + 10);
+    put("waiting.sh", Waiting, AT - 10);
     r.s.contract().backend().take();
     assert_eq!(r.ok(&["mending", "sweep", "--actor", "sweeper"]), "1");
     assert_eq!(
@@ -565,14 +561,7 @@ fn a_sweep_reads_the_live_rows_through_the_state_index_not_every_row_ever() {
     let gets = reads.iter().filter(|(k, _, _)| *k == "get").count();
     assert!(gets <= 6, "{gets} point reads for 3 live rows: {reads:?}");
     r.s.contract().backend().take();
-    r.ok(&[
-        "mending",
-        "sweep",
-        "--actor",
-        "sweeper",
-        "--deadline-secs",
-        "60",
-    ]);
+    r.ok(&["mending", "sweep", "--actor", "sweeper"]);
     r.ok(&["mending", "close-ended", "--actor", "concierge"]);
     let reads = r.s.contract().backend().take();
     let ranged = reads
@@ -581,13 +570,13 @@ fn a_sweep_reads_the_live_rows_through_the_state_index_not_every_row_ever() {
         .count();
     assert_eq!(
         ranged, 0,
-        "no scan of mendings/ on the ask and close-ended paths: {reads:?}"
+        "no scan of mendings/ on the sweep and close-ended paths: {reads:?}"
     );
 }
 
 fn hand_facts(evidence_tip: &str) -> String {
     format!(
-        r#"{{"changes":[],"member_files":[],"required_checks":[],"checked":[],"ask":null,"hand":{{"reason":"hand-built fix","evidence":"npm test 101/0","evidence_tip":"{evidence_tip}"}}}}"#
+        r#"{{"changes":[],"member_files":[],"required_checks":[],"checked":[],"hand":{{"reason":"hand-built fix","evidence":"npm test 101/0","evidence_tip":"{evidence_tip}"}}}}"#
     )
 }
 

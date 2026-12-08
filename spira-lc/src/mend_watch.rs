@@ -46,7 +46,7 @@ fn text(row: &serde_json::Value, col: &str) -> String {
     }
 }
 
-/// The rows still MENDING past their deadline, soonest first, with no ask holding them.
+/// The rows still MENDING past their deadline, soonest first.
 fn overdue_rows<B: state_store::Backend>(
     store: &crate::control::store::Store<B>,
     now: i64,
@@ -54,17 +54,15 @@ fn overdue_rows<B: state_store::Backend>(
     let mut rows: Vec<_> = store
         .live_mendings()?
         .into_iter()
-        .filter(|m| {
-            m.row.state == lifecycle::mending::MendingState::Mending && m.row.awaiting_ask.is_none()
-        })
+        .filter(|m| m.row.state == lifecycle::mending::MendingState::Mending)
         .filter_map(|m| m.row.deadline.filter(|d| *d <= now).map(|d| (d, m)))
         .collect();
     rows.sort_by_key(|(d, _)| *d);
     Ok(rows.into_iter().map(|(d, m)| serde_json::json!({ "batch_id": m.row.batch_id, "pass": m.row.pass.to_string(), "suite": m.row.suite, "deadline": d.to_string() })).collect())
 }
 
-/// When the answer next changes with no write: the earliest future deadline of a MENDING row no
-/// ask holds, and the earliest time a bead over the daily cap sheds its oldest counted mend.
+/// When the answer next changes with no write: the earliest future deadline of a MENDING row,
+/// and the earliest time a bead over the daily cap sheds its oldest counted mend.
 fn next_times<B: state_store::Backend>(
     store: &crate::control::store::Store<B>,
     now: i64,
@@ -72,9 +70,7 @@ fn next_times<B: state_store::Backend>(
     let deadline = store
         .live_mendings()?
         .into_iter()
-        .filter(|m| {
-            m.row.state == lifecycle::mending::MendingState::Mending && m.row.awaiting_ask.is_none()
-        })
+        .filter(|m| m.row.state == lifecycle::mending::MendingState::Mending)
         .filter_map(|m| m.row.deadline.filter(|d| *d > now))
         .min();
     let mut by_bead: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
@@ -243,23 +239,18 @@ mod tests {
 
     #[test_id(ttnzvja)]
     #[test]
-    fn a_mending_row_past_its_deadline_with_no_ask_is_overdue_and_a_waiting_or_asked_one_is_not() {
+    fn a_mending_row_past_its_deadline_is_overdue_and_a_waiting_or_early_one_is_not() {
         let s = store();
-        let row = |suite: &str,
-                   state: lifecycle::mending::MendingState,
-                   deadline: i64,
-                   ask: Option<&str>| {
+        let row = |suite: &str, state: lifecycle::mending::MendingState, deadline: i64| {
             let mut m = MendingRecord::failed("batch-1", 1, suite, 10);
             m.row.state = state;
             m.row.deadline = Some(deadline);
-            m.row.awaiting_ask = ask.map(String::from);
             put(&s, &keys::mending(&m.row.key()), encode(&m).unwrap());
         };
         use lifecycle::mending::MendingState::{Mending, Waiting};
-        row("late.sh", Mending, 900, None);
-        row("early.sh", Mending, 1_100, None);
-        row("asked.sh", Mending, 900, Some("ask-1"));
-        row("waiting.sh", Waiting, 900, None);
+        row("late.sh", Mending, 900);
+        row("early.sh", Mending, 1_100);
+        row("waiting.sh", Waiting, 900);
         let rows = overdue_rows(&s, 1_000).unwrap();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(
@@ -280,7 +271,6 @@ mod tests {
                 bead_id: bead.into(),
                 from_tip: "f".into(),
                 tip: "t".into(),
-                ask_id: None,
                 checked: vec![],
                 diagnosis: None,
                 at,
@@ -338,7 +328,6 @@ mod tests {
             s.record_mend(
                 &row.row,
                 &[(bead.into(), "f".into(), "t".into())],
-                None,
                 &[],
                 None,
                 None,
@@ -405,7 +394,6 @@ mod tests {
             s.record_mend(
                 &row.row,
                 &[("sp-many".into(), "f".into(), "t".into())],
-                None,
                 &[],
                 None,
                 None,
@@ -494,7 +482,6 @@ mod tests {
             s.record_mend(
                 &each.row,
                 &[("sp-loop".into(), "f".into(), "t".into())],
-                None,
                 &[],
                 None,
                 None,

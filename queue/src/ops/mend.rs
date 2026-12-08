@@ -1,4 +1,4 @@
-//! `queue round mended|return|environment|flaky|unsure|triage-ended|await-ask <batch> <failure>`: a
+//! `queue round mended|return|environment|flaky|unsure|triage-ended <batch> <failure>`: a
 //! mender's outcome for one failed suite. The verbs only record; the batcher decides the next
 //! pass from the recorded outcomes. Everything that bounds a mender (deadline, caps, the
 //! escalation check, one writer per branch) is enforced by spira-lc, not here.
@@ -35,7 +35,6 @@ pub fn run(
     repo: Option<&str>,
     tips: &str,
     checked: &str,
-    ask: Option<&str>,
     reason: &Text,
     members: &Text,
     hand: HandArgs,
@@ -126,21 +125,6 @@ pub fn run(
             send(serde_json::json!({"TriageEnded": {"at": now()}})),
             "triage ended",
         ),
-        "await-ask" => {
-            let Some(a) = ask else {
-                w.err(format!(
-                    "queue {label}: --ask <id> is required: the open ask the mend waits on"
-                ));
-                return USAGE;
-            };
-            if idents(w, &label, &[("ask id", a)]).is_err() {
-                return FAIL;
-            }
-            report(
-                send(serde_json::json!({"Await": {"ask": a}})),
-                "awaiting its ask",
-            )
-        }
         "return" => {
             if diagnosis.is_empty() {
                 w.err(format!(
@@ -195,8 +179,7 @@ pub fn run(
                 evidence_tip: hand.evidence_tip.clone(),
             });
             let rc = mended(
-                w, &label, &path, &kv, batch, pass, suite, tips, checked, ask, diagnosis, &by,
-                hand_fix,
+                w, &label, &path, &kv, batch, pass, suite, tips, checked, diagnosis, &by, hand_fix,
             );
             if rc == OK && !hand_by.is_empty() {
                 super::round::retire_failure_mender(
@@ -228,7 +211,6 @@ fn mended(
     suite: &str,
     tips: &str,
     checked: &str,
-    ask: Option<&str>,
     diagnosis: &str,
     by: &str,
     hand: Option<mending::HandFix>,
@@ -253,11 +235,6 @@ fn mended(
         .is_err()
     {
         return FAIL;
-    }
-    if let Some(a) = ask {
-        if idents(w, label, &[("ask id", a)]).is_err() {
-            return FAIL;
-        }
     }
     let members: Vec<Member> = kv.members();
     let base = kv.get("base").unwrap_or("").to_string();
@@ -390,7 +367,6 @@ fn mended(
             .filter(|c| !c.is_empty())
             .map(String::from)
             .collect(),
-        ask: ask.map(String::from),
         hand,
     };
     if !diagnosis.is_empty() {

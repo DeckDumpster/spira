@@ -41,7 +41,6 @@ pub struct MendRecord {
     pub bead_id: String,
     pub from_tip: String,
     pub tip: String,
-    pub ask_id: Option<String>,
     pub checked: Vec<String>,
     pub diagnosis: Option<String>,
     pub at: i64,
@@ -311,7 +310,6 @@ impl<B: Backend> Store<B> {
             bead_id: bead.into(),
             from_tip: from.into(),
             tip: to.into(),
-            ask_id: None,
             checked: vec![],
             diagnosis: None,
             at,
@@ -367,7 +365,6 @@ impl<B: Backend> Store<B> {
                 bead_id: bead.clone(),
                 from_tip: from.clone(),
                 tip: to.clone(),
-                ask_id: None,
                 checked: vec![],
                 diagnosis: Some(match &cur.row.diagnosis {
                     Some(d) => format!("{why}\n{d}"),
@@ -388,7 +385,6 @@ impl<B: Backend> Store<B> {
         &self,
         row: &MendingRow,
         moves: &[Move],
-        ask: Option<&str>,
         checked: &[String],
         hand: Option<&HandFix>,
         report: Option<&MendReport>,
@@ -405,7 +401,6 @@ impl<B: Backend> Store<B> {
             "hand": hand,
             "at": at,
             "members": moves.iter().map(|(b, f, t)| format!("{b}:{f}:{t}")).collect::<Vec<_>>(),
-            "ask": ask,
             "checked": checked,
         }});
         cur.row.report = report.cloned();
@@ -426,7 +421,6 @@ impl<B: Backend> Store<B> {
                 bead_id: bead.clone(),
                 from_tip: from.clone(),
                 tip: to.clone(),
-                ask_id: ask.map(str::to_string),
                 checked: checked.to_vec(),
                 diagnosis: cur.row.diagnosis.clone(),
                 at,

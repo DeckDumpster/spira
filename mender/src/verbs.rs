@@ -483,7 +483,6 @@ pub fn finish(
     kind: &str,
     diagnosis: &str,
     checks: Option<&str>,
-    ask: Option<&str>,
     members: &[&str],
 ) -> Reply {
     let spec = load_spec(w, spec_path)?;
@@ -504,7 +503,6 @@ pub fn finish(
         kind,
         diagnosis,
         checks,
-        ask,
         members,
         round: &round,
     })?;
@@ -520,7 +518,7 @@ pub fn finish(
     }
     event(w, &spec, serde_json::json!({"Diagnosis": {"text": text}}))?;
     match kind {
-        Kind::Mended => mend(w, &spec, checks.unwrap_or(""), ask),
+        Kind::Mended => mend(w, &spec, checks.unwrap_or("")),
         _ => event(w, &spec, outcome::terminal_event(kind, &text, members)),
     }
 }
@@ -601,7 +599,7 @@ impl lifecycle::mending::Sides for MenderSides<'_> {
 
 /// Takes each member's branch head as its mended tip and hands the machine the facts to
 /// assess; the machine, not the mender, decides whether the mend is taken.
-fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
+fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
     let beads: Vec<&str> = spec.members.iter().map(|m| m.bead.as_str()).collect();
     let recorded: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&lc_ok(
         w,
@@ -711,7 +709,6 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
             .filter(|c| c.starts_with("crate:") || c.starts_with("suite:"))
             .map(String::from)
             .collect(),
-        ask: ask.map(String::from),
         hand: None,
     };
     let (members, facts, fences) = (
@@ -1259,7 +1256,6 @@ mod tests {
             "return",
             "wrong approach at spira/lib.sh:12",
             None,
-            None,
             &["sp-b"],
         )
         .unwrap();
@@ -1291,7 +1287,6 @@ mod tests {
                 "spec",
                 "return",
                 "wrong approach at spira/lib.sh:12",
-                None,
                 None,
                 members,
             )
@@ -1390,7 +1385,7 @@ mod tests {
     fn environment_and_flaky_are_refused_for_a_merge_row_and_nothing_is_sent() {
         let w = merge_world();
         for kind in ["environment", "flaky"] {
-            let err = finish(&w, "spec", kind, "not mine", None, None, &[]).unwrap_err();
+            let err = finish(&w, "spec", kind, "not mine", None, &[]).unwrap_err();
             assert!(err.contains("merge conflict"), "{kind}: {err}");
         }
         assert!(w.lc_calls().is_empty(), "{:?}", w.lc_calls());
@@ -1405,7 +1400,6 @@ mod tests {
             "spec",
             "return",
             "turns on intent at src/x.rs:9",
-            None,
             None,
             &[],
         )
@@ -1464,16 +1458,7 @@ mod tests {
     fn a_merge_resolution_keeping_both_sides_is_mended_and_one_dropping_a_line_returns_the_row_quoting_it(
     ) {
         let ok = resolving("keep\nmember line\nother line\n");
-        finish(
-            &ok,
-            "spec",
-            "mended",
-            "merged",
-            Some("crate:mender"),
-            None,
-            &[],
-        )
-        .unwrap();
+        finish(&ok, "spec", "mended", "merged", Some("crate:mender"), &[]).unwrap();
         assert!(
             ok.lc_calls().iter().any(|c| c.starts_with(
                 "lc mending mend r-9 --pass 0 --suite merge:sp-a --members sp-a:aaa:a2"
@@ -1488,7 +1473,6 @@ mod tests {
             "mended",
             "merged",
             Some("crate:mender"),
-            None,
             &[],
         )
         .unwrap_err();
@@ -1513,16 +1497,7 @@ mod tests {
     #[test]
     fn a_mended_outcome_goes_through_mending_mend_with_the_branch_head_as_the_tip() {
         let w = mend_world();
-        finish(
-            &w,
-            "spec",
-            "mended",
-            "fixed",
-            Some("crate:mender"),
-            None,
-            &[],
-        )
-        .unwrap();
+        finish(&w, "spec", "mended", "fixed", Some("crate:mender"), &[]).unwrap();
         let calls = w.lc_calls();
         assert!(!calls.iter().any(|c| c.contains("Mended")), "{calls:?}");
         let mend = calls
@@ -1546,28 +1521,6 @@ mod tests {
         );
     }
 
-    #[test_id(t4e74m5)]
-    #[test]
-    fn a_kept_mend_carries_its_ask_to_the_machine_so_a_mend_needing_one_is_taken() {
-        let w = mend_world();
-        finish(
-            &w,
-            "spec",
-            "mended",
-            "fixed",
-            Some("crate:mender"),
-            Some("sp-ask1"),
-            &[],
-        )
-        .unwrap();
-        let calls = w.lc_calls();
-        let mend = calls
-            .iter()
-            .find(|c| c.starts_with("lc mending mend "))
-            .expect("mending mend was called");
-        assert!(mend.contains(r#""ask":"sp-ask1""#), "{mend}");
-    }
-
     #[test_id(tq4z4gi)]
     #[test]
     fn a_mended_outcome_with_no_moved_branch_sends_no_mend() {
@@ -1576,17 +1529,11 @@ mod tests {
             "rev-parse --verify refs/heads/spira/sp-a^{commit}".into(),
             "aaa".into(),
         );
-        assert!(finish(
-            &w,
-            "spec",
-            "mended",
-            "fixed",
-            Some("crate:mender"),
-            None,
-            &[]
-        )
-        .unwrap_err()
-        .contains("no member branch has moved"));
+        assert!(
+            finish(&w, "spec", "mended", "fixed", Some("crate:mender"), &[])
+                .unwrap_err()
+                .contains("no member branch has moved")
+        );
         assert!(!w
             .lc_calls()
             .iter()
@@ -1609,7 +1556,6 @@ mod tests {
             "spec",
             "flaky",
             "passes on its own rerun in the history",
-            None,
             None,
             &[],
         )
@@ -1643,7 +1589,6 @@ mod tests {
             "environment",
             "EAGAIN at output line 2",
             None,
-            None,
             &[],
         )
         .unwrap();
@@ -1659,9 +1604,9 @@ mod tests {
     #[test]
     fn a_refused_outcome_sends_nothing() {
         let w = Fake::new();
-        assert!(finish(&w, "spec", "return", "no location given", None, None, &[]).is_err());
-        assert!(finish(&w, "spec", "mended", "fixed", None, None, &[]).is_err());
-        assert!(finish(&w, "spec", "fixed", "x", None, None, &[]).is_err());
+        assert!(finish(&w, "spec", "return", "no location given", None, &[]).is_err());
+        assert!(finish(&w, "spec", "mended", "fixed", None, &[]).is_err());
+        assert!(finish(&w, "spec", "fixed", "x", None, &[]).is_err());
         assert!(w.lc_calls().is_empty());
     }
 
@@ -1679,7 +1624,6 @@ mod tests {
             "spec",
             "environment",
             "EAGAIN at output line 2",
-            None,
             None,
             &[],
         )
