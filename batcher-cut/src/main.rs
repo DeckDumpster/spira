@@ -441,25 +441,17 @@ impl LiveOps<'_> {
             pass: 0,
             serve: Some(serve),
         };
-        lc.pass = endpass::retried(&mut lc, deadline, |_| batch_pass(env, batch))?;
-        self.mend_pass.set(lc.pass);
-        let opened = |lc: &mut endpass::LcMenders| {
-            endpass::retried(lc, deadline, endpass::Menders::rows)
-                .map(|rows| rows.iter().any(|r| r.suite == red))
-        };
-        if !opened(&mut lc)? {
-            io::round_failed(self.env, self.repo, batch, red)?;
-            if !opened(&mut lc)? {
-                return Err(format!("no mender row of {red} was opened"));
-            }
-        }
-        endpass::answer(
-            &mut endpass::OneSuite {
-                inner: lc,
-                suite: red,
-            },
+        let (repo, mend_pass) = (self.repo, &self.mend_pass);
+        endpass::open_and_answer(
+            &mut lc,
             red,
             deadline,
+            |lc| {
+                lc.pass = batch_pass(env, batch)?;
+                mend_pass.set(lc.pass);
+                Ok(())
+            },
+            || io::round_failed(env, repo, batch, red),
         )
     }
 

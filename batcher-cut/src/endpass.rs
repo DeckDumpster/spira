@@ -92,6 +92,10 @@ fn cap(rows: &[Row], now: i64, deadline_s: i64) -> i64 {
         .unwrap_or(now)
 }
 
+fn asks(rows: &[Row]) -> bool {
+    rows.iter().any(|r| live(r) && r.ask_open)
+}
+
 fn past_deadline(why: String) -> String {
     format!("no mender outcome by the last deadline: {why}")
 }
@@ -118,10 +122,13 @@ fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Row>, Stri
     let began = m.now();
     let mut rows = retried(m, deadline_s, M::rows)?;
     let mut ceiling = cap(&rows, began, deadline_s);
+    if asks(&rows) {
+        ceiling = ceiling.max(m.now() + deadline_s);
+    }
     let mut cut = false;
     while rows.iter().any(live) {
         let now = m.now();
-        let asked = rows.iter().any(|r| live(r) && r.ask_open);
+        let asked = asks(&rows);
         // A stale ask holds nothing open: only a read that shows it does.
         if now >= ceiling && (cut || !asked) {
             let swept = m.sweep(deadline_s);
@@ -141,7 +148,7 @@ fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Row>, Stri
         cut = read.is_err();
         let Ok(read) = read else { continue };
         rows = read;
-        ceiling = ceiling.max(if asked {
+        ceiling = ceiling.max(if asked || asks(&rows) {
             m.now() + deadline_s
         } else {
             rows.iter()
@@ -194,6 +201,34 @@ pub fn answer<M: Menders>(m: &mut M, red: &str, deadline_s: i64) -> Result<Failu
         ));
     }
     Ok(failure(row))
+}
+
+/// The answer of the mender of `red`: `locate` points `m` at the batch's pass, and `open` is
+/// called when a read shows that pass has no row of `red`.
+pub fn open_and_answer<M: Menders>(
+    m: &mut M,
+    red: &str,
+    deadline_s: i64,
+    locate: impl FnMut(&mut M) -> Result<(), String>,
+    open: impl FnOnce() -> Result<(), String>,
+) -> Result<Failure, String> {
+    retried(m, deadline_s, locate)?;
+    let opened =
+        |m: &mut M| retried(m, deadline_s, M::rows).map(|rows| rows.iter().any(|r| r.suite == red));
+    if !opened(m)? {
+        open()?;
+        if !opened(m)? {
+            return Err(format!("no mender row of {red} was opened"));
+        }
+    }
+    answer(
+        &mut OneSuite {
+            inner: m,
+            suite: red,
+        },
+        red,
+        deadline_s,
+    )
 }
 
 /// Holds the round's first pass on its pass-0 merge rows: `None` when the cut left no member to
@@ -335,6 +370,21 @@ impl Menders for LcMenders<'_> {
             ],
         )
         .map(|_| ())
+    }
+}
+
+impl<M: Menders> Menders for &mut M {
+    fn now(&self) -> i64 {
+        (**self).now()
+    }
+    fn sleep(&mut self, secs: i64) {
+        (**self).sleep(secs) // clock-safe: forwards to the wrapped clock
+    }
+    fn rows(&mut self) -> Result<Vec<Row>, String> {
+        (**self).rows()
+    }
+    fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
+        (**self).sweep(deadline_s)
     }
 }
 
@@ -837,7 +887,7 @@ mod tests {
             self.inner.now()
         }
         fn sleep(&mut self, secs: i64) {
-            self.inner.sleep(secs)
+            self.inner.sleep(secs) // clock-safe: Fake's virtual clock
         }
         fn rows(&mut self) -> Result<Vec<Row>, String> {
             self.reads += 1;
@@ -906,5 +956,52 @@ mod tests {
                 m.inner.t
             );
         }
+    }
+
+    #[test_id(tbe4jsr)]
+    #[test]
+    fn a_cut_read_just_after_an_ask_is_seen_does_not_end_the_wait() {
+        let asked = |deadline| Row {
+            ask_open: true,
+            ..row("a", "MENDING", Some(deadline))
+        };
+        let mended = (1008, vec![row("a", "MENDED", None)]);
+        for (reads, script) in [
+            (
+                2..3,
+                vec![
+                    (0, vec![row("a", "MENDING", Some(1004))]),
+                    (1002, vec![asked(1004)]),
+                    mended.clone(),
+                ],
+            ),
+            (1..2, vec![(0, vec![asked(900)]), mended.clone()]),
+        ] {
+            let mut m = cut(reads, script);
+            m.inner.stuck = true;
+            assert_eq!(answer(&mut m, "a", 300).unwrap().outcome, Outcome::Mended);
+        }
+    }
+
+    #[test_id(t1smwz1)]
+    #[test]
+    fn a_cut_read_neither_loses_the_pass_nor_opens_a_second_mender_row() {
+        let mut m = cut(0..1, vec![(0, vec![row("a", "MENDED", None)])]);
+        let (mut located, mut opened) = (0, false);
+        let said = open_and_answer(
+            &mut m,
+            "a",
+            300,
+            |_| {
+                located += 1;
+                (located > 1).then_some(()).ok_or_else(|| "cut".into())
+            },
+            || {
+                opened = true;
+                Ok(())
+            },
+        );
+        assert_eq!(said.unwrap().outcome, Outcome::Mended);
+        assert_eq!((located, opened), (2, false));
     }
 }
