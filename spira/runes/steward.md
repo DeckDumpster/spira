@@ -55,6 +55,9 @@ Only a decision that is theirs, such as a brief amendment, with the default you 
 
     work ask --subject "<question>" --kind question --default "<what you would do>" --class design --body-file -
 
+The body carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the approved
+designs, rulings and statutes you read, and why none answers it).
+
 It does not hold your verdict: record the verdict first.
 
 ## Exiting

@@ -109,7 +109,7 @@ If you cannot finish — the culprit is not clear, or the fix needs a decision o
 operator can make — do **not** finish the bead. Hold it on the question (this files the ask
 too):
 
-    work blocked "<what is blocked>" --default "<what you would do>" --class <permissions|policy|destructive|design> --class-basis "<why it is that class>"
+    work blocked "<what is blocked>" --default "<what you would do>" --class <permissions|policy|destructive|design> --class-basis "<why it is that class>" --read "<what you read and why it does not answer>"
 
 The question is the human topic and must not start with a bead id: the bound bead is attached
 automatically.

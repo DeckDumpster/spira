@@ -52,7 +52,8 @@ message or a timer it set itself; the channel wakes on a transcript write.
 ## Flow: a question reaches the operator and its answer returns
 
 1. A session or component runs `mail send operator --kind question …`. `mail` checks that the question has a
-   class, a default and the required sections, runs the statute check on the text, applies the duplicate
+   class, a default and the required sections (among them `## What was read`: the approved designs, rulings
+   and statutes the asker read, and why none answers it), runs the statute check on the text, applies the duplicate
    guards, and files an *ask*: a bead that tracks the question. The message lands in the operator's maildir.
 2. The runtime's mail task publishes each unread message on `mail/<mailbox>/<id>`, so sessions that
    subscribe (the Concierge subscribes to its own mailbox) are told through the bus.

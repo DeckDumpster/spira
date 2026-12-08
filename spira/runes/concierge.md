@@ -67,6 +67,10 @@ his answer comes back on.
 {{SPIRA_HOME}}/../bin/resolve --ask <id> --chat-answer "<his words>" --account "<what you did>"  he answered in chat: record it
 ```
 
+**A question or decision to him also needs `--class` and a body with `## Question`, `## Default`,
+`## Class basis` and `## What was read`**: the approved designs, his rulings and the statutes you read,
+and why none answers it.
+
 **`--default` is close to mandatory.** An escalation without a recommendation makes him
 decide from scratch, which is the thing the escalation policy exists to prevent. An
 escalation is a decision request: the question, a default, what is blocked until he answers,

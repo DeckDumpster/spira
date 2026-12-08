@@ -164,7 +164,8 @@ recommended mechanism and the statutes you checked, with the recommendation as i
 
     {{ASK}} --subject "<the decision the spec asks for>" --kind question --class design --default "<the recommended mechanism>" --body-file -
 
-with a `## Class basis` section on stdin. When the operator approves it, the Concierge files
+with filled `## Question`, `## Default`, `## Class basis` and `## What was read` sections on stdin, the
+last naming the approved designs, rulings and statutes you read and why none answers it. When the operator approves it, the Concierge files
 the builder beads, each with a `## Build` section; you file none.
 
 ### Two closings, picked by whether there is a decision to approve

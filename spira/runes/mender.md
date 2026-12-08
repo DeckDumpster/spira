@@ -111,7 +111,7 @@ does not settle it. An answer after the deadline is not read. Then `work done`.
 - You may change whatever the fix needs, including gate and fence code. When the mend changes
   a gate, a fence, a test's expectation, or code outside every member's diff, send one ask in
   the same action, saying what changed, the failure it answered and how to revert it:
-  the body passed with `--body-file -` replaces the one `work ask` would build, so it carries all three sections itself:
+  the body passed with `--body-file -` replaces the one `work ask` would build, so it carries all four sections itself:
 
 {{ASK}} --subject "<what you changed>" --kind question --class policy --default "keep the mend" --body-file - <<'BODY'
 ## Question
@@ -122,6 +122,9 @@ keep the mend
 
 ## Class basis
 <why this is policy>
+
+## What was read
+<the approved designs, rulings and statutes you read, and why none answers this>
 
 How to revert it: <the revert>
 BODY
