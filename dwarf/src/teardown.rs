@@ -572,6 +572,9 @@ impl Run<'_> {
             self.phase("teardown");
         }
         self.remove_session_containers();
+        // A submitted bead's gate is already waiting for this directory, and nothing of the
+        // session builds in it once its containers are gone.
+        self.release_build_dir();
         self.fixture_drop();
         self.remove_tmpdir();
         let _ = std::fs::remove_file(self.run_dir().join("dwarf").join(format!("{id}.lease")));

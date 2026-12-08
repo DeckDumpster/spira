@@ -208,12 +208,21 @@ drop_workspace_units() {
   add_act failed-clean "" '[]' "$(json_list "${names[@]}")" "$unit_bytes" "$unit_files"
 }
 ns() { local t; t="$(stat -c "$1" -- "$2" 2>/dev/null)" || return 1; printf '%s' "${t/./}"; }
-# The files outside every member that some crate's last build read.
+# The paths dep-info on stdin names that lie in this tree, relative to it. Cargo writes them
+# relative to the workspace or absolute, and a shared target's older units name sibling trees.
+siblings="$(dirname -- "$ROOT")"
+dep_paths() {
+  sed '/^#/d' | tr ' ' '\n' | sed -e "s|^$siblings/[^/]*/|$ROOT/|" -e 's/:$//' -e '/^$/d' | LC_ALL=C sort -u |
+    xargs -r -d '\n' realpath -ms --relative-base="$ROOT" -- | sed '/^\//d'
+}
+# The files outside every member that some crate's last build read. An in-tree target's own
+# outputs are named there too and are not sources.
 extras() {
   [ -d "$DEPS_DIR" ] || return 0
   find "$DEPS_DIR" -maxdepth 1 -name '*.d' -print0 2>/dev/null | xargs -0r cat 2>/dev/null \
-    | tr ' ' '\n' | sed -n "s|^$ROOT/||p" | sed 's/:$//' | LC_ALL=C sort -u | while IFS= read -r f; do
+    | dep_paths | LC_ALL=C sort -u | while IFS= read -r f; do
       inside=0
+      case "$f" in target/*) inside=1 ;; esac
       for m in "${members[@]}"; do case "$f" in "$m"/*) inside=1; break ;; esac; done
       [ "$inside" = 1 ] || [ ! -f "$f" ] || printf '%s\0' "$f"
     done
@@ -374,10 +383,10 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
       while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(grep "^$m/" <<< "$changed")
       if [ -d "$DEPS_DIR" ]; then
         under="${name//-/_}"
+        read_by_it="$(cat "$DEPS_DIR/$under"-*.d 2>/dev/null | dep_paths)"
         while IFS= read -r f; do
           case "$f" in "$m"/*) continue ;; esac
-          if cat "$DEPS_DIR/$under"-*.d 2>/dev/null | tr ' ' '\n' | grep -qxF "$ROOT/$f:" ||
-             cat "$DEPS_DIR/$under"-*.d 2>/dev/null | tr ' ' '\n' | grep -qxF "$ROOT/$f"; then files+=("$f"); fi
+          if grep -qxF -- "$f" <<< "$read_by_it"; then files+=("$f"); fi
         done <<< "$changed"
       fi
       [ "${#root_changed[@]}" -gt 0 ] && files+=("${root_changed[@]}")
