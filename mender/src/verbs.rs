@@ -893,6 +893,22 @@ mod tests {
         );
     }
 
+    #[test_id(tls7s14)]
+    #[test]
+    fn a_red_with_a_test_whose_package_is_unnamed_gets_no_partial_check() {
+        let mut w = round("FAIL rule::code c\nFAIL dir:spira-runtime d::e\n");
+        for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
+            let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
+            w.lc_answers
+                .insert(format!("content show {id}"), (0, row));
+        }
+        let text = pack(&w, "spec").unwrap();
+        assert!(
+            !text.contains("work test -p rule") && text.contains("--features integration"),
+            "{text}"
+        );
+    }
+
     #[test_id(tinhlon)]
     #[test]
     fn paths_marks_the_failing_tests_own_file_and_lists_a_member_with_no_match() {

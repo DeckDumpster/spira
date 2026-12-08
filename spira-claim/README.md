@@ -97,7 +97,7 @@ check for resumable branches, and `--resumable <file>` takes the answer back.
 
 **Ready sets.** Every ready read comes from the lifecycle machine's READY and REWORK rows; a machine that
 cannot answer is a cannot-tell, never an empty set. For a rune that leases a build directory
-(`RUNE_BUILDS=1`), `rune-ready` and `bulk-ready-by-rune` withhold every bead of a repository whose build
+(`RUNE_BUILDS=1`, unless it is also `RUNE_REACTIVE=1`, which no ceiling holds back), `rune-ready` and `bulk-ready-by-rune` withhold every bead of a repository whose build
 directories are all leased (a bead naming no repository counts as the home repository's), and `urgent`
 does the same per rune. Build directories that cannot be counted are an error, not "none is full".
 

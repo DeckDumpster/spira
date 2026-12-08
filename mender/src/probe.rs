@@ -38,8 +38,9 @@ pub fn failing_tests(output: &str) -> Vec<String> {
     batcher::unitattr::failing_lines(output)
 }
 
-/// One `work test` run of the tests `output` lists as failing, `None` when it lists none. A name
-/// a filter cannot carry drops every filter, so the run is never narrower than the red.
+/// One `work test` run of the tests `output` lists as failing. `None` when it lists none, or one
+/// whose package or target cannot be named: the run is never narrower than the red, so a test
+/// name a filter cannot carry drops every filter.
 pub fn check_command(output: &str) -> Option<String> {
     use batcher::unitattr::{failing_words, scope_token_ok};
     let mut packages = BTreeSet::new();
@@ -57,7 +58,7 @@ pub fn check_command(output: &str) -> Option<String> {
             _ => ("--test", target),
         };
         if !scope_token_ok(package) || !(name.is_empty() || scope_token_ok(name)) {
-            continue;
+            return None;
         }
         packages.insert(format!("-p {package}"));
         targets.insert(match (flag, name) {
@@ -181,6 +182,10 @@ mod tests {
             Some("work test -p rule --test code")
         );
         assert_eq!(check_command("error[E0425]: cannot find value `x`\n"), None);
+        assert_eq!(
+            check_command("FAIL rule::code c\nFAIL dir:spira-runtime d::e\n"),
+            None
+        );
     }
 
     #[test_id(tokpy12)]

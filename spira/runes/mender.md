@@ -104,9 +104,9 @@ does not settle it. An answer after the deadline is not read. Then `work done`.
   commit on that member's branch, saying what it is, inside your deadline; name it in your
   `work mender outcome` diagnosis. A second, unrelated defect would get its own bead
   (`law-a-second-defect-gets-its-own-bead`); you file none, so it goes in the diagnosis.
-- Before `mended`: run the one command under "Check of a mend" in `pack` (`work test` runs under the
-  test sandbox, and your build directory is already warm), in your worktree with the mended tip
-  checked out. It is sized to the red: the round's next pass runs the rest, so do not widen it to a
+- Before `mended`: do what "Check of a mend" in `pack` says, in your worktree: put the mend on the
+  round's tree, then run its one command (`work test` runs under the test sandbox, and your build
+  directory is already warm). It is sized to the red: the round's next pass runs the rest, so do not widen it to a
   whole crate. Only a touched crate that command does not name also gets `work test -p <crate>`, and
   a touched non-Rust file gets the suites that reference it, through
   `{{TESTENV}} --suites <suite> <member-branch> {{REPO_NAME}}`. Never run a suite on the host. If a
