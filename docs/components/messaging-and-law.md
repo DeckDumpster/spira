@@ -122,7 +122,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `gate/<repo>/yield/record` | `yield.sh`, at each write of a gate-red record | yes | `branch`, `bead`, `tree`, `reason`, `outcome`, `verdict`, `at` |
 | `gate/<repo>/<bead>/noverdict` (a host-wide reason stands on `gate/<repo>/<reason>/noverdict`) | `landing-pass` at each counted no-verdict; a bead's is cleared by `landing-pass` and `hel` when they remove its counters | yes, cleared on removal | `branch`, `reason`, `outcome`, `count`, `at` |
 | `throttle/queue` | the sentinel's throttle check | yes, cleared on lift | `since`, `depth`, `since_land_m` |
-| `claim/<bead>/lapsed` | `spira-claim lapse-record`, from a dwarf's teardown | yes | `quiet`, `last`, `tip`, `at` |
+| `claim/<bead>/lapsed` | `spira-claim lapse-record`, from a dwarf's teardown | yes, cleared by `hel` when it destroys the bead's branch | `quiet`, `last`, `tip`, `at` |
 | `serve/spira-lc` | `spira-lc serve`, once it has bound its socket, and again at each reconnect to the broker | yes | `release`, `at` |
 | `serve/writer-grants` | `spira-lc serve`, when a content store that did not answer its writer-grant check answers | yes | `at` |
 

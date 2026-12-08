@@ -62,7 +62,10 @@ fn the_gates_yield_call_publishes_each_change_to_its_record_retained() {
             .collect()
     };
 
-    gate(&["record", "repo", "spira/sp-a", "1", "branch-red", "tree1"]);
+    assert_eq!(
+        gate(&["record", "repo", "spira/sp-a", "1", "branch-red", "tree1"]),
+        ""
+    );
     let said = held();
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(said[0].0, "gate/repo/yield/record");
@@ -82,4 +85,11 @@ fn the_gates_yield_call_publishes_each_change_to_its_record_retained() {
 
     gate(&["classify", "spira/sp-a", "GATE_FAULT", "a \"quoted\" why"]);
     assert_eq!(held()[0].1["verdict"].as_str(), Some("GATE_FAULT"));
+
+    drop(broker);
+    let complaint = gate(&["record", "repo", "spira/sp-b", "1", "branch-red", "tree3"]);
+    assert!(
+        complaint.contains("gate/repo/yield/record not published"),
+        "a publish the broker did not take is said: {complaint:?}"
+    );
 }

@@ -1051,8 +1051,8 @@ impl World for Real {
             spira_otel::ops::emit(Path::new(&run), "spira-gate", op);
         }
     }
-    fn yield_sh(&self, y: &Path, run: &str, args: &[&str]) {
-        let _ = Command::new("timeout")
+    fn yield_sh(&self, y: &Path, run: &str, args: &[&str]) -> String {
+        Command::new("timeout")
             .arg(YIELD_DEADLINE_SECS)
             .arg("bash")
             .arg(y)
@@ -1060,9 +1060,13 @@ impl World for Real {
             .env("SPIRA_RUN", run)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .counted()
-            .status();
+            .output()
+            .map_or_else(
+                |e| format!("yield: the recorder did not run: {e}"),
+                |o| String::from_utf8_lossy(&o.stderr).trim().to_string(),
+            )
     }
     fn lc_certify(
         &self,

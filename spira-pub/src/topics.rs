@@ -56,7 +56,7 @@ pub fn stop(scope: &str) -> String {
 }
 
 /// What the gate last recorded of a repository's reds, retained: `{branch, bead, tree, reason,
-/// verdict, at}`. Four levels, so [`GATE_JOBS`] does not read it as a job.
+/// outcome, verdict, at}`. Four levels, so [`GATE_JOBS`] does not read it as a job.
 pub const GATE_YIELDS: &str = "gate/+/yield/record";
 
 /// A standing no-verdict streak, retained and cleared with its counters, keyed by the bead or, for
@@ -76,7 +76,7 @@ pub fn noverdict(repo: &str, key: &str) -> String {
 /// `{since, depth, since_land_m}`.
 pub const QUEUE_THROTTLE: &str = "throttle/queue";
 
-/// Each bead's latest lapsed claim, retained: `{quiet, last, tip, at}`.
+/// Each bead's latest lapsed claim, retained until its branch is destroyed: `{quiet, last, tip, at}`.
 pub const LAPSES: &str = "claim/+/lapsed";
 
 pub fn lapsed(bead: &str) -> String {

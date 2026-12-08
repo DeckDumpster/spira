@@ -724,6 +724,13 @@ impl Registry {
             .into_iter()
             .find(|n| field(&self.rows, n, Column::Path) == path)
     }
+
+    /// The name of the repository `path` is a checkout of, by [`same_repo`] identity.
+    pub fn name_of_checkout(&self, path: &str) -> Option<String> {
+        self.all()
+            .into_iter()
+            .find(|n| self.root(n).is_some_and(|r| same_repo(&r, path)))
+    }
 }
 
 // ========================================================================================

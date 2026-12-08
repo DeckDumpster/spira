@@ -915,6 +915,9 @@ fn destroy_branch_with_state(
 
 fn clear_counters(run: &Path, reaplog_path: &Path, id: &str, br: &str, repo: &Path) {
     let to = spira_pub::report::Reporter::new("hel");
+    if has_lapse_record(run, id) {
+        to.say(&spira_pub::topics::lapsed(id), None);
+    }
     let cleared = spira_pub::noverdict::clear(&to, run, || registered_name(repo), id, br);
     if !cleared.is_empty() {
         reaplog(
@@ -929,15 +932,23 @@ fn clear_counters(run: &Path, reaplog_path: &Path, id: &str, br: &str, repo: &Pa
     }
 }
 
+/// Whether `<run>/lapsed` holds a `<id>-<timestamp>` record. The records stay for the sweep.
+fn has_lapse_record(run: &Path, id: &str) -> bool {
+    std::fs::read_dir(run.join("lapsed")).is_ok_and(|d| {
+        d.filter_map(Result::ok).any(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.rsplit_once('-'))
+                .is_some_and(|(bead, _)| bead == id)
+        })
+    })
+}
+
 /// The name the registry gives the checkout at `repo`.
 fn registered_name(repo: &Path) -> Option<String> {
     let home = spira_config::resolve::locate_home_for_process().ok()?;
     let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-    let repo = repo.to_str()?;
-    reg.all().into_iter().find(|n| {
-        reg.root(n)
-            .is_some_and(|r| spira_config::repos::same_repo(&r, repo))
-    })
+    reg.name_of_checkout(repo.to_str()?)
 }
 
 /// The checkout `destroy-branch` acts on: a registered name resolves to its root first (a bare
@@ -1591,8 +1602,14 @@ mod tests {
         ]);
         testkit::broker::retain(
             broker.socket(),
-            &[("gate/planted/sp-gone/noverdict".into(), "{}".into())],
+            &[
+                ("gate/planted/sp-gone/noverdict".into(), "{}".into()),
+                ("claim/sp-gone/lapsed".into(), "{}".into()),
+                ("claim/sp-other/lapsed".into(), "{}".into()),
+            ],
         );
+        std::fs::create_dir_all(run.join("lapsed")).unwrap();
+        std::fs::write(run.join("lapsed/sp-gone-20261208T000000Z"), "").unwrap();
         std::fs::create_dir_all(run.join("noverdict")).unwrap();
         std::fs::write(run.join("noverdict/spira-sp-gone-conflict"), "3").unwrap();
         assert_eq!(
@@ -1615,6 +1632,15 @@ mod tests {
         .unwrap();
 
         assert_eq!(broker.retained("gate/+/+/noverdict"), []);
+        assert_eq!(
+            broker
+                .retained("claim/+/lapsed")
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect::<Vec<_>>(),
+            ["claim/sp-other/lapsed"],
+            "the destroyed branch's bead is cleared and no other"
+        );
     }
 
     #[test_id(twjh0nr)]
