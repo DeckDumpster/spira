@@ -12,7 +12,7 @@
 //! `trigger.groom.observe` returns a [`Snapshot`]: `open_triggers` (beads labelled
 //! `<scope>,<groom label>` whose lifecycle row is neither past the builder nor poisoned: the
 //! `content` query plus the `LcClient` list), `lane_admitted` (`lanes::lane_admitted`),
-//! `lastpass` (the persona's own `groom.lastpass` file), `live_owing` (READY, WORKING and REWORK
+//! `lastpass` (when the pass last heard finished on `persona/groom/pass` ended, carried), `live_owing` (READY, WORKING and REWORK
 //! rows, from the S7b projection) and `landings_since_lastpass` (distinct bead ids in `git log`
 //! on the home repo, parsed by `mimir_trigger::engine::parse_landing_ids`; git stays a child).
 //!
@@ -38,8 +38,8 @@
 //!
 //! # Silence
 //!
-//! An idle tick (a trigger already open, or the score below threshold) emits only the probe. No
-//! carried state, so never an Emit.
+//! An idle tick (a trigger already open, or the score below threshold) emits only the probe. The
+//! one carried state is the last finished pass, emitted when a later one is heard.
 //!
 //! # Replaces
 //!
@@ -57,13 +57,16 @@ use std::collections::BTreeMap;
 use mimir_trigger::observe as obs;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
+use spira_pub::persona::{self, Pass};
 use spira_store::lc_call::LcClient;
 
 use super::{Bead, Cycle, Decision, Transition};
+use crate::watchers::carried;
 
 pub const NAME: &str = "trigger.groom";
 pub const STREAM: &str = "task.trigger.groom";
 pub const TICK: EventKindTag = "trigger.groom.tick";
+pub const STATE: EventKindTag = "trigger.groom.state";
 
 pub const OBSERVE: &str = "trigger.groom.observe";
 pub const FILE: &str = "trigger.groom.file";
@@ -239,12 +242,35 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
     })
 }
 
-/// The files a trigger decides from: the halt, the persona's own epoch file, and the repository map.
+/// When the latest pass heard finished on `topic` among `delivered` ended, else `held`.
+pub fn heard_pass(held: i64, topic: &str, delivered: &[String]) -> i64 {
+    delivered
+        .iter()
+        .filter_map(|d| TopicChanged::from_delivery(d))
+        .filter(|c| c.topic == topic)
+        .filter_map(|c| match persona::parse(&c.payload)? {
+            Pass::Finished { at, .. } => i64::try_from(at).ok(),
+            _ => None,
+        })
+        .fold(held, i64::max)
+}
+
+/// The observe's input: the pinned config and the last pass the handler holds.
+#[derive(Serialize, Deserialize)]
+pub struct Look {
+    pub config: BTreeMap<String, String>,
+    pub lastpass: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carry {
+    #[serde(default)]
+    pub lastpass: i64,
+}
+
+/// The files a trigger decides from: the halt and the repository map.
 pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![
-        s.world.run_dir.join("world.halted"),
-        s.world.run_dir.join("groom.lastpass"),
-    ];
+    let mut files = vec![s.world.run_dir.join("world.halted")];
     files.extend(crate::tasks::repo_map_files(s));
     files
 }
@@ -341,13 +367,12 @@ pub fn config_of(s: &EffectSpec) -> Result<BTreeMap<String, String>, String> {
 
 /// `trigger.groom.observe`: the snapshot `decide` reads.
 pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    let config = config_of(s)?;
+    let Look { config, lastpass } =
+        serde_json::from_str(&s.input).map_err(|e| format!("observe input: {e}"))?;
     let lc = LcClient::socket(&e.world.lc_socket);
     let reg = obs::registry(&config)?;
     let labels = obs::lane_labels(&config)?;
     let lane = obs::pinned(&config, "SPIRA_GROOMER_LABEL")?;
-    let run = std::path::PathBuf::from(obs::pinned(&config, "SPIRA_RUN")?);
-    let lastpass = obs::read_epoch(&run.join("groom.lastpass"));
     let live_owing = store_view::call_held(&lc, &["list", "--live"])
         .and_then(|r| {
             if r.code == 0 {
@@ -402,9 +427,11 @@ impl TriggerGroom {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self)
+        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 }
+
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("lastpass")];
 
 impl Handler for TriggerGroom {
     fn interests(&self) -> &[EventKindTag] {
@@ -412,11 +439,16 @@ impl Handler for TriggerGroom {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        CYCLE.handle_due(
+        let carry = carried::<Carry>(view, &ev.stream, STATE);
+        let lastpass = heard_pass(carry.lastpass, persona::GROOM_TOPIC, ctx.delivered());
+        let mut out = CYCLE.handle_due(
             self.interval_ms,
             view,
             ev,
-            || config_input(&self.config),
+            || {
+                let config = self.config.clone();
+                serde_json::to_string(&Look { config, lastpass }).unwrap_or_default()
+            },
             |body| {
                 let Ok(snap) = serde_json::from_str::<Snapshot>(body) else {
                     return vec![];
@@ -441,7 +473,11 @@ impl Handler for TriggerGroom {
                     .ok()
                     .and_then(|snap| due(&snap, &self.config, ev.at))
             },
-        )
+        );
+        if ev.stream.0 == STREAM && ev.kind.tag == TICK {
+            out.extend(super::commands(&carry, &Carry { lastpass }, STATE, vec![]));
+        }
+        out
     }
 }
 

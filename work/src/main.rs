@@ -266,6 +266,19 @@ fn main() {
         }
     };
 
+    let verb_args = if verb == "pass-done" {
+        match work::pass_done_args(&verb_args, std::env::var("SPIRA_DWARF").ok().as_deref()) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("{e}");
+                spira_otel::metrics::process::finish(REFUSED);
+                std::process::exit(REFUSED)
+            }
+        }
+    } else {
+        verb_args
+    };
+
     if verb == "stack-on" {
         let code = stack_on(&prefix, &bound, &verb_args, &actor);
         spira_otel::metrics::process::finish(code);

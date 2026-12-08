@@ -65,8 +65,7 @@ Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_CZAR_LABEL` and
 `SPIRA_SLOW_QUERY_MS` and `SPIRA_SLOW_QUERY_LOG` (`slow-query`); `SPIRA_CONDITIONS_MAX_FILE` (the number
 of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
 `SPIRA_UNSENT_WARN_H`, `SPIRA_CLOSED_STRANDED_WARN_H`, `SPIRA_FAILED_UNITS_WARN_MINS`,
-`SPIRA_IDLE_WHILE_READY_N`, `SPIRA_DISK_WARN_PCT`, `SPIRA_MEM_WARN_MB` and `SPIRA_WATCH_PROMPT_FILE`, the
-path of the sweep file.
+`SPIRA_IDLE_WHILE_READY_N`, `SPIRA_DISK_WARN_PCT` and `SPIRA_MEM_WARN_MB`.
 
 Topics: `host/pressure`, published when a pressure reading crosses its line. Alarm topics go through the
 incident library.
@@ -80,7 +79,6 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 
 | File | Contents |
 |---|---|
-| `<run>/ops-sweep-prompt.txt` | The sweep as the Ops persona reads it. |
 | `<run>/queue-throttled`, or the path in `SPIRA_THROTTLE_STAMP` | Present while the landing queue is throttled. |
 | `<queue dir>/<repo>/deploy-fault` | Read, and removed when the fault clears. |
 | `<run>/deploy-fault-retry.<repo>`, `<run>/deploy-fault-blind.<repo>` | The last retry of a standing fault, and why the last pass could not judge it. |
@@ -99,8 +97,8 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 
 `sweep::collect` gathers every field under a per-probe deadline, so one slow source cannot stall the whole
 reading; a field that could not be read renders as `?`, never as zero. `render` lays the fields out as
-text. The `watch.tower` task decides: when nothing needs attention the sweep file is one line beginning
-`SWEEP:NOMINAL`; otherwise it is the full reading, and the task raises what `escalate::thresholds` finds (a
+text. The `watch.tower` task decides, and says the answer retained on `persona/ops/pass`: when nothing needs
+attention it is `nominal`; otherwise it is `wanted` with the full reading as its prompt, and the task raises what `escalate::thresholds` finds (a
 drain that has not finished, the oldest unsent outbound message, unadopted refs, a pending hotfix, batches
 stranded or open too long, closed beads stranded, a silent or slow gate, and a rune reporting idle while
 work is ready) and, by the `failed_units` rule, failed units. A nominal sweep raises nothing. A sweep that is
@@ -187,7 +185,7 @@ declined by `ctrl_gate` before its detector acts.
 | A probe passes its deadline | The field renders `?`, the sweep logs `slow probe(s) rendered ?`, and an escalation that needs the field neither raises nor clears. |
 | World halted | Every detector logs `<check> skipped — world is halted`. The sweep still gathers, logs `halted since ... — sweep skipped`, writes nothing, raises nothing and clears nothing. |
 | A config key does not resolve when building the sweep | The sweep is refused, naming the key. |
-| The sweep file cannot be written | Logged; no escalation runs and the lapse marker does not advance. |
+| The sweep cannot be said on the broker | The `watch.tower.prompt` effect fails and the lapse marker does not advance. |
 | The incident library cannot raise (broker refuses, lock busy, bead store port unavailable) | `watchtower: not filing <title>: <error>`. Nothing is kept by the detector; a standing condition is raised again on a later pass because the alarm was not recorded. |
 | A finding's cause is suspended in the control file | Logged and not raised. |
 | A clear fails | `<reference> ended but was not cleared: <error>`; the alarm stays listed and is tried again. |

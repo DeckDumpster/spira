@@ -582,7 +582,6 @@ SPIRA_VERDICT_REPEAT_CONSIDERED testenv/src/settings.rs
 SPIRA_VERIFY_BEAD_SH spira/verify-landed.sh
 SPIRA_WATCH_GATE_SILENCE_WINDOW watchtower/src/process.rs
 SPIRA_WATCH_GATE_WINDOW watchtower/src/process.rs
-SPIRA_WATCH_PROMPT_FILE watchtower/src/process.rs
 SPIRA_WIKI_BOUNDARY_REL spira/boundary.sh
 SPIRA_WORK dwarf/src/restrict.rs
 SPIRA_WORK dwarf/src/run.rs

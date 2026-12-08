@@ -31,8 +31,9 @@ Config keys read by the `trigger.mimir` task: `SPIRA_RUNTIME_TRIGGER_MIMIR_SECS`
 
 ## State it owns
 
-None. It reads two files the persona's session writes: `<run>/mimir.lastpass`, the time of the last
-completed pass, and `<run>/mimir.watermark`, the time up to which failures have been reviewed.
+None. It reads one file the persona's session writes, `<run>/mimir.watermark`, the time up to which
+failures have been reviewed. The time of the last completed pass comes to the task on
+`persona/mimir/pass`.
 
 ## How it works
 
@@ -72,9 +73,9 @@ before writing, under an idempotency key derived from the quarter-hour.
   (`content list unreadable (...)`), exits non-zero, is not a JSON array, or when the lifecycle rows cannot
   be read (`lifecycle state unreadable (...)`). The task records the pass as skipped with `unreadable`; an
   error is never taken for zero.
-- `read_epoch` returns 0 for a file that is missing, empty or not all digits. A missing `mimir.lastpass`
-  therefore makes the elapsed time the whole epoch and the time rule fires; a missing `mimir.watermark`
-  counts landings from the beginning.
+- `read_epoch` returns 0 for a file that is missing, empty or not all digits. A task that has heard no
+  finished pass takes the elapsed time to be the whole epoch, so the time rule fires; a missing
+  `mimir.watermark` counts landings from the beginning.
 - `landings_since` returns 0 when the repository has no landing ref or its path is not a directory.
   `git_log_subjects` returns no subjects when `git` cannot be run. Either way the landing rule sees fewer
   landings and the time rule still applies.

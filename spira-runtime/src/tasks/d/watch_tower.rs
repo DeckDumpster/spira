@@ -57,8 +57,7 @@
 //! | `watch.tower.drain_check` | store | 30 s | `watch.tower:drain-check:<tick>` | when not draining |
 //! | `watch.tower.log` | host | 5 s | `watch.tower:log:<tick>` | — |
 //!
-//! - **`watch.tower.prompt`** writes `run/ops-sweep-prompt.txt` atomically (`mod.rs:45-79,92-98`): either `SWEEP:NOMINAL lapsed=<n> nv_worst=<n>` or the rendered sweep.
-//!   - **This file is `persona.ops`'s stdin** (`spira-ops-prod.service` `StandardInput=file:…/ops-sweep-prompt.txt`). The edge must become a carried value `persona.ops` reads, or stay this file. Decide with [[persona-ops]].
+//! - **`watch.tower.prompt`** says the sweep retained on `persona/ops/pass`: `wanted` with the rendered sweep as its prompt, or `nominal` when the line is `SWEEP:NOMINAL`. `persona.ops` is woken by the topic.
 //! - **`watch.tower.alarm`** is one per escalation. It is `incident alarm`, run in process through the `incident` library (`watchtower/src/incident.rs`): a deduplicated alarm on `alarm/<reference>`, never a bead. References: `incident:failed-unit-<unit>`, `hel-oldest-unsent`, `hel-unadopted-refs`, `hotfix-<sha>`, `hel-batched-stranded`, `queue-batched-too-long`, `hel-closed-stranded`, `dedup-meter-nonzero`, `gate-silent`, `gate-slow`, `idle-while-ready:<rune>`, and the unreferenced `DRAINING: world.sh calls gated` (`escalate.rs:61-380`).
 //!   - Failed-unit alarms first ask `bdq list --external-ref incident:failed-unit-<unit>` plus the lifecycle row (`escalate.rs:46-59`). That becomes the `content` verb plus `LcClient`, read in observe.
 //!   - It becomes a library call into `incident` (plan §2), which owns what is published.
@@ -97,6 +96,7 @@ use std::collections::BTreeMap;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
+use spira_pub::persona::{self, Pass};
 
 use super::pattern;
 use crate::watchers::carried;
@@ -260,7 +260,7 @@ impl<'de> Deserialize<'de> for FailedRow {
 }
 
 /// `{ lapsed_marker, failed_units rows, cpu_throttle samples, prompt }`; `prompt` is the last
-/// `SWEEP:NOMINAL` line, so an unchanged nominal sweep rewrites nothing.
+/// `SWEEP:NOMINAL` line, so an unchanged nominal sweep says nothing again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
@@ -290,7 +290,10 @@ pub const REMIND_S: u64 = 86_400;
 const ACT_DEADLINE_MS: u64 = 5_000;
 const STORE_DEADLINE_MS: u64 = 30_000;
 
-/// What `watch.tower.prompt` writes: the prompt file's text and the lapse marker it advances.
+/// How the line of a sweep with nothing to sweep begins.
+const NOMINAL: &str = "SWEEP:NOMINAL";
+
+/// What `watch.tower.prompt` is handed: the sweep's text and the lapse marker it advances.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prompt {
     pub text: String,
@@ -351,7 +354,7 @@ pub fn decide(
         let nv_worst = snap.noverdict.values().max().copied().unwrap_or(0);
         // No age in the line: it moves on every sweep of an unmoved world.
         let line = format!(
-            "SWEEP:NOMINAL lapsed={} nv_worst={nv_worst}\n",
+            "{NOMINAL} lapsed={} nv_worst={nv_worst}\n",
             snap.lapsed.len()
         );
         if carry.prompt.as_deref() != Some(line.as_str()) {
@@ -549,25 +552,43 @@ pub fn observe(input: &str) -> Result<String, String> {
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
-fn atomic_write(path: &std::path::Path, body: &str) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, body)
-        .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| format!("{}: {e}", path.display()))
+/// The sweep said on `persona/ops/pass` for `persona.ops`, wanted with its prompt or nominal, then
+/// the lapse marker.
+pub fn prompt(dial: &crate::compose::Dial, input: &str) -> Result<String, String> {
+    let p: Prompt = serde_json::from_str(input).map_err(|e| format!("{PROMPT}: {e}"))?;
+    let at = spira_config::vtime::now_epoch();
+    let pass = if p.text.starts_with(NOMINAL) {
+        Pass::Nominal { at }
+    } else {
+        Pass::Wanted { at, prompt: p.text }
+    };
+    dial.publisher(NAME)
+        .and_then(|publisher| persona::say(&publisher, persona::OPS, &pass))
+        .map_err(|e| format!("{PROMPT}: {e}"))?;
+    if let Some(m) = &p.lapsed_now {
+        let marker = watchtower::process::sweep_cfg()?.lapsed_marker();
+        std::fs::write(&marker, format!("{m}\n"))
+            .map_err(|e| format!("{}: {e}", marker.display()))?;
+    }
+    Ok(persona::OPS_TOPIC.to_string())
 }
 
-/// `run/ops-sweep-prompt.txt`, atomically (`persona.ops` reads it as its stdin), then the
-/// lapse marker.
-pub fn prompt(input: &str) -> Result<String, String> {
-    let p: Prompt = serde_json::from_str(input).map_err(|e| format!("{PROMPT}: {e}"))?;
-    let cfg = watchtower::process::sweep_cfg()?;
-    let path = cfg.prompt_file();
-    atomic_write(&path, &p.text)?;
-    if let Some(m) = &p.lapsed_now {
-        std::fs::write(cfg.lapsed_marker(), format!("{m}\n"))
-            .map_err(|e| format!("{}: {e}", cfg.lapsed_marker().display()))?;
-    }
-    Ok(path.display().to_string())
+/// The ops sweep's wanted prompt reaches the broker.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{run_with, Declared, Delivery};
+    vec![Declared {
+        delivers: Delivery::Topic {
+            family: persona::OPS_TOPIC,
+            sample: persona::OPS_TOPIC,
+        },
+        drive: |hosted, _| {
+            let sweep = Prompt {
+                text: "probe".into(),
+                lapsed_now: None,
+            };
+            run_with(hosted, PROMPT, &sweep)
+        },
+    }]
 }
 
 /// One escalation as `incident alarm`: a deduplicated `alarm/<reference>` condition, never a bead. A

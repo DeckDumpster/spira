@@ -163,7 +163,7 @@ pub static TASKS: &[Task] = &[
         files: persona_ops::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[spira_pub::persona::OPS_TOPIC],
         period: None,
         effects: persona_ops::EFFECTS,
         runners: &[
@@ -191,7 +191,7 @@ pub static TASKS: &[Task] = &[
         files: trigger_groom::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[super::LAND_REF_TOPICS],
+        topics: &[super::LAND_REF_TOPICS, spira_pub::persona::GROOM_TOPIC],
         period: None,
         effects: trigger_groom::EFFECTS,
         runners: &[
@@ -243,7 +243,7 @@ pub static TASKS: &[Task] = &[
         files: trigger_mimir::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[super::LAND_REF_TOPICS],
+        topics: &[super::LAND_REF_TOPICS, spira_pub::persona::MIMIR_TOPIC],
         period: None,
         effects: trigger_mimir::EFFECTS,
         runners: &[
@@ -630,17 +630,16 @@ mod tests {
     #[test]
     fn every_declared_cause_of_a_family_f_row_wakes_it_once() {
         use runtime::event::{StoreChanged, STORE_STREAM};
+        use runtime::{TopicChanged, TOPIC_STREAM};
         let s = crate::settings::fixture();
-        let ops_prompt = s.world.run_dir.join("ops-sweep-prompt.txt");
-        assert!(
-            (TASKS
-                .iter()
-                .find(|t| t.name == persona_ops::NAME)
-                .unwrap()
-                .files)(&s)
-            .contains(&ops_prompt),
-            "watch.tower's prompt wakes persona.ops"
-        );
+        for (name, topic) in [
+            (persona_ops::NAME, spira_pub::persona::OPS_TOPIC),
+            (trigger_groom::NAME, spira_pub::persona::GROOM_TOPIC),
+            (trigger_mimir::NAME, spira_pub::persona::MIMIR_TOPIC),
+        ] {
+            let row = TASKS.iter().find(|t| t.name == name).unwrap();
+            assert!(row.topics.contains(&topic), "{topic} wakes {name}");
+        }
         let mut causes = 0;
         for t in TASKS.iter().filter(|t| t.period.is_none()) {
             let mut rig = answering(t, &s);
@@ -679,6 +678,23 @@ mod tests {
                     "{}: a change to {} did not wake it once",
                     t.name,
                     file.display()
+                );
+                causes += 1;
+            }
+            for filter in crate::tasks::topic_filters(t) {
+                rig.advance(gap).unwrap();
+                let before = observes(t, &rig);
+                let said = TopicChanged {
+                    topic: filter.replace('+', "x"),
+                    payload: "{}".into(),
+                };
+                rig.deliver(TOPIC_STREAM, said.kind()).unwrap();
+                rig.advance(MINUTE_MS).unwrap();
+                assert_eq!(
+                    observes(t, &rig),
+                    before + 1,
+                    "{}: a message on {filter} did not wake it once",
+                    t.name
                 );
                 causes += 1;
             }

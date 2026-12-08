@@ -265,10 +265,10 @@ LIVELOCK row handled and every ESCALATED bead in the actions field:
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" N L "<list or none>" \
         >> "$SPIRA_RUN/groom.log"
 
-Also write the lastpass timestamp so the next trigger can measure graph activity
+Also say the pass is finished, so the next trigger can measure graph activity
 since this pass and short-circuit if the graph is settled:
 
-    date +%s > "$SPIRA_RUN/groom.lastpass"
+    work pass-done
 
 Publish the supply section, which reads `Stale` if a pass skips it. It changes nothing in the
 graph, and a failure is a line in your note, not a reason to hold the pass:

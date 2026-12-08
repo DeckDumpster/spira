@@ -302,6 +302,7 @@ pub fn components() -> Vec<Component> {
         component("archive sweep", crate::tasks::c::sweep_archive::declared()),
         component("watch.runtime", crate::tasks::d::watch_runtime::declared()),
         component("watch.perf", crate::tasks::d::watch_perf::declared()),
+        component("watch.tower", crate::tasks::d::watch_tower::declared()),
         component(
             "watch.dwarf_usage",
             crate::tasks::e::watch_dwarf_usage::declared(),

@@ -44,7 +44,6 @@ pub struct Cfg {
     pub idle_while_ready_n: usize,
     pub units: std::sync::Arc<dyn runtime::units::Units>,
 
-    pub prompt_file: Option<PathBuf>,
     pub lapsed_dir: Option<PathBuf>,
     pub lapsed_marker: Option<PathBuf>,
     pub throttle_stamp: Option<PathBuf>,
@@ -55,11 +54,6 @@ pub struct Cfg {
 }
 
 impl Cfg {
-    pub fn prompt_file(&self) -> PathBuf {
-        self.prompt_file
-            .clone()
-            .unwrap_or_else(|| self.spira_run.join("ops-sweep-prompt.txt"))
-    }
     pub fn lapsed_dir(&self) -> PathBuf {
         self.lapsed_dir
             .clone()
@@ -120,7 +114,6 @@ impl Cfg {
             units: std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(
                 runtime::ports::VirtualClock::new(0),
             ))),
-            prompt_file: None,
             lapsed_dir: None,
             lapsed_marker: None,
             throttle_stamp: None,

@@ -425,6 +425,19 @@ pub fn foreign_bead_reference<'a>(
     None
 }
 
+/// `work pass-done` takes no argument of the caller's: the session it names is the client's own.
+pub fn pass_done_args(args: &[String], session: Option<&str>) -> Result<Vec<String>, String> {
+    if let Some(extra) = args.first() {
+        return Err(format!("work pass-done takes no argument, not {extra:?}"));
+    }
+    match session.filter(|s| !s.is_empty()) {
+        Some(s) => Ok(vec!["--session".to_string(), s.to_string()]),
+        None => Err(
+            "work pass-done: SPIRA_DWARF is not set — only a called session finishes a pass".into(),
+        ),
+    }
+}
+
 /// The verbs bound to the called bead: they act on it and nothing else.
 pub const BOUND_VERBS: &[&str] = &[
     "show",
@@ -469,6 +482,7 @@ pub const LANE_VERBS: &[&str] = &[
     "fence",
     "hel",
     "mender",
+    "pass-done",
 ];
 
 pub const VERBS: &[&str] = &[
@@ -507,6 +521,7 @@ pub const VERBS: &[&str] = &[
     "fence",
     "hel",
     "mender",
+    "pass-done",
 ];
 
 /// Verbs answered in this process, never sent to the socket.

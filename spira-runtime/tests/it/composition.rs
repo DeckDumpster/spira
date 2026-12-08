@@ -394,3 +394,32 @@ fn the_gate_workers_claim_and_settle_are_each_retained_on_the_jobs_gate_topic() 
     .unwrap();
     assert_eq!(said(), at("verdict"));
 }
+
+#[test_id(t12b93g)]
+#[test]
+fn the_watch_towers_wanted_sweep_is_retained_on_the_ops_pass_topic_with_its_prompt() {
+    use spira_runtime::tasks::d::watch_tower::{Prompt, PROMPT};
+    let doubles = Doubles::start();
+    let hosted = compose(&doubles.settings(), doubles.edges());
+    let sweep = |text: &str| {
+        let prompt = Prompt {
+            text: text.into(),
+            lapsed_now: None,
+        };
+        run_with(&hosted, PROMPT, &prompt).unwrap();
+        let retained = doubles.broker.retained("persona/ops/pass");
+        let [(_, payload)] = &retained[..] else {
+            panic!("nothing is retained: {retained:?}")
+        };
+        let v: serde_json::Value = serde_json::from_str(payload).unwrap();
+        assert!(v["at"].as_u64().is_some(), "{v}");
+        (v["state"].clone(), v["prompt"].clone())
+    };
+    let rendered = "## Spira pipeline, T1\n## Your task\n";
+    assert_eq!(sweep(rendered), ("wanted".into(), rendered.into()));
+    assert_eq!(
+        sweep("SWEEP:NOMINAL lapsed=0 nv_worst=0\n"),
+        ("nominal".into(), serde_json::Value::Null),
+        "a nominal sweep wants none"
+    );
+}

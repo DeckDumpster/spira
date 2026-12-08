@@ -175,6 +175,9 @@ reading `?` is one this pass COULD NOT READ — never treat it as a zero.
 
 Read the vital signs above and decide whether anything needs attention.
 
+Whatever you find, your last command before exiting is `work pass-done`: it records that this
+sweep finished.
+
 If the pipeline is nominal: print one line saying so and exit. No bead is needed. Silence is
 not acceptable — a session that found nothing must still say so, because silence and a greeting
 are indistinguishable in the log.
@@ -318,6 +321,7 @@ mod tests {
             "work search",
             "work note-on",
             "work file",
+            "work pass-done",
             "--for builder --repo",
             "--body-file -",
             "at most three beads",
