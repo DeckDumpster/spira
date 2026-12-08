@@ -987,8 +987,9 @@ pub fn reproduce_line(env: &[(String, String)], rerun: &str) -> String {
     format!("env -i {vars}{}", rerun_command(rerun))
 }
 
-/// The rerun of a red unit test phase: the nextest reds again under the phase's own config file
-/// (so its per-test limit), and each libtest red's cargo-named target again, `--exact`.
+/// The rerun of a red unit test phase: the nextest reds again, over every target kind the phase
+/// ran, under the phase's own config file (so its per-test limit), and each libtest red's
+/// cargo-named target again, `--exact`.
 pub fn unit_rerun_command(
     crates: &[String],
     targets: Targets,
@@ -1000,11 +1001,16 @@ pub fn unit_rerun_command(
     let sel = sel.trim();
     let mut parts = Vec::new();
     if !failed_nextest.is_empty() {
-        let filter = if targets.lib {
-            tier::LIB_BINS
-        } else {
-            "--bins"
-        };
+        let mut kinds = Vec::new();
+        if targets.lib {
+            kinds.push(tier::LIB_BINS);
+        } else if targets.bin {
+            kinds.push("--bins");
+        }
+        if targets.test {
+            kinds.push("--test '*'");
+        }
+        let filter = kinds.join(" ");
         let any = failed_nextest
             .iter()
             .map(|t| format!("test(={t})"))
@@ -1012,7 +1018,7 @@ pub fn unit_rerun_command(
             .join(" | ");
         parts.push(format!(
             "{AROUND} cargo {} -E '{any}'",
-            tier::unit_words(NEXTEST_CONFIG, None, sel, filter)
+            tier::unit_words(NEXTEST_CONFIG, None, sel, &filter)
         ));
     }
     if !failed_libtest.is_empty() {

@@ -307,9 +307,10 @@ cores whatever the pool size. No lock descriptor is inherited by the commands a 
 
 ### Whose red it is
 
-A unit trial whose only red is its test phase, with failing tests named and no red fence, first runs those
-tests once more on the same tree, before the landing ref is checked out. This is one discriminating run, not
-a retry, and it is charged to the deadline. Each failing test is then one of:
+A unit trial whose test phase is red, with failing tests named, first runs those tests once more on the same
+tree, before the landing ref is checked out, whatever else is red in the run. The rerun selects every target
+kind the test phase ran (`--lib --bins` and `--test '*'`). This is one discriminating run, not a retry, and
+it is charged to the deadline. Each failing test is then one of:
 
 | Result | Meaning | Consequence |
 |---|---|---|
@@ -323,7 +324,10 @@ it gets no bead and no row, and the item fails as `branch-red` whatever the land
 many flips is the host and no base comparison can clear a test that passed its rerun. A flip whose fix bead
 cannot be filed or whose registry row cannot be written is `NO_VERDICT reason=flip-unrecorded`; a flip is
 never passed without its record. A flipped test with no test id cannot hold a row and stays the branch's red.
-When every failing test flipped and none was held back, the verdict is PASS.
+When every failing test flipped and none was held back, the tests are settled: the verdict is PASS when
+nothing else is red, and otherwise it is decided by what remains. With something else red, a rerun that is cut or
+a flip that cannot be recorded does not hide it: a red of the branch's own still fails the gate, and
+anything else is the `NO_VERDICT` the tests gave.
 
 Remaining reds go to the base trial. It checks the pinned landing commit out into the same worktree and runs
 the landing ref's own definition with its own tools, but only its fences: neither a unit nor a suites
@@ -333,14 +337,15 @@ declared tiers instead. Each red unit is then judged against the base on that un
 - Every red unit of the branch is also red on the landing ref: `PASS`, with those units listed as inherited
   and not judged. A red that names no unit and is red on the landing ref too is `BASE_FAIL reason=base-red`.
 - A fence the landing ref passes: `FAIL reason=branch-red`.
-- A unit test red while the landing ref's fences pass, or are red only on named fence steps (listed as
-  inherited), is charged to the branch, with one exception: when the
-  test phase is the only red and every failing test also failed on at least two other beads with disjoint
-  diffs in the last seven days, the gate asks its judge (`spira/runes/gate-judge.md`, bounded by
+- The base trial runs no unit test, so a verdict never charges a test to the branch on the landing ref's
+  fences: it says what the test's rerun showed, and what the judge ruled. A test the rerun did not clear is
+  still the branch's red while the landing ref's fences pass, or are red only on named fence steps (listed as
+  inherited), with one exception: when every failing test also failed on at least two other beads with
+  disjoint diffs in the last seven days, the gate asks its judge (`spira/runes/gate-judge.md`, bounded by
   `SPIRA_GATE_JUDGE_DEADLINE_SECS`). The match only decides that the judge is asked. `branch`, or no
   verdict, is `FAIL reason=branch-red`; `base` passes and files a base-red incident for at most three of
   the tests; `flaky` passes and disables at most three of them by registry row and fix bead. The
-  verdict carries the judge's evidence.
+  verdict carries the judge's evidence. A red fence beside the tests still fails the gate after either.
 - A test red (or killed at the slow timeout) that passes on the gate's rerun of the same tree is put to the
   gate judge (`spira/runes/gate-flip-judge.md`, same deadline), handed both runs, the branch's diff, the
   test's registry history and reruns on the branch and base trees. `test` disables it by registry row and
