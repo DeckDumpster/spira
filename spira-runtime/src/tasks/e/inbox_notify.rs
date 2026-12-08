@@ -671,7 +671,6 @@ pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
         cfg.watchers.clone().into(),
         cfg.watchers_overlay.clone().into(),
         watchd::paths::watchd_dir(&cfg.run),
-        run.join("world.halted"),
         run.join("mail-health"),
     ];
     if let Ok(mail) = watchd::mail_health::Config::load() {

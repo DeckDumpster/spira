@@ -84,6 +84,12 @@ pub fn czar_stage(class: &str, vars: &Vars) -> Result<(), Refusal> {
     }
 }
 
+/// Whether the caller is a steward session, which files nothing: bound by the persona, as the
+/// czar fence is.
+pub fn is_steward(vars: &Vars) -> bool {
+    nonempty(vars, "SPIRA_RUNE") == crate::steward::RUNE
+}
+
 /// The czar fence on one bd argv: whether this caller may make this write. bdq normalises
 /// every fence refusal to exit 1, as the bash's bare `|| return 1` did.
 pub fn czar(args: &[String], vars: &Vars) -> Result<(), Refusal> {

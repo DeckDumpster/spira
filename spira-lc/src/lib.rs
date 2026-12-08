@@ -220,6 +220,7 @@ mod serve;
 mod settle;
 mod skew;
 mod slow;
+mod steward_pass;
 mod store_gauges;
 mod store_gc;
 mod store_write;

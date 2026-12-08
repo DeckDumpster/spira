@@ -1696,7 +1696,9 @@ pub fn preempt_log(e: &Effects, input: &str) -> Result<String, String> {
 pub fn hold_lift(e: &Effects, input: &str) -> Result<String, String> {
     let l: HoldLift = serde_json::from_str(input).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
     let run = &e.world.run_dir;
-    match holds::lift(run, &l.id, LiftedBy::Pressure(l.band), l.at_ms) {
+    let lifted = holds::lift(run, &l.id, LiftedBy::Pressure(l.band), l.at_ms);
+    e.dial.say_stop(spira_pub::standing::hold_now(run, &l.id));
+    match lifted {
         Ok(_) => Ok(format!("lifted {} on a clear host/pressure reading", l.id)),
         Err(err) if holds::lifted(run)?.iter().any(|x| x.hold.id == l.id) => {
             Ok(format!("{} was already lifted ({err})", l.id))

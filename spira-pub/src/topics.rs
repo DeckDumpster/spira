@@ -40,6 +40,18 @@ pub const DENY_LIST: &str = "registry/denylist";
 /// The store server took its writer-grant verdict again, retained: `{at}`.
 pub const WRITER_GRANTS: &str = "serve/writer-grants";
 
+/// Whether the world is running, draining or halted, retained: `{state, by, why, at, halted_planes}`.
+pub const WORLD_STATE: &str = "world/state";
+
+/// Every scoped stop, reservation, overload hold and capacity pause that stands, retained and
+/// cleared when lifted.
+pub const STOPS: &str = "stop/#";
+
+/// The topic of the stop keyed `scope`.
+pub fn stop(scope: &str) -> String {
+    format!("stop/{}", crate::segment(scope))
+}
+
 /// Every bead's lifecycle state, retained: `{state, from, actor, at}`.
 pub const BEAD_STATES: &str = "bead/+/state";
 

@@ -281,6 +281,7 @@ fn skuld_drafts_world(unfiled: usize) -> String {
         done: true,
         drafts: 3,
         unfiled,
+        steward: None,
     };
     serde_json::to_string(&skuld_drafts::Snapshot {
         through: Some(7),

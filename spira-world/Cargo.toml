@@ -39,17 +39,23 @@ path = "tests/dwarves_holds.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "standing_topics"
+path = "tests/standing_topics.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "world_planes"
 path = "tests/world_planes.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["hel/integration", "mail/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["hel/integration", "mail/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 spira-otel = { path = "../spira-otel" }
 spira-ctrl = { path = "../spira-ctrl" }
 spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 libc = "0.2"
 mail = { path = "../mail" }

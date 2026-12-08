@@ -237,7 +237,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `wake-audit` | cadence | folds the engine's missed wake-ups: one report per cause | `watch/wake-audit/event` |
 | `duties` | `lifecycle/`, `duties/` | marks a WAITING `item-state` duty DUE when its item reaches the state, and any open duty overdue at its deadline | `duty/<owner>/<id>` |
 | `supersede-duty` | `lifecycle/`, `readiness/` | adjudicates each supersede request: supersedes the bead when its successor landed, else lifts the hold | `watch/supersede-duty/<id>` |
-| `skuld-drafts` | `lifecycle/`, `planning/` | holds a DONE Skuld request with unfiled drafts until each is filed or declined | `watch/skuld-drafts/<request>` |
+| `skuld-drafts` | `lifecycle/`, `planning/` | holds a DONE Skuld request with unfiled drafts until each is filed or declined, saying when drafts await a steward or are past its deadline | `watch/skuld-drafts/<request>` |
 | `forge-hook` | `funnel.state` | holds `watch/forge-hook/funnel` while Funnel is not forwarding `/github` to the listener, and gives `forge.changed` its Funnel-returned cause | `watch/forge-hook/funnel` |
 | `topic-feed` | `topic.feed` | holds `watch/topic-feed/broker` while the runtime is not subscribed to the broker | `watch/topic-feed/broker` |
 | `claim-count` | `lifecycle/`, `readiness/` | a live bead at or past its fourth builder claim | `watch/claim-count/<id>` |

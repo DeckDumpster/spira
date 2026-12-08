@@ -772,6 +772,7 @@ impl Run<'_> {
                     self.conf.capacity_backoff(),
                     at,
                     &id,
+                    &self.bus,
                 ) {
                     self.log(&line);
                 }

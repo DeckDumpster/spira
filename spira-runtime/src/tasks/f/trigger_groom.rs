@@ -239,12 +239,9 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
     })
 }
 
-/// The files a trigger decides from: the halt, the persona's own epoch file, and the repository map.
+/// The files a trigger decides from: the persona's own epoch file, and the repository map.
 pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![
-        s.world.run_dir.join("world.halted"),
-        s.world.run_dir.join("groom.lastpass"),
-    ];
+    let mut files = vec![s.world.run_dir.join("groom.lastpass")];
     files.extend(crate::tasks::repo_map_files(s));
     files
 }

@@ -105,10 +105,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_gh_closeout::IntakeGhCloseout::boot,
         cadence_ms: |s| cadence(s, intake_gh_closeout::CADENCE_KEY),
-        files: intake_gh_closeout::files,
+        files: |_| vec![],
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD,
         period: None,
         effects: intake_gh_closeout::EFFECTS,
         runners: &[
@@ -163,7 +163,7 @@ pub static TASKS: &[Task] = &[
         files: persona_ops::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD_AND_STOPS,
         period: None,
         effects: persona_ops::EFFECTS,
         runners: &[
@@ -191,7 +191,7 @@ pub static TASKS: &[Task] = &[
         files: trigger_groom::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[super::LAND_REF_TOPICS],
+        topics: &[super::LAND_REF_TOPICS, spira_pub::topics::WORLD_STATE],
         period: None,
         effects: trigger_groom::EFFECTS,
         runners: &[
@@ -214,10 +214,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: trigger_warden::TriggerWarden::boot,
         cadence_ms: |s| cadence(s, trigger_warden::CADENCE_KEY),
-        files: trigger_warden::files,
+        files: |_| vec![],
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD,
         period: None,
         effects: trigger_warden::EFFECTS,
         runners: &[
@@ -243,7 +243,7 @@ pub static TASKS: &[Task] = &[
         files: trigger_mimir::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[super::LAND_REF_TOPICS],
+        topics: &[super::LAND_REF_TOPICS, spira_pub::topics::WORLD_STATE],
         period: None,
         effects: trigger_mimir::EFFECTS,
         runners: &[

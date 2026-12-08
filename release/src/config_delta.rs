@@ -703,6 +703,9 @@ pub fn complete(
         // No literal default, or one computed on the box: the key is optional and its code supplies
         // the value; refusing it would block a host with no active release.
     }
+    if let Some(active) = active {
+        roster_new_personas(original, rel, active, &mut d);
+    }
     if !unset.is_empty() {
         return Err(format!(
             "this release makes config keys REQUIRED that this box does not set, and its config delta does not set them; set each in the config (or ship the value in config-delta.toml) and retry; nothing changed:\n  {}",
@@ -710,6 +713,64 @@ pub fn complete(
         ));
     }
     Ok((!d.is_empty()).then_some(d))
+}
+
+/// The called personas `home` ships; empty when it has no runes to read.
+fn called_personas(rel: &Path) -> std::collections::BTreeSet<String> {
+    let Ok(dir) = fs::read_dir(rel.join("spira/runes")) else {
+        return Default::default();
+    };
+    dir.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "rune"))
+        .filter(|p| {
+            !fs::read_to_string(p)
+                .unwrap_or_default()
+                .lines()
+                .any(|l| l.trim() == "RUNE_CALL=operator")
+        })
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+        .collect()
+}
+
+/// A persona this release ships and the running one does not joins an explicit `spira.runes`:
+/// an unrostered persona is never called, and nobody edits the live roster by hand. One the
+/// running release already ships keeps the operator's choice.
+fn roster_new_personas(original: &[Table], rel: &Path, active: &Path, d: &mut Delta) {
+    const ROSTER: &str = "spira.runes";
+    let shipped = called_personas(active);
+    if shipped.is_empty() {
+        return;
+    }
+    let new: Vec<String> = called_personas(rel).difference(&shipped).cloned().collect();
+    let live = original.iter().rev().find_map(|t| get(t, ROSTER));
+    let Some(roster) = live.or_else(|| d.added.get(ROSTER)) else {
+        return;
+    };
+    let mut names: Vec<String> = match roster {
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(String::from)
+            .collect(),
+        Value::String(s) => s.split_whitespace().map(String::from).collect(),
+        _ => return,
+    };
+    let missing: Vec<String> = new.into_iter().filter(|n| !names.contains(n)).collect();
+    if names.is_empty() || missing.is_empty() {
+        return;
+    }
+    names.extend(missing);
+    let grown = match roster {
+        Value::String(_) => Value::String(names.join(" ")),
+        _ => Value::Array(names.into_iter().map(Value::String).collect()),
+    };
+    let into = if live.is_some() {
+        &mut d.replaced
+    } else {
+        &mut d.added
+    };
+    into.insert(ROSTER.into(), grown);
 }
 
 /// Whether `rel` carries a registry and `cfg` names the config to resolve it against: such a

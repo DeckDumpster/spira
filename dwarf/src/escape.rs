@@ -223,7 +223,8 @@ pub fn run(
             };
             let mut states = vec![];
             for acct in &accts {
-                let cv = crate::capacity::check_and_probe(conf, exec, now, acct);
+                let cv =
+                    crate::capacity::check_and_probe(conf, exec, now, acct, &Default::default());
                 for l in &cv.log {
                     sink.out(&util::log_line(now, l));
                 }

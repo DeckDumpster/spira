@@ -65,7 +65,11 @@ pub static TASKS: &[Task] = &[
         files: |s| cockpit::tier_files(cockpit_tier_5s::PROBES, s),
         units: |_| vec![cockpit::ANY_UNIT.to_string()],
         forge: &[],
-        topics: &[super::ALL_REF_TOPICS],
+        topics: &[
+            super::ALL_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+        ],
         period: None,
         effects: cockpit_tier_5s::EFFECTS,
         runners: &[
@@ -104,7 +108,7 @@ pub static TASKS: &[Task] = &[
         files: |s| cockpit::tier_files(cockpit_tier_60s::PROBES, s),
         units: |_| vec![cockpit::ANY_UNIT.to_string()],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD,
         period: None,
         effects: cockpit_tier_60s::EFFECTS,
         runners: &[
@@ -351,6 +355,8 @@ pub mod cockpit {
                     .filter(|p| p != &own_publish),
             );
         }
+        let published = crate::tasks::published_files(s);
+        all.retain(|p| !published.contains(p));
         all.sort();
         all.dedup();
         all
@@ -1804,6 +1810,49 @@ mod tests {
         }
     }
 
+    #[test_id(tha0vlu)]
+    #[test]
+    fn a_tier_hears_the_topic_of_each_stop_file_its_probes_read() {
+        use cockpit_collect::probes::inputs::watched_paths;
+        let w = planted();
+        let published = crate::tasks::published_files(&w.s);
+        let (mut worlds, mut stops) = (0, 0);
+        for (name, probes) in [
+            (cockpit_tier_5s::NAME, cockpit_tier_5s::PROBES),
+            (cockpit_tier_60s::NAME, cockpit_tier_60s::PROBES),
+            (cockpit_tier_600s::NAME, cockpit_tier_600s::PROBES),
+        ] {
+            let names: Vec<&str> = probes
+                .iter()
+                .map(|(n, _)| cockpit::registry_name(n))
+                .collect();
+            let library: Vec<&str> = names
+                .iter()
+                .copied()
+                .filter(|n| !cockpit::view::is_view_probe(n))
+                .collect();
+            let mut read = watched_paths(&library);
+            if names.contains(&cockpit::view::FAST) {
+                read.extend(cockpit::view::fast_paths(&w.s));
+            }
+            for file in read.iter().filter(|p| published.contains(p)) {
+                let leaf = file.file_name().unwrap().to_string_lossy();
+                let topic = if leaf.starts_with("world.") {
+                    worlds += 1;
+                    spira_pub::topics::WORLD_STATE
+                } else {
+                    stops += 1;
+                    spira_pub::topics::STOPS
+                };
+                assert!(
+                    row(name).topics.contains(&topic),
+                    "{name} reads {leaf} and does not hear {topic}"
+                );
+            }
+        }
+        assert!(worlds > 0 && stops > 0, "positive control");
+    }
+
     #[test_id(tcgr49e)]
     #[test]
     fn each_tiers_files_are_what_its_probes_key_on() {
@@ -1831,6 +1880,8 @@ mod tests {
                         .filter(|p| p != &w.run.join("cockpit.env")),
                 );
             }
+            let published = crate::tasks::published_files(&w.s);
+            want.retain(|p| !published.contains(p));
             want.sort();
             want.dedup();
             let got = (row(name).files)(&w.s);
@@ -1849,7 +1900,6 @@ mod tests {
                 (row(name).files)(&w.s)
             )
         };
-        declared(cockpit_tier_5s::NAME, run.join("world.halted"));
         assert!(
             !(row(cockpit_tier_5s::NAME).files)(&w.s).contains(&run.join("cockpit.env")),
             "the 5 s tier would wake on its own publish"

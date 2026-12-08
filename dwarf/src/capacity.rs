@@ -24,10 +24,11 @@
 //! [`reset_at`] keeps the same discipline on the other side of the same contract: a
 //! session that died to a capacity refusal with a missing or unparseable `resetsAt` is
 //! still a refusal (`Some(0)`, not `None` — `None` means "not a refusal at all", which
-//! would let the bead be charged an attempt it should never pay). [`pause_set`] then
+//! would let the bead be charged an attempt it should never pay). [`pause_set_in`] then
 //! treats that `0` the same way the bash version's `${at:-0}` guard did: not "no limit",
 //! but "fall back to `SPIRA_CAPACITY_BACKOFF`" — paused regardless.
 
+use spira_pub::report::Bus;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -242,6 +243,7 @@ pub fn pause_why_in(pause_file: &Path, dir: Option<&Path>) -> Option<String> {
 ///
 /// Returns the `CAPACITY: ...` line the caller should log, or `None` when the guard above
 /// left the file untouched (bash's own early `return 0`, silent).
+#[cfg(test)]
 pub fn pause_set(
     pause_file: &Path,
     ledger_file: &Path,
@@ -250,10 +252,29 @@ pub fn pause_set(
     at: i64,
     why: &str,
 ) -> Option<String> {
-    pause_set_in(pause_file, None, ledger_file, now, backoff, at, why)
+    pause_set_in(
+        pause_file,
+        None,
+        ledger_file,
+        now,
+        backoff,
+        at,
+        why,
+        &Bus::Off,
+    )
 }
 
-/// [`pause_set`] for the pause of a rune on its own directory `dir`, which the file records.
+/// The pause kept in `file` on its `stop/` topic, as the file now stands.
+fn say(bus: &Bus, file: &Path) {
+    let to = spira_pub::report::Reporter {
+        bus: bus.clone(),
+        name: "dwarf".into(),
+    };
+    spira_pub::standing::capacity(&to, file);
+}
+
+/// `capacity_pause_set` for the pause of a rune on its own directory `dir`, which the file records.
+#[allow(clippy::too_many_arguments)]
 pub fn pause_set_in(
     pause_file: &Path,
     dir: Option<&Path>,
@@ -262,6 +283,7 @@ pub fn pause_set_in(
     backoff: i64,
     at: i64,
     why: &str,
+    bus: &Bus,
 ) -> Option<String> {
     let at = if at > now { at } else { now + backoff };
     let cur = match read_pause_in(pause_file, dir) {
@@ -284,6 +306,7 @@ pub fn pause_set_in(
         pause_file,
         format!("{at} {} {why}\n{dir_line}", iso_utc(at)),
     );
+    say(bus, pause_file);
     if let Some(parent) = ledger_file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -413,7 +436,13 @@ impl Account<'_> {
 /// from `conf`, never straight from the environment) and runs [`paused`], removing the
 /// pause file when it says to. A rune with no directory of its own also drops a pause
 /// file left from when it had one.
-pub fn check_and_probe(conf: &Conf, exec: &dyn Exec, now: i64, acct: &Account) -> Verdict {
+pub fn check_and_probe(
+    conf: &Conf,
+    exec: &dyn Exec,
+    now: i64,
+    acct: &Account,
+    bus: &Bus,
+) -> Verdict {
     let agent = conf.agent();
     let model = conf.capacity_probe_model();
     let probe_last = acct.probe_last_file(conf);
@@ -435,6 +464,7 @@ pub fn check_and_probe(conf: &Conf, exec: &dyn Exec, now: i64, acct: &Account) -
     );
     if v.clear_file {
         let _ = std::fs::remove_file(&pause_file);
+        say(bus, &pause_file);
     }
     let stale = match acct.dir {
         None => rune_files(&conf.capacity_pause(), acct.rune),
@@ -449,6 +479,7 @@ pub fn check_and_probe(conf: &Conf, exec: &dyn Exec, now: i64, acct: &Account) -
             .and_then(|t| t.lines().nth(1).map(str::to_string))
             .unwrap_or_else(|| "none".into());
         let _ = std::fs::remove_file(&own);
+        say(bus, &own);
         let _ = std::fs::remove_file(
             pause_dir(&conf.capacity_probe_last()).join(own.file_name().unwrap_or_default()),
         );
@@ -1114,6 +1145,7 @@ mod tests {
                 rune: "builder",
                 dir: Some(Path::new("new/dir")),
             },
+            &Bus::Off,
         );
         assert_eq!(v.state, Paused::Open);
         assert!(!file.exists(), "the stale pause is removed");
@@ -1145,6 +1177,7 @@ mod tests {
                 rune: "builder",
                 dir: None,
             },
+            &Bus::Off,
         );
         assert_eq!(v.state, Paused::Open, "the default pause is absent");
         assert!(!file.exists());
@@ -1172,6 +1205,7 @@ mod tests {
                 rune: "builder",
                 dir: Some(Path::new("builder/dir")),
             },
+            &Bus::Off,
         );
         assert!(matches!(v.state, Paused::Paused(_)), "{:?}", v.state);
         let ran = exec.0.lock().unwrap().clone();
@@ -1200,6 +1234,7 @@ mod tests {
                 rune: "ops",
                 dir: None,
             },
+            &Bus::Off,
         );
         let ran = exec.0.lock().unwrap().clone();
         assert_eq!(ran.len(), 2, "{ran:?}");
@@ -1227,6 +1262,7 @@ mod tests {
             60,
             NOW + 600,
             "sp-x",
+            &Bus::Off,
         );
         assert_eq!(
             std::fs::read_to_string(&file).unwrap().lines().nth(1),
@@ -1255,6 +1291,7 @@ mod tests {
             60,
             NOW + 600,
             "sp-x",
+            &Bus::Off,
         );
         assert!(a.exists() && b_file.exists());
         let dirs = [PathBuf::from("acc/a"), PathBuf::from("acc/b")];
@@ -1310,6 +1347,7 @@ mod tests {
                 rune: "builder",
                 dir: Some(Path::new("acc/a")),
             },
+            &Bus::Off,
         );
         assert_eq!(v.state, Paused::Open);
         assert!(!old.exists());

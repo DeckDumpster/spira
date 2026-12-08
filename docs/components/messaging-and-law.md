@@ -115,6 +115,8 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `alarm/watchdog` | `watchdog` | yes, cleared on each healthy pass | `text`, `since`, `at` |
 | `host/pressure` | `watchtower` | yes | `cpu`, `io`, `cpu_over`, `io_over`, `at` |
 | `release/active` | `release` at activation | yes | `sha`, `at`, `restarted` |
+| `world/state` | `world` (stop, start, drain, resume, cutover-mode) | yes | `state` (`running`, `draining`, `halted`), `by`, `why`, `at`, `halted_planes` |
+| `stop/<scope>` | whoever sets or lifts it: `world`, `queue`, `batcher-cut`, `dwarf`, `dwarves`, `slay`, the runtime's lift effects | yes, cleared on lift | the stop's own record; `<scope>` is the repository, `reserve-<bead>`, the hold's id, or the capacity-pause file's name |
 | `serve/writer-grants` | `spira-lc serve`, when a content store that did not answer its writer-grant check answers | yes | `at` |
 
 The store also listens to everything: its topic tap subscribes to `#` and records, per family, which

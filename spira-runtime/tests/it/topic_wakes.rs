@@ -330,6 +330,73 @@ fn a_row_runs_for_each_message_its_topics_select_and_for_what_stands_at_each_sub
     );
 }
 
+#[test_id(t9t91s3)]
+#[test]
+fn a_write_of_world_halted_wakes_no_row_and_a_delivered_world_state_runs_trigger_groom_once() {
+    // Longer than any row's gap between two runs.
+    const PAST_EVERY_GAP_MS: u64 = 86_400_000;
+    let s = spira_runtime::settings::fixture();
+    let runs = Runs::default();
+    let regs: Vec<Registration> = tasks::all()
+        .map(|t| {
+            let only_causes = Task { period: None, ..*t };
+            spira_runtime::waking(
+                &only_causes,
+                &s,
+                Registration::new(t.name, Probe(t.name, [t.name], runs.clone())),
+            )
+        })
+        .collect();
+    let clock = VirtualClock::new(0);
+    let changes = Arc::new(ScriptedChanges::default());
+    changes.set(1);
+    let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+        .unwrap()
+        .with_sweep(10 * PAST_EVERY_GAP_MS, changes);
+    for t in tasks::all() {
+        engine.start_at(
+            &format!("task.{}", t.name),
+            EventKind::new(t.name, ""),
+            BOOT_AT_MS,
+        );
+    }
+    let settle = |engine: &mut Engine| {
+        engine.run_until_idle().unwrap();
+        clock.advance(PAST_EVERY_GAP_MS);
+        engine.run_until_idle().unwrap();
+        std::mem::take(&mut *runs.lock().unwrap())
+    };
+    assert!(
+        settle(&mut engine).iter().any(|r| r.0 == "trigger.groom"),
+        "positive control: the row booted"
+    );
+
+    let written = runtime::FileChanged {
+        seq: 1,
+        paths: vec![s.world.run_dir.join("world.halted").display().to_string()],
+        ..Default::default()
+    }
+    .submit();
+    engine
+        .submit(&written.id, &written.stream, written.kind)
+        .unwrap();
+    let woken: Vec<&str> = settle(&mut engine).iter().map(|r| r.0).collect();
+    assert_eq!(woken, Vec::<&str>::new());
+
+    let change = TopicChanged {
+        topic: spira_pub::topics::WORLD_STATE.into(),
+        payload: "{}".into(),
+    };
+    engine
+        .submit("topic.changed/1", runtime::TOPIC_STREAM, change.kind())
+        .unwrap();
+    let groomed = settle(&mut engine)
+        .iter()
+        .filter(|r| r.0 == "trigger.groom")
+        .count();
+    assert_eq!(groomed, 1);
+}
+
 async fn payload_of(rx: &mut mpsc::Receiver<Submit>) -> String {
     let said = next(rx).await;
     assert_eq!(said.kind.tag.as_str(), TOPIC_CHANGED, "{}", said.kind.body);

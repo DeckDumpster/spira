@@ -224,6 +224,19 @@ pub fn notes(bead_id: &str) -> Result<String, String> {
     text_of(bead_id, "notes")
 }
 
+pub fn metadata(bead_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let found = bead(bead_id)?.ok_or_else(|| format!("{NO_SUCH} {bead_id:?}"))?;
+    Ok(found
+        .metadata
+        .and_then(|m| m.as_object().cloned())
+        .unwrap_or_default())
+}
+
+pub fn priority(bead_id: &str) -> Result<i64, String> {
+    let found = bead(bead_id)?.ok_or_else(|| format!("{NO_SUCH} {bead_id:?}"))?;
+    Ok(found.priority)
+}
+
 pub fn description(bead_id: &str) -> Result<String, String> {
     text_of(bead_id, "description")
 }

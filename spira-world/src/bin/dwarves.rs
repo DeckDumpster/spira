@@ -182,12 +182,14 @@ fn cmd_lift(args: &[String]) -> i32 {
     let run = spira_world::spira_run().unwrap_or_else(|e| die(&e.to_string()));
     let by = spira_config::holds::actor().unwrap_or_else(|e| die(&e));
     let now_ms = spira_config::holds::now_ms().unwrap_or_else(|e| die(&e));
-    match spira_config::holds::lift(
+    let lifted = spira_config::holds::lift(
         &run,
         id,
         spira_config::holds::LiftedBy::Explicit { by },
         now_ms,
-    ) {
+    );
+    spira_pub::standing::hold(&spira_pub::report::Reporter::new("dwarves"), &run, id);
+    match lifted {
         Ok(l) => {
             println!(
                 "lifted {} (overload slay of {}) — the slot is open on the next sentinel pass",

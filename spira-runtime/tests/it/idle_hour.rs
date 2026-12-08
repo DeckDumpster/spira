@@ -12,7 +12,7 @@ use runtime::journal::{Boot, Journal, Poison, Turn};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::{
     EffectSpec, Event, EventId, FileChanged, MemJournal, NullMarker, NullSink, StoreChanged,
-    StreamKey,
+    StreamKey, TopicChanged, TOPIC_STREAM,
 };
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::{
@@ -965,9 +965,9 @@ fn an_idle_hour_of_host_rewrites_and_shipped_revlog_files_runs_only_lc_ship_once
     );
 }
 
-#[test_id(tm3v9qe)]
+#[test_id(tbelemu)]
 #[test]
-fn an_idle_hour_of_watchdog_rewrites_starts_no_file_run_and_world_halted_still_starts_each_row_once(
+fn an_idle_hour_of_watchdog_rewrites_and_a_write_of_a_stop_file_start_no_row_and_world_state_starts_each_once(
 ) {
     let mut w = World::boot(&[]);
     w.run_feeding_the_store(SETTLE_MS);
@@ -1003,30 +1003,56 @@ fn an_idle_hour_of_watchdog_rewrites_starts_no_file_run_and_world_halted_still_s
     );
 
     w.churn = None;
-    let halted = fixture()
-        .world
-        .run_dir
-        .join("world.halted")
-        .to_string_lossy()
-        .into_owned();
+    w.run_feeding_the_store(HOUR_MS);
+    let run = fixture().world.run_dir;
+    let written: Vec<String> = [
+        "world.halted",
+        "world.halted.observability",
+        "world.draining",
+        "world.reboot-drain",
+        "capacity-pause",
+        "capacity-pause.d/builder@own",
+        "scoped-stops/repo-spira.json",
+        "holds/standing/overload-sp-a-1.json",
+    ]
+    .iter()
+    .map(|f| run.join(f).to_string_lossy().into_owned())
+    .collect();
+    // Past every row's gap, so a run the write caused has had its turn.
     w.submit_files(
         4_000_000,
         FileChanged {
-            paths: vec![halted],
+            paths: written,
             ..Default::default()
         },
     );
-    w.run_feeding_the_store(60_000);
-    let once: Vec<u64> = rows
-        .iter()
-        .map(|t| {
-            w.causes(60_000)
-                .get(&(t.to_string(), "file"))
-                .copied()
-                .unwrap_or(0)
-        })
+    w.run_feeding_the_store(HOUR_MS);
+    let on_the_write: Vec<(String, &str)> = w
+        .causes(HOUR_MS)
+        .into_keys()
+        .filter(|(_, cause)| *cause == "file")
         .collect();
-    assert_eq!(once, [1; 5], "world.halted starts each of {rows:?} once");
+    assert_eq!(on_the_write, Vec::<(String, &str)>::new());
+
+    w.d.submit(Submit::new(
+        "topic.changed/1",
+        TOPIC_STREAM,
+        TopicChanged {
+            topic: spira_pub::topics::WORLD_STATE.into(),
+            payload: r#"{"state":"halted"}"#.into(),
+        }
+        .kind(),
+    ))
+    .unwrap();
+    w.run_feeding_the_store(HOUR_MS);
+    let causes = w.causes(HOUR_MS);
+    for row in rows {
+        assert_eq!(
+            causes.get(&(row.to_string(), "topic")),
+            Some(&1),
+            "{row}: {causes:?}"
+        );
+    }
 }
 
 #[test_id(tjd6zf2)]

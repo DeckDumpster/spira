@@ -33,6 +33,14 @@ and naming the session that recorded it), on `spira/steward-<ask-id>`, and hands
 
 `work submit` refuses any branch that changes `.spira/product.md`; this verb is its exit.
 
+## The draft pass
+
+When a Skuld request for a repository with a brief finishes with drafts, `work done` files a pass for the
+`steward` persona. The pass records one verdict per draft with `work verdict` (`work help verdict`), kept as
+metadata on the request and bound to the draft's text. `bead file --drafted-by` admits only a fits or
+fits-with; a return declines the draft and files a Skuld request to draft it again. An `--express` filing
+skips the pass and is read once it lands, the verdict going on the item.
+
 ## machinery
 
 `steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>] [--lc-socket <path>] [--runtime-socket <path>] [--sub-dir <dir>]`
