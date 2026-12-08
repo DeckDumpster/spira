@@ -30,6 +30,17 @@ impl Source<'_> {
     }
 }
 
+/// A per-test deadline: seconds per period, and periods before the test is ended.
+pub type Deadline = (u64, u64);
+
+fn deadline(secs: &str, periods: &str) -> Result<Deadline, String> {
+    let key = |k: &str| match cfg_parse::<u64>(k)? {
+        0 => Err(format!("{k} must be a positive number")),
+        n => Ok(n),
+    };
+    Ok((key(secs)?, key(periods)?))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub run: PathBuf,
@@ -49,6 +60,9 @@ pub struct Settings {
     /// How long the unit tier's compile may run before it is cut as a hang
     /// (`SPIRA_TESTENV_BUILD_HANG_SECS`); the suite cap does not count it.
     pub build_hang_secs: u64,
+    /// The gate's per-test deadlines of a sandbox unit run: `src/` tests, then `tests/` targets.
+    pub unit_deadline: Deadline,
+    pub integration_deadline: Deadline,
     pub gate_cap: u64,
     /// Per-core load ceiling, percent, before a capped run starts; 0 disables.
     pub load_max_pct: u64,
@@ -214,6 +228,14 @@ impl Settings {
             suite_timeout: cfg_parse("SPIRA_SUITE_TIMEOUT")?,
             suite_cap: cfg_parse("SPIRA_TESTENV_SUITE_CAP")?,
             build_hang_secs: cfg_parse("SPIRA_TESTENV_BUILD_HANG_SECS")?,
+            unit_deadline: deadline(
+                "SPIRA_UNIT_TEST_DEADLINE_SECS",
+                "SPIRA_UNIT_TEST_DEADLINE_PERIODS",
+            )?,
+            integration_deadline: deadline(
+                "SPIRA_INTEGRATION_TEST_DEADLINE_SECS",
+                "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS",
+            )?,
             gate_cap: cfg_parse("SPIRA_TESTENV_GATE_CAP")?,
             load_max_pct: cfg_parse("SPIRA_TESTENV_LOAD_MAX_PCT")?,
             load_wait: cfg_parse("SPIRA_TESTENV_LOAD_WAIT")?,

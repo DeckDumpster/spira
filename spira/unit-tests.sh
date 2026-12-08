@@ -76,6 +76,14 @@ build=()
 while IFS= read -r w; do [ -n "$w" ] && build+=("$w"); done < "$BUILD"
 env -u SPIRA_RELEASE -u SPIRA_TOML -u SPIRA_HOME PATH="$unit_path" CARGO_BUILD_JOBS="$jobs" \
     "${build[@]}" || { stamp; exit 1; }
+# A sandbox run leaves its test step here, the round's: testenv/src/unit.rs write_sandbox_run.
+RUN="$ROOT/target/unit-tests.run"
+if [ -f "$RUN" ]; then
+  wrapper=()
+  while IFS= read -r w; do [ -n "$w" ] && wrapper+=("$w"); done < "$ROOT/target/unit-tests.wrapper"
+  env -u SPIRA_RELEASE -u SPIRA_TOML -u SPIRA_HOME PATH="$unit_path" CARGO_BUILD_JOBS="$jobs" \
+      "${wrapper[@]}" || { stamp; exit 1; }
+fi
 stamp
 # Into debug/, following it when it links into a leased folder. The first build wins.
 profile="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
@@ -86,6 +94,11 @@ noted="$profile/.lease-first-build-secs"
 # writable; one that left none holds nothing, and the container's user cannot create it.
 BUILT="$ROOT/target/unit-tests.built"
 { echo built > "$BUILT"; } 2>/dev/null || [ ! -e "$BUILT" ] || { echo "unit-tests: cannot write $BUILT" >&2; exit 2; }
+if [ -f "$RUN" ]; then
+  # exec: a test must not find this script among its ancestors.
+  exec env -u SPIRA_RELEASE -u SPIRA_TOML -u SPIRA_HOME PATH="$unit_path" CARGO_BUILD_JOBS="$jobs" \
+      bash -c "$(cat "$RUN")" unit-run "${filters[@]}" "${skips[@]}"
+fi
 env -u SPIRA_RELEASE -u SPIRA_TOML -u SPIRA_HOME PATH="$unit_path" \
     "$ROOT/tools/test-sandbox/runner" --around cargo test "${words[@]}" --no-fail-fast --features integration -j "$jobs" -- --test-threads="$threads" "${filters[@]}" "${skips[@]}"
 rc=$?

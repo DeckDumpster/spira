@@ -230,6 +230,8 @@ mod admission_wait {
             suite_cap: num!("SPIRA_TESTENV_SUITE_CAP").unwrap_or(900),
             gate_cap: num!("SPIRA_TESTENV_GATE_CAP").unwrap_or(300),
             build_hang_secs: num!("SPIRA_TESTENV_BUILD_HANG_SECS").unwrap_or(1800),
+            unit_deadline: (60, 2),
+            integration_deadline: (60, 2),
             load_max_pct: num!("SPIRA_TESTENV_LOAD_MAX_PCT").unwrap_or(0),
             load_wait: num!("SPIRA_TESTENV_LOAD_WAIT").unwrap_or(0),
             slot_wait: num!("SPIRA_TESTENV_SLOT_WAIT").unwrap_or(600),

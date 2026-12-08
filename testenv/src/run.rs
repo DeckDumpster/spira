@@ -3311,6 +3311,19 @@ fn run_sandboxed(
     let threads = (deps.env)("RUST_TEST_THREADS")
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(spira_config::admission::RUN_TEST_THREADS);
+    let planned = crate::unit::workspace_metadata(tree).and_then(|meta| {
+        crate::unit::write_sandbox_run(
+            tree,
+            &meta,
+            s.unit_deadline,
+            s.integration_deadline,
+            threads,
+        )
+    });
+    if let Err(e) = planned {
+        deps.log(&format!("unit-tests: {e}"));
+        return Finish::fault(2, "unit-run-plan", 0);
+    }
     let root = s.sandbox_target_root.trim();
     let profile =
         crate::sandbox::Profile::for_run(tree, &target, Path::new(root), Path::new(&home), threads);
@@ -3369,6 +3382,10 @@ fn run_sandboxed(
     deps.log(&sandbox_metrics(&ran, compiled));
     if hung {
         return Finish::fault(2, crate::unit::BUILD_HANG, 0);
+    }
+    if ran.rc == Some(gate::compose::NO_NEXTEST_RC) {
+        deps.log("unit-tests: the sandbox could not start cargo nextest — no test was judged");
+        return Finish::fault(2, "unit-no-nextest", 0);
     }
     if let Some(l) = text.lines().find(|l| l.starts_with("unit-tests: skipped ")) {
         deps.log(l);

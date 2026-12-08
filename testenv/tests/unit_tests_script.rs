@@ -353,3 +353,110 @@ fn two_runs(test_exit: i32, locked_target: bool, root_manifest_between: Option<&
         lock(0o755);
     }
 }
+
+/// A sandboxed run as testenv prepares it, then what its test step ran: each `cargo` call, and
+/// the argv words of every process between that call and this test.
+fn sandboxed_run(nextest: &str) -> (Option<i32>, Vec<String>, Vec<String>) {
+    let f = fixture("unit-tests-script-sandbox", "cargo\ncompile\n");
+    let (calls, above) = (f.d.path().join("calls"), f.d.path().join("above"));
+    testkit::write_exe(
+        f.d.path().join("bin/cargo"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> {calls}\ncase $1 in test|nextest) ;; *) exit 0 ;; esac\n\
+             p=$$\nwhile [ $p -ne {me} ] && [ $p -gt 1 ]; do\n\
+             tr '\\0' '\\n' < /proc/$p/cmdline >> {above}\n\
+             p=$(sed -n 's/^PPid:\\t//p' /proc/$p/status)\ndone\n{nextest}\n",
+            calls = calls.display(),
+            above = above.display(),
+            me = std::process::id(),
+        ),
+    );
+    std::fs::write(f.tree.join("target/unit-tests.filter"), "::tfilter\n").unwrap();
+    std::fs::write(f.tree.join("target/unit-tests.skip"), "needs_a_system\n").unwrap();
+    std::fs::write(f.tree.join("target/unit-tests.deny"), "::tdenied\n").unwrap();
+    let meta = serde_json::json!({
+        "workspace_root": f.tree,
+        "workspace_members": ["a"],
+        "packages": [{"id": "a", "name": "crate-a", "manifest_path": f.tree.join("a/Cargo.toml"),
+            "targets": [{"kind": ["lib"], "name": "a"}, {"kind": ["test"], "name": "it"}]}],
+    });
+    testenv::unit::write_sandbox_run(&f.tree, &meta.to_string(), (7, 3), (11, 4), 5).unwrap();
+    let out = f.run(&f.d.path().join("cargo-target"));
+    let lines = |p: &std::path::Path| -> Vec<String> {
+        std::fs::read_to_string(p)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    (out.status.code(), lines(&calls), lines(&above))
+}
+
+/// Mosquitto not found, no harness home, a store view that never arrives and another test's
+/// config values were all one cause: libtest runs a binary's tests in one process, where one
+/// test's environment edits are every later test's.
+#[test_id(ttzyv09)]
+#[test]
+fn a_sandboxed_run_gives_each_test_its_own_process_under_the_rounds_nextest_run() {
+    let (rc, calls, _) = sandboxed_run("exit 0");
+    assert_eq!(rc, Some(0), "{calls:?}");
+    assert!(
+        !calls.iter().any(|c| c.starts_with("test ")),
+        "libtest ran the tests: {calls:?}"
+    );
+    let tiers: Vec<&String> = calls
+        .iter()
+        .filter(|c| c.starts_with("nextest run "))
+        .collect();
+    assert_eq!(tiers.len(), 2, "{calls:?}");
+    for (tier, kind) in tiers.iter().zip(["--lib --bins", "--test *"]) {
+        let round = format!(
+            "--config-file {} --no-fail-fast --features integration",
+            gate::compose::NEXTEST_CONFIG
+        );
+        assert!(tier.contains(&round) && tier.contains(kind), "{tier}");
+        assert!(
+            tier.ends_with(
+                "--no-tests=pass --test-threads=5 -- ::tfilter --skip needs_a_system --skip ::tdenied"
+            ),
+            "the selection is the script's: {tier}"
+        );
+    }
+    let wrapper = spira_config::unit_tier::wrapper_build_words(None);
+    assert!(calls.contains(&wrapper), "{calls:?}");
+}
+
+/// A reap-log line names the script that reached it, read from the process's ancestors; the
+/// round runs no test below a script.
+#[test_id(t1kzkv8)]
+#[test]
+fn no_test_of_a_sandboxed_run_has_the_unit_script_for_an_ancestor() {
+    let (_, _, above) = sandboxed_run("exit 0");
+    assert!(
+        above.iter().any(|w| w == "nextest" || w == "test"),
+        "positive control: the walk read the test step's processes: {above:?}"
+    );
+    let scripts: Vec<&String> = above
+        .iter()
+        .filter(|w| w.ends_with("unit-tests.sh"))
+        .collect();
+    assert!(scripts.is_empty(), "{scripts:?}");
+}
+
+#[test_id(ttquijg)]
+#[test]
+fn a_sandboxed_run_exits_with_its_red_tiers_status() {
+    let (rc, calls, _) = sandboxed_run("case \"$*\" in *'--test *'*) exit 100 ;; esac");
+    assert_eq!(rc, Some(100), "{calls:?}");
+}
+
+#[test_id(tb9y1h3)]
+#[test]
+fn a_sandbox_without_nextest_is_no_verdict_and_runs_no_test() {
+    let (rc, calls, _) = sandboxed_run("[ \"$2\" = --version ] && exit 101");
+    assert_eq!(rc, Some(gate::compose::NO_NEXTEST_RC), "{calls:?}");
+    assert!(
+        !calls.iter().any(|c| c.starts_with("nextest run ")),
+        "{calls:?}"
+    );
+}

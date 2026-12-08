@@ -431,7 +431,7 @@ pub fn bin_files(test_bins: &[String], members: &[Member]) -> Vec<String> {
     all.into_iter().cloned().collect()
 }
 
-fn targets_of(crates: &[String], members: &[Member]) -> Targets {
+pub fn targets_of(crates: &[String], members: &[Member]) -> Targets {
     members
         .iter()
         .filter(|m| crates.contains(&m.name))
@@ -888,6 +888,28 @@ fn labelled_test_commands(
 /// The line a bracketed test command prints with its own wall seconds ([`crate::parse::test_split`]).
 pub const SUBSTEP_MARK: &str = "gate-substep";
 
+/// The test phase's one shell line over [`unit_test_commands`], `tail` appended to each tier.
+pub fn unit_test_phase(
+    crates: &[String],
+    targets: Targets,
+    deny: &tier::DenyList,
+    tail: &str,
+) -> String {
+    let mut test = format!(
+        "{AROUND} cargo nextest --version >/dev/null 2>&1 || {{ echo 'gate: the test sandbox could not start cargo nextest — refusing to judge unit tests without it'; exit {NO_NEXTEST_RC}; }}; _g_rc=0",
+    );
+    for (label, c) in labelled_test_commands(crates, targets, deny) {
+        test.push_str(&format!(
+            "; _g_t=$SECONDS; {c}{tail}; _g_r=$?; echo \"{SUBSTEP_MARK} {label} secs=$((SECONDS-_g_t))\"; [ \"$_g_rc\" -ne 0 ] || _g_rc=$_g_r"
+        ));
+    }
+    test.push_str("; exit $_g_rc");
+    test
+}
+
+/// The test phase's exit when it could not start nextest: no verdict on any test.
+pub const NO_NEXTEST_RC: i32 = 75;
+
 /// The unit phases' commands, in order: build ([`unit_build_words`]), then the tests
 /// ([`unit_test_commands`]): each runs whatever the one before it did, the exit is the first
 /// non-zero status, and a sandbox that cannot start `cargo nextest` is 75, could not judge, never a red branch.
@@ -908,15 +930,7 @@ pub fn unit_commands_with(
     jobs: u64,
     deny: &tier::DenyList,
 ) -> [(&'static str, String); 2] {
-    let mut test = format!(
-        "{AROUND} cargo nextest --version >/dev/null 2>&1 || {{ echo 'gate: the test sandbox could not start cargo nextest — refusing to judge unit tests without it'; exit 75; }}; _g_rc=0",
-    );
-    for (label, c) in labelled_test_commands(crates, targets, deny) {
-        test.push_str(&format!(
-            "; _g_t=$SECONDS; {c}; _g_r=$?; echo \"{SUBSTEP_MARK} {label} secs=$((SECONDS-_g_t))\"; [ \"$_g_rc\" -ne 0 ] || _g_rc=$_g_r"
-        ));
-    }
-    test.push_str("; exit $_g_rc");
+    let test = unit_test_phase(crates, targets, deny, "");
     let build = unit_build_commands(crates, test_bins, &[], jobs).join(" && ");
     [("build", build), ("test", test)]
 }
