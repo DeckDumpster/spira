@@ -6233,4 +6233,5 @@ fn a_landing_found_by_the_reconcile_clears_the_recorded_identities() {
     seen.landed = vec!["r11".into()];
     let (_, acts) = decide(&carry, &snap);
     assert!(cuts(&acts), "{acts:?}");
+    assert_eq!(legs_of(&acts, PAUSE_CLEAR)[0].bead, "round-unjudged:spira");
 }
