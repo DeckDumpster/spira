@@ -2988,6 +2988,33 @@ fn a_release_refusal_naming_no_member_abandons_the_round_red_with_the_line() {
     );
 }
 
+#[test_id(tx4sffg)]
+#[test]
+fn an_unrelated_release_refusal_does_not_eject_the_only_round_member() {
+    let line = "queue land-local: release h failed to build or verify: could not create release scratch directory";
+    let changed = [("sp-a".to_string(), vec!["docs/example.md".to_string()])];
+    let implicated = batcher_cut::io::implicated(line, &changed);
+    let blamed: Vec<&str> = implicated.iter().map(String::as_str).collect();
+    let land = Leg {
+        batch: "r9".into(),
+        members: vec![("sp-a".into(), "t1".into())],
+        ..Leg::on("spira")
+    };
+    let (_, acts) = on_outcome(
+        &landing_at("h"),
+        LAND,
+        true,
+        &release_refused(line, &blamed),
+        &land,
+        NOW,
+    );
+    assert!(
+        !effects(&acts).contains(&EJECT),
+        "unrelated refusal attributed to {implicated:?}"
+    );
+    assert!(effects(&acts).contains(&ABANDON), "{acts:?}");
+}
+
 #[test_id(td2al2l)]
 #[test]
 fn a_round_whose_release_was_refused_is_not_landed_again_when_adopted_green_on_the_same_head() {
