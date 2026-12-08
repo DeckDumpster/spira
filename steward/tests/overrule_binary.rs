@@ -115,7 +115,7 @@ impl World {
             .unwrap();
         assert!(copied.success());
         testkit::write_exe(
-            &dir.join("bin/queue"),
+            dir.join("bin/queue"),
             &format!(
                 "#!/bin/sh\ngit -C '{}' merge -q --ff-only \"$2\"\n",
                 repo.display()

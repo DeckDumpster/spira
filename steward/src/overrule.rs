@@ -779,7 +779,7 @@ mod tests {
     fn a_ruling_the_queue_did_not_take_leaves_the_overrule_in_force_and_is_not_counted_twice() {
         let f = Fake::returned();
         f.queue_fails.set(true);
-        let failed = overrule(&f).err().expect("the queue failed");
+        let failed = overrule(&f).expect_err("the queue failed");
         assert!(
             failed.to_string().contains("queue submit spira/sp-r demo"),
             "{failed}"
