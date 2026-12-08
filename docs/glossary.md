@@ -155,7 +155,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [test-plan](../test-plan/README.md)
 - **`current`**: the symlink `<releases>/current` naming the release in force. [release](../release/README.md)
 - **Cursor**: a saved position that makes a repeated read incremental: lines of a watched log already read,
-  a transcript offset, an archive offset. [watchd](../watchd/README.md), [ctx-meter](../ctx-meter/README.md)
+  a transcript offset, an archive offset. [watchd](../watchd/README.md)
 - **Cut**: (1) choosing a round's members and building its merged tree; (2) creating a release tag.
   [batcher-cut](../batcher-cut/README.md), [scripts, units and workflows](components/scripts-units-and-workflows.md)
 - **Cutover mode**: holding a stopped world by pausing every lane of every repository in place of the halt
@@ -551,8 +551,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [spira-pub](../spira-pub/README.md)
 - **Status document**: the JSON the scheduler serves from `scheduler status`: halt state and per-task and
   per-class figures. [spira-runtime](../spira-runtime/README.md)
-- **Status line**: the one line under a client session, printed by `ctx-meter line` from a status file the
-  scheduler prepares. [ctx-meter](../ctx-meter/README.md)
 - **Statute**: a standing rule, one paragraph, stored under `law-<slug>`.
   [messaging and law](components/messaging-and-law.md)
 - **Statute book / code**: the generated tree of Parts and numbered sections in the wiki.

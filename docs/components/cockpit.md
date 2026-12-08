@@ -3,9 +3,9 @@
 The cockpit is everything the operator looks at and types into. The harness runs without anyone watching, so
 its state has to be put somewhere a person can read at a glance, and the questions it raises have to wait
 somewhere that does not scroll away. This group holds those surfaces: a tmux layout with a session pane and
-an ops pane; the collector and the ops document that feed the panes; the status line under
-each client session; the tools that answer or close a question; and two review flows (code review draws and
-design review) that go through an external web reader.
+an ops pane; the collector and the ops document that feed the panes; the tools that answer or close a
+question; and two review flows (code review draws and design review) that go through an external web
+reader.
 
 Three terms are used throughout. The Concierge is the operator's long-lived agent session: a client
 started with a composed brief, the one session the operator talks to. An ask is a question or decision the
@@ -92,7 +92,7 @@ filters to hold: `watch/#`, `ask/#`, `mail/concierge/#`, `alarm/#`, `round/#`, `
 ## What feeds the panes
 
 Nothing a pane runs gathers data. All reading happens inside the scheduler, on three cadences. A probe
-computes only keys a reader uses: the ops pane, a Loom page, the watchtower sweep, the status line, or a
+computes only keys a reader uses: the ops pane, a Loom page, the watchtower sweep, or a
 program that parses the snapshot.
 
 1. Every 5 seconds, 60 seconds and 600 seconds a tier task calls `cockpit_collect::tiers::observe` with that
@@ -115,16 +115,6 @@ A reader always knows how old its data is: each file is written only when what i
 or a repeated rate-limit reading is written only before the copy on file would mislead), and one
 gone unwritten is as old as the scheduler says its writer is overdue. The pane says so after five minutes. A
 value that could not be read is shown as `?`, never as zero.
-
-## The status line
-
-Each client session shows a one-line status under its prompt. The client runs `ctx-meter line` on every
-refresh, so that command starts nothing and measures nothing. It records that the session exists, then
-prints a status file the scheduler prepared: context size against three thresholds, growth per turn, the
-the account's rate-limit windows, and a short segment summarising what the harness
-has in flight. The scheduler's `ctx.status` source rewrites a session's status file when its transcript
-record changes, and the collector refreshes the in-flight segment on every publish. If
-the status file is more than 60 seconds old the line says so instead of showing old figures.
 
 ## Answering and closing asks
 
@@ -161,7 +151,7 @@ comment threads survive edits.
 |---|---|---|
 | `cockpit-ops` | The layout (`layout`, `rebuild`), the ops pane (`lc-view`), the ops document's reads, `reply` / `resolve`, and the unstarted `health` renderer | [cockpit/ops/README.md](../../cockpit/ops/README.md) |
 | `cockpit-collect` | The probes and the tier machinery that produce the cockpit snapshot | [cockpit-collect/README.md](../../cockpit-collect/README.md) |
-| `ctx-meter` | The status line and the context and rate-limit figures behind it | [ctx-meter/README.md](../../ctx-meter/README.md) |
+| `ctx-meter` | Duration and clock-time formats, write-by-rename and the client's project-directory name | [ctx-meter/README.md](../../ctx-meter/README.md) |
 | `cr` | Code review draws, from pick to findings | [cr/README.md](../../cr/README.md) |
 | `margin-client` | The client library for the Margin reader | [margin-client/README.md](../../margin-client/README.md) |
 | `design-review` | Posting a design page to the reader and versioning it | [design-review/README.md](../../design-review/README.md) |
@@ -177,12 +167,12 @@ Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/
 
 | Other group | Contract |
 |---|---|
-| [Runtime](runtime.md) and [runtime tasks](runtime-tasks.md) | The scheduler is the only process that gathers. It runs the three `cockpit-tier-*` tasks, publishes `cockpit/snapshot`, writes the ops document through this group's libraries, keeps status files current (`ctx.status`), and starts the two units (`cockpit.ensure`, `concierge.ensure`). `cockpit.ensure` and the `reconciler` crate read `<run>/cockpit.moved` and the tmux socket, and the reconciler also reads the installed tmux hooks, in the cockpit check. `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` turns the writing off on a scheduler that must not write. With no scheduler, panes show stale or missing data and say so |
+| [Runtime](runtime.md) and [runtime tasks](runtime-tasks.md) | The scheduler is the only process that gathers. It runs the three `cockpit-tier-*` tasks, publishes `cockpit/snapshot`, writes the ops document through this group's libraries, and starts the two units (`cockpit.ensure`, `concierge.ensure`). `cockpit.ensure` and the `reconciler` crate read `<run>/cockpit.moved` and the tmux socket, and the reconciler also reads the installed tmux hooks, in the cockpit check. `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` turns the writing off on a scheduler that must not write. With no scheduler, panes show stale or missing data and say so |
 | [Stores](stores.md) | Every bead and lifecycle read or write goes through `spira-store`: over the store's socket where a verb is served, through the `spira-lc` program otherwise. Subprocess sites are marked `FORK-EDGE:` and each crate's `no_fork_edges` test refuses an unmarked one. In the other direction, `loom` renders the ops document and the cockpit snapshot as web pages using `cockpit_ops::lcview`, `lctui`, `sections` and `health` |
 | [Lifecycle](lifecycle.md) | An ask hold is lifecycle state. `reply` and `resolve` lift it only through lifecycle verbs (`reply`, `close-ask`, `withdraw-ask`), never by editing a row |
 | [Messaging and law](messaging-and-law.md) | Asks are found and answered as mail carrying `X-Spira-Work-Bead`, `X-Spira-Kind` and `X-Spira-Default` headers. The Concierge's brief embeds the statute book |
 | [Detection and repair](detection-and-repair.md) | `rebuild` prints `watchd status`. `watchtower` parses the cockpit snapshot with `cockpit_ops::health`. |
 | [Dwarves and work](dwarves-and-work.md) | The collector's probes read live dwarves and slots. `reply` tells a live dwarf holding the bead about the answer. |
-| [Configuration and releases](configuration-and-releases.md) | Every key is resolved through `spira-config`. Pane commands and units run binaries from `<release>/bin`, and `layout ensure` refuses to run from anywhere else. `release session-hook install` registers `ctx-meter line` as the client's status-line command, and `concierge.sh start` runs it first |
+| [Configuration and releases](configuration-and-releases.md) | Every key is resolved through `spira-config`. Pane commands and units run binaries from `<release>/bin`, and `layout ensure` refuses to run from anywhere else. `concierge.sh start` runs `release session-hook install` first |
 | [Simulator](simulator.md) | The loop world reads the operations pane's queue section |
 | The Margin reader (external) | Reached only through `margin-client`, with a base URL and a token file that have no defaults |

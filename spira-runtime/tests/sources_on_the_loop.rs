@@ -67,9 +67,6 @@ async fn no_source_has_a_thread_and_twenty_concurrent_tls_sessions_add_none() {
             | "SPIRA_FORGE_HOOK_IO_SECS"
             | "SPIRA_FORGE_HOOK_MAX_CONNS"
             | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
-            "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => {
-                "1".into()
-            }
             _ => String::new(),
         })
     };
@@ -91,13 +88,12 @@ async fn no_source_has_a_thread_and_twenty_concurrent_tls_sessions_add_none() {
         store,
         Default::default(),
         Default::default(),
-        Default::default(),
     )
     .unwrap();
     assert_eq!(
         sources.names().len(),
-        10,
-        "all ten sources: {:?}",
+        9,
+        "all nine sources: {:?}",
         sources.names()
     );
     let (tx, _rx) = mpsc::channel::<Submit>(8);

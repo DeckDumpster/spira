@@ -10,7 +10,6 @@
 //! | `unit.ran` | the unit manager's completions: systemd over D-Bus, or the host's `ProcessUnits` | [`units`] |
 //! | `submission` | `spira-submission`'s SMTP listener and sessions as tasks on the loop, delivering through the `mail` crate | [`smtp`] |
 //! | `store.changed` | the store's `watch` feed, a socket on the scheduler's loop that keeps the in-process store views current | [`store_changed`] |
-//! | `ctx.status` | inotify on the status line's session records; dormant unless this instance writes the cockpit | [`ctx_status`] |
 //! | `file.changed` | inotify on every file and directory a task row declares ([`files`]) | [`files`] |
 //! | `forge.changed` | a loopback HTTP listener for signed GitHub App deliveries; dormant while its port or secret file is empty; reads GitHub's delivery log on start and when Funnel returns ([`forge_catchup`]) | [`forge_hook`] |
 //! | `funnel.state` | `tailscaled`'s LocalAPI notification stream, judged for whether Funnel forwards `/github` to the listener; dormant with the listener; a task holds the condition ([`funnel`]) | [`funnel`] |
@@ -27,7 +26,6 @@ use runtime::units::UnitCompletions;
 use crate::tasks::g::mail_arrived::MailArrived;
 use crate::tasks::g::submission::Submission;
 
-pub mod ctx_status;
 pub mod files;
 pub mod forge_catchup;
 pub mod forge_hook;
@@ -66,27 +64,19 @@ pub const KEYS: &[&str] = &[
     "SPIRA_GH_APP_KEY",
     "SPIRA_MARGIN_URL",
     "SPIRA_MARGIN_TOKEN_FILE",
-    "SPIRA_CTX_WARN",
-    "SPIRA_CTX_HIGH",
-    "SPIRA_CTX_LIMIT",
-    "SPIRA_TOKEN_PROJECTS",
-    "SPIRA_CTX_IDLE",
-    crate::tasks::g::cockpit::WRITE_KEY,
 ];
 
 /// The real sources, from pinned config read once here: the registered mailboxes
 /// (`SPIRA_MAIL_READERS` under `SPIRA_MAIL`), the unit manager's completions (`completions`, the
 /// same instance the host's `unit.*` effects run on), and the submission listener (dormant when
 /// `SPIRA_SUBMISSION_ADDR` or its certificate settings are empty), and, when the store views
-/// were installed at boot, the watch that keeps them current (`store.changed`), and the status line's
-/// status files (`ctx.status`, in `ctx_status_dir`), and the watch over the `declared` files (`file.changed`) and the subscription to
+/// were installed at boot, the watch that keeps them current (`store.changed`), and the watch over the `declared` files (`file.changed`) and the subscription to
 /// the `declared` topics (`topic.changed`).
 pub fn real(
     cfg: &dyn Fn(&str) -> Result<String, String>,
     completions: Arc<dyn UnitCompletions>,
     clock: Arc<dyn Clock>,
     store: Option<crate::StoreViews>,
-    ctx_status_dir: PathBuf,
     declared: (Vec<PathBuf>, Vec<String>),
     forge: forge_hook::Admit,
 ) -> Result<Sources, String> {
@@ -114,11 +104,6 @@ pub fn real(
         }))
         .map_err(|e| e.to_string())?;
     }
-    s.register(Box::new(ctx_status::CtxStatus::configured(
-        cfg,
-        ctx_status_dir,
-    )?))
-    .map_err(|e| e.to_string())?;
     s.register(Box::new(margin_changed::MarginChanged::configured(cfg)?))
         .map_err(|e| e.to_string())?;
     s.register(Box::new(files::FileChanges {
@@ -160,9 +145,6 @@ mod tests {
                 | "SPIRA_FORGE_HOOK_IO_SECS"
                 | "SPIRA_FORGE_HOOK_MAX_CONNS"
                 | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
-                "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => {
-                    "1".into()
-                }
                 _ => String::new(),
             })
         };
@@ -172,7 +154,6 @@ mod tests {
             units(),
             Arc::new(runtime::ports::WallClock),
             None,
-            PathBuf::new(),
             (vec![], vec![]),
             Default::default(),
         )
@@ -183,7 +164,6 @@ mod tests {
                 "mail.arrived",
                 "unit.ran",
                 "submission",
-                "ctx.status",
                 "margin.changed",
                 "file.changed",
                 "topic.changed",
@@ -205,7 +185,6 @@ mod tests {
                 Arc::new(crate::store::ChangeTable::default()),
                 "no-such-socket".into(),
             )),
-            PathBuf::new(),
             (vec![], vec![]),
             Default::default(),
         )
@@ -217,7 +196,6 @@ mod tests {
                 "unit.ran",
                 "submission",
                 "store.changed",
-                "ctx.status",
                 "margin.changed",
                 "file.changed",
                 "topic.changed",
@@ -235,7 +213,6 @@ mod tests {
                 "unit.ran",
                 "submission",
                 "store.changed",
-                "ctx.status",
                 "margin.changed",
                 "file.changed",
                 "topic.changed",
@@ -258,7 +235,6 @@ mod tests {
             units,
             Arc::new(runtime::ports::WallClock),
             None,
-            PathBuf::new(),
             (vec![], vec![]),
             Default::default(),
         )

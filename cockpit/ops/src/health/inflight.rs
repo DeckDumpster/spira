@@ -1,5 +1,5 @@
 //! WORK IN FLIGHT — every running unit of work, from the `SP_INFLIGHT_*` keys the collector's
-//! `inflight` probe composes. The headline is the same text the status line shows; a snapshot
+//! `inflight` probe composes. The headline is the collector's composed segment; a snapshot
 //! without it is `?`, never an idle pane. Elapsed time is computed here so it never freezes.
 
 use super::colors::*;

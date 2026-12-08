@@ -335,7 +335,11 @@ bead = "sp-yn8lxr"
 id = "UC-operator-channel-47"
 tier = "T2"
 statement = "The statusLine command release session-hook registers, run exactly as the client runs it, prints the meter and exits 0 — it does not refuse for want of a mandatory config value."
-launcher = { site = "release/src/session_hook.rs", needle = "meter_command" }
+
+[use_case.uncovered]
+reason = "retired: release session-hook registers no statusLine command."
+date = "2026-12-08"
+bead = "sp-ud7p43"
 
 [[use_case]]
 id = "UC-operator-channel-48"
@@ -353,4 +357,8 @@ launcher = { site = "concierge.sh", needle = "session_settings" }
 id = "UC-operator-channel-50"
 tier = "T1"
 statement = "The Concierge session's status line is off: its settings carry an empty status-line command with a daily refresh, overriding the user and project entries."
-launcher = { site = "concierge.sh", needle = "session_settings" }
+
+[use_case.uncovered]
+reason = "retired: no Spira statusLine is registered for the Concierge session to override."
+date = "2026-12-08"
+bead = "sp-ud7p43"

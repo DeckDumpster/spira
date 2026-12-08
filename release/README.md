@@ -26,7 +26,7 @@ for a usage error.
 | `prune [--keep N]` | Deletes old releases. |
 | `install-tarball <tarball> [--answers F] [--dry-run] [--skip-restart]` | Unpacks a published tarball as a release and makes it current. |
 | `config-stage <tree>` | Prints a `SPIRA_TOML` spec in which a source tree's config delta is applied in scratch layers. |
-| `session-hook install\|status\|uninstall\|prune <substring>` | Manages the agent client's session-start hook and status line. |
+| `session-hook install\|status\|uninstall\|prune <substring>` | Manages the agent client's session-start hook and removes the harness's retired status line. |
 | `intake install\|status\|uninstall` | Wires failing units to the incident script. |
 | `smoke --tarball <path> [--agent <path>]` | Installs a tarball on a clean machine, lands one item with a stub agent, and prints PASS or FAIL. |
 | `smoke-local <tree>` | Builds a tree's tarball, runs `smoke` in a container, and records the `smoke` local pass. |
@@ -263,12 +263,12 @@ a failed reload or restart is a `release: WARN:` line and not a rollback, since 
 deploy in its own; and it makes no manifest check, because a tarball's manifest hashes only the shipped
 programs. Pruning here orders releases by name, which is the timestamp.
 
-`session-hook` registers exactly one hook and one status line however many times it runs. The registered
+`session-hook` registers exactly one hook however many times it runs, and removes a status line that is the harness's own retired meter, never a foreign one. The registered
 command is addressed through `<releases>/current`, never a sha directory, and carries its own environment
 (`env SPIRA_RELEASE=... PATH=... <command>`), because the agent client runs it under the client's environment
 and not a launcher's. An entry is recognised as the harness's by the suffix of its command, not by an exact
 match, so `install` converges any number of earlier forms to one entry and `status` reports an old form as
-`STALE`. `install` refuses, changing nothing, when the hook script or the meter program is not an executable
+`STALE`. `install` refuses, changing nothing, when the hook script is not an executable
 file. `install` and `status` need the releases directory to build the command; where there is no `current`
 link they address `SPIRA_RELEASE` directly. `uninstall` and `prune` touch only the settings file and need no
 configuration, so they work on a machine whose releases directory cannot be found. The settings file is
@@ -282,8 +282,8 @@ the alert, and a drop-in survives the template being re-rendered. Only drop-ins 
 systemd is reloaded only when one was, and the result is verified by reading the merged unit of the
 template's `@probe` instance.
 
-`session-hook` edits the agent client's settings file so each session starts with the harness's hook and
-status line, addressed through `current` so they follow activations. `intake` writes `OnFailure=` drop-ins
+`session-hook` edits the agent client's settings file so each session starts with the harness's hook,
+addressed through `current` so it follows activations. `intake` writes `OnFailure=` drop-ins
 for units matching the alert glob.
 
 ### `round-recert`

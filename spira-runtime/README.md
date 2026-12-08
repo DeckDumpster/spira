@@ -77,7 +77,6 @@ The service's own keys follow. Each task row and each source adds its own; `chec
 | `SPIRA_GH`, `SPIRA_GH_API`, `SPIRA_BROKER_GH_TOKEN`, `SPIRA_BROKER_GH_CONFIG_DIR` | forge access |
 | `SPIRA_SUBMISSION_ADDR`, `_PORT`, `_CERT`, `_KEY`, `_PASSWORD_FILE`, `_USER`, `_FROM`, `_RCPT_DOMAIN` | the SMTP submission listener |
 | `SPIRA_MARGIN_URL`, `SPIRA_MARGIN_TOKEN_FILE` | the review reader's change feed |
-| `SPIRA_CTX_WARN`, `_HIGH`, `_LIMIT`, `SPIRA_TOKEN_PROJECTS`, `SPIRA_CTX_IDLE`, `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` | the status-line source |
 | `SPIRA_RUNTIME_LOG_DEBUG`, `SPIRA_RUNTIME_LOG_CAP_MB`, `SPIRA_RUNTIME_LOG_KEEP` | the wide event log |
 
 From the environment it needs `XDG_RUNTIME_DIR`, and under the unit manager `NOTIFY_SOCKET` and
@@ -119,7 +118,6 @@ and `spira_gh_api_limit`.
 | `<run>/landing.log` | reconciler remedy | a line for a stranded-run remedy |
 | cockpit state `dismissed.absent` | `view.forget` (`World::view_forget`) | one `<session id> <since>` line per dismissed review session that is no longer live; removed when there is none |
 | cockpit state `dismissed` | `cockpit-remote` adds ids; `view.forget` only prunes | the dismissed review session ids, one per line. `view.forget` rewrites it by rename, and only to drop an id absent for longer than `COCKPIT_FORGET_SECS` (default one day) |
-| status-line files under the runtime directory | context source | one per live status-line session |
 
 At start it removes `<run>/task-ticked` if it exists.
 
@@ -209,7 +207,6 @@ All are refused under virtual time, where scripted sources stand in.
 | `file.changed` | inotify on every file and directory a row declares | `sources/files.rs` |
 | `topic.changed` | the broker, subscribed to every filter a row declares; dormant while none does | memory-only `topic.changed` per message, what is retained again at each subscribe; `topic.feed` when the subscription is made or lost |
 | `margin.changed` | a 30 second long-poll of the reader's change feed | memory-only `margin.changed` per answer with changes; `margin.unreachable` once when it starts failing |
-| `ctx.status` | inotify on status-line session records | nothing; it rewrites the status files |
 
 The SMTP client hears `250` only after its event is journaled and `451` otherwise; a message whose id is
 already in a mailbox is not delivered twice. The store source applies each answer to the in-process views

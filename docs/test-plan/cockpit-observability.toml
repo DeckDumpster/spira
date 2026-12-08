@@ -121,10 +121,20 @@ id = "UC-cockpit-observability-36"
 tier = "T1"
 statement = "`ctx-meter` session records: the status-line refresh writes a session record that `env` picks by newest transcript among records touched within the idle limit; a stale, deleted or corrupt record means 'no session'"
 
+[use_case.uncovered]
+reason = "retired: the status line is uninstalled and its session records, status files and limit samples are gone."
+date = "2026-12-08"
+bead = "sp-ud7p43"
+
 [[use_case]]
 id = "UC-cockpit-observability-37"
 tier = "T1"
 statement = "`ctx-meter` limits: burn rate is measured over the span not pairwise; a projection appears only if the window fills before it resets; flat/single-sample/short/1-point histories project nothing; a reset is a boundary; an absent or malformed window renders nothing (never 0%); the sample file is pruned to 6h and deduplicated; env mode prints `-`/`?`; the line is ≤110 columns"
+
+[use_case.uncovered]
+reason = "retired: the status line is uninstalled and its session records, status files and limit samples are gone."
+date = "2026-12-08"
+bead = "sp-ud7p43"
 
 [[use_case]]
 id = "UC-cockpit-observability-38"

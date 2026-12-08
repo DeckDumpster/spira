@@ -335,14 +335,6 @@ fn the_concierge_session_enables_the_channel_plugin_and_nothing_else() {
     );
 }
 
-// covers: UC-operator-channel-50
-#[test_id(tdlvppc)]
-#[test]
-fn the_concierge_session_has_its_status_line_off() {
-    let off = serde_json::json!({"type": "command", "command": "", "refreshInterval": 86400});
-    assert_eq!(session_settings()["statusLine"], off);
-}
-
 fn shipped_json(path: &str) -> serde_json::Value {
     let path = testkit::manifest_dir()
         .join("../spira/claude-plugins")

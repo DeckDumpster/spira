@@ -37,7 +37,7 @@
 //! the readers' contract. The three tiers publish into one `Kv` and one writer merges.
 //! `publish` is skipped when the digest is unchanged, and asked again after it fails, its
 //! tier file is gone or the process has restarted. The snapshot stores the times ages count from; readers compute the ages.
-//! The ops document and the status line files are kept up by the observe, on every pass.
+//! The ops document is kept up by the observe, on every pass.
 //!
 //! # Silence
 //!

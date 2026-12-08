@@ -37,14 +37,14 @@ fn fixture() -> testkit::TempDir {
     std::fs::write(dst.join("plan-matrix.sh"), "#!/bin/sh\n").unwrap();
     git(d.path(), &["init", "-q", "-b", "main"]);
     commit(d.path(), "R");
-    std::fs::remove_file(dst.join("conf.d/SPIRA_CTX_WARN")).unwrap();
+    std::fs::remove_file(dst.join("conf.d/SPIRA_ASK_LABEL")).unwrap();
     commit(d.path(), "L");
     git(d.path(), &["checkout", "-q", "-b", "work"]);
     let f = dst.join("testlib/complete.toml");
     let text = std::fs::read_to_string(&f).unwrap();
     let kept: String = text
         .lines()
-        .filter(|l| !l.starts_with("ctx_warn "))
+        .filter(|l| !l.starts_with("ask_label "))
         .map(|l| format!("{l}\n"))
         .collect();
     assert_ne!(text.len(), kept.len(), "the planted offender must exist");
@@ -59,7 +59,7 @@ fn dropping_a_fixture_key_the_active_release_still_requires_is_refused_naming_it
     let d = fixture();
     let e = work::reads::gate(d.path(), "L", "R").unwrap_err();
     assert!(
-        e.contains("SPIRA_CTX_WARN") && e.contains("the active release R"),
+        e.contains("SPIRA_ASK_LABEL") && e.contains("the active release R"),
         "{e}"
     );
 }
@@ -105,7 +105,7 @@ fn deleting_only_an_undeclared_file_passes() {
 fn a_branch_forked_before_the_release_gained_a_key_and_dropping_none_passes() {
     let d = fixture();
     let (key, file) = (
-        d.path().join("spira/conf.d/SPIRA_CTX_WARN"),
+        d.path().join("spira/conf.d/SPIRA_ASK_LABEL"),
         d.path().join("spira/testlib/complete.toml"),
     );
     git(d.path(), &["checkout", "-q", "-b", "stale", "R"]);
@@ -115,7 +115,7 @@ fn a_branch_forked_before_the_release_gained_a_key_and_dropping_none_passes() {
     );
     let before: String = complete
         .lines()
-        .filter(|l| !l.starts_with("ctx_warn "))
+        .filter(|l| !l.starts_with("ask_label "))
         .map(|l| format!("{l}\n"))
         .collect();
     std::fs::remove_file(&key).unwrap();
@@ -145,7 +145,7 @@ fn a_branch_deleting_an_input_and_dropping_a_required_key_is_told_of_both() {
     commit(d.path(), "T2");
     let e = work::reads::gate(d.path(), "L", "R").unwrap_err();
     assert!(
-        e.contains("flake.lock") && e.contains("SPIRA_CTX_WARN"),
+        e.contains("flake.lock") && e.contains("SPIRA_ASK_LABEL"),
         "{e}"
     );
 }

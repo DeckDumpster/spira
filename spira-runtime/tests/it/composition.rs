@@ -246,7 +246,6 @@ fn source_key(doubles: &Doubles, key: &str) -> String {
         | "SPIRA_FORGE_HOOK_IO_SECS"
         | "SPIRA_FORGE_HOOK_MAX_CONNS"
         | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
-        "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => "1".into(),
         _ => String::new(),
     }
 }

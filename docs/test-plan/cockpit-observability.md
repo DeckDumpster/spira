@@ -181,7 +181,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
   - `cockpit/health.sh` (the pane)
   - Loom (`/api/beads`, `/api/ops`, `model.js`)
   - `ready.sh` (the readiness verdict)
-  - `ctx-meter` (status line, context and rate-limit meter)
+  - `ctx-meter` (shared duration, clock-time and file helpers)
   - spend attribution (the pane counts tokens in process)
 
   Every renderer must fit its geometry and propagate `?`.
@@ -244,8 +244,8 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 | UC-cockpit-observability-32 | Loom `/api/ops` decodes the snapshot's shell quoting exactly, exposes only `SP_` keys, and leaves absent keys absent. An unreadable snapshot is an error. It reports `halted` and `cockpit_env_age_s`. | COR, FC | T1 cert (ops.rs) + the HTTP route in endpoint.rs |
 | UC-cockpit-observability-33 | Loom `model.js`:<br>• derives components, depth and width;<br>• excludes closed, provenance and dangling edges, and collapses duplicates;<br>• honours the configured labels;<br>• groups by repo and epic;<br>• uses a 14-day arrivals flow;<br>• parses real bd JSON.<br>The shipped page carries no embedded payload. | COR, CFG, CTR | T1 cert (node --test) + T2 contract row |
 | UC-cockpit-observability-35 | `ready.sh` reports FAIL, `?`, WARN, pass or skip for each check: sentinel timer, halt stamp, DB and dolt starting-port, statutes, ready work, loom latency, agent, snapshot freshness and panes. It exits 1 on any FAIL or `?`. | FC, OBS, CTR | T1 cert (already stub-seamed) |
-| UC-cockpit-observability-36 | `ctx-meter` session records: the status-line refresh writes a session record that `env` picks by newest transcript among records touched within the idle limit. A stale, deleted or corrupt record means "no session". | CON, REC | T1 cert |
-| UC-cockpit-observability-37 | `ctx-meter` limits:<br>• burn rate is measured over the span, not pairwise;<br>• a projection appears only if the window fills before it resets;<br>• flat, single-sample, short or 1-point histories project nothing;<br>• a reset is a boundary;<br>• an absent or malformed window renders nothing (never 0%);<br>• the sample file is pruned to 6 h and deduplicated;<br>• env mode prints `-` or `?`;<br>• the line is ≤110 columns. | COR, FC | T1 cert |
+| UC-cockpit-observability-36 | (retired: the status line and its records are gone.) | - | - |
+| UC-cockpit-observability-37 | (retired: the status line and its records are gone.) | - | - |
 | UC-cockpit-observability-38 | (retired: `statusline-check.py` had no caller once doctor.sh dropped the status-line section.) | - | - |
 | UC-cockpit-observability-39 | Attribution and reports:<br>• `released-defects.sh` counts only introductions that reached base before the fix, and gives `?` for an unresolvable repo. | COR, FC | T2 bCI (real git) |
 | UC-cockpit-observability-40 | `cockpit/resolve.sh` exits non-zero and relays bd's complaint (from stdout or stderr) on a failed close, and prints `resolved` on success. | FC, OBS | T1 cert |
