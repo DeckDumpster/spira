@@ -302,3 +302,20 @@ fn a_submitted_member_that_conflicts_is_sent_back_as_not_rebasing_with_the_same_
     );
     assert!(send_back(&calls, "sp-a", &a.1).contains(FILE));
 }
+
+#[test_id(tnd4d1d)]
+#[test]
+fn a_local_red_eject_is_still_returned_as_batch_ejected_with_no_send_back() {
+    let f = Fixture::new();
+    f.lifecycle("t1");
+
+    batcher_cut::io::eject_member_noted(&f.env, "alpha", "sp-a", &[], "red", true);
+
+    let calls = f.written("calls");
+    assert_eq!(
+        kinds(&calls),
+        [r#""Deliver""#, r#"{"Returned":{"reason":"batch-ejected"}}"#],
+        "{calls:?}"
+    );
+    assert!(calls.iter().all(|c| c[0] != "fact"), "{calls:?}");
+}
