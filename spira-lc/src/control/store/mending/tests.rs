@@ -571,7 +571,11 @@ fn an_expired_rows_branch_move_is_the_rounds_tip_while_the_row_stays_returned() 
     let moves = r.s.mends_of("sp-a").unwrap();
     assert_eq!(moves.len(), 1);
     assert_eq!(
-        (moves[0].pass, moves[0].suite.as_str(), moves[0].tip.as_str()),
+        (
+            moves[0].pass,
+            moves[0].suite.as_str(),
+            moves[0].tip.as_str()
+        ),
         (1, "test-a.sh", T2)
     );
     let why = moves[0].diagnosis.as_deref().unwrap();
@@ -590,12 +594,11 @@ fn only_a_row_that_expired_can_carry_a_branch_move() {
     r.pickup("test-a.sh", "600");
     let members = format!("sp-a:{T1}:{T2}");
     let live = r.carry("test-a.sh", &members);
-    let e = r
-        .s
-        .contract()
-        .get(&state_store::events_key(r.s.contract().head().unwrap()))
-        .unwrap()
-        .expect("the refusal's txn");
+    let e =
+        r.s.contract()
+            .get(&state_store::events_key(r.s.contract().head().unwrap()))
+            .unwrap()
+            .expect("the refusal's txn");
     let audited = e.value.data["evidence"].to_string();
     assert!(
         audited.contains("Carried") && !audited.contains("Mended"),

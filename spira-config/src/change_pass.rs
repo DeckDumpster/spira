@@ -1,0 +1,332 @@
+//! Which submitted tips owe the steward a verdict, and the facts that record it. Every landing
+//! path asks [`admit`]; the facts are the item's, each cause opening with the tip it binds.
+
+use std::path::{Path, PathBuf};
+
+use crate::brief;
+use crate::fact_kind::{self, FactKind};
+
+pub const FITS: &str = "fits";
+pub const RETURN: &str = "return";
+/// The file `steward look` leaves beside a capture: one captured screen name to a line.
+pub const LOOK_FILE: &str = "look";
+/// The `steward-pass` cause of a pass filed with an express item, before it has a tip.
+pub const FILED_WITH_ITEM: &str = "express";
+
+/// One fact of an item, as `(kind, cause)`, oldest first.
+pub type Facts = Vec<(String, String)>;
+
+pub const KINDS: [FactKind; 5] = [
+    fact_kind::STEWARD_VERDICT,
+    fact_kind::STEWARD_PASS,
+    fact_kind::STEWARD_WANTED,
+    fact_kind::STEWARD_SKIPPED,
+    fact_kind::STEWARD_LANDED,
+];
+
+/// A screen the diff touched, and the screens the brief names as its siblings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedScreen {
+    pub name: String,
+    pub siblings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    /// The first changed path the brief lists.
+    pub path: String,
+    pub screens: Vec<ChangedScreen>,
+}
+
+fn under(listed: &str, changed: &str) -> bool {
+    let dir = listed.trim_end_matches('/');
+    changed == dir
+        || changed
+            .strip_prefix(dir)
+            .is_some_and(|r| r.starts_with('/'))
+}
+
+fn names(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    let (text, name) = (text.to_lowercase(), name.to_lowercase());
+    !name.is_empty()
+        && text.match_indices(&name).any(|(at, m)| {
+            !text[..at].chars().next_back().is_some_and(word)
+                && !text[at + m.len()..].chars().next().is_some_and(word)
+        })
+}
+
+/// The brief in `rev`'s own tree, read through `git`, which answers a command's stdout.
+pub fn read_brief(
+    rev: &str,
+    git: impl Fn(&[&str]) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    let listed = git(&["ls-tree", "--name-only", rev, "--", crate::BRIEF_PATH])?;
+    if listed.trim().is_empty() {
+        return Ok(None);
+    }
+    git(&["show", &format!("{rev}:{}", crate::BRIEF_PATH)]).map(Some) // BDQ_READ_CONSIDERED="git show of the brief, no bead store"
+}
+
+/// Whether the brief selects a tip, judged or not. A read that fails counts as selected.
+pub fn selects(
+    brief_at_tip: Result<Option<String>, String>,
+    changed: impl FnOnce() -> Option<Vec<String>>,
+) -> bool {
+    match brief_at_tip {
+        Ok(None) => false,
+        Ok(Some(text)) => changed().is_none_or(|c| select(&text, &c).is_some()),
+        Err(_) => true,
+    }
+}
+
+/// `None` when `changed` touches nothing the brief lists.
+pub fn select(brief_text: &str, changed: &[String]) -> Option<Selection> {
+    let listed = brief::listed(brief_text);
+    let path = changed
+        .iter()
+        .find(|c| listed.iter().any(|l| under(l, c)))?
+        .clone();
+    let surfaces = brief::surfaces(brief_text);
+    let screens = surfaces
+        .iter()
+        .filter(|s| s.page.is_some())
+        .filter(|s| s.paths.iter().any(|p| changed.iter().any(|c| under(p, c))))
+        .map(|s| ChangedScreen {
+            name: s.name.clone(),
+            siblings: surfaces
+                .iter()
+                .filter(|o| o.name != s.name && o.page.is_some())
+                .filter(|o| {
+                    names(&s.siblings, &o.name)
+                        || o.paths
+                            .iter()
+                            .chain(&o.page)
+                            .any(|p| s.siblings.contains(&format!("`{p}`")))
+                })
+                .map(|o| o.name.clone())
+                .collect(),
+        })
+        .collect();
+    Some(Selection { path, screens })
+}
+
+/// Why the captured screens do not carry a verdict on `selection`, if they do not: each changed
+/// screen needs itself and, where the brief names any, one of its siblings.
+pub fn uncaptured(selection: &Selection, captured: &[String]) -> Option<String> {
+    let has = |n: &String| captured.iter().any(|c| c.eq_ignore_ascii_case(n));
+    selection.screens.iter().find_map(|s| {
+        let missing = if !has(&s.name) {
+            format!("\"{}\"", s.name)
+        } else if !s.siblings.is_empty() && !s.siblings.iter().any(has) {
+            let quoted: Vec<String> = s.siblings.iter().map(|n| format!("\"{n}\"")).collect();
+            quoted.join(" or ")
+        } else {
+            return None;
+        };
+        Some(format!(
+            "\"{}\" changed and no capture of {missing} is recorded at this tip",
+            s.name
+        ))
+    })
+}
+
+pub fn shot_dir(run: &Path, item: &str, tip: &str) -> PathBuf {
+    run.join("shots").join(item).join(tip)
+}
+
+/// The screens `steward look` recorded at `tip`.
+pub fn captured(run: &Path, item: &str, tip: &str) -> Vec<String> {
+    std::fs::read_to_string(shot_dir(run, item, tip).join(LOOK_FILE))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The newest landing that skipped the pass: its tip, and the commit its diff is taken from.
+pub fn skipped(facts: &Facts) -> Option<(&str, &str)> {
+    facts.iter().rev().find_map(|(kind, cause)| {
+        let mut words = cause.split_whitespace();
+        (kind == fact_kind::STEWARD_SKIPPED.as_str()).then(|| words.next().zip(words.next()))?
+    })
+}
+
+/// `spira-lc fact list`'s answer as [`Facts`].
+pub fn facts_from_list(text: &str) -> Result<Facts, String> {
+    let text = &text[text.find('[').ok_or("fact list: no JSON array")?..];
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(text).map_err(|e| format!("fact list: {e}"))?;
+    let field = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
+    Ok(rows
+        .iter()
+        .map(|r| (field(r, "event_type"), field(r, "new_value")))
+        .collect())
+}
+
+/// The rest of the newest fact of `kind` whose cause names `tip`.
+pub fn at<'a>(facts: &'a Facts, kind: FactKind, tip: &str) -> Option<&'a str> {
+    facts.iter().rev().find_map(|(k, cause)| {
+        let rest = cause.strip_prefix(tip)?;
+        (k == kind.as_str() && (rest.is_empty() || rest.starts_with([' ', '\n'])))
+            .then(|| rest.trim_start())
+    })
+}
+
+/// The steward's call on `tip`: [`FITS`] or [`RETURN`].
+pub fn verdict_at<'a>(facts: &'a Facts, tip: &str) -> Option<&'a str> {
+    at(facts, fact_kind::STEWARD_VERDICT, tip).and_then(|r| r.split_whitespace().next())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    /// No brief, or nothing it lists was touched.
+    Unselected,
+    Fits,
+    /// Selected with no fits at this tip: it does not land on this rule.
+    Held {
+        selection: Selection,
+        facts: Facts,
+    },
+}
+
+/// The admission of `tip`. `brief` is the brief in the tip's own tree. A read that fails is an
+/// error, never an admission.
+pub fn admit(
+    tip: &str,
+    brief_at_tip: Result<Option<String>, String>,
+    changed: impl FnOnce() -> Result<Vec<String>, String>,
+    facts: impl FnOnce() -> Result<Facts, String>,
+) -> Result<Admission, String> {
+    let Some(text) = brief_at_tip? else {
+        return Ok(Admission::Unselected);
+    };
+    let Some(selection) = select(&text, &changed()?) else {
+        return Ok(Admission::Unselected);
+    };
+    let facts = facts()?;
+    Ok(if verdict_at(&facts, tip) == Some(FITS) {
+        Admission::Fits
+    } else {
+        Admission::Held { selection, facts }
+    })
+}
+
+/// How a tip passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passed {
+    Unselected,
+    /// The steward read this tip: land it as it is, since any new tip is unread.
+    Fits,
+    /// Express or break-glass: never held, read after it lands.
+    Skipped,
+}
+
+/// What a landing path does about `admission`: whether the item passes, and the fact it records,
+/// once a tip, for the scheduler's steward-change task. `bypass` is asked only of a held tip.
+pub fn settle<'a>(
+    id: &str,
+    tip: &str,
+    from: &str,
+    admission: Admission,
+    bypass: impl FnOnce() -> Option<&'a str>,
+) -> (Result<Passed, String>, Option<(FactKind, String)>) {
+    let (selection, facts) = match admission {
+        Admission::Unselected => return (Ok(Passed::Unselected), None),
+        Admission::Fits => return (Ok(Passed::Fits), None),
+        Admission::Held { selection, facts } => (selection, facts),
+    };
+    let (passed, kind, why) = match bypass() {
+        Some(why) => (Ok(Passed::Skipped), fact_kind::STEWARD_SKIPPED, why),
+        None => (
+            Err(held_line(id, tip, &selection)),
+            fact_kind::STEWARD_WANTED,
+            "",
+        ),
+    };
+    let record = at(&facts, kind, tip)
+        .is_none()
+        .then(|| (kind, format!("{tip} {from} {why}").trim_end().to_string()));
+    (passed, record)
+}
+
+/// The line a landing path says of a held item, with its exit.
+pub fn held_line(id: &str, tip: &str, selection: &Selection) -> String {
+    format!(
+        "{id}: {tip} touches {}, which the product brief lists, and has no steward fits at this tip — not landed until the steward pass records one (`work verdict`)",
+        selection.path
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BRIEF: &str = "## Surfaces\n- Cards: at `/cards`, served by `web/cards.rs`; siblings: Decks\n- Decks: at `/decks`, served by `web/decks.rs`\n- Cli: served by `cli/`\n\n## Conventions\n- ids are opaque - example: `web/cards.rs`; code: `lib/id.rs`\n";
+
+    fn changed(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test_id(tromzrx)]
+    #[test]
+    fn a_diff_is_selected_by_a_listed_file_or_a_path_under_a_listed_directory() {
+        for p in ["web/cards.rs", "lib/id.rs", "cli/main.rs"] {
+            assert_eq!(select(BRIEF, &changed(&["x", p])).unwrap().path, p);
+        }
+        assert_eq!(
+            select(BRIEF, &changed(&["clip/main.rs", "README.md"])),
+            None
+        );
+    }
+
+    #[test_id(tlqsu0m)]
+    #[test]
+    fn a_screen_change_needs_captures_of_itself_and_of_a_sibling_the_brief_names() {
+        let s = select(BRIEF, &changed(&["web/cards.rs"])).unwrap();
+        assert_eq!(s.screens.len(), 1);
+        assert_eq!(s.screens[0].siblings, ["Decks"]);
+        let own = changed(&["Cards"]);
+        assert!(uncaptured(&s, &own).unwrap().contains("\"Decks\""));
+        let sibling = changed(&["decks"]);
+        assert!(uncaptured(&s, &sibling).unwrap().contains("\"Cards\""));
+        assert_eq!(uncaptured(&s, &changed(&["cards", "decks"])), None);
+        let lone = select(BRIEF, &changed(&["web/decks.rs"])).unwrap();
+        assert!(uncaptured(&lone, &[]).is_some());
+        assert_eq!(uncaptured(&lone, &changed(&["Decks"])), None);
+        let code = select(BRIEF, &changed(&["lib/id.rs"])).unwrap();
+        assert_eq!(uncaptured(&code, &[]), None, "no screen changed");
+    }
+
+    fn verdict(cause: &str) -> (String, String) {
+        ("steward-verdict".into(), cause.into())
+    }
+
+    #[test_id(t7ip9q4)]
+    #[test]
+    fn a_verdict_binds_its_tip_and_the_newest_one_wins() {
+        let facts = vec![verdict("aaa return\nwhy"), verdict("aaa fits")];
+        assert_eq!(verdict_at(&facts, "aaa"), Some(FITS));
+        assert_eq!(verdict_at(&facts, "aab"), None);
+        assert_eq!(verdict_at(&facts, "aa"), None);
+    }
+
+    #[test_id(twen070)]
+    #[test]
+    fn a_read_that_fails_admits_nothing() {
+        let all = || Ok(changed(&["web/cards.rs"]));
+        assert!(admit("t", Err("git".into()), all, || Ok(vec![])).is_err());
+        assert!(admit(
+            "t",
+            Ok(Some(BRIEF.into())),
+            || Err("git".into()),
+            || Ok(vec![])
+        )
+        .is_err());
+        assert!(admit("t", Ok(Some(BRIEF.into())), all, || Err("lc".into())).is_err());
+        assert_eq!(
+            admit("t", Ok(None), all, || Err("unread".into())),
+            Ok(Admission::Unselected)
+        );
+    }
+}

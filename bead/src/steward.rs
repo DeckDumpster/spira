@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::{draft_key, DraftMark};
 
 pub const RUNE: &str = "steward";
+/// The task that files the pass on a submitted tip.
+pub const DISPATCHER: &str = "steward-change";
 const FITS_HEADING: &str = "## Fits with";
 /// The request-metadata key naming the pass dispatched for it ([`Called`]).
 pub const PASS_KEY: &str = "steward_pass";
@@ -192,41 +194,47 @@ pub fn admit(
     }
 }
 
+/// The store request that files a pass, its body on stdin.
+pub fn filing(title: &str, repo: &str, priority: u8) -> Vec<String> {
+    let priority = priority.to_string();
+    [
+        "work",
+        "-",
+        "file",
+        title,
+        "--for",
+        RUNE,
+        "--repo",
+        repo,
+        "--priority",
+        &priority,
+        "--body-file",
+        "-",
+        "--actor",
+        DISPATCHER,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 /// `<checkout>`'s brief at `land_ref`, `None` when that tree holds none.
 pub fn brief_in(checkout: &Path, land_ref: &str) -> Result<Option<String>, String> {
-    let git = |args: &[&str]| {
-        spira_config::bounded::bounded("git")
+    spira_config::change_pass::read_brief(land_ref, |args| {
+        let out = spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(checkout)
             .args(args)
             .output()
-            .map_err(|e| format!("git {args:?}: {e}"))
-    };
-    let listed = git(&[
-        "ls-tree",
-        "--name-only",
-        land_ref,
-        "--",
-        spira_config::BRIEF_PATH,
-    ])?;
-    if !listed.status.success() {
-        return Err(format!(
-            "cannot read {land_ref} of {}: {}",
-            checkout.display(),
-            String::from_utf8_lossy(&listed.stderr).trim()
-        ));
-    }
-    if listed.stdout.is_empty() {
-        return Ok(None);
-    }
-    let shown = git(&["show", &format!("{land_ref}:{}", spira_config::BRIEF_PATH)])?; // BDQ_READ_CONSIDERED="git show of the brief, no bead store"
-    if !shown.status.success() {
-        return Err(format!(
-            "cannot read the brief at {land_ref}: {}",
-            String::from_utf8_lossy(&shown.stderr).trim()
-        ));
-    }
-    Ok(Some(String::from_utf8_lossy(&shown.stdout).into_owned()))
+            .map_err(|e| format!("git {args:?}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "cannot read the brief at {land_ref} of {}: {}",
+                checkout.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    })
 }
 
 /// A mapped repository's checkout and landing ref; `None` when it has no checkout, so no
@@ -464,11 +472,19 @@ pub enum Target {
     Item(String),
 }
 
+/// The tip of a submitted item a pass reads, and the commit its diff is taken from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub tip: String,
+    pub base: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pass {
     pub target: Target,
     pub repo: String,
     pub ready: i64,
+    pub change: Option<Change>,
 }
 
 impl Pass {
@@ -477,7 +493,10 @@ impl Pass {
             Target::Request(id) => ("Request", id),
             Target::Item(id) => ("Item", id),
         };
-        format!("{field}: {id}\nRepo: {}\nReady: {}\n\nRead it with `work verdict show`, record one verdict for each draft with `work verdict`, then `work done`.\n", self.repo, self.ready)
+        let change = self.change.as_ref().map_or(String::new(), |c| {
+            format!("Tip: {}\nBase: {}\n", c.tip, c.base)
+        });
+        format!("{field}: {id}\nRepo: {}\nReady: {}\n{change}\nRead it with `work verdict show`, record one verdict for each draft with `work verdict`, then `work done`.\n", self.repo, self.ready)
     }
 
     pub fn parse(description: &str) -> Option<Pass> {
@@ -496,6 +515,9 @@ impl Pass {
             target,
             repo: field("Repo")?,
             ready: field("Ready")?.parse().ok()?,
+            change: field("Tip")
+                .zip(field("Base"))
+                .map(|(tip, base)| Change { tip, base }),
         })
     }
 }
@@ -671,6 +693,10 @@ mod tests {
             target: Target::Item("sp-x".into()),
             repo: "deck".into(),
             ready: 7,
+            change: Some(Change {
+                tip: "t".into(),
+                base: "b".into(),
+            }),
         };
         assert_eq!(Pass::parse(&p.body()), Some(p));
     }

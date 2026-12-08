@@ -112,12 +112,20 @@ pub fn rebase_waiting(w: &World, repo: Option<&str>) -> i32 {
         .map(|r| r.bead_id.as_str())
         .collect();
     let on_waiting_base = |r: &LcBeadRow| r.stack.keys().any(|p| queued.contains(p.as_str()));
+    let landref = c.r.landref.clone().unwrap_or_default();
+    // A steward verdict binds a tip, so a selected tip that still merges is left where it is:
+    // moved after every landing, it would never be read in time.
+    let kept = |r: &LcBeadRow| {
+        r.tip.as_deref().is_some_and(|tip| {
+            super::steward::selected(w, &c, &path, tip)
+                && w.git.base_conflict_paths(&path, &landref, tip).is_none()
+        })
+    };
     let ids: Vec<String> = rows
         .iter()
-        .filter(|r| queued.contains(r.bead_id.as_str()) && !on_waiting_base(r))
+        .filter(|r| queued.contains(r.bead_id.as_str()) && !on_waiting_base(r) && !kept(r))
         .map(|r| r.bead_id.clone())
         .collect();
-    let landref = c.r.landref.clone().unwrap_or_default();
     let landed = w
         .git
         .rev_parse(&path, &landref)

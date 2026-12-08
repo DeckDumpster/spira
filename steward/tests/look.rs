@@ -173,6 +173,11 @@ fn two_named_screens_record_four_captures_against_the_item_and_tip_at_the_declar
         ]
     );
     assert!(got.text.contains(&tip), "{}", got.text);
+    assert_eq!(
+        spira_config::change_pass::captured(run.path(), "sp-abc123", &tip),
+        ["deck builder", "cube"],
+        "what a verdict on a screen change is held against"
+    );
 }
 
 #[test_id(tunknwn)]
@@ -238,6 +243,28 @@ fn the_branch_tip_is_captured_not_the_checked_out_head() {
     assert_eq!(got.code, 0, "{}", got.text);
     assert_eq!(*stub.marker_seen.lock().unwrap(), ["branch"]);
     assert_eq!(recorded(run.path(), &tip).len(), 2);
+}
+
+#[test_id(tqikb1j)]
+#[test]
+fn a_landed_tip_is_captured_by_its_sha_after_its_branch_is_reaped() {
+    let (repo, run, tip) = fixture(Some(BRIEF), Some(DECL));
+    git(repo.path(), &["branch", "-q", "-D", "spira/sp-abc123"]);
+    let stub = Stub::default();
+    let got = look(
+        repo.path(),
+        run.path(),
+        &format!("spira/sp-abc123@{tip}"),
+        &names(&["cube"]),
+        &stub,
+        Path::new("harness"),
+    );
+    assert_eq!(got.code, 0, "{}", got.text);
+    assert_eq!(*stub.marker_seen.lock().unwrap(), ["branch"]);
+    assert_eq!(
+        spira_config::change_pass::captured(run.path(), "sp-abc123", &tip),
+        ["cube"]
+    );
 }
 
 #[test_id(tnobrfx)]

@@ -2,6 +2,7 @@
 //! be reached is a loud refusal of the step that needed it. Every call is in-process over
 //! [`LcClient`] (the lifecycle socket), never a `spira-lc` child.
 
+use spira_config::fact_kind::FactKind;
 use spira_store::lc_call::LcClient;
 
 /// A SUBMITTED or CERTIFIED row, as far as the pass needs it.
@@ -34,10 +35,16 @@ pub trait Lc {
     fn rejudge_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String>;
     /// `spira-lc resubmit-submitted <id> <tip>`: make a SUBMITTED row hold the branch tip the gate judged.
     fn resubmit_submitted(&self, id: &str, tip: &str) -> Result<String, String>;
+    /// `spira-lc resubmit <id> <tip>`: move a CERTIFIED row to a new tip, voiding its certification.
+    fn resubmit(&self, id: &str, tip: &str) -> Result<String, String>;
     /// `spira-lc unhold <id> <kind> landing-pass`: lift one hold.
     fn unhold(&self, id: &str, kind: &str) -> Result<String, String>;
     /// `spira-lc list --state SUBMITTED,CERTIFIED`: each waiting row's `(repo, id, tip)`, every repo's in one read; a row with no tip is omitted. The pass's only `list`: its answer is also the proof the store is reachable.
     fn waiting(&self) -> Result<Vec<Waiting>, String>;
+    /// `spira-lc fact list`: the steward's facts of `id`, oldest first.
+    fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String>;
+    /// `spira-lc fact add`.
+    fn fact(&self, id: &str, kind: FactKind, cause: &str) -> Result<(), String>;
 }
 
 /// The store's client: `pinned` (a test's scripted one) when given, else the route the
@@ -149,6 +156,46 @@ impl Lc for RealLc {
             .collect())
     }
 
+    fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String> {
+        let c = client(self.client.as_ref(), self.bin.as_deref())?;
+        let kinds = spira_config::change_pass::KINDS
+            .map(FactKind::as_str)
+            .join(",");
+        let (rc, so, se) = run(&c, &["fact", "list", "--ids", id, "--kinds", &kinds]);
+        if rc != 0 {
+            return Err(format!(
+                "spira-lc fact list exited {rc}: {}",
+                se.lines().next().unwrap_or("")
+            ));
+        }
+        spira_config::change_pass::facts_from_list(&so)
+    }
+
+    fn fact(&self, id: &str, kind: FactKind, cause: &str) -> Result<(), String> {
+        let c = client(self.client.as_ref(), self.bin.as_deref())?;
+        let (rc, _, se) = run(
+            &c,
+            &[
+                "fact",
+                "add",
+                id,
+                "--kind",
+                kind.as_str(),
+                "--actor",
+                "landing-pass",
+                "--cause",
+                cause,
+            ],
+        );
+        match rc {
+            0 => Ok(()),
+            _ => Err(format!(
+                "spira-lc fact add exited {rc}: {}",
+                se.lines().next().unwrap_or("")
+            )),
+        }
+    }
+
     fn unhold(&self, id: &str, kind: &str) -> Result<String, String> {
         let c = client(self.client.as_ref(), self.bin.as_deref())?;
         let (rc, so, se) = run(&c, &["unhold", id, kind, "landing-pass"]);
@@ -156,6 +203,19 @@ impl Lc for RealLc {
         if rc != 0 {
             return Err(format!(
                 "spira-lc unhold exited {rc}: {out} {}",
+                se.lines().next().unwrap_or("")
+            ));
+        }
+        Ok(out)
+    }
+
+    fn resubmit(&self, id: &str, tip: &str) -> Result<String, String> {
+        let c = client(self.client.as_ref(), self.bin.as_deref())?;
+        let (rc, so, se) = run(&c, &["resubmit", id, tip, "landing-pass"]);
+        let out = so.trim().to_string();
+        if rc != 0 {
+            return Err(format!(
+                "spira-lc resubmit exited {rc}: {out} {}",
                 se.lines().next().unwrap_or("")
             ));
         }

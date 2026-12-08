@@ -507,6 +507,11 @@ pub static CORE: &[Task] = &[
         e.watch_track(if asked.watch.is_empty() { &s.input } else { &asked.watch });
         e.world.skuld_drafts_snapshot(&s.input)
     })], keys: &[&["SPIRA_SKULD_LABEL", "SPIRA_STEWARD_DEADLINE_SECS"]], build: |_| skuld_drafts::SkuldDrafts.registration() },
+    Task { name: steward_change::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["locks/lifecycle/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: steward_change::StewardChange::boot, cadence_ms: |_| steward_change::CADENCE_MS, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[steward_change::OBSERVE, steward_change::ACT, WATCH_PUBLISH], runners: &[(steward_change::OBSERVE, |e, _, s| {
+        let asked: steward_change::Asked = serde_json::from_str(&s.input).unwrap_or_default();
+        e.watch_track(if asked.watch.is_empty() { &s.input } else { &asked.watch });
+        e.world.steward_change_observe(&asked)
+    }), (steward_change::ACT, |e, _, s| e.world.steward_change_act(&s.input))], keys: &[&["SPIRA_STEWARD_DEADLINE_SECS"]], build: |_| steward_change::StewardChange.registration() },
     Task { name: claim_count::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: claim_count::ClaimCount::boot, cadence_ms: |s| s.claim_count.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[claim_count::OBSERVE, WATCH_PUBLISH], runners: &[(claim_count::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.claim_count_snapshot()
@@ -2899,6 +2904,7 @@ mod tests {
             e if e == writer_grants::OBSERVE => r#"{"checked_at":1,"writer":true,"missing":[],"error":null}"#.into(),
             e if e == supersede_duty::OBSERVE => r#"{"held":[]}"#.into(),
             e if e == skuld_drafts::OBSERVE => r#"{"through":1,"requests":[]}"#.into(),
+            e if e == steward_change::OBSERVE => r#"{"through":1,"items":[]}"#.into(),
             e if e == f::intake_gh_closeout::OBSERVE => r#"{"halted":false,"pending":{"Ok":0},"rev":""}"#.into(),
             e if e == claim_count::OBSERVE => r#"{"rows":[]}"#.into(),
             e if e == reconciler_flow::OBSERVE => serde_json::to_string(&reconciler_flow::FlowSnapshot::halted(1)).unwrap(),

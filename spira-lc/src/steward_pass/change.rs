@@ -1,0 +1,189 @@
+//! The steward's pass on a submitted item's tip (`spira_config::change_pass`): its verdict
+//! binds that tip, and a return sends the item back to REWORK.
+
+use ::bead::steward::{self, Call, Change, Pass, Said};
+use spira_config::change_pass::{self, Selection};
+use spira_config::fact_kind::STEWARD_VERDICT;
+
+use super::{cannot, refused, Counted, World};
+
+const DIFF_SHOWN: usize = 150_000;
+
+fn selection(
+    brief: &str,
+    repo: &str,
+    change: &Change,
+    world: &dyn World,
+) -> Result<(Option<Selection>, String), (i32, String)> {
+    let (paths, diff) = cannot(
+        "reading the diff",
+        world.changed(repo, &change.base, &change.tip),
+    )?;
+    Ok((change_pass::select(brief, &paths), diff))
+}
+
+/// The item's request, brief, diff and branch. Its notes, the builder's account, are not read.
+pub(super) fn show(
+    item: &str,
+    repo: &str,
+    change: &Change,
+    world: &dyn World,
+) -> Result<String, (i32, String)> {
+    let row = cannot(&format!("reading {item}"), world.row(item))?;
+    let sources = cannot("reading the brief", world.sources(repo, Some(&change.tip)))?;
+    let (selected, mut diff) = selection(sources.brief(), repo, change, world)?;
+    if diff.len() > DIFF_SHOWN {
+        let mut end = DIFF_SHOWN;
+        while !diff.is_char_boundary(end) {
+            end -= 1;
+        }
+        diff.truncate(end);
+        diff.push_str(&format!(
+            "\n[cut here; read the other changed files with git show {}:<path>]\n",
+            change.tip
+        ));
+    }
+    let mut out = format!(
+        "# The item ({item}): {title}\n\nVerdict title: {title}\nBranch: spira/{item}\nTip: {tip}\n\n{body}\n\n# The product brief of {repo}, at the tip\n\n{brief}\n\n# The diff, {base}..{tip}\n\n{diff}\n",
+        title = row.title,
+        tip = change.tip,
+        base = change.base,
+        body = row.description.trim(),
+        brief = sources.brief().trim(),
+    );
+    let screens = selected.map(|s| s.screens).unwrap_or_default();
+    if !screens.is_empty() {
+        let mut names: Vec<&str> = Vec::new();
+        for screen in &screens {
+            for name in std::iter::once(&screen.name).chain(&screen.siblings) {
+                if !names.contains(&name.as_str()) {
+                    names.push(name);
+                }
+            }
+        }
+        let names = names
+            .iter()
+            .map(|n| match n.contains(' ') {
+                true => format!("\"{n}\""),
+                false => n.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!(
+            "\n# A screen changed\n\nCapture it beside its siblings, in one call, before the verdict:\n\n    steward look {repo} spira/{item}@{tip} {names}\n",
+            tip = change.tip
+        ));
+    }
+    Ok(out)
+}
+
+pub(super) fn unjudged(
+    item: &str,
+    change: &Change,
+    world: &dyn World,
+) -> Result<Vec<String>, (i32, String)> {
+    let facts = cannot(&format!("reading {item}'s verdicts"), world.facts(item))?;
+    if change_pass::verdict_at(&facts, &change.tip).is_some() {
+        return Ok(vec![]);
+    }
+    // A tip the item has moved off is nobody's to judge.
+    if world
+        .standing(item)
+        .is_ok_and(|s| s.awaits && s.tip != change.tip)
+    {
+        return Ok(vec![]);
+    }
+    let row = cannot(&format!("reading {item}"), world.row(item))?;
+    Ok(vec![row.title])
+}
+
+pub(super) fn verdict(
+    item: &str,
+    pass: &Pass,
+    change: &Change,
+    title: &str,
+    said: Said,
+    world: &mut dyn World,
+) -> Result<String, (i32, String)> {
+    let tip = change.tip.as_str();
+    let row = cannot(&format!("reading {item}"), world.row(item))?;
+    if title != row.title.trim() {
+        return Err(refused(format!(
+            "{item} is titled \"{}\"; give its verdict under that title",
+            row.title
+        )));
+    }
+    if said.call == Call::FitsWith.as_str() {
+        return Err(refused("a built change is fits or return"));
+    }
+    let standing = cannot(&format!("reading {item}'s row"), world.standing(item))?;
+    let awaits = standing.awaits && standing.tip == tip;
+    let facts = cannot(&format!("reading {item}'s verdicts"), world.facts(item))?;
+    match change_pass::verdict_at(&facts, tip) {
+        // A return whose item never moved is said again.
+        Some(change_pass::RETURN) if awaits => {}
+        Some(_) => {
+            return Err(refused(format!(
+                "{item} at {tip} already has a verdict; a tip takes one"
+            )))
+        }
+        None => {}
+    }
+    let sources = cannot(
+        "reading what citations resolve against",
+        world.sources(&pass.repo, Some(tip)),
+    )?;
+    let (selected, diff) = selection(sources.brief(), &pass.repo, change, world)?;
+    let captured = cannot("reading the captures", world.captured(item, tip))?;
+    if let Some(missing) = selected
+        .as_ref()
+        .and_then(|s| change_pass::uncaptured(s, &captured))
+    {
+        return Err(refused(missing));
+    }
+    let asks_mechanism = cannot("reading the home repository", world.is_home(&pass.repo))?;
+    let verdict = steward::judge(
+        &said,
+        &steward::Judged {
+            draft: &diff,
+            request_body: &row.description,
+            asks_mechanism,
+        },
+        sources.as_ref(),
+    )
+    .map_err(refused)?;
+
+    let call = verdict.call.as_str();
+    cannot(
+        "recording the verdict",
+        world.record(
+            item,
+            STEWARD_VERDICT,
+            format!("{tip} {call}\n{}", verdict.text).trim_end(),
+        ),
+    )?;
+    let mut note = format!("Steward verdict: {call} at {tip}");
+    if !captured.is_empty() {
+        note.push_str(&format!("\nCaptured: {}", captured.join(", ")));
+    }
+    if !verdict.text.is_empty() {
+        note.push_str(&format!("\n\n{}", verdict.text));
+    }
+    cannot("noting the verdict on the item", world.note(item, &note))?;
+    let mut answer = format!("recorded {call} for {item} at {tip}");
+    if verdict.call == Call::Return && awaits {
+        cannot(
+            "the return is recorded but the item was not sent back (give the verdict again)",
+            world.send_back(item, tip, &verdict.text),
+        )?;
+        answer.push_str("; it is back in REWORK");
+    }
+    world.count(&Counted {
+        product: pass.repo.clone(),
+        verdict: call,
+        seconds: (world.now() - world.submitted_at(item).unwrap_or(pass.ready)).max(0),
+        adds_mechanism: said.adds_mechanism.unwrap_or_default(),
+        existing: said.existing.unwrap_or_default(),
+    });
+    Ok(answer)
+}

@@ -939,6 +939,8 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
             skips.push(format!("{id}: held ({}) — not admitted", r.holds.join(",")));
         } else if let Some(p) = barred_prereq(w, &r) {
             skips.push(format!("{id}: stacked on held {p} — not admitted"));
+        } else if let Err(why) = super::steward::admit(w, &c, &path, &id, &tip, None) {
+            skips.push(why);
         } else {
             if provisional {
                 provisional_ids.push(id.clone());

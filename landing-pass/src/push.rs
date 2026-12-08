@@ -2,18 +2,33 @@
 //! then either land in a private worktree and push (push) or note the bead and leave the
 //! base alone (hold).
 
-use crate::model::{BeadRow, GateOutcome, LandMode};
+use crate::model::{BeadRow, GateOutcome, LandMode, Rebase};
 use crate::pass::{first_nonempty, head1, or, Flow, Pass, Walk};
 use crate::ref_moves::rewriting;
+use crate::steward::Ask;
 use crate::util::tail_lines;
+use spira_config::change_pass::Passed;
 
 pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRow) -> Flow {
     let repo = w.repo;
     let name = &repo.name;
     let path = &repo.path;
-    let rb = rewriting(p.git, p.refs, name, path, br, || {
-        p.lib.rebase(br, &w.base_fq, path, name)
-    });
+    // A tip the steward is asked about is merged as it is: a rebase would make an unread one.
+    let asked = p.git.rev_parse(path, br).unwrap_or_default();
+    let as_it_is = !matches!(
+        admission(p, w, id, &asked, bead.express),
+        Ok(Passed::Unselected | Passed::Skipped)
+    );
+    let rb = if as_it_is {
+        Rebase {
+            ok: true,
+            ..Rebase::default()
+        }
+    } else {
+        rewriting(p.git, p.refs, name, path, br, || {
+            p.lib.rebase(br, &w.base_fq, path, name)
+        })
+    };
     if !rb.ok {
         // ONLY A CONFLICT MAY REOPEN: the other failures are the pass failing to ask.
         if rb.failure != "conflict" {
@@ -205,8 +220,19 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
         ));
         return Flow::Next;
     }
-    land(p, w, br, id, tip);
+    land(p, w, br, id, tip, bead.express);
     Flow::Next
+}
+
+fn admission(p: &Pass, w: &Walk, id: &str, tip: &str, express: bool) -> Result<Passed, String> {
+    let ask = Ask {
+        repo: &w.repo.path,
+        base: &w.base_fq,
+        id,
+        tip,
+        express,
+    };
+    crate::steward::admit(p.git, p.lc, &ask, &|m| p.out.log(m))
 }
 
 enum Landed {
@@ -220,7 +246,7 @@ enum Landed {
 
 /// The push land (DESIGN.md §4.5): the branch's OWN commits merged into the base in a
 /// private worktree and pushed; a lost race fetches, replays the BRANCH and tries again.
-fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
+fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String, express: bool) {
     let repo = w.repo;
     let name = &repo.name;
     let path = &repo.path;
@@ -248,10 +274,19 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
             outcome = Landed::Wedged;
             break;
         }
+        let judged = match admission(p, w, id, &tip, express) {
+            Ok(passed) => passed == Passed::Fits,
+            Err(why) => {
+                p.out.log(&format!("CHECK6 {why}"));
+                crate::steward::follow(p.lc, id, &tip, &|m| p.out.log(m));
+                return;
+            }
+        };
         let pre = p.git.tree_head(&w.land);
         if let Err(files) = p
             .git
-            .tree_merge(&w.land, &subject, br, &p.s.git_name, &p.s.git_email)
+            // The sha admitted above, never the name: a branch that moved since is unread.
+            .tree_merge(&w.land, &subject, &tip, &p.s.git_name, &p.s.git_email)
         {
             outcome = Landed::Conflict(files);
             break;
@@ -310,6 +345,10 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
                     w.base
                 ));
                 p.clock.sleep(attempt);
+                if judged {
+                    outcome = Landed::MergedUnpushed { blocked: false };
+                    continue;
+                }
                 let rb = rewriting(p.git, p.refs, name, path, br, || {
                     p.lib.rebase(br, &w.base_fq, path, name)
                 });

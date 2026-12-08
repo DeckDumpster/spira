@@ -20,6 +20,7 @@ mod rebase;
 mod revert;
 mod round;
 mod round_store;
+mod steward;
 mod transport;
 mod verdict;
 
@@ -61,7 +62,7 @@ struct FGit {
     stats: RefCell<BTreeMap<(String, String), Vec<(String, u32, u32)>>>,
     /// "rev:path" -> contents, for `path_exists` and `file_at`.
     files: RefCell<BTreeMap<String, String>>,
-    /// The checked reads ("read_at", "ancestry") git cannot answer.
+    /// The checked reads ("read_at", "brief", "ancestry") git cannot answer.
     cannot_say: RefCell<BTreeSet<&'static str>>,
     /// needle -> files that hold it at any rev; "rev:needle" -> files that hold it at that rev.
     greps: RefCell<BTreeMap<String, Vec<String>>>,
@@ -180,7 +181,9 @@ impl Git for FGit {
         self.files.borrow().get(&format!("{rev}:{path}")).cloned()
     }
     fn read_at(&self, repo: &Path, rev: &str, path: &str) -> Result<Option<String>, String> {
-        if self.cannot_say.borrow().contains("read_at") {
+        if self.cannot_say.borrow().contains("read_at")
+            || (path == spira_config::BRIEF_PATH && self.cannot_say.borrow().contains("brief"))
+        {
             return Err("git cannot read".into());
         }
         Ok(self.file_at(repo, rev, path))
@@ -1469,6 +1472,9 @@ struct FLc {
     rules: RefCell<Option<RealLc>>,
     /// The next return of a member to REWORK is refused before it reaches `rules`.
     return_refused_once: Cell<bool>,
+    /// Every bead's facts as (bead, kind, cause), those written here and those planted.
+    facts: RefCell<Vec<(String, String, String)>>,
+    express: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
 }
 
@@ -1520,6 +1526,8 @@ impl Default for FLc {
             carried: RefCell::default(),
             rules: RefCell::default(),
             return_refused_once: Cell::new(false),
+            facts: RefCell::default(),
+            express: RefCell::default(),
             calls: RefCell::default(),
         }
     }
@@ -1692,7 +1700,23 @@ impl Lc for FLc {
         self.calls
             .borrow_mut()
             .push(format!("fact {bead} {kind} {actor} [{cause}]"));
+        self.facts
+            .borrow_mut()
+            .push((bead.into(), kind.as_str().into(), cause.into()));
         Ok(())
+    }
+    fn facts(
+        &self,
+        bead: &str,
+        kinds: &[spira_config::fact_kind::FactKind],
+    ) -> Result<Vec<(String, String)>, String> {
+        Ok(self
+            .facts
+            .borrow()
+            .iter()
+            .filter(|(b, k, _)| b == bead && kinds.iter().any(|w| w.as_str() == k))
+            .map(|(_, k, c)| (k.clone(), c.clone()))
+            .collect())
     }
     fn set_carrier(
         &self,
@@ -2082,7 +2106,7 @@ impl Lc for FLc {
     }
     fn express_ids(&self) -> Result<Vec<String>, String> {
         self.calls.borrow_mut().push("list --express".into());
-        Ok(Vec::new())
+        Ok(self.express.borrow().clone())
     }
     fn bead_row(&self, bead: &str) -> Option<LcBeadRow> {
         self.calls.borrow_mut().push(format!("row {bead}"));

@@ -9,7 +9,7 @@ use crate::records::Kv;
 const BRANCH: &str = "spira/queue/20260929T010203Z";
 
 /// A queue.forge repo on the store whose sp-a is CERTIFIED at ta, with a head h1 assembled from it.
-fn forge_world() -> T {
+pub(super) fn forge_world() -> T {
     let t = T::new(LandMode::Queue);
     t.lc.store.get_or_init(MemDoor::default);
     t.git.set("origin/main", "b0");
@@ -58,7 +58,7 @@ fn seed(t: &T, id: &str, phase: &str, opened: u64, pr: Option<&str>) {
     );
 }
 
-fn open_args() -> Vec<&'static str> {
+pub(super) fn open_args() -> Vec<&'static str> {
     vec![
         "batch",
         "open",

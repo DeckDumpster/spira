@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use batcher::core::Member;
 use batcher::drive::RoundRunner;
-use batcher_cut::io::{self, lifecycle_tests_env, Land, Repo};
+use batcher_cut::io::{self, lifecycle_tests_env, Cause, Land, LeftOut, Repo};
 use batcher_cut::vm::VmRunner;
 
 const CONFIG_DELTA_DIR: &str = "spira/config-delta.d";
@@ -1092,4 +1092,79 @@ mod expired_mend {
             assert_eq!(sent.len(), 1, "{now}: {sent:?}");
         }
     }
+}
+
+/// A stand-in `spira-lc` holding two CERTIFIED rows, no steward fact but what `facts.json` holds.
+fn pool_fixture(d: &Path, held: &str, free: &str) -> (io::Env, testkit::EnvGuard) {
+    let (env, guard) = waiting_fixture(d);
+    fs::write(
+        d.join(".git/info/exclude"),
+        "run\nrows.json\nitems.json\nfacts.json\nspira-lc\n",
+    )
+    .unwrap();
+    write_rows(
+        d,
+        &[
+            ("sp-held", "CERTIFIED", held),
+            ("sp-free", "CERTIFIED", free),
+        ],
+        "t",
+    );
+    fs::write(
+        d.join("items.json"),
+        r#"{"items":[{"id":"sp-held","title":"h"},{"id":"sp-free","title":"f"}]}"#,
+    )
+    .unwrap();
+    fs::write(d.join("facts.json"), "[]").unwrap();
+    let say = |f: &str| format!("exec /bin/cat '{}'", d.join(f).display());
+    testkit::write_exe(
+        d.join("spira-lc"),
+        &format!(
+            "case \"$1 $2\" in\n'fact list') {} ;;\n'plan items') {} ;;\n'show '*) echo '{{}}' ;;\n*) {} ;;\nesac\n",
+            say("facts.json"),
+            say("items.json"),
+            say("rows.json"),
+        ),
+    );
+    (env, guard)
+}
+
+#[test_id(td1ok6t)]
+#[test]
+fn a_tip_the_steward_has_not_read_is_left_out_of_the_pool_and_the_rest_are_cut() {
+    let d = testkit::TempDir::new("pool-steward");
+    init(d.path());
+    fs::create_dir_all(d.path().join(".spira")).unwrap();
+    fs::write(
+        d.path().join(".spira/product.md"),
+        "## Surfaces\n- Cli: served by `cli/`\n",
+    )
+    .unwrap();
+    commit(d.path(), "brief");
+    let held = branch(d.path(), "spira/sp-held", &[("cli/main.rs", "x\n")]);
+    let free = branch(d.path(), "spira/sp-free", &[("other.rs", "y\n")]);
+    let (env, _env) = pool_fixture(d.path(), &held, &free);
+
+    let (pool, left) = io::certified_pool_left_out(&env, &repo(d.path())).unwrap();
+    assert_eq!(
+        pool.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["sp-free"]
+    );
+    assert_eq!(
+        left,
+        [LeftOut {
+            id: "sp-held".into(),
+            tip: held.clone(),
+            cause: Cause::Steward { unread: None },
+        }]
+    );
+
+    fs::write(
+        d.path().join("facts.json"),
+        format!(r#"[{{"event_type":"steward-verdict","new_value":"{held} fits"}}]"#),
+    )
+    .unwrap();
+    io::lc_forget(&env);
+    let (pool, left) = io::certified_pool_left_out(&env, &repo(d.path())).unwrap();
+    assert_eq!(pool.len(), 2, "{left:?}");
 }

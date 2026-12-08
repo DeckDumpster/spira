@@ -111,6 +111,10 @@ Configuration comes from `spira-config`. The keys that shape behaviour are `SPIR
 `SPIRA_FORGE`, `SPIRA_REPO_MAP`, `SPIRA_BATCHER_ENABLE`, and the git identity `SPIRA_GIT_NAME` and
 `SPIRA_GIT_EMAIL`.
 
+A tip the product brief selects (`steward/README.md`, "The change pass") is not cut, staged, batched or
+landed without the steward's fits at it; the refusal names `kind=steward`. `submit` certifies such a tip and
+exits 0.
+
 `submit` is the exception to the table: when the gate fails it returns the gate's own exit code, so 75 (no
 verdict) and 76 (the base itself fails) reach the caller. A refusal with exit 1 has changed nothing unless
 its message says otherwise.

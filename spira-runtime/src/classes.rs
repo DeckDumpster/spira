@@ -278,6 +278,8 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("topic-feed.activating", Host),
     ("wake-audit.reads", Store),
     ("skuld-drafts.observe", Store),
+    ("steward-change.act", Store),
+    ("steward-change.observe", Store),
     ("supersede-duty.act", Store),
     ("supersede-duty.observe", Store),
     ("sweep.archive.index", Host),

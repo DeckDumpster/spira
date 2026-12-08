@@ -705,6 +705,7 @@ fn file_express_pass(home: &str, item: &str, repo: &str) {
             target: bead::steward::Target::Item(item.to_string()),
             repo: repo.to_string(),
             ready,
+            change: None,
         };
         let title = format!("Steward pass: {item}");
         let args = s(&[
@@ -729,7 +730,20 @@ fn file_express_pass(home: &str, item: &str, repo: &str) {
             Some(repo),
             None,
         ) {
-            0 => Ok(()),
+            0 => lc()?
+                .answer(&[
+                    "fact",
+                    "add",
+                    item,
+                    "--kind",
+                    spira_config::fact_kind::STEWARD_PASS.as_str(),
+                    "--actor",
+                    "bead",
+                    "--cause",
+                    spira_config::change_pass::FILED_WITH_ITEM,
+                ])
+                .map(|_| ())
+                .map_err(|e| format!("it is filed, but {item} was not marked, so a second one follows its landing: {e}")),
             rc => Err(format!("the filing exited {rc}")),
         }
     })();
@@ -4447,6 +4461,37 @@ mod tests {
             "{pass:?}"
         );
         assert!(body.starts_with("Item: sp-new\nRepo: home\n"), "{body}");
+    }
+
+    #[test_id(t45lq1r)]
+    #[test]
+    fn an_express_pass_marks_its_item_so_the_landing_files_no_second_one() {
+        let dir = testkit::TempDir::new("bead-steward-express-mark");
+        briefed();
+        let d = install(vec![
+            ("content show sp-req", 0, request_with(None)),
+            ("content show sp-new", 0, r#"[{"id":"sp-new"}]"#),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        let args = ["--drafted-by", "sp-req", "--express"];
+        assert_eq!(file_as(dir.path(), Some("1"), &args), 0, "{}", said());
+        let marks: Vec<Vec<String>> = sent(&d).into_iter().filter(|a| a[0] == "fact").collect();
+        assert_eq!(
+            marks,
+            [argv(&[
+                "fact",
+                "add",
+                "sp-new",
+                "--kind",
+                "steward-pass",
+                "--actor",
+                "bead",
+                "--cause",
+                "express",
+            ])],
+            "{}",
+            said()
+        );
     }
 
     #[test_id(tklex1z)]

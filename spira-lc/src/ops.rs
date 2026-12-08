@@ -669,7 +669,7 @@ pub fn cmd_ops_bead(args: &[String]) -> (i32, String) {
     with_store(|store| bead_timeline(store, id))
 }
 
-fn bead_timeline<B: Backend>(store: &Store<B>, id: &str) -> (i32, String) {
+pub(crate) fn bead_timeline<B: Backend>(store: &Store<B>, id: &str) -> (i32, String) {
     let (record, history) = match (store.record(id), store.history(id, Some("bead"))) {
         (Ok(r), Ok(h)) => (r, h),
         (Err(e), _) | (_, Err(e)) => return cannot(e),

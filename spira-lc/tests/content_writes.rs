@@ -4722,3 +4722,97 @@ fn a_served_open_items_in_flight_whose_landing_ref_does_not_resolve_fails_once_n
     assert_eq!(out.matches("local/gone").count(), 1, "{out}");
     assert!(!out.contains("Changed"), "{out}");
 }
+
+#[test_id(t8m1jrd)]
+#[test]
+fn the_stewards_verdict_on_a_built_screen_needs_its_captures_and_a_return_moves_the_item_to_rework()
+{
+    let Some(store) = Store::up() else { return };
+    std::fs::remove_dir_all(store.dir.join("deck")).ok();
+    let brief = "## Purpose\nuse the helper\n\n## Surfaces\n- Cards: at `/cards`, served by `web/cards.rs`; siblings: Decks\n- Decks: at `/decks`, served by `web/decks.rs`\n\n## Conventions\n- use the helper - example: `web/decks.rs`; code: `web/decks.rs`\n";
+    let map = deck_map(&store, &[(".spira/product.md", brief)]);
+    let root = store.dir.join("deck");
+    let git = |args: &[&str]| testkit::git(&root, args).trim().to_string();
+    let base = git(&["rev-parse", "HEAD"]);
+    let lc = writer_lc_with(&store, "shots", &[("SPIRA_REPO_MAP", &map)]);
+    let write = |args: &[&str]| {
+        let (rc, out) = lc.settled(args, None);
+        assert_eq!(rc, 0, "{args:?}: {out}");
+        first_line(&out)
+    };
+    let create = |title: &str, labels: &str, body: &str| {
+        write(&[
+            "content", "create", title, "--silent", "--labels", labels, "-d", body,
+        ])
+    };
+    let item = create("Draw", "repo:deck", "draw cards");
+    git(&["checkout", "-q", "-b", &format!("spira/{item}")]);
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    std::fs::write(root.join("web/cards.rs"), "fn draw_by_hand() {}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "draw"]);
+    let tip = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "main"]);
+    write(&["create-bead", &item, "--ready", "--repo", "deck"]);
+    for (expect, version, kind) in [
+        (
+            "READY",
+            "0",
+            r#"{"Claim":{"holder":"b-1","lease_until":4102444800,"persona":"builder"}}"#
+                .to_string(),
+        ),
+        ("WORKING", "1", format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#)),
+    ] {
+        write(&[
+            "event",
+            "bead",
+            &item,
+            "--expect",
+            expect,
+            "--version",
+            version,
+            "--actor",
+            "b-1",
+            "--kind",
+            &kind,
+        ]);
+    }
+    let pass = create(
+        "Steward pass",
+        "steward,repo:deck",
+        &format!("Item: {item}\nRepo: deck\nReady: 1\nTip: {tip}\nBase: {base}\n"),
+    );
+    let say = || {
+        let argv = [
+            "work",
+            &pass,
+            "verdict",
+            "Draw",
+            "return",
+            "--quote",
+            "draw_by_hand",
+            "--stdin",
+            "brief: \"use the helper\"",
+            "--actor",
+            "steward",
+        ];
+        let (rc, said) = lc.settled(&argv, None);
+        lc.finished(rc, said)
+    };
+    let (rc, out) = say();
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("no capture of"), "{out}");
+
+    let shots = spira_config::change_pass::shot_dir(&lc.dir.join("run"), &item, &tip);
+    std::fs::create_dir_all(&shots).unwrap();
+    std::fs::write(shots.join("look"), "Cards\nDecks\n").unwrap();
+    let (rc, out) = say();
+    assert_eq!(rc, 0, "{out}");
+    assert!(state_of(&lc, &item).contains("REWORK"), "{out}");
+    assert!(lc.shows(&item).contains("use the helper"));
+    let (rc, facts) = lc.settled(&["fact", "list", "--ids", &item], None);
+    assert!(
+        rc == 0 && facts.contains(&format!("{tip} return")),
+        "{facts}"
+    );
+}

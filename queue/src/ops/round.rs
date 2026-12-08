@@ -2428,16 +2428,19 @@ fn open_with_steps(
                             let state = w.lc.bead_row(dep).map(|d| d.state).unwrap_or_else(|| "unknown".into());
                             skips.push(skip(&m.id, "blocked", format!("{}: depends on {dep} ({state}) — not admitted until it lands", m.id)))
                         }
-                        None if super::simple::lands_by_lint(w, &c.s, &c.r.name, &path, &base, &tip) => {
+                        None if super::simple::lands_by_lint(w, &c, &path, &base, &tip) => {
                             skips.push(skip(&m.id, "text-only", crate::text_only::skip_line(&m.id)))
                         }
-                        None => {
-                            if r.state == "SUBMITTED" {
-                                provisional.push(m.id.clone());
+                        None => match super::steward::admit(w, &c, &path, &m.id, &tip, None) {
+                            Err(why) => skips.push(skip(&m.id, "steward", why)),
+                            Ok(_) => {
+                                if r.state == "SUBMITTED" {
+                                    provisional.push(m.id.clone());
+                                }
+                                blockers.insert(m.id.clone(), r.blocked_by.clone());
+                                admitted.push(Member { id: m.id, tip })
                             }
-                            blockers.insert(m.id.clone(), r.blocked_by.clone());
-                            admitted.push(Member { id: m.id, tip })
-                        }
+                        },
                     },
                 },
                 Some(tip) => skips.push(skip(&m.id, "tip-moved", format!("{}: {} is not its row's tip {tip} — not admitted", m.id, m.tip))),

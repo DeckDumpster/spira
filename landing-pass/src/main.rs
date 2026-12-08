@@ -185,6 +185,10 @@ fn pr() -> i32 {
         s: &s,
         repos: &repos,
         beads: &beads,
+        lc: &landing_pass::lifecycle::RealLc {
+            bin: s.lc_bin.clone(),
+            client: None,
+        },
         git: &RealGit,
         lib: &lib,
         land_tools: &land_tools,

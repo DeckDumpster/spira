@@ -21,9 +21,7 @@ const FRONTEND: &str = "frontend/";
 const SHOTS_MOUNT: &str = system_paths::guest::SHOTS;
 const SCRIPTS_MOUNT: &str = system_paths::guest::SPIRA_SHOTS;
 
-pub fn shot_dir(run: &Path, bead: &str, tip: &str) -> PathBuf {
-    run.join("shots").join(bead).join(tip)
-}
+pub use spira_config::change_pass::shot_dir;
 
 /// A page's filename stem: `/` is `index`, `/a/b?x=1` is `a_b_x_1`.
 pub fn slug(path: &str) -> String {

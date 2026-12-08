@@ -1446,6 +1446,13 @@ impl Git for RealGit {
         c.args(["diff", "--name-only", "--no-renames", from, to]);
         git_out(c).map(|s| s.lines().map(str::to_string).collect())
     }
+    fn brief_at(&self, repo: &Path, rev: &str) -> Result<Option<String>, String> {
+        spira_config::change_pass::read_brief(rev, |args| {
+            let mut c = git(repo);
+            c.args(args);
+            git_out(c).ok_or_else(|| format!("git {}", args[0]))
+        })
+    }
     fn log_subjects(&self, repo: &Path, range: &str, paths: &[&str]) -> Option<String> {
         let mut c = git(repo);
         c.args(["log", "--format=%s", range]);

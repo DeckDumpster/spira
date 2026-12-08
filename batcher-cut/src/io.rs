@@ -7,6 +7,7 @@
 //! reopen, the priority sort), this seam shells out to lib.sh rather than re-deriving the
 //! same bd/event-log side effects a second time in Rust.
 
+use spira_config::change_pass;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -464,6 +465,11 @@ type PoolRow = (String, String, u64, bool, Vec<String>, bool);
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cause {
     Held(Vec<String>),
+    /// The brief selects the tip and the steward has no fits there; `unread` is why that could
+    /// not be told.
+    Steward {
+        unread: Option<String>,
+    },
     EjectedRed,
     RoundRed {
         cause: String,
@@ -520,6 +526,7 @@ impl LeftOut {
     pub fn tag(&self) -> String {
         match &self.cause {
             Cause::Held(kinds) => format!("held-{}", kinds.join(",")),
+            Cause::Steward { .. } => "steward".into(),
             Cause::EjectedRed => "ejected-red".into(),
             Cause::RoundRed { .. } => "round-red".into(),
             Cause::TipMoved { .. } => "tip-moved".into(),
@@ -542,6 +549,13 @@ impl LeftOut {
     pub fn line(&self, repo: &str) -> String {
         let (id, tip) = (&self.id, &self.tip);
         let (why, exit) = match &self.cause {
+            Cause::Steward { unread } => (
+                unread.as_ref().map_or_else(
+                    || format!("it touches what the product brief lists and the steward has no fits at {tip}"),
+                    |e| format!("whether {tip} owes the steward a verdict could not be read: {e}"),
+                ),
+                format!("a steward fits at {tip} readmits it"),
+            ),
             Cause::Held(kinds) => (
                 format!("it is held {}", kinds.join(",")),
                 format!("spira-lc unhold {id} {} … readmits it", kinds.join("|")),
@@ -950,6 +964,56 @@ fn gate_own_check(repo: &Repo, pool: Vec<PoolRow>) -> Result<(Vec<PoolRow>, Vec<
     }))
 }
 
+/// Leaves out each member the steward has not read at its tip, as `queue round open` would
+/// refuse the whole cut for it. Express is never held.
+fn steward_check(
+    env: &Env,
+    repo: &Repo,
+    pool: Vec<PoolRow>,
+) -> Result<(Vec<PoolRow>, Vec<LeftOut>), String> {
+    if pool.iter().all(|r| r.3) {
+        return Ok((pool, Vec::new()));
+    }
+    let base_sha = resolve_base_sha(repo)?;
+    let kinds = change_pass::KINDS.map(|k| k.as_str()).join(",");
+    let (mut kept, mut left) = (Vec::new(), Vec::new());
+    for row in pool {
+        if row.3 {
+            kept.push(row);
+            continue;
+        }
+        let (id, tip) = (&row.0, &row.1);
+        let admission = change_pass::admit(
+            tip,
+            change_pass::read_brief(tip, |args| {
+                run(
+                    Command::new("git").arg("-C").arg(&repo.path).args(args),
+                    "git read brief",
+                )
+            }),
+            || changed_paths_checked(repo, &base_sha, tip),
+            || {
+                let listed = lcq_held(env, &["fact", "list", "--ids", id, "--kinds", &kinds])?;
+                change_pass::facts_from_list(&listed)
+            },
+        );
+        let unread = match admission {
+            Ok(change_pass::Admission::Held { .. }) => Some(None),
+            Ok(_) => None,
+            Err(e) => Some(Some(e)),
+        };
+        match unread {
+            Some(unread) => left.push(LeftOut {
+                id: id.clone(),
+                tip: tip.clone(),
+                cause: Cause::Steward { unread },
+            }),
+            None => kept.push(row),
+        }
+    }
+    Ok((kept, left))
+}
+
 /// Beads that carry their commits into whatever stacks on them yet may not be batched
 /// themselves: held, or ejected at their current tip.
 fn barred_ids(
@@ -1126,6 +1190,9 @@ pub fn certified_pool_left_out(
     let (certified, gate_left) = gate_own_check(repo, certified)?;
     barred.extend(gate_left.iter().map(|l| l.id.clone()));
     left.extend(gate_left);
+    let (certified, unjudged) = steward_check(env, repo, certified)?;
+    barred.extend(unjudged.iter().map(|l| l.id.clone()));
+    left.extend(unjudged);
     let ids: Vec<String> = certified.iter().map(|(id, ..)| id.clone()).collect();
     let v = bd_show(env, &ids)?;
     let items = match v {

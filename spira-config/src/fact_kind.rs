@@ -39,6 +39,11 @@ kinds! {
     DOCTOR_PROBE = "__doctor_probe__",
     CHECK_WAIVED_DISABLED = "check-waived-disabled",
     REVIEW_SEEN = "review-seen",
+    STEWARD_VERDICT = "steward-verdict",
+    STEWARD_PASS = "steward-pass",
+    STEWARD_WANTED = "steward-wanted",
+    STEWARD_SKIPPED = "steward-skipped",
+    STEWARD_LANDED = "steward-landed",
 }
 
 impl FactKind {
@@ -54,7 +59,12 @@ impl FactKind {
     pub fn is_long(self) -> bool {
         matches!(
             self,
-            FAST_TIER_RED | EJECT_FAILURE | SEND_BACK | REJECTION | CHECK_WAIVED_DISABLED
+            FAST_TIER_RED
+                | EJECT_FAILURE
+                | SEND_BACK
+                | REJECTION
+                | CHECK_WAIVED_DISABLED
+                | STEWARD_VERDICT
         )
     }
 }
@@ -99,7 +109,7 @@ mod tests {
 
     #[test_id(tjtvm32)]
     #[test]
-    fn the_long_kinds_are_the_digests_and_the_disabled_test_waiver() {
+    fn the_long_kinds_are_the_digests_the_disabled_test_waiver_and_a_stewards_verdict() {
         let long: Vec<&str> = ALL
             .iter()
             .filter(|k| k.is_long())
@@ -112,7 +122,8 @@ mod tests {
                 "eject-failure",
                 "send-back",
                 "rejection",
-                "check-waived-disabled"
+                "check-waived-disabled",
+                "steward-verdict"
             ]
         );
     }

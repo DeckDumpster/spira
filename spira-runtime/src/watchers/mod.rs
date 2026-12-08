@@ -21,6 +21,7 @@ pub mod reconciler_flow;
 pub mod reconciler_rows;
 pub mod skuld_drafts;
 pub mod standing;
+pub mod steward_change;
 pub mod supersede_duty;
 pub mod topic_feed;
 pub mod wake_audit;

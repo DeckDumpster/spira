@@ -474,6 +474,10 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
     ),
     ("bead-sweep.repair", |b| serde_json::json!({"ids": [b[2]]})),
     (
+        "steward-change.act",
+        |b| serde_json::json!({"Landed": {"id": b[0], "tip": "t1", "repo": "spira"}}),
+    ),
+    (
         "sentinel-pass.lc_event",
         |b| serde_json::json!({"id": b[1], "expect": "WORKING", "version": 1, "kind": r#"{"Submit":{"tip":"0123456789abcdef0123456789abcdef01234567"}}"#}),
     ),
@@ -603,6 +607,7 @@ const BEFORE: &[(&str, &[&str])] = &[
         ],
     ),
     ("skuld-drafts", &["locks/lifecycle/"]),
+    ("steward-change", &["locks/lifecycle/"]),
     ("duties", &["deliveries/", "locks/lifecycle/", "readiness/"]),
 ];
 

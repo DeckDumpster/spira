@@ -247,6 +247,78 @@ mod tests {
         );
     }
 
+    #[test_id(t40pkbb)]
+    #[test]
+    fn the_stewards_return_puts_a_submitted_or_certified_item_back_to_rework() {
+        let tip = "0123456789abcdef0123456789abcdef01234567";
+        for certified in [false, true] {
+            let s = store();
+            s.create("sp-x", None, None, 100, &Request::new("c1", "test", "t"))
+                .unwrap();
+            let p: Plane<'_, MemBackend> = Plane(&s);
+            let mut steps = vec![
+                BeadEventKind::Claim {
+                    holder: "dwarf-1".into(),
+                    lease_until: crate::db::now_epoch() + 3_600,
+                    stack: Stack::new(),
+                    stack_depth: 0,
+                    stack_max_depth: 4,
+                    persona: None,
+                    directed: None,
+                    account: None,
+                },
+                BeadEventKind::Submit { tip: tip.into() },
+            ];
+            if certified {
+                steps.push(BeadEventKind::GatePass {
+                    tip: tip.into(),
+                    gate_key: "k".into(),
+                });
+            }
+            for step in steps {
+                let (rc, out) = p.apply("sp-x", "dwarf-1", &step);
+                assert_eq!(rc, 0, "{out}");
+            }
+            let back = crate::steward_pass::return_event(tip, "brief: \"use the helper\"");
+            let (rc, out) = p.apply("sp-x", ::bead::steward::RUNE, &back);
+            assert_eq!(rc, 0, "{out}");
+            let row = s.record("sp-x").unwrap().unwrap().value.row;
+            assert_eq!(row.state, BeadState::Rework);
+        }
+    }
+
+    #[test_id(tj6cwa5)]
+    #[test]
+    fn an_items_history_says_when_it_was_submitted() {
+        let s = store();
+        s.create("sp-x", None, None, 100, &Request::new("c1", "test", "t"))
+            .unwrap();
+        let p: Plane<'_, MemBackend> = Plane(&s);
+        let timeline = || crate::ops::bead_timeline(&s, "sp-x").1;
+        assert_eq!(crate::steward_pass::last_submit(&timeline()), None);
+        let before = crate::db::now_epoch();
+        for step in [
+            BeadEventKind::Claim {
+                holder: "dwarf-1".into(),
+                lease_until: before + 3_600,
+                stack: Stack::new(),
+                stack_depth: 0,
+                stack_max_depth: 4,
+                persona: None,
+                directed: None,
+                account: None,
+            },
+            BeadEventKind::Submit {
+                tip: "0123456789abcdef0123456789abcdef01234567".into(),
+            },
+        ] {
+            let (rc, out) = p.apply("sp-x", "dwarf-1", &step);
+            assert_eq!(rc, 0, "{out}");
+        }
+        let at = crate::steward_pass::last_submit(&timeline()).expect("a submit time");
+        assert!((before..=crate::db::now_epoch()).contains(&at), "{at}");
+    }
+
     #[test_id(tnkbd9b)]
     #[test]
     fn no_record_on_the_store_is_no_row_and_an_event_on_it_is_not_applied() {
