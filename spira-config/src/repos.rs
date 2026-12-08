@@ -551,21 +551,27 @@ impl Registry {
     /// every key already present untouched, so this never re-resolves work already done.
     /// ONE way to get a registry — nothing outside this module calls `new` in production.
     pub fn from_env(env: BTreeMap<String, String>, home: &Path) -> Registry {
-        Registry::from_registry_env(registry_env(env, home), home)
+        Registry::from_registry_env(registry_env(env, home), home).0
     }
 
     /// The half of [`Registry::from_env`] that reads the files, over an `env` that
     /// [`registry_env`] has already filled: for a holder that must name them before they are read.
-    pub fn from_registry_env(env: BTreeMap<String, String>, home: &Path) -> Registry {
-        let map_text = env
+    /// The flag is false when a file that is there could not be read, so the registry stands in
+    /// for what it holds and must not be kept.
+    pub fn from_registry_env(env: BTreeMap<String, String>, home: &Path) -> (Registry, bool) {
+        let map_read = env
             .get("SPIRA_REPO_MAP")
             .filter(|p| !p.is_empty())
-            .and_then(|p| std::fs::read_to_string(p).ok());
+            .map(std::fs::read_to_string);
+        let map_failed =
+            matches!(&map_read, Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound);
+        let map_text = map_read.and_then(Result::ok);
         let doc = handed_doc(&env);
+        let complete = !map_failed && doc.is_some();
         let publish = doc.as_ref().map(|d| d.publish.clone()).unwrap_or_default();
         if map_text.is_none() {
             if let Some(rows) = doc.as_ref().map(rows_from_toml) {
-                return Registry {
+                let registry = Registry {
                     rows,
                     home: home_repo(&env, home),
                     root_override: repo_override(&env),
@@ -573,6 +579,7 @@ impl Registry {
                     publish,
                     git: None,
                 };
+                return (registry, complete);
             }
         }
         if let (Some(text), Some(doc)) = (&map_text, &doc) {
@@ -586,7 +593,8 @@ impl Registry {
                 eprintln!("{line}");
             }
         }
-        Registry::new(map_text.as_deref(), &env, home).with_publish(publish)
+        let registry = Registry::new(map_text.as_deref(), &env, home).with_publish(publish);
+        (registry, complete)
     }
 
     /// [`Registry::from_env`] for a caller that needs the home repo as a git checkout. A

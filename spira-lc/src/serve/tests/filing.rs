@@ -256,14 +256,11 @@ fn a_guard_step_the_spent_budget_never_started_says_so_and_how_much_was_spent() 
     );
 }
 
-/// [`Filing`] whose registry is this fixture installation's, held as lc-serve holds it, with
-/// each config resolve counted.
+/// [`Filing`] whose registry is the one lc-serve answers with, over a fixture installation.
 struct Installed<'w> {
     filing: Filing<'w>,
     dir: testkit::TempDir,
-    env: std::collections::BTreeMap<String, String>,
-    held: crate::composed::HeldRegistry,
-    resolves: std::cell::Cell<usize>,
+    _env: testkit::EnvGuard,
 }
 
 impl<'w> Installed<'w> {
@@ -279,14 +276,12 @@ impl<'w> Installed<'w> {
         );
         Installed {
             filing: Filing(w, "sp-new"),
-            env: [("SPIRA_TOML".to_string(), toml.display().to_string())].into(),
+            _env: testkit::env(&[("SPIRA_TOML", toml.to_str())]),
             dir,
-            held: Default::default(),
-            resolves: Default::default(),
         }
     }
 
-    fn create(&self, w: &World, repo: &str) -> super::super::Answer {
+    fn create(&self, w: &World, repo: &str) -> crate::callers::Answer {
         let labels = format!("builder-lane,repo:{repo}");
         let mut argv = CREATE;
         argv[4] = &labels;
@@ -321,11 +316,7 @@ impl crate::composed::Content for Installed<'_> {
         self.filing.ask_label()
     }
     fn registry(&self) -> spira_config::repos::Registry {
-        let home = spira_config::process::fixture_home();
-        self.held.get(&self.env, &home, |env, home| {
-            self.resolves.set(self.resolves.get() + 1);
-            spira_config::repos::registry_env(env, home)
-        })
+        crate::composed::LiveContent.registry()
     }
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         self.filing.policy()
@@ -341,7 +332,7 @@ fn two_creates_resolve_the_installations_registry_once() {
         let ans = installed.create(&w, "spira");
         assert_eq!(ans.code, 0, "{ans:?}");
     }
-    assert_eq!(installed.resolves.get(), 1);
+    assert_eq!(crate::composed::LiveContent::held_registry().resolves(), 1);
 }
 
 #[test_id(tgruae4)]

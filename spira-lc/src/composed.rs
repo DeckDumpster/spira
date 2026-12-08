@@ -9,6 +9,7 @@
 //! them like any verb it does not serve.
 
 use crate::callers::{self, Answer, Bd, Machine};
+use spira_config::git_refs::Stamp;
 use spira_config::repos::Registry;
 use state_store::phases::{self, Phase};
 use std::collections::BTreeMap;
@@ -134,42 +135,28 @@ impl From<crate::content_sql::Failure> for ReadError {
 /// The repo registry a long-lived process holds: resolved again only when the config or the
 /// repo map it was built from has changed, so a request costs a `stat` of each.
 #[derive(Default)]
-pub struct HeldRegistry(std::sync::Mutex<Option<Held>>);
+pub struct HeldRegistry {
+    held: std::sync::Mutex<Option<Held>>,
+    #[cfg(test)]
+    resolves: std::sync::atomic::AtomicUsize,
+}
 
 struct Held {
-    files: Vec<(PathBuf, Option<FileStamp>)>,
+    files: Vec<(PathBuf, Option<Stamp>)>,
     registry: Registry,
 }
 
-/// Inode, length, mtime and ctime: a replaced, rewritten or re-permissioned file differs.
-type FileStamp = (u64, u64, i64, i64, i64, i64);
-
-fn stamped(path: PathBuf) -> (PathBuf, Option<FileStamp>) {
-    use std::os::unix::fs::MetadataExt;
-    let stamp = std::fs::metadata(&path).ok().map(|m| {
-        (
-            m.ino(),
-            m.len(),
-            m.mtime(),
-            m.mtime_nsec(),
-            m.ctime(),
-            m.ctime_nsec(),
-        )
-    });
+fn stamped(path: PathBuf) -> (PathBuf, Option<Stamp>) {
+    let stamp = std::fs::metadata(&path).ok().map(|m| Stamp::of(&m).0);
     (path, stamp)
 }
 
 impl HeldRegistry {
-    /// `resolve` is [`spira_config::repos::registry_env`]; a resolution that failed is not held.
-    pub fn get(
-        &self,
-        env: &BTreeMap<String, String>,
-        home: &Path,
-        resolve: impl FnOnce(BTreeMap<String, String>, &Path) -> BTreeMap<String, String>,
-    ) -> Registry {
-        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+    /// A failed resolve or read is answered but not held, so the next request tries again.
+    pub fn get(&self, env: &BTreeMap<String, String>, home: &Path) -> Registry {
+        let mut slot = self.held.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(held) = slot.as_ref() {
-            if held.files.iter().all(|f| stamped(f.0.clone()) == *f) {
+            if held.files.iter().all(|f| stamped(f.0.clone()).1 == f.1) {
                 return held.registry.clone();
             }
         }
@@ -181,21 +168,37 @@ impl HeldRegistry {
             .filter(|p| !p.is_empty())
             .map(|p| stamped(p.into()))
             .collect();
-        let resolved = resolve(env.clone(), home);
+        #[cfg(test)]
+        self.resolves
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let resolved = spira_config::repos::registry_env(env.clone(), home);
         let set = |k: &str| resolved.get(k).filter(|v| !v.is_empty());
-        let ok = set("SPIRA_HOME_REPO").is_some();
+        let resolved_ok = set("SPIRA_HOME_REPO").is_some();
         files.extend(set("SPIRA_REPO_MAP").map(|p| stamped(p.into())));
-        let registry = Registry::from_registry_env(resolved, home);
-        *slot = ok.then(|| Held {
+        let (registry, read_ok) = Registry::from_registry_env(resolved, home);
+        *slot = (resolved_ok && read_ok).then(|| Held {
             files,
             registry: registry.clone(),
         });
         registry
     }
+
+    /// How many times this holder has resolved the config.
+    #[cfg(test)]
+    pub(crate) fn resolves(&self) -> usize {
+        self.resolves.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// The bead store, as this process's configuration declares it.
 pub struct LiveContent;
+
+impl LiveContent {
+    pub(crate) fn held_registry() -> &'static HeldRegistry {
+        static HELD: std::sync::OnceLock<HeldRegistry> = std::sync::OnceLock::new();
+        HELD.get_or_init(Default::default)
+    }
+}
 
 impl Content for LiveContent {
     fn read(&self, args: &[String]) -> Result<String, ReadError> {
@@ -235,13 +238,8 @@ impl Content for LiveContent {
     /// This installation's map, resolved the way bdq resolves it for a bare process, from this
     /// process's own environment and configuration, and held.
     fn registry(&self) -> Registry {
-        static HELD: std::sync::OnceLock<HeldRegistry> = std::sync::OnceLock::new();
         let env: BTreeMap<String, String> = std::env::vars().collect();
-        HELD.get_or_init(Default::default).get(
-            &env,
-            &spira_config::process::spira_home(),
-            spira_config::repos::registry_env,
-        )
+        Self::held_registry().get(&env, &spira_config::process::spira_home())
     }
     fn guard_step_deadline(&self) -> Option<std::time::Duration> {
         crate::serve::pinned_deadlines()
@@ -790,10 +788,7 @@ mod tests {
         let (dir, toml, env) = held_world("lc-held-registry-toml");
         let home = spira_config::process::fixture_home();
         let held = HeldRegistry::default();
-        let names = || {
-            held.get(&env, &home, spira_config::repos::registry_env)
-                .names()
-        };
+        let names = || held.get(&env, &home).names();
         assert!(!names().contains(&"newer".to_string()));
         let mut text = std::fs::read_to_string(&toml).unwrap();
         text.push_str(&format!(
@@ -807,17 +802,35 @@ mod tests {
     #[test_id(twrsvbp)]
     #[test]
     fn a_registry_whose_config_did_not_resolve_is_not_held() {
-        let (_dir, _toml, env) = held_world("lc-held-registry-failed");
+        let (dir, _toml, _env) = held_world("lc-held-registry-failed");
+        let absent = dir.join("absent.toml").display().to_string();
+        let env = [("SPIRA_TOML".to_string(), absent)].into();
         let home = spira_config::process::fixture_home();
         let held = HeldRegistry::default();
-        let resolves = std::cell::Cell::new(0);
-        for _ in 0..2 {
-            held.get(&env, &home, |env, _| {
-                resolves.set(resolves.get() + 1);
-                env
-            });
-        }
-        assert_eq!(resolves.get(), 2);
+        held.get(&env, &home);
+        held.get(&env, &home);
+        assert_eq!(held.resolves(), 2);
+    }
+
+    #[test_id(tjbghvq)]
+    #[test]
+    fn a_registry_built_while_the_map_could_not_be_read_is_not_held() {
+        let dir = testkit::TempDir::new("lc-held-registry-unread");
+        let map = dir.join("map-is-a-directory");
+        std::fs::create_dir(&map).unwrap();
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[
+                ("SPIRA_REPO_MAP", &map.display().to_string()),
+                ("SPIRA_HOME_REPO", "spira"),
+            ],
+        );
+        let env = [("SPIRA_TOML".to_string(), toml.display().to_string())].into();
+        let home = spira_config::process::fixture_home();
+        let held = HeldRegistry::default();
+        held.get(&env, &home);
+        held.get(&env, &home);
+        assert_eq!(held.resolves(), 2);
     }
 
     #[test_id(ty6cksb)]
