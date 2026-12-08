@@ -2075,6 +2075,7 @@ dependencies = [
  "spira-claim",
  "spira-config",
  "spira-desired-state",
+ "spira-otel",
  "spira-store",
  "spira-test-id",
  "strand",

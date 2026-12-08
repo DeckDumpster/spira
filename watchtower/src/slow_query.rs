@@ -919,4 +919,31 @@ mod tests {
         pass(100 + QUIET_SECS);
         assert!(incident::recorder::calls().is_empty());
     }
+
+    #[test_id(twcww20)]
+    #[test]
+    fn restart_lines_keep_no_held_slow_query_alarm_held() {
+        let d = testkit::TempDir::new("wt-slow-restart-quiet");
+        incident::recorder::start();
+        std::fs::write(
+            d.join("incident-alarms.tsv"),
+            "incident:slow-query\t1\t1\tslow\n",
+        )
+        .unwrap();
+        let log_path = d.join("slow-queries.log");
+        std::fs::write(
+            &log_path,
+            "1\tlist-duties\tspira-runtime\t1000\tREQUEST-CUT\trestart=1\n",
+        )
+        .unwrap();
+        let pass = |now| run(now, &d, &log_path, "db", "spira", 1000, "");
+        pass(100);
+        pass(100 + QUIET_SECS);
+        assert_eq!(
+            incident::recorder::calls(),
+            [incident::recorder::Call::Cleared(
+                "incident:slow-query".into()
+            )]
+        );
+    }
 }

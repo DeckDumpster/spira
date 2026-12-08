@@ -596,7 +596,6 @@ pub fn run(args: &[String]) -> i32 {
 
     // This thread opens the store and runs startup's store work: its writer holds are named.
     let _holder = state_store::phases::holder_scoped("serve-main", crate::slow::SERVER_CALLER);
-    crate::slow::set_restarting(true);
 
     // With SPIRA_LC_STORE_PATH set the control store is opened here, once, so a store that
     // cannot be opened stops the service instead of failing every request it would serve.
@@ -881,6 +880,7 @@ struct Startup {
 
 impl Startup {
     fn begin() -> Startup {
+        crate::slow::server_starting();
         Startup {
             began: SystemTime::now(),
             mark: Instant::now(),
@@ -1087,7 +1087,7 @@ fn drain(
     if !stop.stopping() {
         return (0, 0);
     }
-    crate::slow::set_restarting(true);
+    crate::slow::server_stopping();
     let drained = flights.len();
     eprintln!("{}", stopping_line(drained, wall_ms()));
     on_stop();
@@ -1191,7 +1191,6 @@ extern "C" {
 
 extern "C" fn on_sigterm(_: i32) {
     STOPPING.store(true, Ordering::SeqCst);
-    crate::slow::set_restarting(true);
     wake(SIGTERM_WAKER.load(Ordering::SeqCst));
 }
 
@@ -1311,6 +1310,8 @@ where
             Err(e) => eprintln!("spira-lc serve: accept error: {e}"),
         }
     }
+    // Before the queue is taken: a connection served from here on was made to a stopping service.
+    crate::slow::server_stopping();
     if let Err(e) = std::fs::remove_file(socket_path) {
         eprintln!("spira-lc serve: cannot remove {socket_path}: {e}");
     }
@@ -1615,8 +1616,6 @@ pub(crate) struct Called {
     accepted: Instant,
     /// When the request had been read: where its answer time starts.
     read_at: Instant,
-    /// The service was starting or draining when this request was made.
-    restart: bool,
     /// Answered from an earlier send of the same request id: this one had no work of its own to wait for.
     resent: bool,
     worked: (Instant, Instant),
@@ -1653,7 +1652,6 @@ pub(crate) fn call_request(
     accepted: Instant,
 ) -> Called {
     let read_at = Instant::now();
-    let restart = crate::slow::restarting();
     let caller = peer
         .pid
         .map(crate::slow::caller_of_pid)
@@ -1673,9 +1671,13 @@ pub(crate) fn call_request(
     CURRENT.with(|c| {
         if let Some(slot) = c.borrow().as_ref() {
             *slot.asked.lock().unwrap() = Some(Asked {
-                logged: match logged_subcommand(&req.argv) {
-                    Some(sub) => format!("{verb}:{sub}"),
-                    None => holder_verb.clone(),
+                logged: {
+                    let method = crate::slow::method_of(&req.argv);
+                    crate::slow::line_verb(
+                        crate::slow::measured_of(&verb, &method),
+                        &method,
+                        logged_subcommand(&req.argv).as_deref(),
+                    )
                 },
                 caller: caller.clone(),
                 since: read_at,
@@ -1762,7 +1764,6 @@ pub(crate) fn call_request(
         cut_holder,
         accepted,
         read_at,
-        restart,
         resent,
         worked,
         after,
@@ -1898,7 +1899,7 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
         open: called.cut_open,
         holder: called.cut_holder.clone(),
         waited,
-        restart: called.restart,
+        restart: crate::slow::restarting_at(called.read_at),
     };
     crate::slow::request_done(
         measured,
@@ -2493,7 +2494,7 @@ fn write_raw(
 /// sd_notify `READY=1` to `$NOTIFY_SOCKET` (`@` prefix: abstract namespace); nothing when unset.
 /// Either way the start is over here.
 pub fn notify_ready(socket: Option<&str>) -> Result<(), String> {
-    crate::slow::set_restarting(false);
+    crate::slow::server_ready();
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixDatagram};
     let Some(s) = socket.filter(|s| !s.is_empty()) else {

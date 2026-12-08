@@ -541,6 +541,15 @@ fn door_of(work: super::Work, deadline: std::time::Duration) -> super::Door {
     }
 }
 
+/// A drain that has seen the stop, with nothing in flight.
+fn drained() {
+    let stop = leaked_stop();
+    stop.signal();
+    let (_done, finished) = std::sync::mpsc::channel::<()>();
+    let flights = super::Flights::default();
+    super::drain(&flights, &stop, &finished, std::time::Duration::ZERO, || {});
+}
+
 /// The slow-log lines of one `list-duties` that took 1500 ms, called and counted around `between`.
 fn slow_call_lines(between: impl FnOnce()) -> String {
     let dir = testkit::TempDir::new("lc-restart-mark");
@@ -569,7 +578,7 @@ fn slow_call_lines(between: impl FnOnce()) -> String {
 #[test_id(tnjgdor)]
 #[test]
 fn a_slow_request_made_before_ready_is_marked_as_a_restarts_even_if_it_ends_after() {
-    crate::slow::set_restarting(true);
+    let _startup = super::Startup::begin();
     let got = slow_call_lines(|| super::notify_ready(None).unwrap());
     assert!(got.contains("\tREQUEST\t"), "{got}");
     assert!(got.trim_end().ends_with("\trestart=1"), "{got}");
@@ -578,11 +587,27 @@ fn a_slow_request_made_before_ready_is_marked_as_a_restarts_even_if_it_ends_afte
 #[test_id(twduf9f)]
 #[test]
 fn a_slow_request_made_after_ready_carries_no_restart_mark() {
-    crate::slow::set_restarting(true);
+    let _startup = super::Startup::begin();
     super::notify_ready(None).unwrap();
     let got = slow_call_lines(|| {});
     assert!(got.contains("\tREQUEST\t"), "{got}");
     assert!(!got.contains("restart="), "{got}");
+}
+
+#[test_id(tevpkpa)]
+#[test]
+fn a_slow_request_made_while_up_stays_unmarked_when_the_stop_comes_before_it_ends() {
+    let got = slow_call_lines(drained);
+    assert!(got.contains("\tREQUEST\t"), "{got}");
+    assert!(!got.contains("restart="), "{got}");
+}
+
+#[test_id(twbihye)]
+#[test]
+fn a_slow_request_made_during_the_drain_is_marked_as_a_restarts() {
+    drained();
+    let got = slow_call_lines(|| {});
+    assert!(got.trim_end().ends_with("\trestart=1"), "{got}");
 }
 
 #[test_id(tly8ple)]
