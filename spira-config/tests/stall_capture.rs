@@ -171,23 +171,24 @@ fn a_sigterm_kill_takes_the_tests_descendants_with_it() {
     let grandchild: u32 = line.trim().parse().expect(&line);
     let err = BufReader::new(child.stderr.take().unwrap());
     let _stdin = child.stdin.take().unwrap();
-    let stat = format!("{}/{grandchild}/stat", system_paths::PROC);
-    let gone = || {
-        std::fs::read_to_string(&stat)
-            .map(|s| s.contains(") Z "))
-            .unwrap_or(true)
+    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor or -1.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, grandchild as libc::pid_t, 0) } as i32;
+    assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
+    let exited = |timeout_ms: i32| {
+        let mut p = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        unsafe { libc::poll(&mut p, 1, timeout_ms) == 1 }
     };
-    assert!(!gone(), "the descendant is not alive before the SIGTERM");
+    assert!(!exited(0), "the descendant is not alive before the SIGTERM");
     term(&child);
     child.wait().unwrap();
     let text = rest(err);
-    let mut spins = 0u32;
-    while !gone() && spins < 5_000_000 {
-        std::thread::yield_now();
-        spins += 1;
-    }
     assert!(
-        gone(),
+        exited(30_000),
         "the test's background child outlived the kill: {text}"
     );
 }
