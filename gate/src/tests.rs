@@ -531,12 +531,28 @@ impl Fake {
                 "test"
             };
             let at = self.checkouts.borrow().last().cloned().unwrap_or_default();
-            return self
+            let (rc, mut o) = self
                 .unit_runs
                 .borrow()
                 .get(&(at, kind))
                 .cloned()
                 .unwrap_or((0, format!("{kind} ok")));
+            // nextest runs a tests/ target only when the command selects those targets
+            if kind == "test-rerun" && !cmd.contains(" --test ") {
+                let integration = |l: &str| {
+                    spira_config::unit_tier::nextest_status(l)
+                        && l.split_whitespace()
+                            .rev()
+                            .nth(1)
+                            .is_some_and(|b| b.contains("::") && !b.contains("::bin/"))
+                };
+                o = o
+                    .lines()
+                    .filter(|l| !integration(l))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            return (rc, o);
         }
         self.trees.borrow_mut().push(tree.to_path_buf());
         let lint = env
@@ -4248,11 +4264,20 @@ fn a_red_unit_test_on_a_base_red_only_on_fence_steps_is_the_branchs() {
         (MERGE_SHA.into(), "test"),
         (100, "     TIMEOUT [  10.005s] (1/1) gate tests::x\n     Summary [  10.005s] 1 test run: 0 passed, 1 timed out, 0 skipped".into()),
     );
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "test-rerun"),
+        (100, "     TIMEOUT [  10.005s] (1/1) gate tests::x".into()),
+    );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(f.verdict_line().contains("reason=branch-red"));
     let verdict = verdict_message(&f);
     assert!(
-        verdict.contains("red on this branch and not on local/main: tests::x (timed out)"),
+        verdict.contains("gate: red twice on the same tree")
+            && verdict.contains(": tests::x (timed out)"),
+        "{verdict}"
+    );
+    assert!(
+        !verdict.contains("red on this branch and not on local/main"),
         "{verdict}"
     );
     assert!(
@@ -4309,10 +4334,13 @@ fn a_red_unit_test_on_a_green_base_is_the_branchs() {
     );
     assert!(f.stderr().contains("phase 'test' failed (exit 101)"));
     assert!(!f.stderr().contains("the same command passes against"));
-    assert!(f.stderr().contains("its tests were not run"));
-    assert!(f
-        .stderr()
-        .contains("so the red is charged to this branch: tests::x"));
+    assert!(f.stderr().contains("judges no test"), "{}", f.stderr());
+    assert!(
+        f.stderr().contains("gate: not rerun: tests::x"),
+        "{}",
+        f.stderr()
+    );
+    assert!(!f.stderr().contains("is charged to this branch"));
 }
 
 #[test_id(t4qrifp)]
@@ -4794,9 +4822,9 @@ fn a_flip_whose_row_is_refused_is_no_verdict_flip_unrecorded() {
     assert_eq!(certified(&f, "pass"), 0);
 }
 
-#[test_id(taz5p3t)]
+#[test_id(tr05ln7)]
 #[test]
-fn a_red_beside_a_failed_build_or_a_red_fence_is_not_rerun() {
+fn a_red_beside_a_failed_build_is_not_rerun() {
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
     f.unit_runs.borrow_mut().insert(
         (MERGE_SHA.into(), "build"),
@@ -4804,24 +4832,23 @@ fn a_red_beside_a_failed_build_or_a_red_fence_is_not_rerun() {
     );
     assert_eq!(f.run(), FAIL);
     assert!(rerun_cmds(&f).is_empty());
-    let g = rerun_fake(
-        &format!("lifecycle-guard: REFUSED\n{RERUN_RED}"),
-        Some(RERUN_GREEN),
-    );
-    assert_eq!(g.run(), FAIL);
-    assert!(rerun_cmds(&g).is_empty());
 }
 
-#[test_id(ttvuxtx)]
+#[test_id(toh7n9h)]
 #[test]
-fn a_red_fence_that_printed_no_gate_step_line_still_stops_the_rerun() {
+fn a_red_fence_that_printed_no_gate_step_line_keeps_the_gate_red_after_a_flip() {
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
     f.runs
         .borrow_mut()
         .insert(MERGE_SHA.into(), (1, "the fence found an offender".into()));
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(rerun_cmds(&f).is_empty(), "{:?}", rerun_cmds(&f));
-    assert!(f.registry_rows.borrow().is_empty());
+    assert_eq!(rerun_cmds(&f).len(), 1);
+    assert_eq!(f.registry_rows.borrow().len(), 1);
+    assert!(
+        verdict_message(&f).contains("the fence red is charged to this branch"),
+        "{}",
+        verdict_message(&f)
+    );
 }
 
 #[test_id(tk4s30s)]
@@ -4844,6 +4871,103 @@ fn a_flip_with_no_test_id_stays_the_branchs_red_and_writes_no_row() {
     assert_eq!(f.run(), FAIL);
     assert!(f.stderr().contains("carries no test id"), "{}", f.stderr());
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+}
+
+const INTEGRATION_RED: &str = "        FAIL [   4.558s] (1/1) spira-runtime::it t::t0aaaaa\n     Summary [   4.558s] 1 test run: 0 passed, 1 failed, 0 skipped";
+const INTEGRATION_GREEN: &str = "        PASS [   4.000s] (1/1) spira-runtime::it t::t0aaaaa\n     Summary [   4.000s] 1 test run: 1 passed, 0 failed, 0 skipped";
+
+fn red_fence_beside(first: &str, again: &str) -> Fake {
+    let f = rerun_fake(first, Some(again));
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, "gate-step RED rc=1 :: fence-f".into()),
+    );
+    f
+}
+
+#[test_id(tb8u93p)]
+#[test]
+fn a_flip_beside_a_red_fence_is_rerun_and_judged_and_the_fence_still_fails_the_gate() {
+    let f = red_fence_beside(RERUN_RED, RERUN_GREEN);
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert_eq!(rerun_cmds(&f).len(), 1, "{}", f.stderr());
+    assert_eq!(f.flip_asks.borrow().len(), 1);
+    assert_eq!(f.fix_beads.borrow().len(), 1);
+    assert_eq!(f.registry_rows.borrow().len(), 1);
+    assert!(
+        f.verdict_line().contains("reason=branch-red")
+            && f.verdict_line().ends_with("suite=fence-f"),
+        "{}",
+        f.verdict_line()
+    );
+    let said = verdict_message(&f);
+    assert!(
+        said.contains("fences pass, so the fence red is charged to this branch: fence-f"),
+        "{said}"
+    );
+    assert!(said.contains("gate: flipped \u{2014} t::t0aaaaa"), "{said}");
+    assert!(!said.contains("its tests were not run"), "{said}");
+    assert_eq!(certified(&f, "pass"), 0);
+}
+
+#[test_id(tm2g98a)]
+#[test]
+fn a_test_red_twice_beside_a_red_fence_is_named_red_twice_not_charged_on_the_bases_fences() {
+    let f = red_fence_beside(RERUN_RED, RERUN_RED);
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert_eq!(rerun_cmds(&f).len(), 1, "{}", f.stderr());
+    let said = verdict_message(&f);
+    assert!(
+        said.contains("gate: red twice on the same tree") && said.contains(": t::t0aaaaa"),
+        "{said}"
+    );
+    assert!(
+        said.contains("the fence red is charged to this branch: fence-f"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("its tests were not run") && !said.contains("branch: t::t0aaaaa"),
+        "{said}"
+    );
+    assert!(
+        f.verdict_line().ends_with("suite=fence-f"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(f.registry_rows.borrow().is_empty());
+}
+
+#[test_id(tatobx7)]
+#[test]
+fn a_flip_beside_a_fence_the_base_is_red_on_too_passes_with_both_judgements() {
+    let f = red_fence_beside(RERUN_RED, RERUN_GREEN);
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert_eq!(f.registry_rows.borrow().len(), 1);
+    let said = f.stderr();
+    assert!(
+        said.contains("red on local/main too, so not this branch's): fence-f\n")
+            && said.contains("gate: flipped \u{2014} t::t0aaaaa"),
+        "{said}"
+    );
+}
+
+#[test_id(t5ktfql)]
+#[test]
+fn a_red_in_a_tests_target_is_rerun_there_and_judged() {
+    let f = rerun_fake(INTEGRATION_RED, Some(INTEGRATION_GREEN));
+    let status = f.run();
+    assert!(!f.stderr().contains("not rerun"), "{}", f.stderr());
+    assert_eq!(status, PASS, "{}", f.stderr());
+    assert_eq!(f.flip_asks.borrow().len(), 1);
+    assert_eq!(f.registry_rows.borrow().len(), 1);
+    let cmds = rerun_cmds(&f);
+    assert!(
+        cmds.len() == 1 && cmds[0].contains(" --test '*' -E 'test(=t::t0aaaaa)'"),
+        "{cmds:?}"
+    );
 }
 
 /// The printed message of a FAIL verdict, apart from the lines said while the trial ran.
@@ -5541,22 +5665,39 @@ fn a_unit_red_seen_on_one_other_bead_stays_the_branchs() {
     assert_eq!(f.run(), FAIL);
 }
 
-#[test_id(tnm97xf)]
+#[test_id(tol4205)]
 #[test]
-fn a_shared_unit_red_beside_a_red_fence_stays_the_branchs() {
-    let f = flip_fake(Ok(vec![
-        other_red("sp-x", "t1", "a.rs"),
-        other_red("sp-y", "t2", "b.rs"),
-    ]));
-    f.runs
-        .borrow_mut()
-        .insert(MERGE_SHA.into(), (1, "literal-lint: RED".into()));
-    assert_eq!(f.run(), FAIL);
-    assert_eq!(certified(&f, "pass"), 0);
-    assert!(
-        f.prior_since.borrow().is_empty(),
-        "the shared-red read was reached past a red fence"
+fn a_shared_unit_red_beside_a_red_fence_is_judged_and_the_fence_still_fails_the_gate() {
+    let f = flip_fake_with(
+        FLIP_OUT_NEXTEST,
+        Ok(vec![
+            other_nextest_red("sp-x", "t1", "a.rs"),
+            other_nextest_red("sp-y", "t2", "b.rs"),
+        ]),
     );
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, "gate-step RED rc=1 :: fence-f".into()),
+    );
+    *f.judge.borrow_mut() = Ok(Judged {
+        call: Call::Base,
+        evidence: "ran the base: red".into(),
+    });
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert_eq!(f.judge_asks.borrow().len(), 1);
+    assert_eq!(f.flips.borrow().len(), 1);
+    assert!(
+        f.verdict_line().ends_with("suite=fence-f"),
+        "{}",
+        f.verdict_line()
+    );
+    let said = verdict_message(&f);
+    assert!(
+        said.contains("ruled the red the base's, not this branch's: ran the base: red")
+            && said.contains("the fence red is charged to this branch: fence-f"),
+        "{said}"
+    );
+    assert_eq!(certified(&f, "pass"), 0);
 }
 
 #[test_id(tc1xp8n)]
