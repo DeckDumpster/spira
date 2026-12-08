@@ -41,32 +41,53 @@ fn forget_ended(run: &Path, open: &dyn Fn(&str) -> Result<Vec<String>, String>) 
     forgotten
 }
 
-/// The process's one publisher, named `queue`, made at its first round event.
+/// The retained round values, as the broker holds them.
+type Retained = Box<dyn Fn() -> Result<spira_pub::Values, String>>;
+
+/// The process's one publisher, named `queue`, made at its first round event, and its reader of
+/// what stands retained.
 pub struct RoundBus {
     make: Option<Make>,
     publisher: OnceCell<Option<Publisher>>,
+    retained: Retained,
 }
 
 impl RoundBus {
     /// On the broker the configuration names.
     pub fn configured() -> RoundBus {
         RoundBus::with(|| Publisher::new("queue"))
+            .reading(round::mirror("queue-rounds", spira_config::process::cfg))
     }
 
     /// On the publisher `make` builds.
     pub fn with(make: impl Fn() -> Result<Publisher, PubError> + 'static) -> RoundBus {
         RoundBus {
             make: Some(Box::new(make)),
-            publisher: OnceCell::new(),
+            ..RoundBus::off()
         }
     }
 
-    /// Publishes nothing.
+    /// Publishes nothing and holds nothing.
     pub fn off() -> RoundBus {
         RoundBus {
             make: None,
             publisher: OnceCell::new(),
+            retained: Box::new(|| Ok(Default::default())),
         }
+    }
+
+    /// Reading what stands retained from `retained`.
+    pub fn reading(
+        mut self,
+        retained: impl Fn() -> Result<spira_pub::Values, String> + 'static,
+    ) -> RoundBus {
+        self.retained = Box::new(retained);
+        self
+    }
+
+    /// Each open round's running pass.
+    pub fn passes(&self) -> Result<Vec<round::Pass>, String> {
+        (self.retained)().map(|values| round::passes(&values))
     }
 
     fn publisher(&self, run: &Path) -> Option<&Publisher> {
