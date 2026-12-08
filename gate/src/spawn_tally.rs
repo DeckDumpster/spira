@@ -297,7 +297,9 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         .map_err(|e| format!("{}: {e}", target.display()))?;
     let began = std::time::Instant::now();
     // batch-job: a compile of the scoped crates
-    let run = clippy(tree, &conf, &target, &scope)
+    let mut selected = scope.clone();
+    compose::with_unifier(&mut selected, &ws.members);
+    let run = clippy(tree, &conf, &target, &selected)
         .counted()
         .output()
         .map_err(|e| format!("cargo clippy: {e}"))?;

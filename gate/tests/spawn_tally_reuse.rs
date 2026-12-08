@@ -195,3 +195,58 @@ fn the_tally_says_what_clippy_rebuilt_in_cargos_own_words() {
         "{again}"
     );
 }
+
+#[test_id(t0sx60l)]
+#[test]
+fn a_tally_of_another_scope_rebuilds_no_dependency() {
+    let f = fixture("tally-scope", "pub fn one() {}\n");
+    let unify = spira_config::unit_tier::UNIFIER_PACKAGE;
+    let manifest = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}")
+    };
+    let extra = "[dependencies]\nshared = { path = \"../shared\", features = [\"extra\"] }\n";
+    write(
+        &f.repo,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"spira-runtime\", \"linked\", \"other\", \"shared\", \"unify\"]\nresolver = \"2\"\n",
+    );
+    for (dir, name, rest) in [
+        ("shared", "shared", "[features]\nextra = []\n"),
+        ("linked", "linked", "[dependencies]\nshared = { path = \"../shared\" }\n"),
+        ("other", "other", extra),
+        ("unify", unify, extra),
+    ] {
+        write(&f.repo, &format!("{dir}/Cargo.toml"), &manifest(name, rest));
+        write(&f.repo, &format!("{dir}/src/lib.rs"), "");
+    }
+    write(
+        &f.repo,
+        "spira-runtime/Cargo.toml",
+        &manifest(
+            "spira-runtime",
+            "[dependencies]\nlinked = { path = \"../linked\" }\nother = { path = \"../other\" }\n",
+        ),
+    );
+    let lock = Command::new(env!("CARGO"))
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(&f.repo)
+        .env("CARGO_HOME", f.dir.join("cargo-home"))
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+    git(&f.repo, &["add", "-A"]);
+    git(&f.repo, &["commit", "-q", "-m", "workspace"]);
+
+    let mut compiled = Vec::new();
+    for member in ["linked", "other"] {
+        git(&f.repo, &["branch", "-f", "local/main", "HEAD"]);
+        write(&f.repo, &format!("{member}/src/lib.rs"), "pub fn two() {}\n");
+        git(&f.repo, &["commit", "-q", "-am", member]);
+        let (rc, said, built) = tally(&f);
+        assert_eq!(rc, 0, "{said}");
+        assert!(said.contains("checked 1 crates"), "{said}");
+        compiled = built;
+    }
+
+    assert_eq!(compiled, ["other"]);
+}

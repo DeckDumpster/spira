@@ -373,7 +373,7 @@ pub fn adopt(
                 }
                 // With no record nothing would judge the nested units, so they stay behind.
                 if beside.join(RECORD[0]).is_file() {
-                    let _ = fs::remove_dir(beside.join(NESTED));
+                    // Over the empty directory: an entry without one leaves it standing.
                     let _ = fs::rename(claimed.join(NESTED), beside.join(NESTED));
                 }
             }
@@ -1498,6 +1498,20 @@ mod tests {
         warm_start(&root, "r", &dest, &tree, &|_| true, &|_| Ok(())).unwrap();
         let nested = root.join("dest").join(NESTED);
         assert!(nested.join("debug/deps/libx.rlib").is_file());
+    }
+
+    #[test_id(tjd4vc9)]
+    #[test]
+    fn adopting_an_entry_with_no_nested_build_leaves_the_trees_own_directory() {
+        let t = testkit::TempDir::new("gate-warm-nested-absent");
+        let root = t.path().join("root");
+        let (tree, commit) = donor(t.path(), "a", true);
+        fs::remove_dir_all(root.join("a").join(NESTED)).unwrap();
+        assert!(donate(&root, "r", &root.join("a/debug"), &commit, &tree));
+        let dest = empty_dest(&root);
+        warm_start(&root, "r", &dest, &tree, &|_| true, &|_| Ok(())).unwrap();
+        assert!(dest.join("deps/libx.rlib").is_file());
+        assert!(root.join("dest").join(NESTED).is_dir());
     }
 
     #[test_id(tia0ovg)]

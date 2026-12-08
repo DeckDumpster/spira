@@ -7,8 +7,8 @@ command that selects `spira-unify` as well resolves the same features whatever e
 
 ## Interface
 
-The [gate](../gate/README.md)'s unit composition, `testenv`'s unit tier and `work test` add `-p spira-unify`
-when the workspace has the member. It has no tests and no program.
+The [gate](../gate/README.md)'s unit composition and `spawn-tally` fence, `testenv`'s unit tier and `work test`
+add `-p spira-unify` when the workspace has the member. It has no tests and no program.
 
 ## State it owns
 
