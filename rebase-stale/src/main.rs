@@ -85,7 +85,7 @@ fn bead_repo(repo_arg: Option<&str>, seam: &LibSeam) -> Option<(String, PathBuf)
         .filter(|n| !n.is_empty())
         .map(str::to_string)
         .or_else(|| seam.home_repo().ok())?;
-    let path = PathBuf::from(seam.repo(&name).ok()?.path);
+    let path = seam.repo(&name).ok()?.path;
     Some((name, path))
 }
 
