@@ -194,8 +194,12 @@ type RoundValues = Box<dyn Fn() -> Result<spira_pub::Values, String> + Send + Sy
 
 impl Loom {
     pub fn new(cfg: Config) -> Loom {
-        Loom::with_limits(cfg, Arc::new(spira_config::process::fresh))
-            .reading_rounds(spira_pub::round::mirror("loom", spira_config::process::cfg))
+        let rounds = spira_pub::round::mirror("loom", spira_config::process::cfg);
+        // Only a mirror's first read waits, so it is taken here and never by a request.
+        if let Err(e) = rounds() {
+            eprintln!("loom: no round progress yet: {e}");
+        }
+        Loom::with_limits(cfg, Arc::new(spira_config::process::fresh)).reading_rounds(rounds)
     }
 
     pub fn with_limits(cfg: Config, limits: Limits) -> Loom {

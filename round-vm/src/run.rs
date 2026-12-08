@@ -26,7 +26,7 @@ use crate::template::Record;
 pub const ON_HOST: &str = "-";
 
 pub const RUN_USAGE: &str =
-    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--lint-batch <id>] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host)] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
+    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--progress-batch <id>] [--lint-batch <id>] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host)] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
@@ -47,6 +47,9 @@ pub struct RunArgs {
     /// A batch whose members the lint is also told, and whose pass this run does not record: the
     /// caller's own batch, or the unlanded one a staged round's tree is stacked on.
     pub lint_batch: Option<String>,
+    /// The caller's own batch, whose `round/` topic a pass this run does not record says its
+    /// progress on.
+    pub progress_batch: Option<String>,
     pub round_repo: Option<String>,
     /// Words of a command run with each suite's name appended, the moment that suite goes red.
     pub on_red: Option<Vec<String>>,
@@ -105,6 +108,7 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
             "--base" => r.base = Some(val()?).filter(|v| !v.is_empty()),
             "--round-batch" => r.round_batch = Some(val()?).filter(|v| !v.is_empty()),
             "--lint-batch" => r.lint_batch = Some(val()?).filter(|v| !v.is_empty()),
+            "--progress-batch" => r.progress_batch = Some(val()?).filter(|v| !v.is_empty()),
             "--round-repo" => r.round_repo = Some(val()?).filter(|v| !v.is_empty()),
             "--on-red" => {
                 r.on_red = Some(val()?.split_whitespace().map(String::from).collect())
@@ -2756,10 +2760,12 @@ pub struct RunEnv<'a> {
     pub host_plan: Option<&'a crate::host::HostPlan>,
 }
 
-/// The batch whose `round/` topic the pass's progress is said on. A run that is told only whose
-/// members to lint records nothing, and is its caller's own round's pass all the same.
+/// The batch whose `round/` topic the pass's progress is said on: the one it records on, or the
+/// one its caller names.
 pub fn topic_batch(args: &RunArgs) -> Option<&str> {
-    args.round_batch.as_deref().or(args.lint_batch.as_deref())
+    args.round_batch
+        .as_deref()
+        .or(args.progress_batch.as_deref())
 }
 
 /// Writes a pass boundary onto the round's batch row.
@@ -10151,6 +10157,7 @@ mod tests {
     fn a_stacked_rounds_lint_is_told_the_members_of_both_batches() {
         let stacked = |a| RunArgs {
             lint_batch: Some("r-parent".into()),
+            progress_batch: None,
             ..a
         };
         let (_home, argv, said) = lint_step(FakeRecorder::default(), stacked);
@@ -10166,6 +10173,7 @@ mod tests {
     fn a_stacked_rounds_lint_judges_no_partial_member_set() {
         let stacked = |a| RunArgs {
             lint_batch: Some("r-parent".into()),
+            progress_batch: None,
             ..a
         };
         for gone in ["r-parent", "r-1"] {
@@ -11349,11 +11357,12 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
 
     #[test_id(tj8fkm8)]
     #[test]
-    fn a_pass_told_only_whose_members_to_lint_says_its_progress_for_that_round() {
+    fn a_pass_it_does_not_record_says_its_progress_for_the_batch_its_caller_names() {
         let said = phases_said(|fx| RunArgs {
             round_batch: None,
             round_repo: None,
-            lint_batch: Some("r-own".into()),
+            lint_batch: Some("r-parent".into()),
+            progress_batch: Some("r-own".into()),
             ..round_args(fx)
         });
         assert!(

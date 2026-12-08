@@ -853,16 +853,18 @@ fn a_delivery_stall_pages_when_the_round_reports_a_failed_action_despite_a_fresh
     );
 }
 
+fn woken_row() -> runtime::event::Registration {
+    spira_runtime::waking(
+        acc::row(spira_runtime::tasks::e::watch_transitions::NAME),
+        &acc::pinned_settings(&[]).unwrap(),
+        WatchTransitions::new(config()).registration(),
+    )
+}
+
 /// The row as the engine hosts it, so a delivered topic wakes it.
 fn hosted_over(world: Arc<Mutex<Snapshot>>) -> TaskRig {
     let (_, stream, kind) = WatchTransitions::boot();
-    let s = acc::pinned_settings(&[]).unwrap();
-    let woken = spira_runtime::waking(
-        acc::row(spira_runtime::tasks::e::watch_transitions::NAME),
-        &s,
-        WatchTransitions::new(config()).registration(),
-    );
-    let mut r = TaskRig::new(1, woken)
+    let mut r = TaskRig::new(1, woken_row())
         .unwrap()
         .with_sweep()
         .double(OBSERVE, move |input| {
@@ -925,6 +927,31 @@ fn a_delivered_round_progress_becomes_the_owner_and_a_stalled_detail_is_its_fail
     );
     round_progress_said(&mut r, beating, "stalled: no progress in 300s");
     assert_eq!(delivery(&r), 1, "{:?}", stalls(&r));
+}
+
+#[test_id(tbf4nc5)]
+#[test]
+fn the_round_heard_before_a_restart_still_owns_the_delivery_edge_after_it() {
+    let world = Arc::new(Mutex::new(healthy(T0)));
+    let mut r = hosted_over(world.clone());
+    round_progress_said(&mut r, T0 + 100 * HOUR, "VM 109 ready");
+    let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(
+        &r,
+        spira_runtime::tasks::e::watch_transitions::NAME,
+    );
+    assert!(rows.iter().any(|k| k == "round"), "{rows:?}");
+    r.reopen(woken_row()).unwrap();
+    *world.lock().unwrap() = stuck_delivery(T0);
+    let observes = |r: &TaskRig| r.requested().iter().filter(|q| q.name == OBSERVE).count();
+    let before = observes(&r);
+    r.boot_again().unwrap();
+    r.advance(HOUR * 1000).unwrap();
+    assert!(observes(&r) > before, "the restarted row observed");
+    assert!(
+        !stalls(&r).iter().any(|l| l.contains(DELIVERY_EDGE)),
+        "{:?}",
+        stalls(&r)
+    );
 }
 
 fn rounds_in(repo: &str, n: u64) -> BTreeMap<String, u64> {

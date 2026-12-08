@@ -2205,6 +2205,7 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
         name: "events",
         drop: &[],
     },
+    runtime::rows::Part::Field("round"),
 ];
 
 impl Handler for WatchTransitions {

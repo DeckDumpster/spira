@@ -383,6 +383,64 @@ fn an_open_round_is_republished_to_a_broker_that_lost_it() {
     );
 }
 
+/// The round runner's publisher.
+#[cfg(feature = "integration")]
+fn runner_on(socket: &std::path::Path) -> spira_pub::Publisher {
+    let clock = std::sync::Arc::new(ports::VirtualClock::new(0));
+    let mut options = spira_pub::Options::new(socket, clock, Box::new(ports::SeededRng::new(2)));
+    options.connect_deadline = std::time::Duration::from_secs(3600);
+    let publisher = spira_pub::Publisher::with("round-vm", options).unwrap();
+    publisher.connect().unwrap();
+    publisher
+}
+
+#[cfg(feature = "integration")]
+#[test_id(thee0ze)]
+#[test]
+fn a_later_event_of_an_open_round_is_retained_with_the_runners_progress_beside_it() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = round_world();
+    t.rounds = bus_up_on(broker.socket());
+    *t.scripts.round_vm.borrow_mut() = RunOut::default();
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b"]), 0);
+    let batch = batch_of(&t);
+    let said = spira_pub::round::say_progress(
+        &runner_on(broker.socket()),
+        &t.dir.join("run"),
+        &batch,
+        &serde_json::json!({"phase": "suites"}),
+    );
+    assert_eq!(said, Ok(true));
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    let held = broker.retained(&format!("round/spira/{batch}"));
+    let value: serde_json::Value = serde_json::from_str(&held[0].1).unwrap();
+    assert_eq!(
+        (value["kind"].as_str(), value["progress"]["phase"].as_str()),
+        (Some("green"), Some("suites")),
+        "{value}"
+    );
+}
+
+#[cfg(feature = "integration")]
+#[test_id(thxg9nj)]
+#[test]
+fn progress_said_after_a_land_restores_nothing_on_the_cleared_topic() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = round_world();
+    t.rounds = bus_up_on(broker.socket());
+    let (batch, codes) = a_green_round(&t);
+    assert_eq!(codes, [0, 0, 0], "{}", t.err());
+    let said = spira_pub::round::say_progress(
+        &runner_on(broker.socket()),
+        &t.dir.join("run"),
+        &batch,
+        &serde_json::json!({"phase": "done"}),
+    );
+    assert_eq!(said, Ok(false));
+    assert_eq!(broker.retained("round/#"), Vec::<(String, String)>::new());
+}
+
 #[cfg(feature = "integration")]
 #[test_id(t1hoovu)]
 #[test]
