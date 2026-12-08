@@ -4,11 +4,9 @@
 //!
 //! Observe stats a few files, the tmux socket and the change stamp `<run>/cockpit.moved` that
 //! tmux hooks touch, and starts no program and reads no `/proc`. It runs when one of those files,
-//! the tmux socket directory, the config layers or its unit changes, at boot plus
-//! [`BOOT_DELAY_MS`], and when the last start turns `COCKPIT_CLIENT_IDLE_SECS` old (idle-client
-//! detach), never because time passed. Decide starts the unit on the
-//! first tick, when the observation differs from the one the last start ran against, or when the
-//! last start is older than that limit. The carry is that
+//! the tmux socket directory, the config layers or its unit changes, and at boot plus
+//! [`BOOT_DELAY_MS`], never because time passed. Decide starts the unit on the first tick and
+//! when the observation differs from the one the last start ran against. The carry is that
 //! observation and the time of the start, recorded when the start is asked, so a failed run is
 //! not retried until an input moves; the red stays on the unit and in `run/cockpit-heal.log`.
 
@@ -64,21 +62,9 @@ pub struct Carry {
     pub started_ms: u64,
 }
 
-fn idle_ms(idle_secs: i64) -> u64 {
-    u64::try_from(idle_secs).unwrap_or(0).saturating_mul(1000)
-}
-
-/// The pure decision: the unit starts on the first tick, on a moved observation, or when the
-/// held start is older than the idle-client limit (never when it is 0).
+/// The pure decision: the unit starts on the first tick and on a moved observation.
 pub fn decide(carry: &Carry, obs: &Observation, now_ms: u64) -> (Carry, Vec<EffectSpec>) {
-    let idle_ms = idle_ms(obs.conf.idle_secs);
-    let due = match &carry.held {
-        None => true,
-        Some(held) => {
-            held != obs || (idle_ms > 0 && now_ms.saturating_sub(carry.started_ms) >= idle_ms)
-        }
-    };
-    if !due {
+    if carry.held.as_ref() == Some(obs) {
         return (carry.clone(), vec![]);
     }
     let input = serde_json::to_string(&UnitHandle::named(UNIT)).unwrap_or_default();
@@ -150,12 +136,6 @@ pub fn files(_: &crate::Settings) -> Vec<std::path::PathBuf> {
         .unwrap_or_default()
 }
 
-/// The idle-client detach: when the start `carry` holds turns `idle_secs` old, if it ever does.
-pub fn detach_at(carry: &Carry) -> Option<u64> {
-    let idle = idle_ms(carry.held.as_ref()?.conf.idle_secs);
-    (idle > 0).then(|| carry.started_ms + idle)
-}
-
 /// The observe runner: the cockpit's own conf, as `layout` resolves it.
 pub fn observe() -> Result<String, String> {
     let obs = observe_at(&cockpit_ops::layout::Conf::from_env()?)?;
@@ -211,9 +191,7 @@ impl Handler for CockpitEnsure {
             return vec![];
         };
         let (next, acts) = decide(&carry, &obs, ev.at);
-        let mut out = pattern::commands(STATE, &carry, &next, acts);
-        out.extend(detach_at(&next).map(|at| Command::Due { at }));
-        out
+        pattern::commands(STATE, &carry, &next, acts)
     }
 }
 
@@ -312,18 +290,57 @@ pub(crate) mod tests {
         );
     }
 
-    #[test_id(txucole)]
+    fn answered(view: &mut Projection, n: u32, at: u64, o: &Observation) -> Vec<Command> {
+        let event = |id: String, kind: EventKind, cause: Option<EventId>| Event {
+            id: EventId(id),
+            stream: StreamKey(STREAM.into()),
+            kind,
+            at,
+            cause,
+            correlation: CorrelationId("c".into()),
+        };
+        let spec = serde_json::json!({"spec": {"name": OBSERVE}}).to_string();
+        let asked = event(
+            format!("r{n}"),
+            EventKind::new(EFFECT_REQUESTED, &spec),
+            None,
+        );
+        view.push(&asked);
+        let body = serde_json::to_string(o).unwrap();
+        let answer = event(
+            format!("a{n}"),
+            EventKind::new(EFFECT_SUCCEEDED, &body),
+            Some(asked.id),
+        );
+        view.push(&answer);
+        let out = CockpitEnsure.handle(&Ctx::new(at, 0), view, &answer);
+        for (i, c) in out.iter().enumerate() {
+            if let Command::Emit(kind) = c {
+                view.push(&event(format!("s{n}.{i}"), kind.clone(), None));
+            }
+        }
+        out
+    }
+
+    #[test_id(thecha6)]
     #[test]
-    fn a_start_older_than_the_client_idle_limit_starts_once_and_never_when_the_limit_is_zero() {
-        let o = obs();
-        let limit_ms = o.conf.idle_secs as u64 * 1000;
-        assert_eq!(starts(&held(&o), &o, NOW + limit_ms - 1), 0);
-        let (next, acts) = decide(&held(&o), &o, NOW + limit_ms);
-        assert_eq!(acts.len(), 1);
-        assert_eq!(starts(&next, &o, NOW + limit_ms + 60_000), 0);
-        let mut off = o.clone();
-        off.conf.idle_secs = 0;
-        assert_eq!(starts(&held(&off), &off, NOW + 10 * limit_ms), 0);
+    fn an_unchanged_observation_hours_after_a_start_arms_no_deadline_and_starts_nothing() {
+        // (unit starts asked, deadlines armed)
+        let asked = |out: Vec<Command>| {
+            let (mut starts, mut dues) = (0, vec![]);
+            for c in out {
+                match c {
+                    Command::Effect(e) if e.name == UNIT_START_INSTALLED => starts += 1,
+                    Command::Due { at } => dues.push(at),
+                    _ => {}
+                }
+            }
+            (starts, dues)
+        };
+        let mut view = Projection::default();
+        let first = asked(answered(&mut view, 1, NOW, &obs()));
+        let later = asked(answered(&mut view, 2, NOW + 7 * 3_600_000, &obs()));
+        assert_eq!((first, later), ((1, vec![]), (0, vec![])));
     }
 
     #[test_id(tlr5ye8)]

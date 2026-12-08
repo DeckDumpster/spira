@@ -41,13 +41,13 @@ by index. A separate `cockpit` session holds a linked copy of `brain`'s first wi
 operator attaches to; `rebuild` creates it.
 
 Healing is done by `layout ensure`, run as `cockpit-ensure.service`. The scheduler's `cockpit.ensure` task
-decides when. Once a minute it reads, without starting a program: the tmux server processes, their direct
-children and the tmux clients (pid and start time, from `/proc`); whether `<run>/cockpit.down` exists; the
-modification times of `<release>/bin/lc-view` and `<release>/bin/layout`; and the four configuration values
-for the ops pane width, mouse, clipboard and the idle-client limit. It starts the unit on its
-first tick, when that observation differs from the one the last start ran against, or when the last start
-is older than the idle-client limit. So a killed pane, a new client, a new release or a changed setting
-each cause one pass, and a failed pass is not repeated until something observed moves.
+decides when. On a look it reads, without starting a program: the tmux socket's identity; the
+modification time of `<run>/cockpit.moved`; whether `<run>/cockpit.down` exists; the modification times of
+`<release>/bin/lc-view` and `<release>/bin/layout`; and the four configuration values for the ops pane
+width, mouse, clipboard and the idle-client limit. It starts the unit on its first tick, and afterwards
+only when that observation differs from the one the last start ran against. So a killed pane, a new
+client, a new release or a changed setting each cause one pass, and a failed pass is not repeated until
+something observed moves.
 
 A pass over a healthy layout is one tmux read and no writes. `layout down` leaves the marker so a
 deliberately removed dashboard is not rebuilt. `layout ensure` also installs tmux hooks that touch

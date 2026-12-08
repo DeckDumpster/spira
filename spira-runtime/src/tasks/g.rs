@@ -2058,56 +2058,20 @@ mod tests {
     fn cockpit_ensure_looks_first_at_boot_plus_its_delay_and_not_before() {
         let w = planted();
         let r = row(cockpit_ensure::NAME);
-        let mut rig = rig_with(r, &w.s, |_| Ok(observation_with_idle(0)));
+        let mut rig = rig_with(r, &w.s, |_| Ok(observation_with_idle(21_600)));
         assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 0, "nothing at boot");
         rig.advance(cockpit_ensure::BOOT_DELAY_MS - 1).unwrap();
         assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 0);
         rig.advance(1).unwrap();
         assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 1);
-        rig.advance(3_600_000).unwrap();
+        rig.advance(7 * 3_600_000).unwrap();
         assert_eq!(
             (
                 asked(&rig, cockpit_ensure::OBSERVE),
                 asked(&rig, runtime::units::UNIT_START_INSTALLED)
             ),
             (1, 1),
-            "an hour with nothing moved asks for nothing more"
-        );
-    }
-
-    #[test_id(t8dw2fj)]
-    #[test]
-    fn cockpit_ensure_detaches_an_idle_client_when_its_last_start_turns_the_limit_old_and_not_before(
-    ) {
-        let w = planted();
-        let r = row(cockpit_ensure::NAME);
-        let idle_secs = 7_200;
-        let mut rig = rig_with(r, &w.s, move |_| Ok(observation_with_idle(idle_secs)));
-        rig.advance(cockpit_ensure::BOOT_DELAY_MS).unwrap();
-        assert_eq!(
-            asked(&rig, runtime::units::UNIT_START_INSTALLED),
-            1,
-            "the first look starts the unit"
-        );
-        let started = rig.now();
-        rig.advance(idle_secs as u64 * 1000 - 1).unwrap();
-        assert_eq!(
-            (
-                asked(&rig, cockpit_ensure::OBSERVE),
-                asked(&rig, runtime::units::UNIT_START_INSTALLED)
-            ),
-            (1, 1),
-            "nothing before the limit"
-        );
-        rig.advance(1).unwrap();
-        assert_eq!(rig.now(), started + idle_secs as u64 * 1000);
-        assert_eq!(
-            (
-                asked(&rig, cockpit_ensure::OBSERVE),
-                asked(&rig, runtime::units::UNIT_START_INSTALLED)
-            ),
-            (2, 2),
-            "the limit starts it again"
+            "seven hours with nothing moved asks for nothing more"
         );
     }
 
