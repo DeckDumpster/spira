@@ -65,7 +65,7 @@ path = "tests/launchers_as_launched.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["bead/integration", "ctx-meter/integration", "hel/integration", "mail/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "release/integration", "cockpit-collect/integration"]
+integration = ["bead/integration", "ctx-meter/integration", "hel/integration", "mail/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "release/integration", "cockpit-collect/integration"]
 
 [dependencies]
 crossterm = "0.28"
@@ -92,3 +92,4 @@ cockpit-collect = { path = "../../cockpit-collect" }
 release = { path = "../../release" }
 spira-test-id = { path = "../../spira-test-id" }
 testkit = { path = "../../testkit" }
+spira-pub = { path = "../../spira-pub" }

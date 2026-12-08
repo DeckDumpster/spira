@@ -2273,8 +2273,8 @@ mod tests {
         let declared = c::hel_sweep::files(&s);
         let mut watch = crate::sources::watch::platform().unwrap();
         watch.add_all(&run).unwrap();
-        // Written before the source starts, so all four are in its first batch.
-        for name in ["cockpit.env", "dwarf-builder-x.lease", "hold-x.pid"] {
+        // Written before the source starts, so both are in its first batch.
+        for name in ["dwarf-builder-x.lease", "hold-x.pid"] {
             std::fs::write(run.join(name), "1").unwrap();
         }
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
@@ -2290,7 +2290,6 @@ mod tests {
             [run.join("hold-x.pid").to_string_lossy().into_owned()]
         );
         for (name, wakes) in [
-            ("cockpit.env", 0),
             ("dwarf-builder-x.lease", 0),
             ("hold-x.pid", 1),
             ("hold-x.unit", 1),

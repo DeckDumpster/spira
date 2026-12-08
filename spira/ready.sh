@@ -346,7 +346,8 @@ fi
 echo ""
 echo "cockpit"
 # =============================================================================
-_rdy_snap="$SPIRA_RUN/cockpit.env"
+_rdy_snap="cockpit/snapshot"
+_rdy_have_snap() { timeout 5 cockpit-collect snapshot >/dev/null 2>&1; }
 _rdy_stale_s="${SPIRA_COCKPIT_STALE_S:-120}"
 _rdy_first_wait_s="${SPIRA_COCKPIT_FIRST_WRITE_WAIT_S:-60}"
 _ckp_unit="$(spira_unit cockpit service)"
@@ -361,21 +362,21 @@ if [ "$_ckp_unit" = "?" ] && [ "$_ckp_tmux_up" = "0" ]; then
     # snapshot is not late — it was never expected (same rule as loom's skip).
     SKIP "cockpit not installed — no unit and no tmux server"
 else
-    # Snapshot freshness: a missing or stale cockpit.env means the collector has stopped.
+    # Snapshot freshness: a missing or stale snapshot means the collector has stopped.
     # Check before pane checks — a pane that cannot read a snapshot is useless even if present.
     _rdy_waited=0
-    while [ ! -f "$_rdy_snap" ] && [ "$_rdy_waited" -lt "$_rdy_first_wait_s" ]; do
+    while ! _rdy_have_snap && [ "$_rdy_waited" -lt "$_rdy_first_wait_s" ]; do
         sleep 1
         _rdy_waited=$(( _rdy_waited + 1 ))
     done
-    if [ ! -f "$_rdy_snap" ] && [ "$_rdy_first_wait_s" = "0" ]; then
-        WARN "halted: collector not running — no cockpit snapshot at $_rdy_snap" \
+    if ! _rdy_have_snap && [ "$_rdy_first_wait_s" = "0" ]; then
+        WARN "halted: collector not running — no cockpit snapshot on $_rdy_snap" \
              "The world is halted, so $_ckp_unit is not started. Resume the world."
-    elif [ ! -f "$_rdy_snap" ]; then
-        FAIL "no cockpit snapshot at $_rdy_snap after ${_rdy_waited}s — collector $_ckp_unit has not written" \
+    elif ! _rdy_have_snap; then
+        FAIL "no cockpit snapshot on $_rdy_snap after ${_rdy_waited}s — collector $_ckp_unit has not written" \
              "Check: systemctl --user status $_ckp_unit"
     else
-        # The snapshot is written only when a value changes, so its mtime says nothing: the
+        # The snapshot is published only when a value changes, so it says nothing of its age: the
         # writer is alive by its task's last fire. No answer is stale.
         _rdy_snap_age="$(timeout 5 world cockpit-age 2>/dev/null)"
         if [ -z "$_rdy_snap_age" ]; then

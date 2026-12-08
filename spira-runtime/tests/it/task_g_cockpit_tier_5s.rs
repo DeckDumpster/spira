@@ -301,6 +301,7 @@ mod document {
         pool: PathBuf,
         answers: Answers,
         fx: Effects,
+        broker: testkit::broker::Broker,
     }
 
     fn live(rows: &[(&str, &str)]) -> String {
@@ -316,6 +317,7 @@ mod document {
         );
         std::fs::create_dir_all(&run).unwrap();
         std::fs::create_dir_all(&state).unwrap();
+        let broker = testkit::broker::Broker::up();
         let socket = dir.join("lc.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let answers: Answers = Arc::new(Mutex::new(BTreeMap::new()));
@@ -348,8 +350,21 @@ mod document {
             cockpit_view_dir: view.clone(),
             ..World::default()
         };
+        let at = broker.socket().to_path_buf();
+        let dial = spira_runtime::compose::Dial::new(move |name| {
+            spira_pub::Publisher::with(
+                name,
+                spira_pub::Options::new(
+                    &at,
+                    Arc::new(runtime::ports::VirtualClock::new(0)),
+                    Box::new(ports::SeededRng::new(1)),
+                ),
+            )
+        });
         let fx = Effects {
             world,
+            dial,
+            snapshot_broker: Some(broker.socket().to_path_buf()),
             units: Some(units),
             vm_pool: Some(Arc::new(vm_pool)),
             ..Effects::default()
@@ -365,6 +380,7 @@ mod document {
             pool,
             answers,
             fx,
+            broker,
         }
     }
 
@@ -485,7 +501,7 @@ mod document {
 
     #[test_id(twhkgl2)]
     #[test]
-    fn a_cockpit_env_change_from_another_tier_reaches_the_view_on_the_next_run() {
+    fn a_snapshot_published_by_another_tier_reaches_the_view_on_the_next_run() {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         let r = rig("cockpit-document-env-change");
         const T: u64 = 1_800_000_000;
@@ -493,11 +509,19 @@ mod document {
         at(0);
         let before = read(&r.view);
         assert_ne!(before.inflight.seg, "\u{2699} 3 dwarves");
-        std::fs::write(
-            r.run.join("cockpit.env"),
-            "SP_INFLIGHT_SEG='\u{2699} 3 dwarves'\nSP_RATELIM_7D_PCT='42'\n",
-        )
-        .unwrap();
+        // The tier's own publish must not land over the value retained next.
+        let own = r.fx.cockpit_topics.get().and_then(Option::as_ref);
+        own.unwrap().flush(Duration::from_secs(30)).unwrap();
+        let body = "SP_INFLIGHT_SEG='\u{2699} 3 dwarves'\nSP_RATELIM_7D_PCT='42'\n";
+        testkit::broker::retain(
+            r.broker.socket(),
+            &[(
+                "cockpit/snapshot".into(),
+                spira_pub::cockpit::payload(body).to_string(),
+            )],
+        );
+        spira_pub::cockpit::read_when(r.broker.socket(), Duration::from_secs(30), |s| s == body)
+            .unwrap();
         at(5);
         let after = read(&r.view);
         assert_eq!(after.inflight.seg, "\u{2699} 3 dwarves");
@@ -515,9 +539,24 @@ mod document {
         let refused = cockpit::run_publish(&r.fx, "", &publish).unwrap_err();
         assert!(refused.contains("XDG_RUNTIME_DIR"), "{refused}");
         assert!(
-            !r.run.join("cockpit.env").exists(),
-            "the env file waits for the document's directory too"
+            r.fx.cockpit_topics.get().is_none(),
+            "the snapshot waits for the document's directory too"
         );
+    }
+
+    #[test_id(tc4ww2f)]
+    #[test]
+    fn a_snapshot_the_publisher_refuses_fails_the_publish() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        let r = rig("cockpit-document-refused-snapshot");
+        let input = format!("SP_BIG={}\n", "x".repeat(spira_pub::MAX_PAYLOAD));
+        let publish = EffectSpec::keyed(PUBLISH, "k", &input, 1_000);
+        let refused = cockpit::run_publish(&r.fx, "", &publish).unwrap_err();
+        assert!(refused.contains("cockpit/snapshot"), "{refused}");
+        assert!(!cockpit_collect::tiers::published(
+            &r.run,
+            "cockpit-tier-5s"
+        ));
     }
 
     #[test_id(tfga3he)]

@@ -232,6 +232,7 @@ pub static TASKS: &[Task] = &[
             spira_pub::topics::GATE_JOBS,
             super::ALL_REF_TOPICS,
             spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::COCKPIT_SNAPSHOT,
         ],
         period: None,
         effects: watch_tower::EFFECTS,
@@ -271,8 +272,6 @@ fn skew_files(s: &Settings) -> Vec<PathBuf> {
 fn tower_files(s: &Settings) -> Vec<PathBuf> {
     let run = &s.world.run_dir;
     let mut files: Vec<PathBuf> = [
-        "cockpit/cockpit.env",
-        "cockpit.env",
         "gate.log",
         "gate-yield",
         "noverdict",
@@ -702,6 +701,27 @@ mod tests {
             watch_tower::WatchTower::new(tower_config()).registration(),
             Ok(serde_json::to_string(&snap).unwrap()),
         )
+    }
+
+    #[test_id(tzfmlhz)]
+    #[test]
+    fn watch_tower_runs_when_a_cockpit_snapshot_is_published() {
+        let mut rig = tower(watch_tower::Snapshot {
+            snap_age_s: Some(1),
+            failed_units: Some(vec![]),
+            ..Default::default()
+        });
+        let wait = |rig: &mut TaskRig| rig.advance(watch_tower::CADENCE_MS).unwrap();
+        wait(&mut rig);
+        assert_eq!(observes(&rig), 1, "the clock alone asks nothing");
+        let published = runtime::TopicChanged {
+            topic: spira_pub::topics::COCKPIT_SNAPSHOT.into(),
+            payload: "\"SP_AT='1'\"".into(),
+        };
+        rig.deliver(runtime::TOPIC_STREAM, published.kind())
+            .unwrap();
+        wait(&mut rig);
+        assert_eq!(observes(&rig), 2);
     }
 
     #[test_id(trqms9k)]

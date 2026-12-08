@@ -16,14 +16,10 @@ fn run_files(s: &Settings) -> Vec<PathBuf> {
     vec![run.clone(), run.join(spira_config::stack_conflict::DIR)]
 }
 
-/// The run directory files the watchdog, the reconciler and the cockpit tiers rewrite on their own cadence, none of which a row declaring the run directory decides from.
+/// The run directory files the watchdog and the reconciler rewrite on their own cadence, none of which a row declaring the run directory decides from.
 pub fn idle_writes(s: &Settings) -> Vec<PathBuf> {
-    let run = &s.world.run_dir;
-    vec![run.join(watchdog::RESTARTS_FILE), run.join(COCKPIT_ENV)]
+    vec![s.world.run_dir.join(watchdog::RESTARTS_FILE)]
 }
-
-/// The cockpit snapshot every tier publishes into.
-pub const COCKPIT_ENV: &str = "cockpit.env";
 
 fn sweep_target_files(s: &Settings) -> Vec<PathBuf> {
     let roots = s

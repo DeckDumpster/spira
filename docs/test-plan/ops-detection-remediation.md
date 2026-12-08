@@ -19,7 +19,7 @@ The harness watches its own pipeline and turns each observed problem into **exac
 piece of tracked work. It does not stay silent, and it does not flood.
 
 Detectors each read one kind of evidence:
-- **watchtower**: cockpit.env, landstate, gate.log and lapse records.
+- **watchtower**: cockpit/snapshot, landstate, gate.log and lapse records.
 - **Heimdall**: the sentinel log, DB reachability and the systemd restart count.
 - **strand**: ready beads against live dwarves.
 - **census**: bump_* and reopen events.

@@ -186,7 +186,7 @@ the diagnosis.
 
 **Before closing, re-read the value the watcher reads and verify it has cleared:**
 
-    grep -E 'SP_UNSENT_OLDEST_H|SP_UNADOPTED|SP_QUEUE_STALL' "$SPIRA_RUN/cockpit.env" 2>/dev/null
+    cockpit-collect snapshot | grep -E 'SP_UNSENT_OLDEST_H|SP_UNADOPTED|SP_QUEUE_STALL'
 
 `SP_UNSENT_OLDEST_H` holds the epoch second its age counts from (`0`: none); the age in hours
 is `($(date +%s) - value) / 3600`. `SP_UNSENT_OLDEST_BRANCH` and `SP_UNSENT_OLDEST_REPO` name

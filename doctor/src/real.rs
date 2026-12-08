@@ -570,11 +570,8 @@ impl World for Real {
         spira_config::ticked::tasks(&[spira_config::scheduler_link::COCKPIT_WRITER_TASK]).ok()
     }
 
-    fn file_age_secs(&self, p: &Path) -> Option<u64> {
-        let meta = std::fs::metadata(p).ok()?;
-        let modified = meta.modified().ok()?;
-        let now = std::time::SystemTime::now();
-        now.duration_since(modified).ok().map(|d| d.as_secs())
+    fn cockpit_snapshot(&self) -> Result<(), String> {
+        spira_pub::cockpit::read_configured(&spira_config::process::cfg).map(drop)
     }
 
     fn concierge_stray_holders(&self, concierge_sh: &Path) -> Vec<String> {

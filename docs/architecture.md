@@ -229,7 +229,6 @@ Read more: [messaging and law](components/messaging-and-law.md), [foundations](c
   tsd/                 observation families as JSON-lines files
   otel/                log records the collector tails
   lc-ship/             staged snapshots and revision-log runs awaiting upload
-  cockpit.env          the merged snapshot the panes and web view read
   world.halted         halt stamp; world.draining is the drain stamp
   watchdog-incident.json  the watchdog's open incident
 <queue_dir>/<repo>/    the queue directory: the per-repository lock, and key=value files for the

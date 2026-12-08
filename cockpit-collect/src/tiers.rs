@@ -3,7 +3,7 @@
 //! thread count is bounded by the tier registries' union) under its own timeout, and answers
 //! each probe's fragment by the supervisor's lifecycle (`ok`, `stale` with the last good
 //! values, `error`/`timeout` with none); [`publish`] writes one tier's merged `Kv` and merges
-//! every tier into `run/cockpit.env`, the pane's read contract.
+//! every tier into the snapshot on `cockpit/snapshot`, the readers' contract.
 //!
 //! Replaces the supervisor's child chain for these probes: no self re-exec, no `timeout`, no
 //! `cockpit-collect probe <name>`. A probe still running when asked again is skipped, not
@@ -16,6 +16,8 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use runtime::ports::cpu_charge::{self, Charge};
+use serde_json::Value;
+use spira_pub::topics::COCKPIT_SNAPSHOT;
 
 use crate::probes::inputs::{self, Key};
 use crate::probes::{self, Kv};
@@ -392,14 +394,24 @@ fn merged_tiers(dir: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Writes tier `tier`'s merged `Kv` (raw `KEY=value` lines) and merges every tier's into
-/// `run/cockpit.env`, quoted as the supervisor's merge quoted it, plus `SP_WRITER` and
-/// `SP_COLLECTOR_REV`; then [`apply_inflight`]. Answers the snapshot's path.
+/// The snapshot's way out: a topic and its payload, retained.
+pub type Outlet<'a> = dyn Fn(&str, &Value) -> Result<(), String> + 'a;
+
+/// The snapshot last sent under each run dir.
+fn sent() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, String>> {
+    static SENT: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+    SENT.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Writes tier `tier`'s merged `Kv` (raw `KEY=value` lines), merges every tier's into the
+/// snapshot, quoted, plus `SP_WRITER` and `SP_COLLECTOR_REV`, and sends it on
+/// `cockpit/snapshot` when it differs from the last one sent; then [`apply_inflight`].
 pub fn publish(
     run_dir: &Path,
     status_root: &Path,
     tier: &str,
     kv_text: &str,
+    send: &Outlet,
 ) -> Result<String, String> {
     if tier.is_empty() || tier.contains('/') {
         return Err(format!("not a tier name: {tier:?}"));
@@ -422,16 +434,17 @@ pub fn publish(
         .map(|s| s[..10].to_string())
         .unwrap_or_else(|| "unknown".into());
     out.push_str(&format!("SP_COLLECTOR_REV={}\n", quoting::self_quote(&rev)));
-    let snap = run_dir.join("cockpit.env");
-    write_atomic(&snap, &out)?;
+    if sent().get(run_dir) != Some(&out) {
+        send(COCKPIT_SNAPSHOT, &spira_pub::cockpit::payload(&out))?;
+        sent().insert(run_dir.to_path_buf(), out);
+    }
     apply_inflight(run_dir, status_root);
-    Ok(snap.display().to_string())
+    Ok(COCKPIT_SNAPSHOT.to_string())
 }
 
-/// Whether tier `tier`'s file and the merged snapshot are both there to be read.
+/// Whether tier `tier`'s file is there to be read and this process has sent a snapshot.
 pub fn published(run_dir: &Path, tier: &str) -> bool {
-    run_dir.join(TIER_DIR).join(format!("{tier}.env")).is_file()
-        && run_dir.join("cockpit.env").is_file()
+    run_dir.join(TIER_DIR).join(format!("{tier}.env")).is_file() && sent().contains_key(run_dir)
 }
 
 /// The in-flight segment of the last publish under each run dir.
@@ -861,19 +874,36 @@ mod tests {
 
     #[test_id(tb23owa)]
     #[test]
-    fn republishing_an_unchanged_tier_writes_no_snapshot_data() {
+    fn republishing_an_unchanged_tier_writes_and_sends_nothing() {
         let _env = testkit::env_read();
         let run = testkit::TempDir::new("tier-nowrite");
-        publish(run.path(), Path::new(""), "5s", "SP_A=1\n").unwrap();
+        let sends = std::cell::Cell::new(0);
+        let send = |_: &str, _: &Value| {
+            sends.set(sends.get() + 1);
+            Ok(())
+        };
+        publish(run.path(), Path::new(""), "5s", "SP_A=1\n", &send).unwrap();
         let before = ports::state::data_writes();
-        publish(run.path(), Path::new(""), "5s", "SP_A=1\n").unwrap();
-        assert_eq!(ports::state::data_writes(), before);
-        publish(run.path(), Path::new(""), "5s", "SP_A=2\n").unwrap();
+        publish(run.path(), Path::new(""), "5s", "SP_A=1\n", &send).unwrap();
+        assert_eq!((ports::state::data_writes(), sends.get()), (before, 1));
+        publish(run.path(), Path::new(""), "5s", "SP_A=2\n", &send).unwrap();
         assert_eq!(
-            ports::state::data_writes(),
-            before + 2,
-            "tier file and merged snapshot both changed"
+            (ports::state::data_writes(), sends.get()),
+            (before + 1, 2),
+            "the tier file is written and the snapshot sent"
         );
+    }
+
+    #[test_id(t1hgl1i)]
+    #[test]
+    fn a_snapshot_that_could_not_be_sent_is_not_published_and_is_sent_again() {
+        let _env = testkit::env_read();
+        let run = testkit::TempDir::new("tier-unsent");
+        let down = |_: &str, _: &Value| Err("no broker".to_string());
+        publish(run.path(), Path::new(""), "5s", "SP_A=1\n", &down).unwrap_err();
+        assert!(!published(run.path(), "5s"));
+        publish(run.path(), Path::new(""), "5s", "SP_A=1\n", &|_, _| Ok(())).unwrap();
+        assert!(published(run.path(), "5s"));
     }
 
     #[test_id(ttkrclv)]
@@ -1027,21 +1057,28 @@ mod tests {
     fn publish_merges_every_tier_into_the_snapshot() {
         let _env = testkit::env_read();
         let dir = testkit::TempDir::new("cc-tiers");
+        let last = std::cell::RefCell::new(String::new());
+        let send = |_: &str, v: &Value| {
+            *last.borrow_mut() = v.as_str().unwrap().to_string();
+            Ok(())
+        };
         publish(
             dir.path(),
             Path::new(""),
             "cockpit-tier-60s",
             "SP_SLOTS_LIVE=2\nSP_AT=9\n",
+            &send,
         )
         .unwrap();
-        let snap = publish(
+        publish(
             dir.path(),
             Path::new(""),
             "cockpit-tier-5s",
             "SP_AT=100\nSP_POISON=it's\nSP_STRAND_GHOST=7\n",
+            &send,
         )
         .unwrap();
-        let text = std::fs::read_to_string(&snap).unwrap();
+        let text = last.borrow().clone();
         assert!(
             text.contains("SP_AT='100'\n") && !text.contains("SP_AT='9'"),
             "the first tier by name wins a shared key: {text}"
@@ -1060,7 +1097,7 @@ mod tests {
             !dir.path().join("cockpit-history.csv").exists(),
             "no history is kept"
         );
-        assert!(publish(dir.path(), Path::new(""), "../x", "").is_err());
+        assert!(publish(dir.path(), Path::new(""), "../x", "", &send).is_err());
     }
 
     #[test_id(tnok430)]
@@ -1119,6 +1156,7 @@ mod tests {
             &status,
             "cockpit-tier-5s",
             "SP_INFLIGHT_SEG=2 in flight\n",
+            &|_, _| Ok(()),
         )
         .unwrap();
         let second = ino(&file);
@@ -1131,6 +1169,7 @@ mod tests {
             &status,
             "cockpit-tier-5s",
             "SP_INFLIGHT_SEG=2 in flight\nSP_AT=9\n",
+            &|_, _| Ok(()),
         )
         .unwrap();
         assert_eq!(ino(&file), second, "the same segment keeps the file");

@@ -1361,19 +1361,14 @@ fn last_reading(w: &dyn World, dir: &Path) -> String {
 // ============================================================================ snapshot freshness
 
 pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
-    let run = w.env("SPIRA_RUN").unwrap_or_default();
-    let snap = Path::new(&run).join("cockpit.env");
     let hint = w.spira_unit("runtime", "service");
-    if w.file_age_secs(&snap).is_none() {
+    if let Err(why) = w.cockpit_snapshot() {
         return vec![warn(
-            format!(
-                "no cockpit snapshot at {} — collector may not have run yet",
-                snap.display()
-            ),
+            format!("no cockpit snapshot on cockpit/snapshot — {why}"),
             format!("Check: systemctl --user status {hint}"),
         )];
     }
-    // The file is written only when a value changes, so its own age says nothing.
+    // The snapshot is published only when a value changes, so it says nothing of its age.
     let limit = w
         .env("SPIRA_SNAP_STALE_S")
         .and_then(|v| v.parse::<i64>().ok())
@@ -1393,8 +1388,7 @@ pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
         )),
         Some(age) if age > limit => stale(format!("last written {age}s ago")),
         Some(age) => vec![ok(format!(
-            "cockpit snapshot fresh — {} ({age}s old)",
-            snap.display()
+            "cockpit snapshot fresh — cockpit/snapshot ({age}s old)"
         ))],
     }
 }

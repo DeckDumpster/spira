@@ -15,7 +15,6 @@ use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,6 +35,8 @@ pub struct Env<'a> {
     pub config_digest: Option<u64>,
     /// The last 24 h counts and applied edges from the logs store.
     pub logs: &'a dyn Fn() -> Result<(Closed24h, Vec<EdgeRow>), String>,
+    /// The snapshot retained on `cockpit/snapshot`; `None` when it cannot be read.
+    pub snapshot: &'a dyn Fn() -> Option<String>,
 }
 
 /// How long a read of the 24 h counts stands.
@@ -144,15 +145,13 @@ impl Held {
     }
 }
 
-/// What `cockpit.env` said, beside the file's stamp.
+/// What a cockpit snapshot said, beside its text.
 #[derive(Clone)]
 struct CockpitEnv {
-    stamp: FileStamp,
+    text: String,
     inflight: Inflight,
     week: Week,
 }
-
-type FileStamp = (u64, u64, Option<SystemTime>);
 
 /// A file's inode and length: a replaced or truncated one no longer matches what its write left.
 type Left = Option<(u64, u64)>;
@@ -162,12 +161,6 @@ type Left = Option<(u64, u64)>;
 struct Written {
     documents: HashMap<PathBuf, (Snapshot, Left)>,
     tails: HashMap<PathBuf, (HashMap<String, Tail>, Left)>,
-}
-
-fn file_stamp(path: &Path) -> Option<FileStamp> {
-    std::fs::metadata(path)
-        .ok()
-        .map(|m| (m.ino(), m.len(), m.modified().ok()))
 }
 
 /// What this process last wrote at each path.
@@ -898,21 +891,17 @@ pub(crate) fn mtime_secs(path: &Path) -> Option<i64> {
     Some(m.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
-/// `cockpit.env`'s work in flight and week, read only when the file's stamp moved.
-fn gather_cockpit_env(run: &Path, s: &mut Snapshot, held: &mut Option<CockpitEnv>) {
-    let path = run.join("cockpit.env");
-    let Some(stamp) = file_stamp(&path) else {
+/// The cockpit snapshot's work in flight and week, parsed only when its text moved.
+fn gather_cockpit_env(text: Option<String>, s: &mut Snapshot, held: &mut Option<CockpitEnv>) {
+    let Some(text) = text else {
         return;
     };
-    if held.as_ref().is_none_or(|h| h.stamp != stamp) {
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
+    if held.as_ref().is_none_or(|h| h.text != text) {
         let kv = crate::health::model::Snapshot::parse(&text);
         *held = Some(CockpitEnv {
-            stamp,
             inflight: Inflight::from_cockpit_env(&kv),
             week: Week::from_cockpit_env(&kv),
+            text,
         });
     }
     if let Some(h) = held {
@@ -985,7 +974,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
             s.tails.insert(r.id.clone(), t);
         }
     }
-    gather_cockpit_env(env.run_dir, &mut s, &mut held.cockpit_env);
+    gather_cockpit_env((env.snapshot)(), &mut s, &mut held.cockpit_env);
     gather_vm_runs(env, &mut s, last.as_ref());
     gather_gate_runs(env, &mut s, &mut held.gate, last.as_ref());
     if let Some(l) = &last {
@@ -1079,10 +1068,17 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
     use runtime::units::{ScriptedUnits, UnitDetail, UnitState};
     use spira_store::lc_call::{LcClient, Reply, Transport};
     use std::sync::{Arc, LazyLock, Mutex};
     use std::time::Duration;
+
+    fn file_stamp(path: &Path) -> Option<(u64, u64, Option<SystemTime>)> {
+        std::fs::metadata(path)
+            .ok()
+            .map(|m| (m.ino(), m.len(), m.modified().ok()))
+    }
 
     fn answered(_: &[&str]) -> Result<String, LcError> {
         Ok("[]".into())
@@ -1099,7 +1095,12 @@ mod tests {
             repos: &UNMAPPED,
             config_digest: None,
             logs: &no_logs,
+            snapshot: &no_snapshot,
         }
+    }
+
+    fn no_snapshot() -> Option<String> {
+        None
     }
 
     fn no_logs() -> Result<(Closed24h, Vec<EdgeRow>), String> {
@@ -1657,25 +1658,30 @@ mod tests {
     fn one_gather_fills_the_week_from_the_files_the_runtime_keeps() {
         let dir = testkit::TempDir::new("lcgather-week");
         let lc = answered;
-        let read = |dir: &Path| {
-            let mut held = Held::default();
-            gather_fast(&env(dir, &lc), 2_000_000_000, &mut held);
-            held.fast.unwrap()
-        };
-        let none = read(dir.path());
-        assert_eq!(none.week, Week::default());
+        let mut none = Held::default();
+        gather_fast(&env(dir.path(), &lc), 2_000_000_000, &mut none);
+        assert_eq!(none.fast.unwrap().week, Week::default());
 
-        let write = |name: &str, body: &str| {
-            let path = dir.path().join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, body).unwrap();
-            std::fs::File::open(&path)
-                .unwrap()
-                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_999_999_000))
-                .unwrap();
-        };
-        write("cockpit.env", &format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='{}'\nSP_RATELIM_AGE='2000000000'\n", 2_000_000_000 + 8_970 * 60));
-        let both = read(dir.path());
+        let broker = testkit::broker::Broker::up();
+        let body = format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='{}'\nSP_RATELIM_AGE='2000000000'\n", 2_000_000_000 + 8_970 * 60);
+        testkit::broker::retain(
+            broker.socket(),
+            &[(
+                "cockpit/snapshot".into(),
+                spira_pub::cockpit::payload(&body).to_string(),
+            )],
+        );
+        let snapshot = || spira_pub::cockpit::read(broker.socket()).ok();
+        let mut held = Held::default();
+        gather_fast(
+            &Env {
+                snapshot: &snapshot,
+                ..env(dir.path(), &lc)
+            },
+            2_000_000_000,
+            &mut held,
+        );
+        let both = held.fast.unwrap();
         let now = 2_000_000_000;
         assert_eq!(
             both.week,
@@ -1694,10 +1700,16 @@ mod tests {
     fn another_tiers_publish_neither_moves_the_week_nor_keeps_a_stopped_probe_fresh() {
         let dir = testkit::TempDir::new("lcgather-week-republish");
         let lc = answered;
-        let (e, mut held) = (env(dir.path(), &lc), Held::default());
+        let retained = std::cell::RefCell::new(String::new());
+        let snapshot = || Some(retained.borrow().clone());
+        let e = Env {
+            snapshot: &snapshot,
+            ..env(dir.path(), &lc)
+        };
+        let mut held = Held::default();
         let mut at = |now: i64| {
             let body = format!("SP_AT='{now}'\nSP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='{}'\nSP_RATELIM_AGE='993'\n", 1_000 + 8_970 * 60);
-            std::fs::write(dir.path().join("cockpit.env"), body).unwrap();
+            *retained.borrow_mut() = body;
             gather_fast(&e, now, &mut held);
             held.fast.clone().unwrap().week
         };
@@ -1714,7 +1726,7 @@ mod tests {
         assert_eq!(
             at(5_000),
             first,
-            "the file was rewritten and the probe did not run"
+            "the snapshot was republished and the probe did not run"
         );
     }
 
@@ -2071,14 +2083,14 @@ mod tests {
     fn a_probe_that_reads_the_same_week_rewrites_rarely_and_a_stopped_one_goes_stale_on_time() {
         let dir = testkit::TempDir::new("lcgather-probes");
         let lc = answered;
-        let mut passes = Passes::new(env(dir.path(), &lc));
+        let retained = std::cell::RefCell::new(String::new());
+        let snapshot = || Some(retained.borrow().clone());
+        let mut passes = Passes::new(Env {
+            snapshot: &snapshot,
+            ..env(dir.path(), &lc)
+        });
         let probe = |at: i64, pct: i64| {
-            let path = dir.path().join("cockpit.env");
-            std::fs::write(&path, format!("SP_RATELIM_7D_PCT='{pct}'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='900000'\nSP_RATELIM_AGE='{at}'\n")).unwrap();
-            std::fs::File::open(&path)
-                .unwrap()
-                .set_modified(UNIX_EPOCH + Duration::from_secs(at as u64))
-                .unwrap();
+            *retained.borrow_mut() = format!("SP_RATELIM_7D_PCT='{pct}'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='900000'\nSP_RATELIM_AGE='{at}'\n");
         };
         let line = |passes: &Passes, now: i64| crate::lctui::week_clause(&passes.view(now), 0);
         let mut due = None;

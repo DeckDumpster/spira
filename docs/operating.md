@@ -550,7 +550,6 @@ No destination, an unreadable stamp and an age past the limit are all reported a
 | `spira-runtime.log` | the scheduler | A task is not running, or the scheduler restarts. |
 | `world.halted`, `world.draining` | `world` | Nothing is being claimed; the text says when and why. |
 | `watchdog-incident.json` | `spira-watchdog` | The scheduler was restarted from outside. |
-| `cockpit.env` | the collector | A pane shows stale or missing values. |
 | `dwarf-ledger.log` | `dwarf` | You need what each session did and how it ended. |
 | `<bead>.log` | `dwarf` | One bead's sessions misbehave. |
 | `landing.log` | `queue`, `landing-pass` | A branch was gated, cut, ejected or landed and you need the order of events. |

@@ -78,6 +78,7 @@ struct Rig {
     views: Arc<Projection>,
     pub run: PathBuf,
     fx: Effects,
+    broker: testkit::broker::Broker,
 }
 
 fn rig(name: &str) -> Rig {
@@ -95,6 +96,7 @@ fn rig(name: &str) -> Rig {
     for d in [&checkout, &home_dir] {
         std::fs::create_dir_all(d).unwrap();
     }
+    let broker = testkit::broker::Broker::up();
     let socket = dir.join("lc.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let store = Arc::new(Mutex::new(Store::default()));
@@ -115,6 +117,7 @@ fn rig(name: &str) -> Rig {
             ("SPIRA_HOME_REPO", "spira"),
             ("SPIRA_WORKSPACES", &text(dir.path())),
             ("SPIRA_LC_SOCKET", &text(&socket)),
+            ("SPIRA_BROKER_SOCKET", &text(broker.socket())),
             ("SPIRA_VICTORIALOGS_URL", ""),
             ("SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS", "3600"),
         ],
@@ -190,6 +193,7 @@ fn rig(name: &str) -> Rig {
         store,
         views,
         run,
+        broker,
         fx,
     }
 }
@@ -255,10 +259,20 @@ impl Rig {
         self.views.poll().unwrap();
     }
 
-    /// Publishes `tier`'s snapshot and answers `run/cockpit.env`.
+    /// Publishes `tier`'s snapshot and answers what the broker then retains.
     fn publish(&self, effect: &str, input: &str) -> String {
         cockpit::run_publish(&self.fx, "", &EffectSpec::keyed(effect, "k", input, 1_000)).unwrap();
-        std::fs::read_to_string(self.run.join("cockpit.env")).unwrap()
+        self.snapshot()
+    }
+
+    fn snapshot(&self) -> String {
+        let publisher = self.fx.cockpit_topics.get().and_then(Option::as_ref);
+        publisher
+            .expect("a publisher was built")
+            .flush(Duration::from_secs(30))
+            .unwrap();
+        let held = self.broker.retained("cockpit/snapshot");
+        serde_json::from_str(&held.first().expect("a retained snapshot").1).unwrap()
     }
 }
 
@@ -287,7 +301,7 @@ fn later(mut snap: Snapshot, secs: u64) -> Snapshot {
 
 /// A first publish of both tiers, then two more passes as the scheduler runs them: the carry
 /// decides, and only what it asks for is published. Neither pass may write the tier files or
-/// the merged snapshot.
+/// publish.
 fn two_idle_passes_write_nothing(r: &Rig, tiers: [Tier; 2]) {
     let observe = |t: Tier| r.observe_as(t.observe, t.probes);
     let mut carried: Vec<Carry> = Vec::new();
@@ -304,7 +318,6 @@ fn two_idle_passes_write_nothing(r: &Rig, tiers: [Tier; 2]) {
         carried.push(next);
     }
     let files = [
-        r.run.join("cockpit.env"),
         r.run.join("cockpit.tiers").join("cockpit-tier-5s.env"),
         r.run.join("cockpit.tiers").join("cockpit-tier-60s.env"),
         r.run.join("tsd").join("slots.jsonl"),
@@ -351,7 +364,7 @@ fn two_idle_passes_write_nothing(r: &Rig, tiers: [Tier; 2]) {
     );
 
     // A published file that is gone is published again by the next pass, though no value moved.
-    for gone in &files[..2] {
+    for gone in &files[..1] {
         std::fs::remove_file(gone).unwrap();
         let (_, acts) = (tiers[0].decide)(&carried[0], &observe(tiers[0])).unwrap();
         let publish = acts
@@ -410,7 +423,7 @@ fn content(extra: &[Value]) -> String {
     Value::Array(all).to_string()
 }
 
-/// `decide`'s first publish of `snap`, as `run/cockpit.env` then reads.
+/// `decide`'s first publish of `snap`, as the broker then retains it.
 fn published(r: &Rig, snap: &Snapshot, t: Tier) -> String {
     let (_, acts) = (t.decide)(&Carry::default(), snap).unwrap();
     let publish = acts
@@ -483,7 +496,7 @@ fn quiet_after_one_read(r: &Rig, t: Tier, verbs: &[&str]) {
 #[test]
 fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rereads_the_asks() {
     let mut r = rig("cockpit-tiers-idle");
-    // Each publish writes the pass's time into `cockpit.env`, the fast view's input: a second
+    // Each publish writes the pass's time into the snapshot, the fast view's input: a second
     // ticking between two would read the view again.
     r.set_clock(spira_config::vtime::wall_epoch());
 
@@ -687,7 +700,7 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
         pass(r, &mut carried).contains(&t60::PUBLISH),
         "a moved input republishes in the same pass"
     );
-    let env = std::fs::read_to_string(r.run.join("cockpit.env")).unwrap();
+    let env = r.snapshot();
     assert!(env.lines().any(|l| l == "SP_STRAND_GHOST='1'"), "{env}");
 }
 
@@ -714,7 +727,7 @@ fn stamps(dirs: &[PathBuf]) -> BTreeMap<PathBuf, (u64, u64, std::time::SystemTim
 fn an_idle_collection_does_nothing(r: &Rig) {
     let mut carried: [Carry; 3] = Default::default();
     // Charged, so what earlier uncharged observes left to bill goes to the warm pass. The view
-    // is observed before the pass publishes `cockpit.env`, its input, so the warm-up reads that too.
+    // is observed before the pass publishes the snapshot, its input, so the warm-up reads that too.
     charging(Charge::default(), || {
         pass(r, &mut carried);
         pass(r, &mut carried);
@@ -832,7 +845,7 @@ fn only_an_input_moves_a_windowed_value(r: &mut Rig) {
 
     let mut carried: [Carry; 3] = Default::default();
     pass(r, &mut carried);
-    let env = std::fs::read_to_string(r.run.join("cockpit.env")).unwrap();
+    let env = r.snapshot();
     for line in [
         "SP_CLOSED='1'",
         "SP_LANDED='1'",
@@ -850,10 +863,7 @@ fn only_an_input_moves_a_windowed_value(r: &mut Rig) {
             .join("cockpit.tiers")
             .join(format!("{}.env", t.publish.trim_end_matches(".publish")))
     });
-    let mut files = vec![
-        r.run.join("cockpit.env"),
-        r.run.join("tsd").join("slots.jsonl"),
-    ];
+    let mut files = vec![r.run.join("tsd").join("slots.jsonl")];
     files.extend(tiers);
     let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
     for f in &files {
@@ -890,7 +900,7 @@ fn only_an_input_moves_a_windowed_value(r: &mut Rig) {
     use std::io::Write;
     std::fs::File::options().append(true).open(&reap).unwrap().write_all(format!("{0} FAILED sp-new branch b survived deletion\n{0} FAILED sp-newer branch c survived deletion\n", tsd::iso_utc(at - 5)).as_bytes()).unwrap();
     assert_eq!(pass(r, &mut carried), [t600::PUBLISH], "new lines");
-    let env = std::fs::read_to_string(r.run.join("cockpit.env")).unwrap();
+    let env = r.snapshot();
     assert!(
         env.lines().any(|l| l == "SP_SENT_FAILED='2'"),
         "the first line left the window: {env}"

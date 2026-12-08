@@ -281,6 +281,7 @@ dependencies = [
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-store",
  "spira-test-id",
  "store-view",
@@ -309,6 +310,7 @@ dependencies = [
  "spira-claim",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-store",
  "spira-test-id",
  "spira-world",
@@ -457,6 +459,7 @@ version = "1.0.0"
 dependencies = [
  "runtime",
  "spira-config",
+ "spira-pub",
  "spira-test-id",
  "system-paths",
  "testkit",

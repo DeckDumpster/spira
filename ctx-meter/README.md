@@ -34,7 +34,7 @@ A value of `-` means nothing was found; `?` means a read broke. Neither is zero.
 
 Configuration keys (`Config::from_lookup`): `SPIRA_CTX_WARN`, `SPIRA_CTX_HIGH`, `SPIRA_CTX_LIMIT` (the three
 thresholds), `SPIRA_TOKEN_PROJECTS` (where the client keeps transcripts), `SPIRA_RUN`,
-`SPIRA_RUNTIME_SOCKET`, and `SPIRA_CTX_IDLE` (seconds before a session record counts as gone).
+and `SPIRA_CTX_IDLE` (seconds before a session record counts as gone).
 
 Library entry points: `status::{refresh_session, prune, set_inflight, put, touch, sessions}` and `Config`
 (the scheduler's `ctx.status` source and the collector), `fmt::dur` (`cockpit-ops`), `line`
@@ -68,8 +68,8 @@ transcript and replaces the status file only if the result differs. The
 collector calls `status::set_inflight` on every publish, rewriting the in-flight segment where it changed
 and touching the file where it did not. The touch is what keeps a status file fresh. A touch sets the
 modification time through a read-only open, which raises no event for a file watcher, so keeping a file
-fresh never wakes the source that watches it. A status made for the first time takes its in-flight segment
-from `SP_INFLIGHT_SEG` in `<run>/cockpit.env`, read once. `status::prune` removes
+fresh never wakes the source that watches it. A status made for the first time has an empty in-flight segment
+until the collector sets one. `status::prune` removes
 records idle longer than the limit and any status without a record.
 
 The transcript scan (`transcript::scan`) reads forward from a cursor. It counts a turn for each line whose
